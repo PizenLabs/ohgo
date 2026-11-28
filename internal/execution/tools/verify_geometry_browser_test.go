@@ -50,6 +50,13 @@ body{margin:0}
 		}},
 	})
 	if result.IsError {
+		// A browser binary can exist and still fail to launch (a container
+		// without the namespaces Chrome's zygote needs). The tool treats that
+		// as an absent capability, so the optional real-measurement test skips
+		// instead of pinning the environment's inability to run Chrome.
+		if result.FailureClass == agent.ToolFailureInsufficient {
+			t.Skipf("real browser geometry unavailable: %s", result.Text)
+		}
 		t.Fatalf("real geometry check failed: %s", result.Text)
 	}
 	details := verifyDetails(t, result)
