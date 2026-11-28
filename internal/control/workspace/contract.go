@@ -751,6 +751,30 @@ var knownFileNames = map[string]bool{
 	"changelog": true,
 }
 
+// knownDotfileNames maps the bare name people type to the repository dotfile it
+// means. Without this, "update gitignore" parsed as a concept rather than a
+// concrete target: the mutation became ambiguous, completion could not attribute
+// the change, and a targetless run demanded an implementation observation the
+// file cannot supply.
+var knownDotfileNames = map[string]string{
+	"gitignore":     ".gitignore",
+	"gitattributes": ".gitattributes",
+	"dockerignore":  ".dockerignore",
+}
+
+// canonicalDotfileName maps a bare, well-known dotfile name to its real
+// repository path. Only a bare name in its own token is mapped; a path segment
+// such as "config/gitignore" keeps the meaning the request gave it.
+func canonicalDotfileName(value string) string {
+	if strings.Contains(value, "/") || strings.HasPrefix(value, ".") {
+		return value
+	}
+	if canonical, ok := knownDotfileNames[strings.ToLower(value)]; ok {
+		return canonical
+	}
+	return value
+}
+
 // looksLikeFile reports whether value ends in a recognised file extension or
 // is one of the extensionless filenames the runtime recognises.
 func looksLikeFile(value string) bool {
@@ -1012,6 +1036,7 @@ func extractPathTargets(text string, commandSpans [][2]int, semantic map[string]
 		if value == "" || strings.Contains(value, "..") {
 			continue
 		}
+		value = canonicalDotfileName(value)
 		if semantic[strings.ToLower(value)] {
 			// "Next.js" and "Node.js" end in a source-file extension but name
 			// a technology. The semantic reading wins; a path target demands

@@ -103,6 +103,26 @@ func TestBuildIntentContractMarksUnboundedMutationAmbiguous(t *testing.T) {
 	}
 }
 
+// "gitignore" without the leading dot still names the repository's ignore
+// file. Treating it as a concept made the objective ambiguous, so a completed
+// and verified edit could never leave NEEDS_REVIEW.
+func TestBuildIntentContractRecognizesBareGitignoreAsTheDotfile(t *testing.T) {
+	contract := BuildIntentContract("update gitignore in this project")
+	if contract.Kind != ObjectiveMutation {
+		t.Fatalf("kind = %s, want mutation", contract.Kind)
+	}
+	if contract.Ambiguous {
+		t.Fatalf("contract = %+v, want a bounded target", contract)
+	}
+	want := Target{Kind: TargetPath, Value: ".gitignore"}
+	if !reflect.DeepEqual(contract.Targets, []Target{want}) {
+		t.Fatalf("targets = %+v, want %+v", contract.Targets, []Target{want})
+	}
+	if got := contract.OperationFor(want); got != ChangeAny {
+		t.Fatalf("operation = %s, want any", got)
+	}
+}
+
 // Fixing the failing tests is bounded by the check itself: the user named no
 // file, but did name the oracle. This must not be marked ambiguous.
 func TestBuildIntentContractAcceptsBehaviouralMutationObjective(t *testing.T) {

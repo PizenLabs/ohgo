@@ -99,6 +99,20 @@ func toolNamed(tools []Tool, name string) Tool {
 	return nil
 }
 
+// withoutToolNamed returns the capabilities except the one named. It is used
+// when a host installed no consumer for a control tool: an offered capability
+// with no effect spends a model turn and leaves the evidence surface open.
+func withoutToolNamed(tools []Tool, name string) []Tool {
+	out := make([]Tool, 0, len(tools))
+	for _, tool := range tools {
+		if tool != nil && tool.Name() == name {
+			continue
+		}
+		out = append(out, tool)
+	}
+	return out
+}
+
 // withoutPlanTools returns the capabilities that can produce evidence. A
 // refused plan must not be replaced by the plan tool or by task-plan
 // bookkeeping; both are control observations, not observations of the subject.

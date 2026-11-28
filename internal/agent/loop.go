@@ -1219,6 +1219,15 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	const maxUnproductiveTurns = 2
 
 	tools := l.cfg.Tools
+	// A plan without an audit has nothing to decide and cannot close the
+	// evidence surface. Offering it let a mutation run spend a turn on a tool
+	// that answered "no preflight audit is installed" while every evidence
+	// tool stayed open, so the model kept probing after the change was already
+	// verified. The capability exists only where the host installed its
+	// review.
+	if l.cfg.AnswerPlanReview == nil {
+		tools = withoutToolNamed(tools, AnswerPlanToolName)
+	}
 
 	unproductiveTurns := 0
 	// forceAnswer closes the action surface for one request after the model

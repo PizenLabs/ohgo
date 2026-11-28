@@ -867,6 +867,17 @@ func missingForAction(shape TaskShape, evidence *EvidenceState, execution Execut
 		if strings.HasPrefix(requirement.Key, "target_state:") && execution.Mutated {
 			continue
 		}
+		// implementation_observation is a pre-action boundary: it forces a
+		// targetless change to look at the code before editing. Once a change
+		// is observed, the requirement can no longer be repaired, and for a
+		// configuration target such as .gitignore no read can satisfy it (the
+		// evidence model admits only source content). Keeping it here left the
+		// run exploring forever for a read that cannot exist. Verification is
+		// the post-change gate; the completion evaluator still reports the
+		// ambiguity of an unnamed target.
+		if requirement.Key == "implementation_observation" && execution.Mutated {
+			continue
+		}
 		if evidence.Satisfied(requirement.Key, execution) {
 			continue
 		}

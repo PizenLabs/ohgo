@@ -28,6 +28,10 @@ func TestBuildIntentContractDistinguishesPathTargetsFromRepositoryConcepts(t *te
 			wantPaths: []string{".gitignore"},
 		},
 		{
+			text:      "update gitignore in this project",
+			wantPaths: []string{".gitignore"},
+		},
+		{
 			text:      "read backend/.env",
 			wantPaths: []string{"backend/.env"},
 		},
