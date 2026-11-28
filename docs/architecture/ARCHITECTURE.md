@@ -1112,10 +1112,13 @@ the model said. Two properties keep the loop honest and small:
   the runtime closes it for one answer-only request instead of blocking. If the
   model stops with no text at all immediately after that refusal-only turn, the
   empty stop is not an answer either: the loop drops the empty assistant message
-  and makes the same single answer-only request. If the surface was already
-  closed, or the model kept calling tools the projection had withheld, the run
-  reports `agent.ErrTaskBlocked`. A turn with any non-refused outcome is work and
-  resets the count. The presentation layer publishes the terminal verdict after
+  and makes the same single answer-only request. The same request follows a
+  model that keeps naming tools the projection withheld while other tools
+  remain offered: the surface is closed and the answer is the only remaining
+  output. A second refusal-only turn after that answer request is terminal and
+  the run reports `agent.ErrTaskBlocked`; the model has now ignored the answer
+  boundary itself. A turn with any non-refused outcome is work and resets the
+  count. The presentation layer publishes the terminal verdict after
   the turn's outcomes and text, so the transcript ends at the decision instead of
   appearing to execute work after it.
 - **Required external knowledge is real evidence.** An explicit external

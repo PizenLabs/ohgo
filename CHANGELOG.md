@@ -379,6 +379,19 @@ immutable.
 
 ### Fixed
 
+- A launch follow-up such as "open it" or "please open it" now attaches to the
+  open execution task. The bare `open` verb carried no execution signal, so the
+  runtime detached the task, built an informational contract, and withdrew
+  `bash` from the surface that had been asked to open a browser tab.
+- A model that keeps proposing tools the projection withheld no longer ends at
+  `needs_review` with no answer. After the bounded refusal count the runtime
+  closes the surface and makes one answer-only request, so the observed
+  evidence reaches the user; only a model that ignores that request is
+  terminal.
+- A bash probe of a host path now explains the workspace boundary and the
+  supported alternative (`open <file>` / `xdg-open <file>`) instead of a bare
+  `outside_workspace` denial, which previously led to repeated searches of `/`,
+  `/usr/bin`, and `/Applications`.
 - An existence claim is no longer reviewed as an unopened content citation. A
   sentence whose claim stops at presence (`contains`, `includes`, `lists`) is
   supported by a listing that named the cited path, which is the one fact a
