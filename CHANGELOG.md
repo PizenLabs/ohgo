@@ -387,6 +387,18 @@ immutable.
 
 ### Fixed
 
+- "update gitignore" now names `.gitignore` as a concrete mutation target.
+  Without the leading dot the extractor found no path, so the contract was
+  ambiguous and a real edit plus a passing check still ended `NEEDS_REVIEW`.
+- A targetless change to a configuration file no longer loops waiting for an
+  `implementation_observation` that no read can satisfy. Once the change is
+  observed, its pre-action requirement is spent and verification is the
+  remaining gate; `.gitignore` reads are not source content, so the prior rule
+  could only repeat the same read.
+- `prepare_answer` is offered only when the host installed a plan audit. A
+  mutation run used to see the tool, spend a turn on it, receive "no preflight
+  audit is installed", and keep probing because the evidence surface never
+  closed.
 - A follow-up phrased as a desired behaviour ("I want it to display
   continuously in a closed loop") is now a mutation. The request has no
   imperative head, so the classifier fell back to READ, the contract became

@@ -890,7 +890,9 @@ the model said. Two properties keep the loop honest and small:
   `repository_overview`, not a literal target, because the answer lives in
   whichever implementation files realize the flow. An explicit literal path is
   still satisfied only by that coordinate; a parent listing does not prove an
-  inspected directory's contents.
+  inspected directory's contents. A well-known dotfile typed without its
+  leading dot (`gitignore`) resolves to the file (`.gitignore`) instead of
+  becoming an unbounded objective.
 - **Breadth is semantic, not a phrase list.** A repository subject ("this
   project", "the codebase", "the system", including a modified form such as
   "this Go e-commerce project") combined with an
@@ -920,7 +922,11 @@ the model said. Two properties keep the loop honest and small:
   a concrete path, the path is the edit boundary; completion re-resolves every
   named symbol after the change, so the run does not also demand a separate
   `symbols` lookup before editing. A targetless mutation keeps the coordinate
-  requirement.
+  requirement. Once a targetless change is observed, its pre-action
+  implementation observation is no longer required: the change cannot be
+  undone, and verification is the remaining gate. Without that transition a
+  configuration edit such as `.gitignore` could loop forever, because only
+  source content satisfies the observation and the edited file is not source.
 - **A conceptual mutation branch is bounded by its check.** A mutation that
   names no literal target but does name a repository concept and an explicit
   check ("investigate the checkout flow; if confirmed, fix it and run the
