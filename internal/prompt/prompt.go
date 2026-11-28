@@ -240,8 +240,10 @@ it) before your final answer so the task boundary and your plan agree. A blocked
 item is still open and keeps the task active.
 After a repository change, run the runtime's check tool for the tests, static
 analysis, or build the change needs. Use verify when acceptance requires a
-live service. A bash assertion is an observation, not the structured
-verification evidence the completion contract requires.
+live service. For a layout change, add a browser check with geometry
+assertions at the viewport widths that must hold; rendered text alone cannot
+prove alignment or containment. A bash assertion is an observation, not the
+structured verification evidence the completion contract requires.
 Mutations remain subject to the runtime security policy.`
 	}
 	return ""
