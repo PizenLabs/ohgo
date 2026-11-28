@@ -114,6 +114,45 @@ func TestClassifyCoversMutationVocabulary(t *testing.T) {
 	}
 }
 
+// A visual alignment request is a repository change even when it is framed as
+// "I want to ..." and its head token is a pronoun. The recorded failure
+// classified a scrolling-row fix as informational, so BUILD reported
+// mutation=forbidden and the model had to answer a change it could not make.
+func TestClassifyTreatsLayoutAlignmentAsRepositoryChange(t *testing.T) {
+	text := "currently, the scrolling section displaying projects running from left to right is running right against the edge of the screen, I want to limit it to align with the overall website layout"
+	if got := Classify(text); got != IntentExecute {
+		t.Errorf("Classify = %s, want %s", got, IntentExecute)
+	}
+	if !RequestsMutation(text) {
+		t.Fatal("RequestsMutation = false, want a repository change")
+	}
+	c := BuildIntentContract(text)
+	if c.Kind != ObjectiveMutation {
+		t.Fatalf("contract kind = %s, want mutation", c.Kind)
+	}
+	requirement := AnalyzeRequest(text)
+	if requirement.Capability != CapabilityMutate || requirement.Strength != StrengthStrong {
+		t.Fatalf("requirement = %+v, want a strong mutation requirement", requirement)
+	}
+}
+
+// A question about alignment stays informational; only the request to change
+// it carries a mutation.
+func TestLayoutQuestionsStayInformational(t *testing.T) {
+	for _, text := range []string{
+		"How do I limit the marquee to the page width?",
+		"Why does the card row align with the viewport edge?",
+		"Explain how to constrain the grid to the content width.",
+	} {
+		if got := Classify(text); got != IntentRead {
+			t.Errorf("Classify(%q) = %s, want READ", text, got)
+		}
+		if RequestsMutation(text) {
+			t.Errorf("RequestsMutation(%q) = true, want no change request", text)
+		}
+	}
+}
+
 // A rework request is a repository change, not an ambiguous read. The verb
 // family names the requested effect on an existing object; treating it as the
 // READ fallback let "redesign it" answer a design follow-up with another plan

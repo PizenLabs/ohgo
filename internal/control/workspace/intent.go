@@ -993,6 +993,9 @@ var executeHeads = map[string]bool{
 	"seed": true, "compile": true, "bundle": true, "connect": true,
 	"disconnect": true, "set": true, "tidy": true, "ensure": true,
 	"organize": true, "organise": true,
+	// Layout changes name the desired geometry. They are changes, not
+	// questions about it.
+	"limit": true, "constrain": true, "align": true,
 	// Running a service is execution, not understanding. "use", "serve",
 	// "start", and "launch" are how a request names a long-running capability
 	// ("use npx live-server test this project"); without them the classifier
@@ -1052,6 +1055,12 @@ var executePhrases = []string{
 	"start the server", "start the dev server", "start the development server",
 	"start the app", "start the application", "start it", "launch the",
 	"launch this", "launch it", "spin up", "boot the",
+	// A layout request often wraps the change in "I want to ...", so the head
+	// token is not a verb. These phrases keep the change visible without
+	// promoting a question, which the clause model already filters.
+	"limit the", "limit this", "limit it",
+	"constrain the", "constrain this", "constrain it",
+	"align the", "align this", "align it",
 	// Re work framing ("I want to redesign the page", "we should revamp it")
 	// puts a non-verb token at the head. The phrase keeps the change visible
 	// without promoting a question, which the clause model already filters.
@@ -1088,6 +1097,9 @@ var mutationHeads = map[string]bool{
 	"vendor": true, "pin": true, "port": true, "convert": true,
 	"seed": true, "set": true, "organize": true, "organise": true,
 	"ensure": true,
+	// Geometry verbs change an existing object rather than describing it:
+	// "limit the marquee to the content width" is a change.
+	"limit": true, "constrain": true, "align": true,
 	// The rework family changes the existing object rather than describing it.
 	"redesign": true, "rework": true, "revamp": true, "restyle": true,
 	"redo": true, "overhaul": true, "modernize": true, "modernise": true,
@@ -1109,6 +1121,12 @@ var mutationPhrases = []string{
 	"make the change", "make the fix", "make it work",
 	"commit the", "revert the", "replace the", "replace it", "patch the",
 	"bump the", "install the", "migrate the",
+	// A layout request often wraps the change in "I want to ...", so the head
+	// token is not a verb. The phrase is the only mutation signal in that
+	// clause, and the clause model keeps questions out.
+	"limit the", "limit this", "limit it",
+	"constrain the", "constrain this", "constrain it",
+	"align the", "align this", "align it",
 	// A rework phrase after a non-verb head ("I want to…", "we should…")
 	// still requests the change; the clause model keeps questions out.
 	"redesign the", "redesign this", "redesign that", "redesign it",

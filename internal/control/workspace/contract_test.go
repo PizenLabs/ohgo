@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -405,5 +406,32 @@ func TestExpectedOutcomeDistinguishesResultsFromSubjectiveImprovement(t *testing
 	subjective := BuildIntentContract("Refactor the parser so it is cleaner.")
 	if !subjective.Ambiguous || subjective.BehavioralObjective {
 		t.Fatalf("a subjective improvement became a verifiable objective: %+v", subjective)
+	}
+}
+
+// A quoted attachment reference is context, not a coordinate the request asks
+// to change. A screenshot name inside @"…" must not become a symbol or path
+// target, while an unquoted @path still names a repository file.
+func TestQuotedMentionIsContextNotATarget(t *testing.T) {
+	text := `the project row runs against the screen edge; limit it to the site layout as in @"Screenshot 2026-11-28 at 4.15.58 PM.png"`
+	c := BuildIntentContract(text)
+	for _, target := range c.Targets {
+		if strings.Contains(target.Value, "Screenshot") || strings.Contains(target.Value, "PM.png") {
+			t.Fatalf("attachment became a target: %+v", target)
+		}
+	}
+	if c.Kind != ObjectiveMutation {
+		t.Fatalf("kind = %s, want mutation", c.Kind)
+	}
+
+	unquoted := BuildIntentContract("limit the marquee in @styles.css")
+	found := false
+	for _, target := range unquoted.Targets {
+		if target.Kind == TargetPath && target.Value == "styles.css" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("unquoted @path targets = %+v, want styles.css", unquoted.Targets)
 	}
 }

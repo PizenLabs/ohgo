@@ -165,10 +165,16 @@ func BuildIntentContract(text string) IntentContract {
 	// Semantic targets are extracted first so a technology name such as
 	// "Next.js" can never be re-read as a file path: the extension test that
 	// recognises source files would otherwise classify it as one.
-	semantic := extractSemanticTargets(objective)
-	paths := extractPathTargets(objective, commandSpans, semantic.values())
-	symbols := extractSymbolTargets(objective)
-	packages := extractPackageTargets(objective)
+	//
+	// A quoted "@" reference is attached context, not a coordinate the request
+	// asks to change. Masking it before extraction keeps a screenshot or other
+	// attachment name out of the mutation target set while an ordinary
+	// unquoted "@path" still names a file.
+	targetText := maskQuotedMentions(objective)
+	semantic := extractSemanticTargets(targetText)
+	paths := extractPathTargets(targetText, commandSpans, semantic.values())
+	symbols := extractSymbolTargets(targetText)
+	packages := extractPackageTargets(targetText)
 
 	add := func(target Target) {
 		for _, existing := range contract.Targets {
@@ -959,6 +965,34 @@ func mutationScopeFor(intent IntentContract) contract.MutationScope {
 		return contract.MutationScope{Kind: MutationScopePaths, Files: files, Directories: dirs}
 	}
 	return contract.MutationScope{Kind: MutationScopeWorkspace}
+}
+
+// maskQuotedMentions blanks the bytes of @"…" references while preserving
+// length, so position-based checks keep working. The token rule mirrors the
+// composer: a reference begins at the start of the text or after whitespace.
+func maskQuotedMentions(text string) string {
+	if !strings.Contains(text, `@"`) {
+		return text
+	}
+	masked := []byte(text)
+	for i := 0; i < len(text); i++ {
+		if text[i] != '@' || (i > 0 && !isSpaceByte(text[i-1])) {
+			continue
+		}
+		if i+1 >= len(text) || text[i+1] != '"' {
+			continue
+		}
+		end := strings.IndexByte(text[i+2:], '"')
+		if end < 0 || end == 0 {
+			continue
+		}
+		end += i + 2
+		for j := i; j <= end; j++ {
+			masked[j] = ' '
+		}
+		i = end
+	}
+	return string(masked)
 }
 
 // extractPathTargets returns explicit file paths in the request.
