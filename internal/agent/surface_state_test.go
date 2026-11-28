@@ -114,6 +114,8 @@ func TestClosedSurfaceRefusesCallsEvenWhenAProjectorLeavesTools(t *testing.T) {
 // A projection may withhold the one tool a model keeps proposing while still
 // offering others. The refusal is a control decision, so a run of
 // nothing-but-refusals must reach a semantic verdict instead of the turn cap.
+// Before the block it gets exactly one answer-only request; a model that still
+// proposes a tool there has ignored the answer boundary and is terminal.
 func TestPartialSurfaceRepeatedRefusalIsBounded(t *testing.T) {
 	script := make([]ai.AssistantMessage, 0, 10)
 	for i := 0; i < 10; i++ {
@@ -135,16 +137,53 @@ func TestPartialSurfaceRepeatedRefusalIsBounded(t *testing.T) {
 	if errors.Is(result.err, agent.ErrTurnLimit) {
 		t.Fatal("the run ended at the turn cap instead of a semantic verdict")
 	}
-	if result.requests != 2 {
-		t.Fatalf("model requests = %d, want one refusal plus one recovery", result.requests)
+	if result.requests != 3 {
+		t.Fatalf("model requests = %d, want two refusals plus one forced answer", result.requests)
 	}
-	if len(result.turns) != 2 {
-		t.Fatalf("turns = %d, want 2", len(result.turns))
+	if len(result.turns) != 3 {
+		t.Fatalf("turns = %d, want 3", len(result.turns))
 	}
-	for i, turn := range result.turns {
-		if len(turn.Results) != 1 || !turn.Results[0].Refused() {
-			t.Fatalf("turn %d outcomes = %+v, want one refusal", i, turn.Results)
+	for i := 0; i < 2; i++ {
+		if len(result.turns[i].Results) != 1 || !result.turns[i].Results[0].Refused() {
+			t.Fatalf("turn %d outcomes = %+v, want one refusal", i, result.turns[i].Results)
 		}
+	}
+	last := result.turns[2]
+	if len(last.Results) != 1 || !last.Results[0].Result.AnswerRequired {
+		t.Fatalf("forced turn outcomes = %+v, want the closed-surface answer refusal", last.Results)
+	}
+}
+
+// The repeated-refusal fallback is an answer request, not a hard stop. A model
+// that answers when the surface closes ends the run normally, so a launch it
+// could not perform becomes a grounded text answer instead of NEEDS_REVIEW.
+func TestPartialSurfaceRepeatedRefusalThenAnswerSucceeds(t *testing.T) {
+	answer := "The site is a static portfolio; open index.html in Chrome with the file:// URL."
+	result := runSurface(t,
+		[]agent.Tool{evidenceListTool{}, evidenceReadTool{}},
+		[]ai.AssistantMessage{
+			surfaceCall("stale-1", "ls", map[string]any{"path": ".ohgo"}),
+			surfaceCall("stale-2", "ls", map[string]any{"path": ".ohgo"}),
+			surfaceAnswer(answer),
+		},
+		func(agent.ProjectionRequest) agent.ProjectionResult {
+			return agent.ProjectionResult{
+				Tools:  []agent.Tool{evidenceReadTool{}},
+				Report: agent.ProjectionReport{Sufficiency: "INSUFFICIENT", Stage: "explore"},
+			}
+		}, 6)
+
+	if result.err != nil {
+		t.Fatalf("Run: %v", result.err)
+	}
+	if result.requests != 3 {
+		t.Fatalf("model requests = %d, want two refusals plus the forced answer", result.requests)
+	}
+	if len(result.turns) != 3 {
+		t.Fatalf("turns = %d, want 3", len(result.turns))
+	}
+	if got := strings.TrimSpace(result.turns[2].Assistant.Text()); got != answer {
+		t.Fatalf("final answer = %q, want %q", got, answer)
 	}
 }
 

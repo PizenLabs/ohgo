@@ -143,7 +143,10 @@ before dispatch rather than executed or returned as a tool error (the closure
 contract lives in [`ARCHITECTURE.md`](ARCHITECTURE.md)). If the recovery also
 proposes only refused actions and emits no answer, the loop closes the
 still-open action surface and makes one answer-only request instead of
-blocking. The same recovery applies when the model stops with no text at all
+blocking. The same fallback applies when the refusal names a tool the
+projection withheld: a partially offered surface is still an action surface,
+so the runtime closes it and asks for the answer before reporting a block.
+The same recovery applies when the model stops with no text at all
 immediately after a refusal-only turn: an empty stop is not an answer, so the
 loop drops the empty assistant message and asks once for the answer from the
 evidence. Nothing can execute, so the evidence already gathered is the only

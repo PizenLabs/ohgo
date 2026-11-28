@@ -2,6 +2,7 @@ package main
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
@@ -139,6 +140,24 @@ func TestGateDeniesPathOutsideWorkspace(t *testing.T) {
 	d := gate.Evaluate(secWriteCall("../escape.go"), tools.NewWriteTool(root))
 	if d.Outcome != security.OutcomeDeny || d.Rule != security.RuleOutsideWorkspace {
 		t.Fatalf("decision = %+v, want DENY/%s", d, security.RuleOutsideWorkspace)
+	}
+}
+
+// A shell probe of host application directories must tell the model what it
+// can do instead. The refusal is the only feedback before the next request, so
+// a bare rule violation produced repeated searches of /, /usr/bin, and
+// /Applications instead of the workspace-scoped launch that is allowed.
+func TestGateDeniesHostProbeWithActionableLaunchHint(t *testing.T) {
+	gate, root := gateFor(t, workspace.Build, nil)
+	command := `which python3 node; ls /Applications | grep -i chrome`
+	d := gate.Evaluate(secBashCall(command), tools.NewBashTool(root))
+	if d.Outcome != security.OutcomeDeny || d.Rule != security.RuleOutsideWorkspace {
+		t.Fatalf("decision = %+v, want DENY/%s", d, security.RuleOutsideWorkspace)
+	}
+	for _, want := range []string{"/Applications", "open <file>", "inside the workspace"} {
+		if !strings.Contains(d.Reason, want) {
+			t.Fatalf("reason = %q, want %q", d.Reason, want)
+		}
 	}
 }
 

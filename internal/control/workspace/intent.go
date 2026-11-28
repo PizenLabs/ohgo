@@ -514,15 +514,37 @@ func IsTaskFollowUp(text string) bool {
 // IsExecutionFollowUp reports whether a short request asks to perform the open
 // task's execution again, rather than to check the task's result.
 //
-// "Run it" after "run this project" is a new attempt at the action, not a
-// verification of the old one. It must attach to an open execution task so the
-// request is not refused as a new conflicting objective; a finished task does
-// not own it, so the attempt starts fresh and must produce its own observation.
+// "Run it" or "open it" after "run this project" is a new attempt at the
+// action, not a verification of the old one. It must attach to an open
+// execution task so the request is not refused as a new conflicting objective;
+// a finished task does not own it, so the attempt starts fresh and must produce
+// its own observation. The launch verbs matter because an execution task's
+// deliverable may be a window, not a process.
 func IsExecutionFollowUp(text string) bool {
-	switch normalizeRequest(text) {
+	// An acknowledgement may prefix the imperative ("ok, open it"). Strip it
+	// here rather than in politenessPrefixes: the general classifier reads the
+	// head verb, and dropping "ok" there also dropped the head of a new
+	// objective such as "ok, convert this project".
+	normalized := normalizeRequest(text)
+	for _, prefix := range []string{"ok", "okay", "alright"} {
+		if normalized == prefix {
+			return false
+		}
+		if strings.HasPrefix(normalized, prefix+" ") {
+			normalized = strings.TrimSpace(normalized[len(prefix):])
+			break
+		}
+	}
+	normalized = strings.TrimSpace(strings.TrimPrefix(normalized, ", "))
+	if normalized == "" {
+		return false
+	}
+	switch stripPoliteness(normalized) {
 	case "run it", "run this", "run that", "run it again", "run this again",
 		"start it", "start this", "start that", "start it again",
-		"launch it", "launch this", "launch that", "launch it again":
+		"launch it", "launch this", "launch that", "launch it again",
+		"open it", "open this", "open that", "open it again", "open this again",
+		"open the website", "open the site", "open the page", "open the app":
 		return true
 	default:
 		return false
