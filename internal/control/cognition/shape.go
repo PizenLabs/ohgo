@@ -982,7 +982,7 @@ func externalRequirement(objective string) ExternalRequirement {
 	for _, phrase := range []string{
 		"official documentation", "official docs", "latest release",
 		"release notes", "search the web", "search online", "look up online",
-		"web search", "from the web", "website", "published documentation",
+		"web search", "from the web", "published documentation",
 		"external documentation", "up-to-date documentation", "current documentation",
 		"mcp", "model context protocol",
 	} {
