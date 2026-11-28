@@ -505,13 +505,18 @@ An explicit source citation (`path`, optionally with a line range) is supported
 by a whole or paged read, a shell content read, or a grep-shaped observation
 that reports `path:line: content` for a line inside the cited window. A
 listing or `find` result that only names the path is not content; an observed
-match outside the cited window does not support it. A sentence that names the
-path only to say it was not opened, read, or inspected is a limitation, not a
-citation. A package- or type-qualified reference (`checkout.New`,
-`StockReserver.Reserve`, `httpHandler.Checkout`) is supported by its package
-declaration, interface block, or receiver method in the observed source even
-though the dotted spelling never appears there. Runtime status tokens
-(`NOT_OBSERVED`, `PARTIAL`) are the runtime's vocabulary, not code entities.
+match outside the cited window does not support it. A sentence whose claim stops
+at presence (`contains`, `includes`, `lists`) is the one exception: a listing
+that named the path supports it, because that is all the sentence asserts. A
+role or behavior word turns the same citation back into a content claim that
+needs the file. A sentence that names the path only to say it was not opened,
+read, or inspected is a limitation, not a citation. A package-, type-, or
+container-qualified reference (`checkout.New`, `StockReserver.Reserve`,
+`nodes.project`) is supported by its package declaration, interface block,
+receiver method, or the body that opens after its qualifier (a SQL table
+declaration, for example) even though the dotted spelling never appears there.
+Runtime status tokens (`NOT_OBSERVED`, `PARTIAL`) are the runtime's vocabulary,
+not code entities.
 
 The claim audit applies to informational answers only. A mutation answer is
 judged by target, mutation, and verification evidence, not by its prose. The

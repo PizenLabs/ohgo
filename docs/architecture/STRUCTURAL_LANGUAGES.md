@@ -130,6 +130,13 @@ files" from "the project has no tests".
 The same counts are available as machine fields: `truncated`, `reason`, and the
 `bounds` list (`slice`/`shown`/`total`) in the overview details.
 
+An overview also prints `top_level:` — each allowlisted root manifest with its
+configuration role, and each root directory with its whole-subtree file count.
+The file list is bounded, so without this summary a large multi-crate or
+monorepo layout is visible only as `files 10 of 127`; the summary is derived
+from the whole snapshot, and `top_level_truncated` marks a root with more
+entries than the summary names.
+
 ## Deliberate limits
 
 - Tree-sitter adapters do not perform type resolution, overload resolution,

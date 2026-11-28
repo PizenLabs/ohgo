@@ -7,6 +7,13 @@ immutable.
 
 ### Added
 
+- The `structure` overview prints a `top_level:` summary: every allowlisted root
+  manifest with its configuration role and every root directory with its
+  whole-subtree file count. The file list is bounded, so a multi-crate or
+  monorepo layout previously reached the model only as `files 10 of 127` and
+  forced a separate listing. The summary is derived from the whole snapshot in
+  the same call; `top_level_truncated` marks a root with more entries than it
+  names.
 - Broad project investigations now treat discovered tests as evidence to read,
   not only inventory to count. Once the semantic test inventory names tests
   (or the overview reports test files), the evidence frontier prioritizes the
@@ -372,6 +379,20 @@ immutable.
 
 ### Fixed
 
+- An existence claim is no longer reviewed as an unopened content citation. A
+  sentence whose claim stops at presence (`contains`, `includes`, `lists`) is
+  supported by a listing that named the cited path, which is the one fact a
+  listing establishes. A role noun (`wrapper`, `module`) or a behavior verb in
+  the same sentence keeps the citation a content claim that still requires the
+  file to have been opened, and an existence claim about a path no listing
+  named is still refused. The path tokens are removed before the wording is
+  classified, so `install.sh` does not read as the verb "install".
+- A relational coordinate such as `nodes.project` or `edges.source_id` is no
+  longer reviewed as an invented identifier when the read schema declares the
+  table and the column as separate tokens. The entity audit accepts a member
+  named inside the container that opens immediately after its qualifier, so SQL
+  DDL embedded in source supports the notation the answer uses. A column the
+  same table does not declare is still refused.
 - A correction that spends its tool allowance no longer publishes a completion
   confirmation in place of the answer. The model still sees its superseded
   draft so it can preserve supported claims, but the final request now states
