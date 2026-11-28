@@ -1413,6 +1413,16 @@ serialized markup, normalize whitespace, and treat adjacent element text as
 separated words; attributes and head/script/style content cannot satisfy them.
 The core plan never requires Chromium.
 
+A browser check may also assert DOM bounding boxes. `viewports` names up to six
+CSS pixel sizes, and `geometry` names up to sixteen assertions evaluated at every
+viewport: same-edge comparison with another selector, whole-rect containment
+(`within`), and inclusive numeric `min`/`max` bounds, each with a pixel
+tolerance. The headless CLI refuses widths below 500 CSS pixels, so geometry
+emulates the requested viewport through the DevTools protocol, then evaluates a
+probe that waits for fonts and two animation frames. The verdict names the
+failing viewport and measured pixels, and every rect is retained in the check
+evidence. Text-only browser checks keep the CLI path and need no viewport.
+
 Plan arguments accept the equivalent shapes models routinely emit: a service
 `cwd` may be workspace-relative or an absolute path inside the workspace (an
 absolute path outside it is still an escape and is refused), and a single

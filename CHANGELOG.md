@@ -7,6 +7,14 @@ immutable.
 
 ### Added
 
+- `verify` browser checks can measure DOM bounding boxes, not only rendered
+  text. A check may name up to six viewport widths and up to sixteen geometry
+  assertions: same-edge alignment with another selector, whole-rect
+  containment (`within`), and inclusive `min`/`max` bounds, each with a pixel
+  tolerance. Every assertion runs at every viewport, the failing viewport and
+  measured rects appear in the verdict, and all measurements are retained as
+  structured evidence. Viewport emulation uses the DevTools protocol because
+  the headless CLI refuses widths below 500 CSS pixels.
 - The `structure` overview prints a `top_level:` summary: every allowlisted root
   manifest with its configuration role and every root directory with its
   whole-subtree file count. The file list is bounded, so a multi-crate or
@@ -379,6 +387,13 @@ immutable.
 
 ### Fixed
 
+- A follow-up phrased as a desired behaviour ("I want it to display
+  continuously in a closed loop") is now a mutation. The request has no
+  imperative head, so the classifier fell back to READ, the contract became
+  informational, and BUILD reported `mutation=forbidden`; the run could only
+  answer instead of implementing the change. A first-person desire frame that
+  names the object and its infinitive is a change request, while a question or
+  a read-headed explanation about the same behaviour stays informational.
 - A visual layout request such as "limit the scrolling row to align with the
   website layout" is now a mutation. The phrase vocabulary lacked the layout
   verbs, so the contract was informational, BUILD reported `mutation=forbidden`,
