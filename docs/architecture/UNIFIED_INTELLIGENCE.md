@@ -590,6 +590,26 @@ source fact is not downgraded merely because the documentation spelled it
 differently. The accepted-plan ledger asks the final answer to label observed
 source, observed structure, documented, runtime, and inferred claims, and to
 name a documentation/manifest conflict instead of silently choosing one side.
+That conflict is detected deterministically from the observations: prose must
+name a manifest dependency with a parseable major near the name, the manifest
+must declare that dependency, and the majors must differ. `@types` packages and
+migration/removal sentences are excluded because they describe a different
+artifact or a historical version. A finding names both paths and versions and
+is placed first in the evidence frontier. It is persisted with the evidence
+state, because the bounded ledger can evict a large README after later source
+reads; recomputing only from current items would silently lose the finding.
+The provenance summary carries the conflict into the plan and answer audits.
+When the plan or final answer names the disputed dependency, it must state both
+observed sides; repeating only the stale documented version is refused for
+correction. A plan that never mentions the dependency is not forced to discuss
+an unrelated version, so the audit is a reconciliation rule rather than a
+second documentation summary.
+
+An overview `test_files` count is also not a semantic inventory. When a broad
+survey observes test files, the evidence phase requires `structure view=tests`
+before the suite can be described; once that inventory names test symbols, one
+test file's assertions must be read. A partial semantic inventory satisfies the
+acquisition and leaves the unparsed scope as a stated limitation.
 
 The model's live context is not the host transcript. A superseded candidate
 remains in that context so the model can repair its supported claims, but it
