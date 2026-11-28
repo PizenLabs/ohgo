@@ -183,3 +183,43 @@ func TestAnswerPlanLedgerRendersAcceptedClaims(t *testing.T) {
 		t.Fatalf("a source-only plan imposed attribution: %+v", issues)
 	}
 }
+
+// A generic subject asserted by both a documentation claim and a source claim
+// is not documentation-only. The final answer may use it without repeating the
+// README attribution.
+func TestReviewAnswerPlanConformanceDoesNotAttributeObservedTerms(t *testing.T) {
+	plan := AnswerPlan{Claims: []string{
+		"According to the README, the backend is fully implemented.",
+		"The backend is a Go service.",
+	}}
+	answer := "The backend serves HTTP and declares its module in backend/go.mod."
+	if issues := ReviewAnswerPlanConformance(nil, answer, plan); len(issues) != 0 {
+		t.Fatalf("an observed generic subject was treated as documentation-only: %+v", issues)
+	}
+}
+
+// A plan for a broad account must carry every observed documentation/manifest
+// conflict; detection that never reaches the answer is not useful.
+func TestReviewAnswerPlanRequiresDetectedDocumentationConflict(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{
+		claimRead("README.md", "- **react-router-dom v6** (`^6.26.0`)", 81),
+		claimRead("package.json", `{"dependencies":{"react-router-dom":"^7.7.0"}}`, 17),
+	}}}
+	provenance := EvidenceProvenance{DocumentationConflicts: []DocumentationConflict{{
+		Dependency: "react-router-dom", DocumentedVersion: "v6", DeclaredVersion: "^7.7.0",
+		DocumentationPath: "README.md", DocumentationLine: 81, ManifestPath: "package.json",
+		DocumentedMajor: 6, DeclaredMajor: 7,
+	}}}
+	plan := AnswerPlan{Claims: []string{"src/App.tsx uses react-router-dom routes /shop and /admin."}}
+	issues := ReviewAnswerPlan(claimContract(), turns, plan, provenance)
+	if !planIssueCodes(issues)["unreported_documentation_conflict"] {
+		t.Fatalf("a plan omitting the observed conflict was accepted: %+v", issues)
+	}
+
+	plan.Claims = append(plan.Claims,
+		"The README says react-router-dom v6, while package.json declares ^7.7.0.")
+	issues = ReviewAnswerPlan(claimContract(), turns, plan, provenance)
+	if planIssueCodes(issues)["unreported_documentation_conflict"] {
+		t.Fatalf("a plan naming both versions was refused: %+v", issues)
+	}
+}

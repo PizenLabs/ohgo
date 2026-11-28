@@ -162,7 +162,8 @@ func ReviewAnswerPlan(intent contract.IntentContract, turns []Turn, plan AnswerP
 		}
 		claims = append(claims, issue)
 	}
-	return usableRepairs(claims)
+	claims = append(claims, AssessDocumentationConflicts(candidate, provenance).Issues...)
+	return usableRepairs(dedupeGroundingIssues(claims))
 }
 
 // AnswerPlanLedgerText renders the accepted claims as a bounded ledger the
@@ -216,12 +217,29 @@ func ReviewAnswerPlanConformance(turns []Turn, answer string, plan AnswerPlan) [
 	if strings.TrimSpace(answer) == "" || len(plan.Claims) == 0 {
 		return nil
 	}
+	// A term the plan also asserts from source or structure is not a
+	// documentation-only subject. Without this subtraction, a README claim
+	// such as "the README states the backend is fully implemented" made every
+	// later use of the generic word "backend" require README attribution,
+	// even when another accepted claim had observed the backend directly.
+	observed := map[string]bool{}
+	for _, claim := range plan.Claims {
+		if hasAttribution(claim) {
+			continue
+		}
+		for _, term := range planDocumentedTerms(claim) {
+			observed[term] = true
+		}
+	}
 	documented := map[string]string{} // term -> accepted claim
 	for _, claim := range plan.Claims {
 		if !hasAttribution(claim) {
 			continue
 		}
 		for _, term := range planDocumentedTerms(claim) {
+			if observed[term] {
+				continue
+			}
 			if _, exists := documented[term]; !exists {
 				documented[term] = claim
 			}

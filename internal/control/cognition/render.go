@@ -419,11 +419,11 @@ func claimEvidenceBlock(shape TaskShape, evidence *EvidenceState, includeFrontie
 		if len(frontier) > 0 {
 			line.WriteString("Evidence frontier:\n")
 			for i, entry := range frontier {
-				if i >= 2 {
+				if i >= 3 {
 					break
 				}
 				line.WriteString("- ")
-				line.WriteString(bound(entry, 112))
+				line.WriteString(bound(entry, 160))
 				line.WriteByte('\n')
 			}
 		}
@@ -651,12 +651,12 @@ func RenderAudit(report agent.ProjectionReport) string {
 	if report.Provenance.HasImplementation || report.Provenance.HasConfiguration ||
 		report.Provenance.HasDocumentation || report.Provenance.HasRuntimeObservation ||
 		report.Provenance.ExternalRequired {
-		fmt.Fprintf(&sb, "provenance: implementation=%t configuration=%t documentation=%t runtime=%t scope=%s test_inventory=%s external_required=%t external_observed=%t doc_terms=%d\n",
+		fmt.Fprintf(&sb, "provenance: implementation=%t configuration=%t documentation=%t runtime=%t scope=%s test_inventory=%s external_required=%t external_observed=%t doc_terms=%d conflicts=%d\n",
 			report.Provenance.HasImplementation, report.Provenance.HasConfiguration,
 			report.Provenance.HasDocumentation, report.Provenance.HasRuntimeObservation,
 			report.Provenance.StructuralScope, report.Provenance.TestInventory,
 			report.Provenance.ExternalRequired, report.Provenance.ExternalObserved,
-			len(report.Provenance.DocumentationTerms))
+			len(report.Provenance.DocumentationTerms), len(report.Provenance.DocumentationConflicts))
 	}
 	if report.Shape != "" {
 		fmt.Fprintf(&sb, "shape: %s\n", report.Shape)

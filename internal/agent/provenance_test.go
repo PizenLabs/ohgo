@@ -280,3 +280,27 @@ func TestProseNegationIsNotADocumentationClaim(t *testing.T) {
 		t.Fatalf("prose was reviewed as documentation claims: %s", assessment.Reason())
 	}
 }
+
+// A detected documentation/manifest conflict must be stated with both observed
+// sides. Repeating only the stale documented version is not a complete answer.
+func TestAssessDocumentationConflictsRequiresBothSides(t *testing.T) {
+	provenance := EvidenceProvenance{DocumentationConflicts: []DocumentationConflict{{
+		Dependency:        "react-router-dom",
+		DocumentedVersion: "v6",
+		DeclaredVersion:   "^7.7.0",
+		DocumentationPath: "README.md",
+		DocumentationLine: 81,
+		ManifestPath:      "package.json",
+		DocumentedMajor:   6,
+		DeclaredMajor:     7,
+	}}}
+	if assessment := AssessDocumentationConflicts(
+		"src/App.tsx uses react-router-dom v6.", provenance); assessment.Pass() {
+		t.Fatal("an answer repeating only the stale documented version passed")
+	}
+	answer := "README.md says react-router-dom v6, while package.json declares ^7.7.0."
+	assessment := AssessDocumentationConflicts(answer, provenance)
+	if !assessment.Pass() {
+		t.Fatalf("an answer naming both versions was rejected: %s", assessment.Reason())
+	}
+}

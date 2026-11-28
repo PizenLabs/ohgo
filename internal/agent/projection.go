@@ -262,6 +262,25 @@ type CandidateExclusion struct {
 	Reason string `json:"reason"`
 }
 
+// DocumentationConflict is one observed version disagreement between prose and
+// a dependency manifest. It is audit data, never authority: the answer must
+// name both observed sources and versions instead of silently choosing one.
+type DocumentationConflict struct {
+	// Dependency is the manifest dependency name.
+	Dependency string `json:"dependency"`
+	// DocumentedVersion and DeclaredVersion are the version tokens as written.
+	DocumentedVersion string `json:"documented_version"`
+	DeclaredVersion   string `json:"declared_version"`
+	// DocumentationPath and DocumentationLine locate the prose claim.
+	DocumentationPath string `json:"documentation_path"`
+	DocumentationLine int    `json:"documentation_line,omitempty"`
+	// ManifestPath locates the declaring manifest.
+	ManifestPath string `json:"manifest_path"`
+	// DocumentedMajor and DeclaredMajor are the parsed major versions.
+	DocumentedMajor int `json:"documented_major"`
+	DeclaredMajor   int `json:"declared_major"`
+}
+
 // EvidenceProvenance is what a task's evidence can truthfully support.
 //
 // The distinction is load-bearing: a README is evidence of what the project
@@ -313,4 +332,7 @@ type EvidenceProvenance struct {
 	// DocumentationTerms are bounded lower-case answer terms that appear only
 	// in documentation evidence. They are audit data, never authority.
 	DocumentationTerms []string `json:"documentation_terms,omitempty"`
+	// DocumentationConflicts are version disagreements between observed prose
+	// and manifests. Each one must be stated with both sources in the answer.
+	DocumentationConflicts []DocumentationConflict `json:"documentation_conflicts,omitempty"`
 }

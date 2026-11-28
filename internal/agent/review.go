@@ -583,6 +583,9 @@ func ReviewInformationalAnswerWithProvenance(intent contract.IntentContract, tur
 	if assessment := AssessAnswerProvenance(intent, answer, provenance); !assessment.Pass() {
 		return assessment.Reason()
 	}
+	if assessment := AssessDocumentationConflicts(answer, provenance); !assessment.Pass() {
+		return assessment.Reason()
+	}
 	return ""
 }
 
@@ -593,7 +596,8 @@ func ReviewInformationalRepairsWithProvenance(intent contract.IntentContract, tu
 	if intent.Kind != contract.ObjectiveInformational || strings.TrimSpace(answer) == "" {
 		return repairs
 	}
-	return append(repairs, AssessAnswerProvenance(intent, answer, provenance).Repairs()...)
+	repairs = append(repairs, AssessAnswerProvenance(intent, answer, provenance).Repairs()...)
+	return append(repairs, AssessDocumentationConflicts(answer, provenance).Repairs()...)
 }
 
 // SetInformationalReviews installs the combined answer review and its

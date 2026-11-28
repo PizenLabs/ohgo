@@ -872,10 +872,45 @@ func missingForAction(shape TaskShape, evidence *EvidenceState, execution Execut
 		}
 		missing = append(missing, requirement)
 	}
+	if requirement, ok := testSurveyRequirement(shape, evidence); ok {
+		missing = append(missing, requirement)
+	}
 	if requirement, ok := testBehaviorRequirement(shape, evidence); ok {
 		missing = append(missing, requirement)
 	}
 	return missing
+}
+
+// testSurveyRequirement reports the semantic test-inventory query a broad
+// survey owes when the overview already counted test files.
+//
+// A metadata count is enough to know tests exist and not enough to describe
+// them. Without this requirement a project account could stop at
+// "test_files: 5" and then claim tests are absent or unexamined while the
+// inventory already named them. A partial tests view still satisfies the
+// acquisition: the point is to observe the semantic inventory, not to pretend
+// an unparsed snapshot is complete.
+func testSurveyRequirement(shape TaskShape, evidence *EvidenceState) (Requirement, bool) {
+	if evidence == nil || shape.Kind != contract.ObjectiveInformational ||
+		!shape.RepositoryScope || !shape.BroadRepositoryAnalysis {
+		return Requirement{}, false
+	}
+	for _, need := range shape.RequiredKnowledge {
+		if need.Key == "test_inventory" {
+			// The request already asked about tests; its complete-inventory
+			// requirement is stricter and owns the acquisition.
+			return Requirement{}, false
+		}
+	}
+	summary := evidence.ClaimSummary()
+	if summary.TestInventory != "NOT_QUERIED" || !summary.TestFilesKnown || summary.TestFiles <= 0 {
+		return Requirement{}, false
+	}
+	return Requirement{
+		Key: "test_inventory_observed",
+		Reason: "the overview reports " + itoa(summary.TestFiles) +
+			" test file(s); query structure view=tests before describing the suite or its absence",
+	}, true
 }
 
 // testBehaviorRequirement reports the one test-source observation a broad
@@ -986,6 +1021,8 @@ func nextEvidence(key string) string {
 		return nextFacetEvidence(EvidenceFacet(strings.TrimPrefix(key, "facet:")))
 	case key == "test_inventory":
 		return "query the structure tool with view=tests, unscoped, and inspect scope, inventory, and structural completeness; an overview test_files count is not a filtered inventory"
+	case key == "test_inventory_observed":
+		return "query the structure tool with view=tests and use the returned test declarations; a test_files count is not a semantic inventory"
 	case key == "test_behavior":
 		return "read one of the discovered test files and use its assertions to explain the behavior under test; a test name or file count is not behavior"
 	case key == "external_observation":

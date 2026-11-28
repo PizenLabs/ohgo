@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/PizenLabs/ohgo/internal/control/contract"
@@ -336,6 +337,101 @@ func genericClaimTerm(token string) bool {
 	}
 	if strings.HasSuffix(token, "es") {
 		return genericClaimTerms[strings.TrimSuffix(token, "es")]
+	}
+	return false
+}
+
+// AssessDocumentationConflicts requires the answer to name both observed sides
+// of a documentation/manifest version disagreement.
+//
+// Detection without publication enforcement let an answer repeat the README's
+// stale version while the manifest declared another. The conflict is already an
+// observed fact, not an inference; the only honest treatments are to state both
+// versions and their sources or to omit the disputed version entirely. This
+// audit enforces the first when a version is mentioned.
+func AssessDocumentationConflicts(answer string, provenance EvidenceProvenance) contract.GroundingAssessment {
+	assessment := contract.GroundingAssessment{Verdict: contract.GroundingPass}
+	if len(provenance.DocumentationConflicts) == 0 || strings.TrimSpace(answer) == "" {
+		return assessment
+	}
+	lower := strings.ToLower(answer)
+	for _, conflict := range provenance.DocumentationConflicts {
+		dependency := strings.ToLower(strings.TrimSpace(conflict.Dependency))
+		if dependency == "" {
+			continue
+		}
+		names := []string{dependency, strings.ReplaceAll(dependency, "-", " ")}
+		isNamed := false
+		for _, name := range names {
+			if strings.Contains(lower, name) {
+				isNamed = true
+				break
+			}
+		}
+		if !isNamed {
+			continue
+		}
+		if versionMentioned(lower, conflict.DocumentedVersion, conflict.DocumentedMajor) &&
+			versionMentioned(lower, conflict.DeclaredVersion, conflict.DeclaredMajor) {
+			continue
+		}
+		issue := documentationConflictIssue(conflict)
+		assessment.Verdict = contract.GroundingReview
+		assessment.Issues = append(assessment.Issues, issue)
+		assessment.Reasons = append(assessment.Reasons, issue.Detail)
+		if len(assessment.Issues) >= MaxRepairInstructions {
+			break
+		}
+	}
+	return assessment
+}
+
+// documentationConflictIssue names the observed conflict and the required
+// repair.
+func documentationConflictIssue(conflict DocumentationConflict) contract.GroundingIssue {
+	doc := conflict.DocumentationPath
+	if conflict.DocumentationLine > 0 {
+		doc += ":" + strconv.Itoa(conflict.DocumentationLine)
+	}
+	return contract.GroundingIssue{
+		Code: "unreported_documentation_conflict",
+		Detail: "the observed documentation and manifest disagree on " + conflict.Dependency +
+			"; the answer states one version or omits the conflict",
+		Claim:       conflict.Dependency,
+		Location:    doc,
+		Category:    "attribution",
+		Requirement: "a claim naming both observed versions and their sources",
+		Reference:   conflict.Dependency,
+		Action: "state: " + doc + " says " + conflict.Dependency + " " +
+			conflict.DocumentedVersion + ", but " + conflict.ManifestPath + " declares " +
+			conflict.DeclaredVersion,
+	}
+}
+
+// versionMentioned reports a version token or its major in text.
+func versionMentioned(text, version string, major int) bool {
+	normalized := strings.ToLower(strings.TrimSpace(version))
+	normalized = strings.TrimLeft(normalized, "^~>=< v")
+	normalized = strings.Trim(normalized, " \t`'\"*_()[]{}:;,.")
+	if normalized != "" && strings.Contains(text, normalized) {
+		return true
+	}
+	if major <= 0 {
+		return false
+	}
+	target := strconv.Itoa(major)
+	for index := 0; index < len(text); {
+		found := strings.Index(text[index:], target)
+		if found < 0 {
+			return false
+		}
+		found += index
+		before := found == 0 || text[found-1] < '0' || text[found-1] > '9'
+		after := found+len(target) >= len(text) || text[found+len(target)] < '0' || text[found+len(target)] > '9'
+		if before && after {
+			return true
+		}
+		index = found + 1
 	}
 	return false
 }
