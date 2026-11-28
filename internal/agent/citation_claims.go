@@ -22,6 +22,30 @@ type ShellSourceRead struct {
 var (
 	unopenedCitationPattern = regexp.MustCompile(
 		`(?i)\b(?:not|never)\s+(?:been\s+)?(?:opened|read|inspected|examined)\b`)
+	// citationExistencePredicate matches a predicate whose claim stops at the
+	// presence of the named paths. A listing observation proves exactly that
+	// much, and nothing about what the file does.
+	citationExistencePredicate = regexp.MustCompile(
+		`(?i)\b(?:contains?|includes?|lists?|has|have|there\s+(?:is|are)|exists?|present|ships?|bundles?)\b`)
+	// citationContentPredicate matches wording that descends from presence to
+	// behavior. A citation attached to any of these is content evidence: the
+	// file must have been opened.
+	citationContentPredicate = regexp.MustCompile(
+		`(?i)\b(?:uses?|used|using|implements?|implemented|calls?|invokes?|wires?|wired|` +
+			`configures?|configured|stores?|stored|persists?|validates?|publishes?|renders?|` +
+			`serves?|serving|runs?|running|connects?|parses?|converts?|handles?|exposes?|` +
+			`supports?|integrates?|generates?|defines?|drives?|owns?|routes?|mounts?|` +
+			`schedules?|triggers?|wraps?|loads?|reads?|writes?|executes?|launches?|` +
+			`installs?|builds?|build|tests?|lives?|resides?|located|sits?)\b`)
+	// citationContentNoun matches a role noun that turns a bare path into a
+	// content claim: "a search wrapper (lib/search.ts)" asserts what the file
+	// is, which a listing cannot establish.
+	citationContentNoun = regexp.MustCompile(
+		`(?i)\b(?:wrappers?|layers?|clients?|servers?|modules?|components?|adapters?|` +
+			`services?|engines?|apps?|applications?|utilit(?:y|ies)|helpers?|managers?|` +
+			`handlers?|controllers?|interfaces?|structs?|functions?|classes?|methods?|` +
+			`entry\s*points?|endpoints?|commands?|jobs?|workers?|consumers?|producers?|` +
+			`middlewares?|plugins?|drivers?|implementations?|pipelines?|schedulers?|caches?)\b`)
 	shellReadCommand   = regexp.MustCompile(`(?i)^(?:cat|sed|head|tail|nl|less|more|bat)$`)
 	shellReadSeparator = regexp.MustCompile(`\s*(?:&&|\|\||;|\n)\s*`)
 	shellSedRange      = regexp.MustCompile(`^[0-9]+(?:,[0-9]+)?[a-zA-Z]?$`)
@@ -161,6 +185,8 @@ func citationClaimIssue(sentence string, turns []Turn) *claimIssue {
 	if unopenedCitationPattern.MatchString(sentence) {
 		return nil
 	}
+	existenceOnly := false
+	existenceClassified := false
 	for _, match := range claimPathPattern.FindAllStringIndex(sentence, -1) {
 		path := strings.Trim(sentence[match[0]:match[1]], "`'\" ")
 		if !isImplementationPath(path) || !citedAsEvidence(sentence, match[0]) {
@@ -171,6 +197,18 @@ func citationClaimIssue(sentence string, turns []Turn) *claimIssue {
 		}
 		start, end := citationLineWindow(sentence, match[1])
 		if citationSearchObserved(turns, path, start, end) {
+			continue
+		}
+		// An existence claim is the one fact a listing establishes: the path is
+		// present. Only a sentence that asserts nothing beyond presence may
+		// take that evidence; a cited path whose contents the sentence
+		// describes still requires the file to have been opened. The wording is
+		// classified only for a citation no content observation supports.
+		if !existenceClassified {
+			existenceOnly = citationExistenceOnly(sentence)
+			existenceClassified = true
+		}
+		if existenceOnly && citationPathExists(turns, path) {
 			continue
 		}
 		return &claimIssue{
@@ -197,6 +235,88 @@ func citedAsEvidence(sentence string, start int) bool {
 		i--
 	}
 	return i >= 0 && (sentence[i] == '(' || sentence[i] == '[')
+}
+
+// citationExistenceOnly reports a sentence whose claim stops at the presence of
+// the cited paths.
+//
+// The path tokens are removed before the wording is classified: a filename such
+// as install.sh must not read as the behavior verb "install". A role noun or a
+// behavior verb in the remaining prose keeps the sentence a content claim, so
+// "contains a search wrapper (lib/search.ts)" still needs the file.
+func citationExistenceOnly(sentence string) bool {
+	prose := claimPathPattern.ReplaceAllString(sentence, " ")
+	prose = claimDirectoryPattern.ReplaceAllString(prose, " ")
+	if citationContentPredicate.MatchString(prose) || citationContentNoun.MatchString(prose) {
+		return false
+	}
+	return citationExistencePredicate.MatchString(prose)
+}
+
+// citationPathExists reports a listing observation that named the path. A
+// listing proves the path exists and nothing more, which is the one claim an
+// existence sentence makes.
+func citationPathExists(turns []Turn, path string) bool {
+	path = filepath.ToSlash(strings.TrimSpace(path))
+	if path == "" {
+		return false
+	}
+	needles := []string{path}
+	if !strings.HasPrefix(path, "./") {
+		needles = append(needles, "./"+path)
+	}
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			if outcome.Result.IsError || outcome.Refused() || outcome.Result.Rejected() {
+				continue
+			}
+			// A shell command is not a listing observation: it may print
+			// arbitrary content, and the report's noise came from shell
+			// leakage rather than the inventory tools.
+			switch outcome.ToolName {
+			case "ls", "glob", "find", "structure":
+			default:
+				continue
+			}
+			for _, needle := range needles {
+				if listingNamesPath(outcome.Result.Text, needle) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// listingNamesPath reports a whole-token occurrence of a repository path in a
+// listing's text. A substring match would let `app.ts` claim `myapp.ts`.
+func listingNamesPath(text, path string) bool {
+	lower := strings.ToLower(filepath.ToSlash(text))
+	needle := strings.ToLower(path)
+	if needle == "" {
+		return false
+	}
+	for offset := 0; ; {
+		index := strings.Index(lower[offset:], needle)
+		if index < 0 {
+			return false
+		}
+		start := offset + index
+		end := start + len(needle)
+		offset = start + 1
+		if start > 0 && listingPathByte(lower[start-1]) {
+			continue
+		}
+		if end < len(lower) && listingPathByte(lower[end]) {
+			continue
+		}
+		return true
+	}
+}
+
+func listingPathByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' ||
+		b == '_' || b == '.' || b == '-' || b == '/'
 }
 
 // shellSourceCitationObserved reports a successful shell content read of the

@@ -159,3 +159,50 @@ func TestUnopenedPathIsNotACitation(t *testing.T) {
 		t.Fatal("a real citation of an unopened path was accepted")
 	}
 }
+
+// Session 1336: the answer listed files the run had observed through a
+// directory listing and cited each name in parentheses. A listing proves the
+// path exists, so a sentence that claims only presence is supported by it. The
+// same citation attached to a role or behavior claim still requires the file's
+// content, and an existence claim about a path no listing named is unsupported.
+func TestListingSupportsExistenceCitation(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{
+		claimListing(".", "benchmark.py\ninstall.sh\nlib/search.ts\n"),
+	}}}
+	cases := []struct {
+		name      string
+		sentence  string
+		wantIssue bool
+	}{
+		{
+			name:     "presence only",
+			sentence: "The repository root contains the automation files (install.sh, benchmark.py).",
+		},
+		{
+			name:      "role claim",
+			sentence:  "The repository root contains a search wrapper (lib/search.ts).",
+			wantIssue: true,
+		},
+		{
+			name:      "behavior claim",
+			sentence:  "The repository root includes a wrapper that uses FlexSearch (lib/search.ts).",
+			wantIssue: true,
+		},
+		{
+			name:      "unlisted path",
+			sentence:  "The repository root contains the release tooling (release.sh).",
+			wantIssue: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := citationClaimIssue(tc.sentence, turns)
+			if tc.wantIssue && issue == nil {
+				t.Fatalf("citation %q was accepted without reading the file", tc.sentence)
+			}
+			if !tc.wantIssue && issue != nil {
+				t.Fatalf("listing-backed existence claim %q was reviewed: %+v", tc.sentence, issue)
+			}
+		})
+	}
+}

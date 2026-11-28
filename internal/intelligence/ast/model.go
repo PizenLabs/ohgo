@@ -561,8 +561,30 @@ type OverviewResult struct {
 	Languages             []LanguageCoverage    `json:"languages,omitempty"`
 	Unsupported           []UnsupportedLanguage `json:"unsupported_languages,omitempty"`
 	Frameworks            []string              `json:"frameworks,omitempty"`
-	Truncated             bool                  `json:"truncated"`
-	Reason                string                `json:"reason,omitempty"`
+	// TopLevel summarises the repository root's immediate children: each
+	// allowlisted root manifest and each directory with its whole subtree file
+	// count. A metadata-only overview needs the layout, and the bounded file
+	// list it already carries would otherwise spend its slice on the first
+	// paths alphabetically.
+	TopLevel []TopLevelInfo `json:"top_level,omitempty"`
+	// TopLevelTruncated reports that TopLevel named fewer children than exist.
+	// It is separate from Truncated because it bounds a derived summary, not a
+	// snapshot query.
+	TopLevelTruncated bool   `json:"top_level_truncated,omitempty"`
+	Truncated         bool   `json:"truncated"`
+	Reason            string `json:"reason,omitempty"`
+}
+
+// TopLevelInfo is one immediate child of the repository root.
+//
+// A directory carries the count of every indexed file below it. A root file is
+// reported only when it is an allowlisted configuration or manifest, where the
+// Config field names its role; other root files are already covered by the
+// language and file totals.
+type TopLevelInfo struct {
+	Path   string `json:"path"`
+	Files  int    `json:"files,omitempty"`
+	Config string `json:"config,omitempty"`
 }
 
 // Query bounds for inventory queries. They deliberately match the existing

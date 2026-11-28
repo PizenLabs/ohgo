@@ -679,6 +679,23 @@ func (t *StructureTool) overview(ctx agent.Context, idx *ast.Index, limit int) a
 	state := describeStructural(info)
 	fmt.Fprintf(&text, "packages: %s\n", declarationCount(info.Packages, state))
 	fmt.Fprintf(&text, "files: %d (go: %d, source: %d, configs: %d)\n", info.Files, info.GoFiles, info.SourceFiles, info.Configs)
+	// The file list below the header is bounded, so a metadata-only overview
+	// of a multi-crate or monorepo project would otherwise spend its slice on
+	// the first paths alphabetically and hide the layout. The top-level summary
+	// is derived from the whole snapshot and costs one section.
+	if len(result.TopLevel) > 0 {
+		text.WriteString("\ntop_level:\n")
+		for _, entry := range result.TopLevel {
+			if entry.Config != "" {
+				fmt.Fprintf(&text, "  - %s (config: %s)\n", entry.Path, entry.Config)
+				continue
+			}
+			fmt.Fprintf(&text, "  - %s/ (%d files)\n", entry.Path, entry.Files)
+		}
+		if result.TopLevelTruncated {
+			text.WriteString("  - ... more top-level entries not shown\n")
+		}
+	}
 	fmt.Fprintf(&text, "symbols: %s\n", declarationCount(info.Symbols, state))
 	fmt.Fprintf(&text, "references: %s\n", declarationCount(info.References, state))
 	fmt.Fprintf(&text, "calls: %s\n", declarationCount(info.Calls, state))
@@ -725,19 +742,21 @@ func (t *StructureTool) overview(ctx agent.Context, idx *ast.Index, limit int) a
 	}
 
 	details := map[string]any{
-		"status":      status,
-		"view":        "overview",
-		"snapshot":    snapshotMap(info),
-		"packages":    packageMaps(result.Packages),
-		"files":       fileMaps(result.Files),
-		"entrypoints": entrypointMaps(result.Entrypoints),
-		"configs":     configMaps(result.Configs),
-		"languages":   languageMaps(result.Languages),
-		"unsupported": unsupportedMaps(result.Unsupported),
-		"frameworks":  append([]string(nil), result.Frameworks...),
-		"truncated":   result.Truncated,
-		"reason":      result.Reason,
-		"repeated":    repeated,
+		"status":              status,
+		"view":                "overview",
+		"snapshot":            snapshotMap(info),
+		"packages":            packageMaps(result.Packages),
+		"files":               fileMaps(result.Files),
+		"entrypoints":         entrypointMaps(result.Entrypoints),
+		"configs":             configMaps(result.Configs),
+		"top_level":           topLevelMaps(result.TopLevel),
+		"languages":           languageMaps(result.Languages),
+		"unsupported":         unsupportedMaps(result.Unsupported),
+		"frameworks":          append([]string(nil), result.Frameworks...),
+		"truncated":           result.Truncated,
+		"top_level_truncated": result.TopLevelTruncated,
+		"reason":              result.Reason,
+		"repeated":            repeated,
 		// bounds mirrors the header's slice counts: which list was cut, how
 		// much this result displayed, and the snapshot total it refers to.
 		"bounds": sliceCountMaps(shown),
@@ -1763,6 +1782,21 @@ func fileMaps(files []ast.FileInfo) []map[string]any {
 			"test": file.Test, "state": string(file.State), "reason": file.Reason,
 			"size": file.Size, "symbols": file.Symbols, "exports": file.Exports,
 		})
+	}
+	return out
+}
+
+func topLevelMaps(entries []ast.TopLevelInfo) []map[string]any {
+	out := make([]map[string]any, 0, len(entries))
+	for _, entry := range entries {
+		row := map[string]any{"path": entry.Path}
+		if entry.Files > 0 {
+			row["files"] = entry.Files
+		}
+		if entry.Config != "" {
+			row["config"] = entry.Config
+		}
+		out = append(out, row)
 	}
 	return out
 }

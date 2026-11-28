@@ -171,6 +171,7 @@ func (idx *Index) Overview(ctx context.Context, limit int) (OverviewResult, erro
 		}
 	}
 	result.Files = files
+	result.TopLevel, result.TopLevelTruncated = topLevelFacts(idx.files)
 	if len(result.Packages) > result.Snapshot.Packages {
 		result.Snapshot.Packages = len(result.Packages)
 	}

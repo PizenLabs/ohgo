@@ -201,3 +201,42 @@ func TestImpactPathModeIsBoundedAndExplicit(t *testing.T) {
 		t.Errorf("importers = %v, want use", result.Importers)
 	}
 }
+
+// A metadata-only overview of a multi-crate repository must describe the root
+// layout even though its file list is bounded: the first ten paths
+// alphabetically hid the crates a reader needs. The summary counts the whole
+// subtree, and a root manifest keeps its configuration role.
+func TestOverviewSummarisesTopLevelLayout(t *testing.T) {
+	root := graphFixture(t, map[string]string{
+		"Cargo.toml":          "[workspace]\nmembers = [\"crates/a\", \"crates/b\"]\n",
+		"crates/a/src/lib.rs": "pub fn a() {}\n",
+		"crates/b/src/lib.rs": "pub fn b() {}\n",
+		"docs/guide.md":       "# guide\n",
+		"README.md":           "# app\n",
+	})
+	idx := mustIndex(t, root)
+	result, err := idx.Overview(context.Background(), 2)
+	if err != nil {
+		t.Fatalf("Overview: %v", err)
+	}
+	if len(result.Files) != 2 || !result.Truncated || result.Reason != "file_limit" {
+		t.Fatalf("file slice = %d truncated=%v reason=%q, want the bounded limit", len(result.Files), result.Truncated, result.Reason)
+	}
+	want := []TopLevelInfo{
+		{Path: "Cargo.toml", Config: "cargo_manifest"},
+		{Path: "go.mod", Config: "module"},
+		{Path: "crates", Files: 2},
+		{Path: "docs", Files: 1},
+	}
+	if len(result.TopLevel) != len(want) {
+		t.Fatalf("top level = %+v, want %+v", result.TopLevel, want)
+	}
+	for i := range want {
+		if result.TopLevel[i] != want[i] {
+			t.Fatalf("top level[%d] = %+v, want %+v", i, result.TopLevel[i], want[i])
+		}
+	}
+	if result.TopLevelTruncated {
+		t.Error("five root entries were reported as truncated")
+	}
+}

@@ -203,6 +203,9 @@ func codeTokenObserved(text, token string) bool {
 		if typeMemberDeclared(text, qualifier, member) {
 			return true
 		}
+		if containerMemberObserved(text, qualifier, member) {
+			return true
+		}
 	}
 	// An import path can qualify a reference the source writes with only its
 	// final package segment. The answer names `cart.domain.Product`; the read
@@ -256,6 +259,80 @@ func typeMemberDeclared(text, qualifier, member string) bool {
 		}
 		offset = start + end + 1
 	}
+}
+
+// containerMemberObserved reports a member declared inside a named container
+// written as a balanced block: a SQL table (`CREATE TABLE nodes ( ... project
+// ... )`), a struct/object/table literal, or a similar declaration body.
+//
+// An answer names such a coordinate the way a schema names it, `nodes.project`,
+// while the source spells the table and the column as separate tokens. Requiring
+// the literal dotted token reviewed a source-verified column as invented and
+// kept the correction loop alive. The container must open immediately after the
+// qualifier, so a bare mention of the name elsewhere in the file cannot satisfy
+// the claim.
+func containerMemberObserved(text, qualifier, member string) bool {
+	if qualifier == "" || member == "" {
+		return false
+	}
+	for offset := 0; offset < len(text); {
+		index := strings.Index(text[offset:], qualifier)
+		if index < 0 {
+			return false
+		}
+		start := offset + index
+		end := start + len(qualifier)
+		offset = start + 1
+		if start > 0 && codeIdentByte(text[start-1]) {
+			continue
+		}
+		if end < len(text) && codeIdentByte(text[end]) {
+			continue
+		}
+		open := end
+		for open < len(text) && strings.ContainsRune(" \t\r\n", rune(text[open])) {
+			open++
+		}
+		if open >= len(text) || (text[open] != '(' && text[open] != '{') {
+			continue
+		}
+		if body, found := balancedContainerBody(text, open); found && tokenObservedBoundary(body, member) {
+			return true
+		}
+	}
+	return false
+}
+
+// balancedContainerBody returns the text between open and its matching close.
+// It is bounded so a malformed or unterminated block cannot turn one claim
+// audit into a full-file scan; the two brace styles nest independently because
+// a SQL statement may contain string literals with the other style.
+func balancedContainerBody(text string, open int) (string, bool) {
+	const maxContainerBytes = 64 << 10
+	if open >= len(text) || (text[open] != '(' && text[open] != '{') {
+		return "", false
+	}
+	closeByte := byte(')')
+	if text[open] == '{' {
+		closeByte = '}'
+	}
+	depth := 0
+	limit := open + maxContainerBytes
+	if limit > len(text) {
+		limit = len(text)
+	}
+	for index := open; index < limit; index++ {
+		switch text[index] {
+		case text[open]:
+			depth++
+		case closeByte:
+			depth--
+			if depth == 0 {
+				return text[open+1 : index], true
+			}
+		}
+	}
+	return "", false
 }
 
 // tokenObservedBoundary reports a literal identifier occurrence that is not
