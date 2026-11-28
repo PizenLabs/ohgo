@@ -19,10 +19,17 @@ immutable.
 - Evidence classes survive the answer lifecycle. CamelCase source identifiers
   such as `NewPostgresConnection` and `NewRedisClient` corroborate the
   documented dependency name, so an observed source operation is not recast as
-  a documentation-only claim. The answer-plan ledger and the state block
-  require explicit observed-source, documented, structural, runtime, and
-  inferred labels, and ask the answer to name documentation/manifest conflicts
-  instead of silently choosing one side.
+  a documentation-only claim. Documentation/manifest version conflicts are now
+  detected deterministically from observed prose and manifests: the detector
+  compares parseable majors, strips the read tool's line gutter, excludes
+  `@types` packages and migration prose, and puts each finding first in the
+  evidence frontier with both paths and versions. Findings are persisted so
+  later source reads cannot evict the README or manifest that produced them,
+  and they flow into provenance. The plan and final-answer audits require both
+  observed sides whenever the answer names the dependency; an answer that
+  repeats only the stale documented version is refused for correction. The
+  answer-plan ledger and the state block require explicit observed-source,
+  documented, structural, runtime, and inferred labels.
 - Pre-prose answer plan (`prepare_answer`). At the informational answer
   boundary the runtime can require the model to declare the claims the final
   answer will make, plus the scope limitations it will state. The plan runs the
