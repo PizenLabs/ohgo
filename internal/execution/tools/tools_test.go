@@ -39,6 +39,24 @@ func TestReadToolNumbersLinesAndPagesWithOffset(t *testing.T) {
 	}
 }
 
+// Binary bytes have no line structure to read. The tool must refuse them with
+// a message that names the limitation rather than returning line-numbered
+// noise the model would try to interpret.
+func TestReadToolRefusesBinaryFile(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "Screenshot.png")
+	if err := os.WriteFile(path, []byte("\x89PNG\r\n\x1a\n\x00\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result := NewReadTool(root).Execute(testContext(), map[string]any{"path": "Screenshot.png"})
+	if !result.IsError {
+		t.Fatalf("text = %q, want a binary-file error", result.Text)
+	}
+	if !strings.Contains(result.Text, "binary file") {
+		t.Fatalf("error = %q, want it to name the binary limitation", result.Text)
+	}
+}
+
 // Tool evidence is repository-scoped. A model may name an absolute path, but
 // the Details metadata must stay relative or the runtime cannot attribute the
 // observation to the workspace and completion cannot see that it happened.
