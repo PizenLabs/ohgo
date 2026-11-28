@@ -136,6 +136,61 @@ func TestClassifyTreatsLayoutAlignmentAsRepositoryChange(t *testing.T) {
 	}
 }
 
+// A desired-behaviour follow-up ("I want it to …") is a repository change even
+// without an imperative head. The recorded failure classified the closed-loop
+// follow-up as informational, so BUILD reported mutation=forbidden and no
+// change was executed.
+func TestClassifyTreatsDesiredBehaviourAsRepositoryChange(t *testing.T) {
+	for _, text := range []string{
+		`I want it to display continuously in a closed loop instead of creating a gap like in the illustration. @"Screenshot 2026-11-28 at 5.06.31 PM.png"`,
+		"I want it to loop without a visible gap.",
+		"I'd like it to keep scrolling continuously.",
+		"we need it to display without a gap",
+	} {
+		if got := Classify(text); got != IntentExecute {
+			t.Errorf("Classify(%q) = %s, want %s", text, got, IntentExecute)
+		}
+		if !RequestsMutation(text) {
+			t.Errorf("RequestsMutation(%q) = false, want a repository change", text)
+		}
+		c := BuildIntentContract(text)
+		if c.Kind != ObjectiveMutation {
+			t.Errorf("BuildIntentContract(%q).Kind = %s, want mutation", text, c.Kind)
+		}
+		if c.Grounding == nil || !c.Grounding.MutationIntent || c.Grounding.Action != contract.GroundingMutate {
+			t.Errorf("grounding for %q = %+v, want a grounded mutation", text, c.Grounding)
+		}
+		requirement := AnalyzeRequest(text)
+		if requirement.Capability != CapabilityMutate || requirement.Intent != IntentExecute {
+			t.Errorf("AnalyzeRequest(%q) = %+v, want mutation under EXECUTE", text, requirement)
+		}
+		if route := RouteTurn(Ask, text); route.Allowed() || route.Required != Build {
+			t.Errorf("ASK route for %q = %+v, want BUILD required", text, route)
+		}
+	}
+}
+
+// The desire frame must not turn a question or an explanation about the same
+// behaviour into a change request.
+func TestDesiredBehaviourQuestionsStayInformational(t *testing.T) {
+	for _, text := range []string{
+		"Do I want it to display continuously?",
+		"Explain why I want it to display continuously.",
+		"I want to know whether it should display continuously.",
+		"Why would I want it to loop?",
+	} {
+		if got := Classify(text); got != IntentRead {
+			t.Errorf("Classify(%q) = %s, want READ", text, got)
+		}
+		if RequestsMutation(text) {
+			t.Errorf("RequestsMutation(%q) = true, want no change request", text)
+		}
+		if kind := BuildIntentContract(text).Kind; kind != ObjectiveInformational {
+			t.Errorf("BuildIntentContract(%q).Kind = %s, want informational", text, kind)
+		}
+	}
+}
+
 // A question about alignment stays informational; only the request to change
 // it carries a mutation.
 func TestLayoutQuestionsStayInformational(t *testing.T) {

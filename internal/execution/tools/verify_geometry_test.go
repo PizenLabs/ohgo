@@ -1,0 +1,218 @@
+package tools
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/PizenLabs/ohgo/internal/agent"
+)
+
+// A geometry plan names viewports and measurable predicates. The parser must
+// keep the defaults explicit so the check can report which viewport failed.
+func TestParseVerifyPlanGeometry(t *testing.T) {
+	plan, err := parseVerifyPlan(map[string]any{
+		"checks": []any{map[string]any{
+			"kind": "browser",
+			"url":  "http://127.0.0.1:1/",
+			"viewports": []any{
+				map[string]any{"width": float64(390)},
+				map[string]any{"width": float64(1440), "height": float64(900)},
+			},
+			"geometry": []any{map[string]any{
+				"selector":   ".row",
+				"edge":       "left",
+				"relativeTo": ".page",
+				"tolerance":  float64(0.5),
+				"min":        float64(0),
+				"max":        float64(100),
+			}},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("parseVerifyPlan: %v", err)
+	}
+	check := plan.Checks[0]
+	if len(check.Viewports) != 2 {
+		t.Fatalf("viewports = %+v, want two", check.Viewports)
+	}
+	if check.Viewports[0] != (verifyViewport{Width: 390, Height: DefaultVerifyViewportHeight}) {
+		t.Fatalf("first viewport = %+v, want 390x%d", check.Viewports[0], DefaultVerifyViewportHeight)
+	}
+	assertion := check.Geometry[0]
+	if assertion.RelativeEdge != "left" || assertion.Tolerance != 0.5 {
+		t.Fatalf("assertion = %+v, want relativeEdge left and tolerance 0.5", assertion)
+	}
+	if assertion.Min == nil || *assertion.Min != 0 || assertion.Max == nil || *assertion.Max != 100 {
+		t.Fatalf("bounds = %v..%v, want 0..100", assertion.Min, assertion.Max)
+	}
+}
+
+func TestParseVerifyPlanGeometryRejectsMalformedAssertions(t *testing.T) {
+	cases := []map[string]any{
+		{"selector": ".row"},
+		{"selector": ".row", "min": float64(0)},
+		{"selector": ".row", "edge": "diagonal", "min": float64(0)},
+		{"selector": ".row", "edge": "width", "min": float64(10), "max": float64(5)},
+		{"selector": "", "edge": "width", "max": float64(5)},
+	}
+	for _, geometry := range cases {
+		_, err := parseVerifyPlan(map[string]any{
+			"checks": []any{map[string]any{
+				"kind":     "browser",
+				"url":      "http://127.0.0.1:1/",
+				"geometry": []any{geometry},
+			}},
+		})
+		if err == nil {
+			t.Errorf("geometry %v parsed, want an error", geometry)
+		}
+	}
+	if _, err := parseVerifyPlan(map[string]any{
+		"checks": []any{map[string]any{
+			"kind":      "http",
+			"url":       "http://127.0.0.1:1/",
+			"viewports": []any{map[string]any{"width": float64(390)}},
+		}},
+	}); err == nil {
+		t.Fatal("viewports without geometry parsed, want an error")
+	}
+}
+
+func TestEvaluateGeometryComparesEdgesAndBounds(t *testing.T) {
+	row := &verifyRect{Left: 40, Right: 1240, Top: 10, Bottom: 20, Width: 1200, Height: 10}
+	page := &verifyRect{Left: 40, Right: 1240, Top: 0, Bottom: 30, Width: 1200, Height: 30}
+	rects := map[string]*verifyRect{".row": row, ".page": page}
+	tolerance := 1.0
+	maxWidth := 1100.0
+
+	failures := evaluateGeometry([]verifyGeometryAssertion{
+		{Selector: ".row", Edge: "left", RelativeTo: ".page", RelativeEdge: "left", Tolerance: tolerance},
+		{Selector: ".row", Edge: "width", Max: &maxWidth, Tolerance: tolerance},
+		{Selector: ".row", Within: ".page", Tolerance: tolerance},
+	}, rects)
+	if len(failures) != 1 || !strings.Contains(failures[0], "above max 1100") {
+		t.Fatalf("failures = %v, want only the width bound", failures)
+	}
+
+	off := *row
+	off.Left = 0
+	failures = evaluateGeometry([]verifyGeometryAssertion{
+		{Selector: ".row", Edge: "left", RelativeTo: ".page", RelativeEdge: "left", Tolerance: tolerance},
+		{Selector: ".row", Within: ".page", Tolerance: tolerance},
+	}, map[string]*verifyRect{".row": &off, ".page": page})
+	if len(failures) != 2 {
+		t.Fatalf("failures = %v, want alignment and containment failures", failures)
+	}
+
+	failures = evaluateGeometry([]verifyGeometryAssertion{
+		{Selector: ".missing", Edge: "width", Max: &maxWidth},
+	}, rects)
+	if len(failures) != 1 || !strings.Contains(failures[0], ".missing was not found") {
+		t.Fatalf("failures = %v, want a missing-selector failure", failures)
+	}
+}
+
+func geometryPlan() map[string]any {
+	return map[string]any{
+		"checks": []any{map[string]any{
+			"kind": "browser",
+			"url":  "http://127.0.0.1:1/",
+			"viewports": []any{
+				map[string]any{"width": float64(390), "height": float64(844)},
+				map[string]any{"width": float64(1280), "height": float64(800)},
+			},
+			"geometry": []any{
+				map[string]any{"selector": ".row", "edge": "left", "relativeTo": ".page"},
+				map[string]any{"selector": ".row", "edge": "right", "relativeTo": ".page", "relativeEdge": "right"},
+				map[string]any{"selector": ".row", "within": ".page"},
+			},
+		}},
+	}
+}
+
+// The measurement path must run once per viewport and evaluate the same
+// assertions at each size. A failing mobile probe names the width that broke
+// the layout, while the passing desktop probe is not reported as a failure.
+func TestVerifyToolBrowserGeometryRunsAcrossViewports(t *testing.T) {
+	tool := NewVerifyTool(t.TempDir())
+	tool.GeometryProbe = func(_ context.Context, _ string, viewport verifyViewport, _ []string, _ time.Duration) (verifyGeometryProbeResult, error) {
+		if viewport.Width == 390 {
+			return verifyGeometryProbeResult{Rects: map[string]*verifyRect{
+				".row":  {Left: 0, Right: 390, Width: 390},
+				".page": {Left: 20, Right: 370, Width: 350},
+			}}, nil
+		}
+		return verifyGeometryProbeResult{Rects: map[string]*verifyRect{
+			".row":  {Left: 40, Right: 1240, Width: 1200},
+			".page": {Left: 40, Right: 1240, Width: 1200},
+		}}, nil
+	}
+	result := tool.Execute(agent.Context{Ctx: context.Background()}, geometryPlan())
+	if !result.IsError {
+		t.Fatalf("misaligned mobile row passed: %s", result.Text)
+	}
+	if !strings.Contains(result.Text, "viewport 390x844") {
+		t.Fatalf("failure did not name the failing viewport: %s", result.Text)
+	}
+	if strings.Contains(result.Text, "viewport 1280x800") {
+		t.Fatalf("a viewport that passed was reported as failing: %s", result.Text)
+	}
+}
+
+// A layout that aligns at every viewport passes and carries the measured rects
+// as evidence, so a later reader can see the pixels the verdict rests on.
+func TestVerifyToolBrowserGeometryPassesAndReportsMeasurements(t *testing.T) {
+	tool := NewVerifyTool(t.TempDir())
+	tool.GeometryProbe = func(_ context.Context, _ string, _ verifyViewport, _ []string, _ time.Duration) (verifyGeometryProbeResult, error) {
+		return verifyGeometryProbeResult{
+			Rects: map[string]*verifyRect{
+				".row":  {Left: 20, Right: 380, Width: 360},
+				".page": {Left: 20, Right: 380, Width: 360},
+			},
+			Text: "rendered portfolio",
+		}, nil
+	}
+	plan := geometryPlan()
+	check := plan["checks"].([]any)[0].(map[string]any)
+	check["contains"] = []any{"rendered portfolio"}
+	result := tool.Execute(agent.Context{Ctx: context.Background()}, plan)
+	if result.IsError {
+		t.Fatalf("aligned layout failed: %s", result.Text)
+	}
+	if !result.Verifies {
+		t.Fatal("a passing geometry check did not count as verification")
+	}
+	if !strings.Contains(result.Text, "3 geometry assertion(s) across 2 viewport(s)") {
+		t.Fatalf("detail = %q, want the assertion and viewport counts", result.Text)
+	}
+	details := verifyDetails(t, result)
+	evidence, ok := details["evidence"].([]map[string]any)
+	if !ok || len(evidence) != 1 {
+		t.Fatalf("evidence = %#v, want one check entry", details["evidence"])
+	}
+	measurements, ok := evidence[0]["geometry"].([]map[string]any)
+	if !ok || len(measurements) != 4 {
+		t.Fatalf("geometry evidence = %#v, want two selectors at two viewports", evidence[0]["geometry"])
+	}
+}
+
+// A missing browser capability remains UNSUPPORTED, not a failed assertion.
+func TestVerifyToolBrowserGeometryReportsUnsupported(t *testing.T) {
+	tool := NewVerifyTool(t.TempDir())
+	tool.GeometryProbe = func(_ context.Context, _ string, _ verifyViewport, _ []string, _ time.Duration) (verifyGeometryProbeResult, error) {
+		return verifyGeometryProbeResult{}, fmt.Errorf("%w: test", errGeometryUnsupported)
+	}
+	result := tool.Execute(agent.Context{Ctx: context.Background()}, geometryPlan())
+	if !result.IsError {
+		t.Fatalf("unsupported geometry passed: %s", result.Text)
+	}
+	if result.FailureClass != agent.ToolFailureInsufficient {
+		t.Fatalf("failure class = %q, want %q", result.FailureClass, agent.ToolFailureInsufficient)
+	}
+	if result.Verifies {
+		t.Fatal("an unrun geometry check was recorded as verification")
+	}
+}

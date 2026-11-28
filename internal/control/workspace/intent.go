@@ -245,6 +245,13 @@ func ClassifyPrediction(text string) Prediction {
 		if i > 0 && !headMatches(readHeads, token) && containsPhrase(entry.text, executePhrases) {
 			executeClause = true
 		}
+		// A mutation signal in the leading clause is still the objective. A
+		// desire frame ("I want it to …") has no imperative head, so without
+		// this the eligible change would be read as the READ fallback and the
+		// runtime would refuse to perform the change it was asked for.
+		if clauseRequestsMutation(entry) {
+			executeClause = true
+		}
 	}
 	requestedText := strings.Join(requested, " ")
 	investigate := phraseEvidence(investigateHead, containsPhrase(requestedText, investigatePhrases))
@@ -1142,6 +1149,29 @@ var mutationPhrases = []string{
 	"rearchitect the", "rearchitect this", "rearchitect it",
 }
 
+// desiredStatePhrases name a required behaviour through a first-person desire
+// frame instead of an imperative verb. "I want it to loop" is a change
+// request even though its head is a pronoun; without the frame the
+// classifier falls back to READ, sets mutation=forbidden, and the runtime
+// refuses to perform the change the user asked for.
+//
+// The frame is deliberately narrow. A bare "I want to …" also introduces
+// epistemic requests ("I want to understand …"), while naming the object and
+// its infinitive ("I want it to …") asks for a different behaviour of that
+// object. The clause model still marks questions as asked, and a read-headed
+// clause is not promoted by a phrase alone.
+var desiredStatePhrases = []string{
+	"i want it to", "i want this to", "i want that to", "i want them to",
+	"i'd like it to", "i would like it to", "i need it to", "i need them to",
+	"we want it to", "we need it to",
+}
+
+// clauseDesiresChange reports whether one clause states a required behaviour
+// through a first-person desire frame.
+func clauseDesiresChange(clause string) bool {
+	return containsPhrase(clause, desiredStatePhrases)
+}
+
 // RequestsMutation reports whether a request clearly contains a clause that
 // asks for a repository change.
 //
@@ -1189,7 +1219,8 @@ func clauseRequestsMutation(entry clause) bool {
 		// effect ("make sure the timeout is applied").
 		return false
 	}
-	return !headMatches(readHeads, head) && containsPhrase(entry.text, mutationPhrases)
+	return !headMatches(readHeads, head) &&
+		(containsPhrase(entry.text, mutationPhrases) || clauseDesiresChange(entry.text))
 }
 
 // verificationObservationPhrases name observable behaviour a check can

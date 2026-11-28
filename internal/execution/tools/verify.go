@@ -56,6 +56,10 @@ type VerifyTool struct {
 	// means discover one at call time; absence is an unsupported optional
 	// capability, not a failure of the rest of the plan.
 	BrowserPath string
+	// GeometryProbe measures selectors at one viewport. Nil uses the headless
+	// browser through the DevTools protocol. Tests substitute it to assert the
+	// measurement contract without launching a browser.
+	GeometryProbe func(ctx context.Context, rawURL string, viewport verifyViewport, selectors []string, timeout time.Duration) (verifyGeometryProbeResult, error)
 }
 
 // NewVerifyTool returns the verification capability for one workspace.
@@ -68,7 +72,9 @@ func NewVerifyTool(root string) *VerifyTool {
 			"service and return compact structured evidence. Use this instead of "+
 			"starting a server with bash and manually polling, finding a port, "+
 			"opening pages, and killing the process. Browser checks are optional "+
-			"and report unsupported when no headless browser is available.",
+			"and report unsupported when no headless browser is available. A browser "+
+			"check can also measure DOM bounding boxes across viewport widths, so a "+
+			"layout alignment or containment requirement is verified as pixels, not prose.",
 		map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -148,6 +154,8 @@ func NewVerifyTool(root string) *VerifyTool {
 									},
 								},
 							},
+							"viewports": verifyViewportsSchema(),
+							"geometry":  verifyGeometrySchema(),
 							"command": map[string]any{
 								"type":        "string",
 								"description": "Command for a command check.",
@@ -243,13 +251,15 @@ type verifyReadiness struct {
 }
 
 type verifyCheckPlan struct {
-	Kind     string
-	Name     string
-	URL      string
-	Status   int
-	Contains []string
-	Command  string
-	Timeout  time.Duration
+	Kind      string
+	Name      string
+	URL       string
+	Status    int
+	Contains  []string
+	Viewports []verifyViewport
+	Geometry  []verifyGeometryAssertion
+	Command   string
+	Timeout   time.Duration
 }
 
 type verifyServiceState string
@@ -967,6 +977,7 @@ type verifyCheckResult struct {
 	Command      string
 	ExitCode     int
 	Output       string
+	Geometry     []verifyGeometryMeasurement
 	Verification *agent.VerificationEvidence
 	Mutated      bool
 }
@@ -1033,6 +1044,11 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 			result.FailureClass = agent.ToolFailureInsufficient
 			result.Detail = "browser check requires a URL or a service with a discovered URL"
 			return result
+		}
+		if len(check.Geometry) > 0 {
+			geometry := t.runGeometryCheck(ctx, check, timeout)
+			geometry.Duration = time.Since(started)
+			return geometry
 		}
 		dom, err := t.runBrowser(ctx.Ctx, check.URL, timeout)
 		result.Duration = time.Since(started)
@@ -1142,6 +1158,12 @@ func (t *VerifyTool) runBrowser(ctx context.Context, rawURL string, timeout time
 	if err != nil {
 		return "", err
 	}
+	return t.runBrowserDocument(ctx, binary, target.String(), timeout)
+}
+
+// runBrowserDocument runs the optional headless browser once and returns its
+// serialized DOM for the text-only check path.
+func (t *VerifyTool) runBrowserDocument(ctx context.Context, binary, rawURL string, timeout time.Duration) (string, error) {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	dir, err := os.MkdirTemp("", "ohgo-browser-")
@@ -1159,8 +1181,8 @@ func (t *VerifyTool) runBrowser(ctx context.Context, rawURL string, timeout time
 		"--user-data-dir=" + dir,
 		"--virtual-time-budget=5000",
 		"--dump-dom",
-		target.String(),
 	}
+	args = append(args, rawURL)
 	if os.Getenv("OHGO_BROWSER_NO_SANDBOX") == "1" {
 		args = append([]string{"--no-sandbox"}, args...)
 	}
@@ -1475,6 +1497,26 @@ func verificationDetails(plan verifyPlan, service *verifyService, results []veri
 		if result.Output != "" && result.Status == "FAIL" {
 			item["output"] = result.Output
 		}
+		if len(result.Geometry) > 0 {
+			measurements := make([]map[string]any, 0, len(result.Geometry))
+			for _, measurement := range result.Geometry {
+				measurements = append(measurements, map[string]any{
+					"viewport": measurement.Viewport.String(),
+					"selector": measurement.Selector,
+					"rect": map[string]float64{
+						"x":      measurement.Rect.X,
+						"y":      measurement.Rect.Y,
+						"left":   measurement.Rect.Left,
+						"top":    measurement.Rect.Top,
+						"right":  measurement.Rect.Right,
+						"bottom": measurement.Rect.Bottom,
+						"width":  measurement.Rect.Width,
+						"height": measurement.Rect.Height,
+					},
+				})
+			}
+			item["geometry"] = measurements
+		}
 		checkDetails = append(checkDetails, item)
 	}
 	out["evidence"] = checkDetails
@@ -1650,6 +1692,22 @@ func parseCheckPlan(raw map[string]any) (verifyCheckPlan, error) {
 	}
 	if command, ok := raw["command"].(string); ok {
 		plan.Command = command
+	}
+	viewports, err := parseViewports(raw["viewports"])
+	if err != nil {
+		return plan, err
+	}
+	plan.Viewports = viewports
+	geometry, err := parseGeometry(raw["geometry"])
+	if err != nil {
+		return plan, err
+	}
+	plan.Geometry = geometry
+	if len(plan.Viewports) > 0 && len(plan.Geometry) == 0 {
+		return plan, fmt.Errorf("viewports requires at least one geometry assertion")
+	}
+	if len(plan.Geometry) > 0 && plan.Kind != "browser" {
+		return plan, fmt.Errorf("geometry requires the browser check kind")
 	}
 	if timeout, ok := raw["timeout_ms"]; ok {
 		parsed, err := milliseconds(timeout)
