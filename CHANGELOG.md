@@ -379,6 +379,21 @@ immutable.
 
 ### Fixed
 
+- A visual layout request such as "limit the scrolling row to align with the
+  website layout" is now a mutation. The phrase vocabulary lacked the layout
+  verbs, so the contract was informational, BUILD reported `mutation=forbidden`,
+  and a change the user explicitly asked for could only be answered.
+- A local layout request that mentions a "website" no longer requires external
+  knowledge. The keyword turned a stylesheet change into an expectation of an
+  external observation the runtime could not satisfy, which stalled the answer
+  at `external_observation`.
+- An `@` reference to a path with spaces is quoted on insert and parsed as one
+  token. The unquoted form resolved only the first word (`@Screenshot`), warned
+  about a missing file, and left the real attachment unattached. A quoted
+  reference is attached context, not a mutation target, so an attached
+  screenshot name cannot become a symbol the runtime must locate. Binary
+  attachments are refused with a text-only limitation instead of being sent to
+  the model as line-numbered noise.
 - A launch follow-up such as "open it" or "please open it" now attaches to the
   open execution task. The bare `open` verb carried no execution signal, so the
   runtime detached the task, built an informational contract, and withdrew
