@@ -63,7 +63,11 @@ func ReadWorkspaceFile(root, path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return string(data), nil
+	text := string(data)
+	if !isTextContent(text) {
+		return "", fmt.Errorf("%q is a binary file (%d bytes) and cannot be attached as text context", path, len(data))
+	}
+	return text, nil
 }
 
 // WorkspaceMentions walks root and returns up to limit entries for "@"

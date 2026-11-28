@@ -96,3 +96,15 @@ func TestReadWorkspaceFileRefusesDirectoryAndOversize(t *testing.T) {
 		t.Fatal("an oversized file was read, want an error")
 	}
 }
+
+// A binary attachment has no text to attach. Returning its bytes would send
+// the model line-numbered noise; the reference must fail explicitly instead.
+func TestReadWorkspaceFileRefusesBinary(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{
+		"Screenshot.png": "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
+	})
+	if _, err := ReadWorkspaceFile(root, "Screenshot.png"); err == nil {
+		t.Fatal("a binary file was attached as text, want an error")
+	}
+}

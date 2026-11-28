@@ -109,6 +109,25 @@ func TestMentionContextReadsFilesAndWarnsOnFailures(t *testing.T) {
 	}
 }
 
+// A quoted reference resolves the whole path, including its spaces, so an
+// attached filename is not truncated at the first word.
+func TestMentionContextReadsQuotedPathWithSpaces(t *testing.T) {
+	const path = "Screenshot 2026-11-28 at 4.15.58 PM.png"
+	read := func(got string) (string, error) {
+		if got != path {
+			return "", errors.New("no such file")
+		}
+		return "PNG", nil
+	}
+	text, warnings := mentionContext(`see @"`+path+`" now`, read)
+	if len(warnings) != 0 {
+		t.Fatalf("warnings = %v, want none", warnings)
+	}
+	if !strings.Contains(text, path) {
+		t.Fatalf("context = %q, want the full path", text)
+	}
+}
+
 // TestMentionContextNilReaderResolvesNothing proves the feature is off when the
 // owner installs no reader: "@" stays a completion affordance and no context is
 // invented.

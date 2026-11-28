@@ -316,9 +316,9 @@ func fileEntries(files []string, query string) []paletteEntry {
 // gets no space: the user is still composing a path, so the next typed segment
 // must continue it ("@pkg/" + "util.go").
 func fileEntry(path string) paletteEntry {
-	insert := "@" + path + " "
+	insert := mentionReference(path) + " "
 	if strings.HasSuffix(path, "/") {
-		insert = "@" + path
+		insert = mentionReference(path)
 	}
 	parent, base := splitPathColumns(path)
 	return paletteEntry{
