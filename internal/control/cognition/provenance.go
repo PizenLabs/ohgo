@@ -49,6 +49,18 @@ func (s *EvidenceState) Provenance(shape TaskShape) agent.EvidenceProvenance {
 	summary.ImplementationPaths = claims.ImplementationPaths
 	summary.ConfigurationPaths = claims.ConfigurationPaths
 	summary.DocumentationPaths = claims.DocumentationPaths
+	for _, conflict := range claims.DocumentationManifestConflicts {
+		summary.DocumentationConflicts = append(summary.DocumentationConflicts, agent.DocumentationConflict{
+			Dependency:        conflict.Dependency,
+			DocumentedVersion: conflict.DocumentedVersion,
+			DeclaredVersion:   conflict.DeclaredVersion,
+			DocumentationPath: conflict.DocumentationPath,
+			DocumentationLine: conflict.DocumentationLine,
+			ManifestPath:      conflict.ManifestPath,
+			DocumentedMajor:   documentedMajor(conflict.DocumentedVersion),
+			DeclaredMajor:     declaredMajor(conflict.DeclaredVersion),
+		})
+	}
 	var documentation, implementation, configuration, structural, external []string
 	var manifests []string
 	var manifestText []string

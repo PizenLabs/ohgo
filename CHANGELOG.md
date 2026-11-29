@@ -7,6 +7,21 @@ immutable.
 
 ### Added
 
+- `verify` browser checks can measure DOM bounding boxes, not only rendered
+  text. A check may name up to six viewport widths and up to sixteen geometry
+  assertions: same-edge alignment with another selector, whole-rect
+  containment (`within`), and inclusive `min`/`max` bounds, each with a pixel
+  tolerance. Every assertion runs at every viewport, the failing viewport and
+  measured rects appear in the verdict, and all measurements are retained as
+  structured evidence. Viewport emulation uses the DevTools protocol because
+  the headless CLI refuses widths below 500 CSS pixels.
+- The `structure` overview prints a `top_level:` summary: every allowlisted root
+  manifest with its configuration role and every root directory with its
+  whole-subtree file count. The file list is bounded, so a multi-crate or
+  monorepo layout previously reached the model only as `files 10 of 127` and
+  forced a separate listing. The summary is derived from the whole snapshot in
+  the same call; `top_level_truncated` marks a root with more entries than it
+  names.
 - Broad project investigations now treat discovered tests as evidence to read,
   not only inventory to count. Once the semantic test inventory names tests
   (or the overview reports test files), the evidence frontier prioritizes the
@@ -19,10 +34,17 @@ immutable.
 - Evidence classes survive the answer lifecycle. CamelCase source identifiers
   such as `NewPostgresConnection` and `NewRedisClient` corroborate the
   documented dependency name, so an observed source operation is not recast as
-  a documentation-only claim. The answer-plan ledger and the state block
-  require explicit observed-source, documented, structural, runtime, and
-  inferred labels, and ask the answer to name documentation/manifest conflicts
-  instead of silently choosing one side.
+  a documentation-only claim. Documentation/manifest version conflicts are now
+  detected deterministically from observed prose and manifests: the detector
+  compares parseable majors, strips the read tool's line gutter, excludes
+  `@types` packages and migration prose, and puts each finding first in the
+  evidence frontier with both paths and versions. Findings are persisted so
+  later source reads cannot evict the README or manifest that produced them,
+  and they flow into provenance. The plan and final-answer audits require both
+  observed sides whenever the answer names the dependency; an answer that
+  repeats only the stale documented version is refused for correction. The
+  answer-plan ledger and the state block require explicit observed-source,
+  documented, structural, runtime, and inferred labels.
 - Pre-prose answer plan (`prepare_answer`). At the informational answer
   boundary the runtime can require the model to declare the claims the final
   answer will make, plus the scope limitations it will state. The plan runs the
@@ -365,6 +387,120 @@ immutable.
 
 ### Fixed
 
+- A mutation or execution completion records whether the final turn delivered a
+  committed answer (`CompletionProof.answered`). The field was informational-
+  only, so a host or benchmark reading the durable task saw no answer even when
+  the transcript carried one. It is still never evidence that the change
+  happened; it only distinguishes a reported completion from a silent one.
+- A shell command that discards uncommitted work is refused before it runs:
+  `git checkout <tree> -- <path>`, `git checkout .`, `git checkout -f`,
+  `git restore` (worktree), `git reset --hard`, `git clean -f`, and
+  `git switch --discard-changes`. A real run ran
+  `git checkout HEAD -- index.html styles.css` for a "clean baseline" and
+  deleted the uncommitted fix it had been asked to complete. Branch creation and
+  ordinary branch switches are unaffected.
+- A passing motion check reports the measured cycle, not only a verdict:
+  `1280x800 cycle 1147.2px = .projects__group width 1147.2px (5 samples,
+  infinite)`. The answer can cite the advance and the repeated unit instead of
+  asserting that something looped.
+- Browser verification reports measured boxes. A `measure` selector list returns
+  each element's width, height, and position in the check text without asserting
+  anything, and a measure-only check is not verification evidence. Animations
+  are paused at their start for the measurement, so a moving track reports the
+  same box on every run. A real run guessed `min: 99999` three times, failing
+  whole checks, just to read a width.
+- `{url}` in a verify check is the service origin, not the readiness page.
+  Appending a path is the common form, and the old expansion produced
+  `/index.html/index.html` or `:8765index.html` before the model found a form
+  that worked.
+- Browser verification emulates `prefers-reduced-motion: no-preference`.
+  Headless Chromium reports `reduce`, so a site that collapses animations under
+  that preference looked motionless; a real run then edited product CSS to make
+  the harness see an animation it already had.
+- An animation change can be verified as motion and as a loop. A browser check
+  accepts `motion: {selector, repeat}`: it samples the element's animation
+  across one iteration through the Web Animations API and requires the cycle
+  advance to equal the repeated unit's size. Passing checks are classified
+  `MOTION` and `LOOP`, so a continuity claim rests on the measured seam rather
+  than on a single rendered snapshot. The previous answer gate refused every
+  motion or performance sentence because no class measured it, and therefore
+  withdrew a correct, geometry-verified fix.
+- A request that states an observable continuity outcome ("display
+  continuously in a closed loop instead of creating a gap") is no longer
+  ambiguous. The defect contrast and continuity clause are an oracle, so the
+  contract asks for behavioural evidence instead of reporting that the request
+  names no verifiable target.
+- A screenshot or other raster image is refused with a directive that names the
+  alternative, not a generic "binary file" or "over the context limit" error.
+  The refusal states that the image was not read, forbids OCR, image
+  conversion, and pixel inspection, and points at the `verify` browser geometry
+  check. A real run spent five minutes on `sips`, raw PNG decoding, and Vision
+  OCR trying to read a 2.1 MB screenshot, then never attempted the change.
+- A provider tool-call normalization failure no longer consumes a semantic
+  window (verification, pre-action observation, or investigation conclusion).
+  The loop already spends its one recovery on that protocol error; charging it
+  to the model shortened a budget the model never saw and could not avoid.
+- "update gitignore" now names `.gitignore` as a concrete mutation target.
+  Without the leading dot the extractor found no path, so the contract was
+  ambiguous and a real edit plus a passing check still ended `NEEDS_REVIEW`.
+- A targetless change to a configuration file no longer loops waiting for an
+  `implementation_observation` that no read can satisfy. Once the change is
+  observed, its pre-action requirement is spent and verification is the
+  remaining gate; `.gitignore` reads are not source content, so the prior rule
+  could only repeat the same read.
+- `prepare_answer` is offered only when the host installed a plan audit. A
+  mutation run used to see the tool, spend a turn on it, receive "no preflight
+  audit is installed", and keep probing because the evidence surface never
+  closed.
+- A follow-up phrased as a desired behaviour ("I want it to display
+  continuously in a closed loop") is now a mutation. The request has no
+  imperative head, so the classifier fell back to READ, the contract became
+  informational, and BUILD reported `mutation=forbidden`; the run could only
+  answer instead of implementing the change. A first-person desire frame that
+  names the object and its infinitive is a change request, while a question or
+  a read-headed explanation about the same behaviour stays informational.
+- A visual layout request such as "limit the scrolling row to align with the
+  website layout" is now a mutation. The phrase vocabulary lacked the layout
+  verbs, so the contract was informational, BUILD reported `mutation=forbidden`,
+  and a change the user explicitly asked for could only be answered.
+- A local layout request that mentions a "website" no longer requires external
+  knowledge. The keyword turned a stylesheet change into an expectation of an
+  external observation the runtime could not satisfy, which stalled the answer
+  at `external_observation`.
+- An `@` reference to a path with spaces is quoted on insert and parsed as one
+  token. The unquoted form resolved only the first word (`@Screenshot`), warned
+  about a missing file, and left the real attachment unattached. A quoted
+  reference is attached context, not a mutation target, so an attached
+  screenshot name cannot become a symbol the runtime must locate. Binary
+  attachments are refused with a text-only limitation instead of being sent to
+  the model as line-numbered noise.
+- A launch follow-up such as "open it" or "please open it" now attaches to the
+  open execution task. The bare `open` verb carried no execution signal, so the
+  runtime detached the task, built an informational contract, and withdrew
+  `bash` from the surface that had been asked to open a browser tab.
+- A model that keeps proposing tools the projection withheld no longer ends at
+  `needs_review` with no answer. After the bounded refusal count the runtime
+  closes the surface and makes one answer-only request, so the observed
+  evidence reaches the user; only a model that ignores that request is
+  terminal.
+- A bash probe of a host path now explains the workspace boundary and the
+  supported alternative (`open <file>` / `xdg-open <file>`) instead of a bare
+  `outside_workspace` denial, which previously led to repeated searches of `/`,
+  `/usr/bin`, and `/Applications`.
+- An existence claim is no longer reviewed as an unopened content citation. A
+  sentence whose claim stops at presence (`contains`, `includes`, `lists`) is
+  supported by a listing that named the cited path, which is the one fact a
+  listing establishes. A role noun (`wrapper`, `module`) or a behavior verb in
+  the same sentence keeps the citation a content claim that still requires the
+  file to have been opened, and an existence claim about a path no listing
+  named is still refused. The path tokens are removed before the wording is
+  classified, so `install.sh` does not read as the verb "install".
+- A relational coordinate such as `nodes.project` or `edges.source_id` is no
+  longer reviewed as an invented identifier when the read schema declares the
+  table and the column as separate tokens. The entity audit accepts a member
+  named inside the container that opens immediately after its qualifier, so SQL
+  DDL embedded in source supports the notation the answer uses. A column the
+  same table does not declare is still refused.
 - A correction that spends its tool allowance no longer publishes a completion
   confirmation in place of the answer. The model still sees its superseded
   draft so it can preserve supported claims, but the final request now states

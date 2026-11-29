@@ -576,6 +576,11 @@ type EvidenceState struct {
 	// the next projection must investigate the reported behavior before
 	// another mutation can be offered as progress.
 	VerificationConflict *VerificationConflict `json:"verificationConflict,omitempty"`
+	// DocumentationConflicts are the version disagreements found while both
+	// prose and a manifest were in the ledger. They are persisted because the
+	// inputs that produced them can be evicted by later source reads; the
+	// finding is still true and the answer still has to reconcile it.
+	DocumentationConflicts []DocumentationManifestConflict `json:"documentationConflicts,omitempty"`
 	// conclusionMode is the terminal-outcome vocabulary of the current shape.
 	// It is derived state, not a durable fact, so it is rebuilt by
 	// ensureRequirements on every resume and is never serialized.
@@ -636,6 +641,7 @@ func (s *EvidenceState) Clone() *EvidenceState {
 		out.LastMutationSeq[key] = value
 	}
 	out.Failures = append([]FailureRecord(nil), s.Failures...)
+	out.DocumentationConflicts = append([]DocumentationManifestConflict(nil), s.DocumentationConflicts...)
 	if s.VerificationConflict != nil {
 		conflict := *s.VerificationConflict
 		out.VerificationConflict = &conflict
@@ -779,6 +785,8 @@ func (s *EvidenceState) Satisfied(key string, execution ExecutionState) bool {
 		return s.HasExternalObservation()
 	case key == "test_inventory":
 		return s.ClaimSummary().TestInventory == "COMPLETE"
+	case key == "test_inventory_observed":
+		return s.ClaimSummary().TestInventory != "NOT_QUERIED"
 	case key == "test_behavior":
 		return s.ClaimSummary().TestSourceObserved
 	case key == "verification":
@@ -1309,6 +1317,7 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 	}
 	s.noteVerificationGap(outcome)
 	s.noteRequirementMisses(outcome)
+	s.refreshDocumentationConflicts()
 	return fact, changed
 }
 

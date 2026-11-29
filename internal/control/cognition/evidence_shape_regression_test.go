@@ -492,6 +492,40 @@ func TestMutationObjectiveStillRequiresChangeAndVerification(t *testing.T) {
 	}
 }
 
+// A targetless mutation whose change is a configuration file must not trap the
+// run in EXPLORE. The pre-action implementation_observation requirement cannot
+// be satisfied by reading .gitignore (only source content counts), so after the
+// edit the frontier would demand a read that no tool can produce. The change
+// is already observed; verification is the remaining gate.
+func TestTargetlessConfigChangeMovesToVerificationAfterMutation(t *testing.T) {
+	_, shape := regressionShapeAs("Update the ignore rules.", RepositoryFacts{Go: true}, "build")
+	requireNeed(t, shape, "implementation_observation", true)
+
+	list := agent.Turn{Results: []agent.ToolOutcome{
+		listingEvidence("ls-1", ".", "README.md\nmain.go"),
+	}}
+	read := agent.Turn{Results: []agent.ToolOutcome{readEvidence("read-ignore", ".gitignore")}}
+	readState := NewEvidenceState()
+	readState.ObserveTurns(shape, []agent.Turn{list, read})
+	if suff := EvaluateSufficiency(shape, readState, executionOf(list, read), false); suff.State != Insufficient || suff.Stage != StageExplore {
+		t.Fatalf("pre-change config evidence = %s/%s, want INSUFFICIENT/explore", suff.State, suff.Stage)
+	}
+
+	change := agent.Turn{Results: []agent.ToolOutcome{writeEvidence("write-ignore", ".gitignore")}}
+	changed := NewEvidenceState()
+	changed.ObserveTurns(shape, []agent.Turn{list, read, change})
+	if suff := EvaluateSufficiency(shape, changed, executionOf(list, read, change), false); suff.State != Insufficient || suff.Stage != StageVerify {
+		t.Fatalf("config change without check = %s/%s, want INSUFFICIENT/verify", suff.State, suff.Stage)
+	}
+
+	verify := agent.Turn{Results: []agent.ToolOutcome{verifyEvidence("verify-1")}}
+	proven := NewEvidenceState()
+	proven.ObserveTurns(shape, []agent.Turn{list, read, change, verify})
+	if suff := EvaluateSufficiency(shape, proven, executionOf(list, read, change, verify), false); suff.State != Sufficient || suff.Stage != StageComplete {
+		t.Fatalf("config change and check = %s/%s, want SUFFICIENT/complete", suff.State, suff.Stage)
+	}
+}
+
 // A documentation artifact named as the source of one claim is not the
 // subject of the request. The prompt below asks for a project-wide account
 // that distinguishes README claims from source-verified architecture and

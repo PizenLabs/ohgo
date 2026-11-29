@@ -114,6 +114,100 @@ func TestClassifyCoversMutationVocabulary(t *testing.T) {
 	}
 }
 
+// A visual alignment request is a repository change even when it is framed as
+// "I want to ..." and its head token is a pronoun. The recorded failure
+// classified a scrolling-row fix as informational, so BUILD reported
+// mutation=forbidden and the model had to answer a change it could not make.
+func TestClassifyTreatsLayoutAlignmentAsRepositoryChange(t *testing.T) {
+	text := "currently, the scrolling section displaying projects running from left to right is running right against the edge of the screen, I want to limit it to align with the overall website layout"
+	if got := Classify(text); got != IntentExecute {
+		t.Errorf("Classify = %s, want %s", got, IntentExecute)
+	}
+	if !RequestsMutation(text) {
+		t.Fatal("RequestsMutation = false, want a repository change")
+	}
+	c := BuildIntentContract(text)
+	if c.Kind != ObjectiveMutation {
+		t.Fatalf("contract kind = %s, want mutation", c.Kind)
+	}
+	requirement := AnalyzeRequest(text)
+	if requirement.Capability != CapabilityMutate || requirement.Strength != StrengthStrong {
+		t.Fatalf("requirement = %+v, want a strong mutation requirement", requirement)
+	}
+}
+
+// A desired-behaviour follow-up ("I want it to …") is a repository change even
+// without an imperative head. The recorded failure classified the closed-loop
+// follow-up as informational, so BUILD reported mutation=forbidden and no
+// change was executed.
+func TestClassifyTreatsDesiredBehaviourAsRepositoryChange(t *testing.T) {
+	for _, text := range []string{
+		`I want it to display continuously in a closed loop instead of creating a gap like in the illustration. @"Screenshot 2026-11-28 at 5.06.31 PM.png"`,
+		"I want it to loop without a visible gap.",
+		"I'd like it to keep scrolling continuously.",
+		"we need it to display without a gap",
+	} {
+		if got := Classify(text); got != IntentExecute {
+			t.Errorf("Classify(%q) = %s, want %s", text, got, IntentExecute)
+		}
+		if !RequestsMutation(text) {
+			t.Errorf("RequestsMutation(%q) = false, want a repository change", text)
+		}
+		c := BuildIntentContract(text)
+		if c.Kind != ObjectiveMutation {
+			t.Errorf("BuildIntentContract(%q).Kind = %s, want mutation", text, c.Kind)
+		}
+		if c.Grounding == nil || !c.Grounding.MutationIntent || c.Grounding.Action != contract.GroundingMutate {
+			t.Errorf("grounding for %q = %+v, want a grounded mutation", text, c.Grounding)
+		}
+		requirement := AnalyzeRequest(text)
+		if requirement.Capability != CapabilityMutate || requirement.Intent != IntentExecute {
+			t.Errorf("AnalyzeRequest(%q) = %+v, want mutation under EXECUTE", text, requirement)
+		}
+		if route := RouteTurn(Ask, text); route.Allowed() || route.Required != Build {
+			t.Errorf("ASK route for %q = %+v, want BUILD required", text, route)
+		}
+	}
+}
+
+// The desire frame must not turn a question or an explanation about the same
+// behaviour into a change request.
+func TestDesiredBehaviourQuestionsStayInformational(t *testing.T) {
+	for _, text := range []string{
+		"Do I want it to display continuously?",
+		"Explain why I want it to display continuously.",
+		"I want to know whether it should display continuously.",
+		"Why would I want it to loop?",
+	} {
+		if got := Classify(text); got != IntentRead {
+			t.Errorf("Classify(%q) = %s, want READ", text, got)
+		}
+		if RequestsMutation(text) {
+			t.Errorf("RequestsMutation(%q) = true, want no change request", text)
+		}
+		if kind := BuildIntentContract(text).Kind; kind != ObjectiveInformational {
+			t.Errorf("BuildIntentContract(%q).Kind = %s, want informational", text, kind)
+		}
+	}
+}
+
+// A question about alignment stays informational; only the request to change
+// it carries a mutation.
+func TestLayoutQuestionsStayInformational(t *testing.T) {
+	for _, text := range []string{
+		"How do I limit the marquee to the page width?",
+		"Why does the card row align with the viewport edge?",
+		"Explain how to constrain the grid to the content width.",
+	} {
+		if got := Classify(text); got != IntentRead {
+			t.Errorf("Classify(%q) = %s, want READ", text, got)
+		}
+		if RequestsMutation(text) {
+			t.Errorf("RequestsMutation(%q) = true, want no change request", text)
+		}
+	}
+}
+
 // A rework request is a repository change, not an ambiguous read. The verb
 // family names the requested effect on an existing object; treating it as the
 // READ fallback let "redesign it" answer a design follow-up with another plan

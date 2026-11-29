@@ -108,6 +108,29 @@ func TestBuildShapeHandlesCommaSeparatedMutationClause(t *testing.T) {
 	}
 }
 
+// A local site layout change names a "website" without needing external
+// knowledge. Treating that word as an external requirement made the runtime
+// demand an impossible observation of an attached screenshot instead of letting
+// the change proceed.
+func TestWebsiteLayoutChangeDoesNotRequireExternalKnowledge(t *testing.T) {
+	intent := workspace.BuildIntentContract("the scrolling project row runs against the screen edge; I want to limit it to align with the overall website layout")
+	if intent.Kind != contract.ObjectiveMutation {
+		t.Fatalf("kind = %s, want mutation", intent.Kind)
+	}
+	shape := BuildShape(intent, ShapeParams{Authority: "build"})
+	if shape.External.Required {
+		t.Fatalf("external = %+v, want no external knowledge for a local layout change", shape.External)
+	}
+	for _, need := range shape.RequiredKnowledge {
+		if need.Key == "external_observation" {
+			t.Fatalf("required knowledge = %+v, want no external observation", shape.RequiredKnowledge)
+		}
+	}
+	if !shape.Mutation.Allowed || shape.Authority.ReadOnly {
+		t.Fatalf("shape = %+v, want mutation allowed under BUILD", shape)
+	}
+}
+
 func TestBuildShapeKeepsExternalKnowledgeExplicit(t *testing.T) {
 	c := contract.IntentContract{Kind: contract.ObjectiveMutation, Objective: "Write README.md using the official documentation at https://example.test/docs."}
 	shape := BuildShape(c, ShapeParams{Authority: "build"})

@@ -9,6 +9,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
+	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
 
 // project1180 is the recorded task shape from the runaway run: a change request
@@ -558,6 +559,62 @@ func TestVerificationWaitIsBoundedByItsOwnWindow(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToLower(conclusion.Summary), "verification") {
 		t.Fatalf("conclusion summary does not explain the missing verification: %q", conclusion.Summary)
+	}
+}
+
+// A provider tool-syntax failure is a protocol defect, not a model attempt at
+// the verification boundary. Charging it to MaxVerifyObservationTurns charged
+// the model for a turn it never saw and could not avoid; the loop already
+// spends its one recovery request on that failure.
+func TestProviderProtocolFailureDoesNotConsumeVerificationWindow(t *testing.T) {
+	shape := BuildShape(readContract("Update README.md."), ShapeParams{Authority: "build"})
+	projector := NewProjector(shape, NewEvidenceState(), RepositoryFacts{Go: true})
+	tools := workingTools()
+
+	turns := []agent.Turn{readTurnWindow("read-0", "README.md", "# original\n", 1, 1, 2)}
+	projector.Project(agent.ProjectionRequest{Turns: turns, Tools: tools})
+	turns = append(turns, mutationTurn("edit-1", "README.md"))
+	projected := projector.Project(agent.ProjectionRequest{Turns: turns, Tools: tools})
+	if projected.Report.Stage != string(StageVerify) {
+		t.Fatalf("stage after the change = %q, want %q: %s",
+			projected.Report.Stage, StageVerify, projected.Report.StopReason)
+	}
+	// The change projection itself opens the window.
+	for read := range MaxVerifyObservationTurns - 1 {
+		turns = append(turns, readTurnWindow(
+			"wait-"+itoa(read), "README.md", "# wait "+itoa(read)+"\n", read+1, 1, 100))
+		projected = projector.Project(agent.ProjectionRequest{Turns: turns, Tools: tools})
+	}
+	if projected.Report.Terminal {
+		t.Fatalf("the verification window closed before its bound: %s", projected.Report.StopReason)
+	}
+	if projected.Report.VerificationTurns != MaxVerifyObservationTurns {
+		t.Fatalf("verification turns = %d, want %d",
+			projected.Report.VerificationTurns, MaxVerifyObservationTurns)
+	}
+
+	turns = append(turns, agent.Turn{Assistant: ai.AssistantMessage{
+		ProtocolResidue: true,
+		NormalizationFailures: []ai.ToolNormalizationFailure{{
+			Status: ai.NormalizationInvalid,
+			Reason: "malformed pseudo tool call",
+		}},
+	}})
+	projected = projector.Project(agent.ProjectionRequest{Turns: turns, Tools: tools})
+	if projected.Report.Terminal {
+		t.Fatalf("a provider protocol failure closed the verification window: %s",
+			projected.Report.StopReason)
+	}
+	if projected.Report.VerificationTurns != MaxVerifyObservationTurns {
+		t.Fatalf("protocol failure consumed the window: verification turns = %d, want %d",
+			projected.Report.VerificationTurns, MaxVerifyObservationTurns)
+	}
+
+	// The window still closes on the next real wait.
+	turns = append(turns, readTurnWindow("wait-final", "README.md", "# final\n", 9, 1, 100))
+	projected = projector.Project(agent.ProjectionRequest{Turns: turns, Tools: tools})
+	if !projected.Report.Terminal {
+		t.Fatalf("the verification window did not close after a real wait: %+v", projected.Report)
 	}
 }
 

@@ -78,9 +78,11 @@ type CompletionProof struct {
 	// Reason explains a non-completion, when the host supplied one. Empty for
 	// a successful proof.
 	Reason string `json:"reason,omitempty"`
-	// Answered records that an informational objective produced a non-empty
-	// final answer. The answer itself stays in the transcript. It is never
-	// evidence that an execution or a mutation objective was satisfied.
+	// Answered records that the final turn delivered a non-empty committed
+	// answer. Only an informational objective requires it, where the answer is
+	// the deliverable. Mutation and execution completions record it as
+	// provenance: the answer is never evidence that the change happened, but a
+	// host reading the proof can tell a reported change from a silent one.
 	Answered bool `json:"answered,omitempty"`
 	// Executed records that an execution objective observed a process or check
 	// reach a successful terminal state.
@@ -435,9 +437,10 @@ func (c *Controller) CompleteWithEvidence(in CompletionEvidence) (Task, error) {
 	}
 	now := c.now().UTC()
 	proof := CompletionProof{
-		Verdict: "COMPLETED",
-		Role:    role,
-		At:      now,
+		Verdict:  "COMPLETED",
+		Role:     role,
+		At:       now,
+		Answered: in.Answered,
 	}
 	switch c.task.Contract.Kind {
 	case contract.ObjectiveMutation:
@@ -493,7 +496,6 @@ func (c *Controller) CompleteWithEvidence(in CompletionEvidence) (Task, error) {
 		if !in.Answered {
 			return c.task.Clone(), fmt.Errorf("%w: the objective asked for an answer but none was recorded", ErrUnprovenCompletion)
 		}
-		proof.Answered = true
 	default:
 		return c.task.Clone(), fmt.Errorf("%w: unsupported contract kind %q", ErrUnprovenCompletion, c.task.Contract.Kind)
 	}

@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -99,6 +100,26 @@ func TestBuildIntentContractMarksUnboundedMutationAmbiguous(t *testing.T) {
 	}
 	if len(contract.Targets) != 0 {
 		t.Fatalf("invented targets: %+v", contract.Targets)
+	}
+}
+
+// "gitignore" without the leading dot still names the repository's ignore
+// file. Treating it as a concept made the objective ambiguous, so a completed
+// and verified edit could never leave NEEDS_REVIEW.
+func TestBuildIntentContractRecognizesBareGitignoreAsTheDotfile(t *testing.T) {
+	contract := BuildIntentContract("update gitignore in this project")
+	if contract.Kind != ObjectiveMutation {
+		t.Fatalf("kind = %s, want mutation", contract.Kind)
+	}
+	if contract.Ambiguous {
+		t.Fatalf("contract = %+v, want a bounded target", contract)
+	}
+	want := Target{Kind: TargetPath, Value: ".gitignore"}
+	if !reflect.DeepEqual(contract.Targets, []Target{want}) {
+		t.Fatalf("targets = %+v, want %+v", contract.Targets, []Target{want})
+	}
+	if got := contract.OperationFor(want); got != ChangeAny {
+		t.Fatalf("operation = %s, want any", got)
 	}
 }
 
@@ -405,5 +426,47 @@ func TestExpectedOutcomeDistinguishesResultsFromSubjectiveImprovement(t *testing
 	subjective := BuildIntentContract("Refactor the parser so it is cleaner.")
 	if !subjective.Ambiguous || subjective.BehavioralObjective {
 		t.Fatalf("a subjective improvement became a verifiable objective: %+v", subjective)
+	}
+}
+
+// A quoted attachment reference is context, not a coordinate the request asks
+// to change. A screenshot name inside @"…" must not become a symbol or path
+// target, while an unquoted @path still names a repository file.
+func TestQuotedMentionIsContextNotATarget(t *testing.T) {
+	text := `the project row runs against the screen edge; limit it to the site layout as in @"Screenshot 2026-11-28 at 4.15.58 PM.png"`
+	c := BuildIntentContract(text)
+	for _, target := range c.Targets {
+		if strings.Contains(target.Value, "Screenshot") || strings.Contains(target.Value, "PM.png") {
+			t.Fatalf("attachment became a target: %+v", target)
+		}
+	}
+	if c.Kind != ObjectiveMutation {
+		t.Fatalf("kind = %s, want mutation", c.Kind)
+	}
+
+	unquoted := BuildIntentContract("limit the marquee in @styles.css")
+	found := false
+	for _, target := range unquoted.Targets {
+		if target.Kind == TargetPath && target.Value == "styles.css" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("unquoted @path targets = %+v, want styles.css", unquoted.Targets)
+	}
+}
+
+// A request can name an observable outcome without naming a file. "Display
+// continuously in a closed loop instead of creating a gap" states a checkable
+// state; treating it as ambiguous made a correct, verified change
+// unpublishable. The defect contrast and the continuity adverb are the oracle.
+func TestContinuousOutcomeIsAssessableWithoutAPath(t *testing.T) {
+	contract := BuildIntentContract("I want it to display continuously in a closed loop " +
+		"instead of creating a gap like in the illustration.")
+	if contract.Kind != ObjectiveMutation {
+		t.Fatalf("kind = %s, want mutation", contract.Kind)
+	}
+	if contract.Ambiguous || !contract.BehavioralObjective {
+		t.Fatalf("contract = %+v, want a behavioural objective with an observable outcome", contract)
 	}
 }

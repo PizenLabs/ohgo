@@ -105,3 +105,32 @@ func TestVerificationLimitationSurvivesCheckpoint(t *testing.T) {
 		t.Fatalf("restored objective = %s, want %s", state, ObjectiveCompletedLimited)
 	}
 }
+
+// A mutation proof records whether the user received a final answer. The
+// answer is not evidence that the change happened, but its absence is why a
+// host can show a verified task with no report.
+func TestCompleteWithEvidenceRecordsAnswerForMutation(t *testing.T) {
+	controller := NewController(NewStore(t.TempDir()), nil)
+	intent := workspace.BuildIntentContract("Update index.html")
+	if _, err := controller.Begin(intent, nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	controller.ObserveTurns([]agent.Turn{{Results: []agent.ToolOutcome{{
+		CallID: "write-1", ToolName: "write", Args: map[string]any{"path": "index.html"},
+		Result: agent.Result{Text: "wrote", Mutates: true, Details: map[string]any{
+			"path": "index.html", "bytes": 10, "diff": "changed",
+		}},
+	}}}})
+	completed, err := controller.CompleteWithEvidence(CompletionEvidence{
+		Complete:               true,
+		Answered:               true,
+		VerificationLimitation: "no supported verification command was discovered for this workspace",
+	})
+	if err != nil {
+		t.Fatalf("CompleteWithEvidence: %v", err)
+	}
+	proof, ok := completed.CompletionProof()
+	if !ok || !proof.Answered {
+		t.Fatalf("proof = %+v (present=%v), want the delivered answer recorded", proof, ok)
+	}
+}

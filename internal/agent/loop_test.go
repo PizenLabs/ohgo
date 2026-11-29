@@ -92,6 +92,38 @@ func completedStreamFn(msg ai.AssistantMessage) ai.StreamFn {
 	}
 }
 
+// A plan tool with no installed audit cannot gate an answer or acquire
+// evidence. Offering it spent a model turn that ended with "no preflight audit
+// is installed" while every evidence tool stayed open.
+func TestUnreviewedAnswerPlanToolIsNotOffered(t *testing.T) {
+	plan := newScriptedTool(AnswerPlanToolName, "plan recorded")
+	streamFn, requests := scriptedStream(ai.AssistantMessage{
+		Content:    []ai.ContentBlock{ai.TextContent{Text: "done"}},
+		StopReason: ai.StopEndTurn,
+	})
+
+	loop, err := New(Config{
+		Model:  catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream: streamFn,
+		Tools:  []Tool{plan},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := loop.Run(context.Background(), []Message{UserMessage{Text: "hello"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	seen := requests()
+	if len(seen) != 1 {
+		t.Fatalf("requests = %d, want 1", len(seen))
+	}
+	for _, spec := range seen[0].Tools {
+		if spec.Name == AnswerPlanToolName {
+			t.Fatalf("unreviewed plan tool was offered to the model: %+v", seen[0].Tools)
+		}
+	}
+}
+
 func TestLoopStopsWhenModelMakesNoToolCalls(t *testing.T) {
 	tool := newScriptedTool("read", "contents")
 	streamFn, requests := scriptedStream(ai.AssistantMessage{

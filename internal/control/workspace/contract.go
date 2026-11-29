@@ -165,10 +165,16 @@ func BuildIntentContract(text string) IntentContract {
 	// Semantic targets are extracted first so a technology name such as
 	// "Next.js" can never be re-read as a file path: the extension test that
 	// recognises source files would otherwise classify it as one.
-	semantic := extractSemanticTargets(objective)
-	paths := extractPathTargets(objective, commandSpans, semantic.values())
-	symbols := extractSymbolTargets(objective)
-	packages := extractPackageTargets(objective)
+	//
+	// A quoted "@" reference is attached context, not a coordinate the request
+	// asks to change. Masking it before extraction keeps a screenshot or other
+	// attachment name out of the mutation target set while an ordinary
+	// unquoted "@path" still names a file.
+	targetText := maskQuotedMentions(objective)
+	semantic := extractSemanticTargets(targetText)
+	paths := extractPathTargets(targetText, commandSpans, semantic.values())
+	symbols := extractSymbolTargets(targetText)
+	packages := extractPackageTargets(targetText)
 
 	add := func(target Target) {
 		for _, existing := range contract.Targets {
@@ -674,6 +680,17 @@ var expectedOutcomePatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b(?:should|must)\s+(?:be|equal|show|display|render|return)\b[^.]{0,60}?(?:\d|times|equal|same|instead\s+of)`),
 	regexp.MustCompile(`(?i)\b(?:no\s+longer|does\s+not|doesn't|must\s+not)\s+(?:crash(?:es)?|fail(?:s)?|error(?:s)?|hang(?:s)?|panic(?:s)?|leak(?:s)?|break(?:s)?|throw(?:s)?)\b`),
 	regexp.MustCompile(`(?i)\bexpected\s+(?:behaviou?r|result|output|value|outcome)\b`),
+	// A continuous outcome is observable without naming a file: "display
+	// continuously in a closed loop", "always fills the row".
+	regexp.MustCompile(`(?i)\b(?:continuously|endlessly|non-?stop|seamless(?:ly)?|` +
+		`closed[\s-]+loop|repeat(?:s|ing)?\s+(?:forever|endlessly)|loop(?:s|ing)?\s+(?:forever|endlessly)|` +
+		`never\s+(?:stops|breaks|jumps|resets))\b`),
+	// A defect contrast is an outcome: the named defect must stop happening.
+	// "instead of creating a gap" and "no flicker" are as checkable as
+	// "does not crash"; the noun is the observable state, not an adjective.
+	regexp.MustCompile(`(?i)\b(?:no|without|instead\s+of|never|always)\b[^.]{0,80}\b(?:gap|overlap|` +
+		`flicker|jump|stutter|lag|jank|blank|clip(?:ped)?|cut\s+off|overflow|misalign(?:ed|ment)?|` +
+		`ghost(?:ing)?|tearing|dead\s+space|whitespace|double\s+scroll)\b`),
 }
 
 // behavioralMutationObjective reports that the request's success condition is
@@ -743,6 +760,30 @@ var knownFileExtensions = map[string]bool{
 var knownFileNames = map[string]bool{
 	"makefile": true, "dockerfile": true, "license": true, "readme": true,
 	"changelog": true,
+}
+
+// knownDotfileNames maps the bare name people type to the repository dotfile it
+// means. Without this, "update gitignore" parsed as a concept rather than a
+// concrete target: the mutation became ambiguous, completion could not attribute
+// the change, and a targetless run demanded an implementation observation the
+// file cannot supply.
+var knownDotfileNames = map[string]string{
+	"gitignore":     ".gitignore",
+	"gitattributes": ".gitattributes",
+	"dockerignore":  ".dockerignore",
+}
+
+// canonicalDotfileName maps a bare, well-known dotfile name to its real
+// repository path. Only a bare name in its own token is mapped; a path segment
+// such as "config/gitignore" keeps the meaning the request gave it.
+func canonicalDotfileName(value string) string {
+	if strings.Contains(value, "/") || strings.HasPrefix(value, ".") {
+		return value
+	}
+	if canonical, ok := knownDotfileNames[strings.ToLower(value)]; ok {
+		return canonical
+	}
+	return value
 }
 
 // looksLikeFile reports whether value ends in a recognised file extension or
@@ -961,6 +1002,34 @@ func mutationScopeFor(intent IntentContract) contract.MutationScope {
 	return contract.MutationScope{Kind: MutationScopeWorkspace}
 }
 
+// maskQuotedMentions blanks the bytes of @"…" references while preserving
+// length, so position-based checks keep working. The token rule mirrors the
+// composer: a reference begins at the start of the text or after whitespace.
+func maskQuotedMentions(text string) string {
+	if !strings.Contains(text, `@"`) {
+		return text
+	}
+	masked := []byte(text)
+	for i := 0; i < len(text); i++ {
+		if text[i] != '@' || (i > 0 && !isSpaceByte(text[i-1])) {
+			continue
+		}
+		if i+1 >= len(text) || text[i+1] != '"' {
+			continue
+		}
+		end := strings.IndexByte(text[i+2:], '"')
+		if end < 0 || end == 0 {
+			continue
+		}
+		end += i + 2
+		for j := i; j <= end; j++ {
+			masked[j] = ' '
+		}
+		i = end
+	}
+	return string(masked)
+}
+
 // extractPathTargets returns explicit file paths in the request.
 //
 // A slash alone is not proof of a coordinate. "order/checkout flow" names a
@@ -978,6 +1047,7 @@ func extractPathTargets(text string, commandSpans [][2]int, semantic map[string]
 		if value == "" || strings.Contains(value, "..") {
 			continue
 		}
+		value = canonicalDotfileName(value)
 		if semantic[strings.ToLower(value)] {
 			// "Next.js" and "Node.js" end in a source-file extension but name
 			// a technology. The semantic reading wins; a path target demands

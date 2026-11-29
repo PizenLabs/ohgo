@@ -384,3 +384,43 @@ func TestSpliceTokenReplacesTheWholeToken(t *testing.T) {
 		t.Fatalf("cursor = %d, want it after the reference", cursor)
 	}
 }
+
+// A workspace path with spaces is one reference, not a truncated token followed
+// by prose. The palette quotes the path it inserts and the parser unwraps the
+// same form, so a screenshot named "Screenshot 2026-11-28 at 4.15.58 PM.png"
+// round-trips instead of resolving "@Screenshot" and warning about a missing
+// file.
+func TestFileReferenceQuotesPathsWithSpaces(t *testing.T) {
+	const path = "Screenshot 2026-11-28 at 4.15.58 PM.png"
+	p := NewProgram(nil, "test", 0)
+	p.SetMentionLister(func() []string { return []string{path} })
+	keyPress(p, runes("@"))
+	keyPress(p, tea.KeyMsg{Type: tea.KeyEnter})
+	want := `@"` + path + `" `
+	if p.state.Input != want {
+		t.Fatalf("input = %q, want the quoted reference %q", p.state.Input, want)
+	}
+	got := parseMentions(p.state.Input)
+	if len(got) != 1 || got[0] != path {
+		t.Fatalf("parseMentions(%q) = %v, want [%q]", p.state.Input, got, path)
+	}
+}
+
+// The composer highlight uses the same token rule, so the whole quoted path is
+// styled rather than only its first word.
+func TestHighlightMentionsStylesQuotedPathWithSpaces(t *testing.T) {
+	style := mentionTestStyle()
+	got, _ := highlightMentions(style, `see @"Screenshot 4 PM.png" now`, -1)
+	want := "see " + style.Render(`@"Screenshot 4 PM.png"`) + " now"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// An unterminated quote is still being typed: it must stay prose rather than
+// style or resolve a partial filename.
+func TestUnterminatedQuotedMentionStaysProse(t *testing.T) {
+	if got := parseMentions(`see @"Screenshot 4`); len(got) != 0 {
+		t.Fatalf("parseMentions = %v, want no resolved reference", got)
+	}
+}

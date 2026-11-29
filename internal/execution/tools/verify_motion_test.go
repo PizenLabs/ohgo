@@ -1,0 +1,306 @@
+package tools
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/PizenLabs/ohgo/internal/agent"
+)
+
+// A motion block is parsed with explicit defaults so the probe and the verdict
+// agree on how many phases were sampled and how much drift is allowed.
+func TestParseVerifyPlanMotion(t *testing.T) {
+	plan, err := parseVerifyPlan(map[string]any{
+		"checks": []any{map[string]any{
+			"kind": "browser",
+			"url":  "http://127.0.0.1:1/",
+			"motion": map[string]any{
+				"selector": ".track",
+				"repeat":   ".group",
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("parseVerifyPlan: %v", err)
+	}
+	motion := plan.Checks[0].Motion
+	if motion == nil {
+		t.Fatal("motion block was dropped")
+	}
+	if motion.Property != "transform" || motion.Samples != DefaultVerifyMotionSamples || motion.Tolerance != DefaultVerifyMotionToler {
+		t.Fatalf("motion = %+v, want transform defaults", motion)
+	}
+	if motion.Repeat != ".group" {
+		t.Fatalf("repeat = %q, want .group", motion.Repeat)
+	}
+}
+
+func TestParseVerifyPlanMotionRejectsMalformedBlocks(t *testing.T) {
+	cases := []map[string]any{
+		{"selector": ""},
+		{"selector": ".track", "samples": float64(1)},
+		{"selector": ".track", "samples": float64(MaxVerifyMotionSamples + 1)},
+		{"selector": ".track", "tolerance": float64(-1)},
+	}
+	for _, motion := range cases {
+		_, err := parseVerifyPlan(map[string]any{
+			"checks": []any{map[string]any{
+				"kind":   "browser",
+				"url":    "http://127.0.0.1:1/",
+				"motion": motion,
+			}},
+		})
+		if err == nil {
+			t.Fatalf("motion %#v parsed, want an error", motion)
+		}
+	}
+	if _, err := parseVerifyPlan(map[string]any{
+		"checks": []any{map[string]any{
+			"kind":    "command",
+			"command": "true",
+			"motion":  map[string]any{"selector": ".track"},
+		}},
+	}); err == nil {
+		t.Fatal("motion on a command check parsed, want an error")
+	}
+}
+
+// The loop contract is the cycle advance, not the keyframe value: a shift of
+// exactly one repeated unit closes the seam, and any other distance leaves a
+// gap or repeats content. This is the assertion a rendered snapshot cannot
+// make, so its failure mode must name the measured pixels.
+func TestEvaluateMotionCycleAdvanceEqualsRepeatedUnit(t *testing.T) {
+	spec := &verifyMotionSpec{Selector: ".track", Repeat: ".unit", Property: "transform", Samples: 5, Tolerance: 2}
+	rects := map[string]*verifyRect{".unit": {Width: 100, Height: 40}}
+	samples := func(last float64) *verifyMotionObservation {
+		return &verifyMotionObservation{
+			Found: true, Infinite: true, Duration: 1000,
+			Samples: []verifyMotionSample{
+				{Progress: 0, Value: "matrix(1, 0, 0, 1, 0, 0)"},
+				{Progress: 0.5, Value: "matrix(1, 0, 0, 1, " + formatFloat(last/2) + ", 0)"},
+				{Progress: 1, Value: "matrix(1, 0, 0, 1, " + formatFloat(last) + ", 0)"},
+			},
+		}
+	}
+	failures, closed := evaluateMotion(spec, samples(-100), rects)
+	if len(failures) != 0 || !closed {
+		t.Fatalf("one-unit advance = %v closed=%v, want pass", failures, closed)
+	}
+	failures, closed = evaluateMotion(spec, samples(-50), rects)
+	if len(failures) == 0 || closed {
+		t.Fatalf("half-unit advance passed: %v closed=%v", failures, closed)
+	}
+	if !strings.Contains(failures[0], "50px") || !strings.Contains(failures[0], "100px") {
+		t.Fatalf("failure = %q, want the measured advance and unit width", failures[0])
+	}
+}
+
+// An infinite animation with no repeated unit can only be closed by returning
+// to its start. A strip that advances without naming the unit must be refused,
+// because the runtime cannot assume the content repeats.
+func TestEvaluateMotionInfiniteWithoutRepeatRequiresReturn(t *testing.T) {
+	spec := &verifyMotionSpec{Selector: ".track", Property: "transform", Samples: 3, Tolerance: 2}
+	returning := &verifyMotionObservation{Found: true, Infinite: true, Duration: 1000, Samples: []verifyMotionSample{
+		{Progress: 0, Value: "matrix(1, 0, 0, 1, 0, 0)"},
+		{Progress: 0.5, Value: "matrix(0, 1, -1, 0, 0, 0)"},
+		{Progress: 1, Value: "matrix(1, 0, 0, 1, 0, 0)"},
+	}}
+	if failures, closed := evaluateMotion(spec, returning, nil); len(failures) != 0 || !closed {
+		t.Fatalf("returning animation = %v closed=%v, want pass", failures, closed)
+	}
+	advancing := &verifyMotionObservation{Found: true, Infinite: true, Duration: 1000, Samples: []verifyMotionSample{
+		{Progress: 0, Value: "matrix(1, 0, 0, 1, 0, 0)"},
+		{Progress: 1, Value: "matrix(1, 0, 0, 1, -100, 0)"},
+	}}
+	if failures, closed := evaluateMotion(spec, advancing, nil); len(failures) == 0 || closed {
+		t.Fatalf("advancing animation passed without repeat: %v closed=%v", failures, closed)
+	}
+}
+
+// A still element has no motion to certify even when its animation metadata is
+// present. Every sample being identical is the failure mode.
+func TestEvaluateMotionRejectsStillElement(t *testing.T) {
+	spec := &verifyMotionSpec{Selector: ".track", Samples: 3, Tolerance: 2}
+	still := &verifyMotionObservation{Found: true, Infinite: true, Duration: 1000, Samples: []verifyMotionSample{
+		{Progress: 0, Value: "matrix(1, 0, 0, 1, 0, 0)"},
+		{Progress: 0.5, Value: "matrix(1, 0, 0, 1, 0, 0)"},
+		{Progress: 1, Value: "matrix(1, 0, 0, 1, 0, 0)"},
+	}}
+	failures, _ := evaluateMotion(spec, still, nil)
+	if len(failures) == 0 || !strings.Contains(failures[0], "does not move") {
+		t.Fatalf("failure = %v, want a no-motion error", failures)
+	}
+}
+
+func motionPlan() map[string]any {
+	return map[string]any{
+		"checks": []any{map[string]any{
+			"kind": "browser",
+			"url":  "http://127.0.0.1:1/",
+			"motion": map[string]any{
+				"selector": ".track",
+				"repeat":   ".unit",
+			},
+		}},
+	}
+}
+
+func motionProbe(advance float64) func(context.Context, string, verifyViewport, []string, *verifyMotionSpec, time.Duration) (verifyGeometryProbeResult, error) {
+	return func(_ context.Context, _ string, _ verifyViewport, _ []string, _ *verifyMotionSpec, _ time.Duration) (verifyGeometryProbeResult, error) {
+		return verifyGeometryProbeResult{
+			Rects: map[string]*verifyRect{
+				".track": {Width: 300},
+				".unit":  {Width: 100},
+			},
+			Motion: &verifyMotionObservation{
+				Found: true, Infinite: true, Duration: 1000,
+				Samples: []verifyMotionSample{
+					{Progress: 0, Value: "matrix(1, 0, 0, 1, 0, 0)"},
+					{Progress: 0.5, Value: "matrix(1, 0, 0, 1, " + formatFloat(advance/2) + ", 0)"},
+					{Progress: 1, Value: "matrix(1, 0, 0, 1, " + formatFloat(advance) + ", 0)"},
+				},
+			},
+		}, nil
+	}
+}
+
+// A measured cycle is loop evidence, which the answer gate requires before it
+// can publish a continuity claim.
+func TestVerifyToolMotionSetsLoopClass(t *testing.T) {
+	tool := NewVerifyTool(t.TempDir())
+	tool.GeometryProbe = motionProbe(-100)
+	result := tool.Execute(agent.Context{Ctx: context.Background()}, motionPlan())
+	if result.IsError {
+		t.Fatalf("a one-unit cycle failed: %s", result.Text)
+	}
+	if result.Verification == nil || result.Verification.Class != agent.VerificationLoop {
+		t.Fatalf("verification = %+v, want the LOOP class", result.Verification)
+	}
+	if !strings.Contains(result.Text, "cycle 100.0px = .unit width 100.0px (3 samples, infinite)") {
+		t.Fatalf("text = %q, want the measured cycle and unit", result.Text)
+	}
+	details := verifyDetails(t, result)
+	evidence := details["evidence"].([]map[string]any)
+	if _, ok := evidence[0]["motion"]; !ok {
+		t.Fatalf("motion samples missing from evidence: %#v", evidence[0])
+	}
+}
+
+// A cycle that advances by anything other than the repeated unit is a seam
+// failure, and the verdict must name both measured distances.
+func TestVerifyToolMotionCycleMismatchFails(t *testing.T) {
+	tool := NewVerifyTool(t.TempDir())
+	tool.GeometryProbe = motionProbe(-50)
+	result := tool.Execute(agent.Context{Ctx: context.Background()}, motionPlan())
+	if !result.IsError {
+		t.Fatalf("a half-unit cycle passed: %s", result.Text)
+	}
+	if !strings.Contains(result.Text, "advances 50px") || !strings.Contains(result.Text, "100px") {
+		t.Fatalf("failure = %q, want the advance and the unit width", result.Text)
+	}
+	if result.Verification != nil && result.Verification.Class == agent.VerificationLoop {
+		t.Fatal("a failing cycle was recorded as loop evidence")
+	}
+}
+
+// formatFloat keeps the synthetic matrices readable without pulling the full
+// number formatting into every case.
+func formatFloat(value float64) string {
+	return strconv.FormatFloat(value, 'f', -1, 64)
+}
+
+// A probe that never measured the page cannot leave the strongest class
+// behind. The class says what was observed, so a transport failure is not a
+// measured cycle even when a later check in the same plan passes.
+func TestVerifyToolMotionProbeErrorIsNotLoopEvidence(t *testing.T) {
+	tool := NewVerifyTool(t.TempDir())
+	tool.GeometryProbe = func(_ context.Context, _ string, _ verifyViewport, _ []string, _ *verifyMotionSpec, _ time.Duration) (verifyGeometryProbeResult, error) {
+		return verifyGeometryProbeResult{}, fmt.Errorf("connection reset")
+	}
+	result := tool.Execute(agent.Context{Ctx: context.Background()}, motionPlan())
+	if !result.IsError {
+		t.Fatalf("a failed probe passed: %s", result.Text)
+	}
+	if result.Verification != nil && result.Verification.Class == agent.VerificationLoop {
+		t.Fatalf("a failed probe was recorded as loop evidence: %+v", result.Verification)
+	}
+}
+
+// {url} is an origin, not the readiness page. A check that appends a path is
+// the common form, and both observed failures ("/index.html/index.html" and
+// ":8765index.html") came from the old expansion.
+func TestExpandVerifyURLUsesServiceOrigin(t *testing.T) {
+	base := "http://127.0.0.1:8765/index.html"
+	cases := []struct{ raw, want string }{
+		{"{url}/index.html", "http://127.0.0.1:8765/index.html"},
+		{"{url}/api?port={port}", "http://127.0.0.1:8765/api?port=8765"},
+		{"{url}/", "http://127.0.0.1:8765/"},
+	}
+	for _, test := range cases {
+		if got := expandVerifyURL(test.raw, base, "8765"); got != test.want {
+			t.Fatalf("expand %q = %q, want %q", test.raw, got, test.want)
+		}
+	}
+}
+
+func TestParseVerifyPlanMeasure(t *testing.T) {
+	plan, err := parseVerifyPlan(map[string]any{
+		"checks": []any{map[string]any{
+			"kind":    "browser",
+			"url":     "http://127.0.0.1:1/",
+			"measure": []any{".track", ".group", ".track"},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("parseVerifyPlan: %v", err)
+	}
+	measure := plan.Checks[0].Measure
+	if len(measure) != 2 || measure[0] != ".track" || measure[1] != ".group" {
+		t.Fatalf("measure = %#v, want the deduplicated selector order", measure)
+	}
+	if _, err := parseVerifyPlan(map[string]any{
+		"checks": []any{map[string]any{
+			"kind":    "command",
+			"command": "true",
+			"measure": []any{".track"},
+		}},
+	}); err == nil {
+		t.Fatal("measure on a command check parsed, want an error")
+	}
+}
+
+// Reading a width is an observation, not a passing claim. The values must reach
+// the model, and a measure-only plan must not count as verification evidence.
+func TestVerifyToolMeasureReportsValuesWithoutAsserting(t *testing.T) {
+	tool := NewVerifyTool(t.TempDir())
+	tool.GeometryProbe = func(_ context.Context, _ string, _ verifyViewport, _ []string, _ *verifyMotionSpec, _ time.Duration) (verifyGeometryProbeResult, error) {
+		return verifyGeometryProbeResult{Rects: map[string]*verifyRect{
+			".group": {Left: 40, Top: 300, Width: 1147.171875, Height: 260},
+		}}, nil
+	}
+	result := tool.Execute(agent.Context{Ctx: context.Background()}, map[string]any{
+		"checks": []any{map[string]any{
+			"kind":    "browser",
+			"url":     "http://127.0.0.1:1/",
+			"measure": []any{".group"},
+		}},
+	})
+	if result.IsError {
+		t.Fatalf("a measurement failed: %s", result.Text)
+	}
+	if result.Verifies {
+		t.Fatal("a measure-only check counted as verification")
+	}
+	for _, want := range []string{"1 measured selector(s)", "1147.2x260.0", "@ 40.0,300.0"} {
+		if !strings.Contains(result.Text, want) {
+			t.Fatalf("text = %q, want %q", result.Text, want)
+		}
+	}
+	if result.Verification != nil {
+		t.Fatalf("measure-only check carried verification evidence: %+v", result.Verification)
+	}
+}

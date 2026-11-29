@@ -284,8 +284,8 @@ func TestObservedClosedSurfaceTrajectoryIsBounded(t *testing.T) {
 	if errors.Is(runErr, agent.ErrTurnLimit) {
 		t.Fatal("the run ended at the turn limit instead of a semantic verdict")
 	}
-	if got := requests.Load(); got != 9 {
-		t.Fatalf("model requests = %d, want 9 (seven observations plus two refusals)", got)
+	if got := requests.Load(); got != 10 {
+		t.Fatalf("model requests = %d, want 10 (seven observations, two withheld refusals, one answer-only refusal)", got)
 	}
 	executed, refused := 0, 0
 	for _, turn := range turns {
@@ -297,15 +297,17 @@ func TestObservedClosedSurfaceTrajectoryIsBounded(t *testing.T) {
 			executed++
 		}
 	}
-	if executed != 7 || refused != 2 {
-		t.Fatalf("trajectory = %d executed, %d refused; want 7 and 2", executed, refused)
+	if executed != 7 || refused != 3 {
+		t.Fatalf("trajectory = %d executed, %d refused; want 7 and 3", executed, refused)
 	}
 	last := turns[len(turns)-1]
 	if len(last.Results) != 1 || !last.Results[0].Refused() {
 		t.Fatalf("final outcomes = %+v, want one refusal", last.Results)
 	}
-	if !strings.Contains(last.Results[0].Result.Text, "not offered") {
-		t.Fatalf("final refusal = %q, want the withheld-capability reason", last.Results[0].Result.Text)
+	// The last refusal is the answer-only request, not another withholding:
+	// the surface is closed, so the model was told to answer and ignored it.
+	if !strings.Contains(last.Results[0].Result.Text, "No tool is available") {
+		t.Fatalf("final refusal = %q, want the answer-boundary reason", last.Results[0].Result.Text)
 	}
 	got := agent.EvaluateTaskCompletion(agent.CompletionInput{
 		Turns:    turns,

@@ -296,3 +296,23 @@ func TestGrepDropsRipgrepMatchBeyondSearchWindow(t *testing.T) {
 		t.Fatalf("a windowed file was not disclosed: %s", text)
 	}
 }
+
+// An explicit search scope is not a way around the runtime-state boundary. The
+// model already holds the objective and plan; searching the persisted copy
+// spends turns without adding project evidence.
+func TestGrepRefusesProjectState(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".ohgo", "tasks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".ohgo", "tasks", "t.json"), []byte(`{"objective":"x"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result := NewGrepTool(root).Execute(testContext(), map[string]any{"pattern": "objective", "path": ".ohgo"})
+	if !result.IsError {
+		t.Fatalf("project state was searched: %q", result.Text)
+	}
+	if !strings.Contains(result.Text, "own task state") {
+		t.Fatalf("error = %q, want the runtime-state reason", result.Text)
+	}
+}

@@ -1219,6 +1219,15 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	const maxUnproductiveTurns = 2
 
 	tools := l.cfg.Tools
+	// A plan without an audit has nothing to decide and cannot close the
+	// evidence surface. Offering it let a mutation run spend a turn on a tool
+	// that answered "no preflight audit is installed" while every evidence
+	// tool stayed open, so the model kept probing after the change was already
+	// verified. The capability exists only where the host installed its
+	// review.
+	if l.cfg.AnswerPlanReview == nil {
+		tools = withoutToolNamed(tools, AnswerPlanToolName)
+	}
 
 	unproductiveTurns := 0
 	// forceAnswer closes the action surface for one request after the model
@@ -1226,11 +1235,10 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// the model's answer instead of a hard block; completion still decides
 	// whether that answer is sufficient.
 	forceAnswer := false
-	// answerRetried records that an answer-only request already came back
-	// without visible text. The action surface is closed, so there is nothing
-	// else the model can do; one further request is the bounded recovery. It
-	// covers both a forced answer after refusals and a natural evidence
-	// boundary where the first answer request produced only reasoning.
+	// answerRetried records that the bounded answer-only recovery has been
+	// spent, either because a forced answer came back without visible text or
+	// because the runtime just spent it after repeated refusals. The action
+	// surface is closed, so one further request is the whole recovery.
 	answerRetried := false
 	// reasoningRetried bounds the recovery for a mid-run turn that produced
 	// only hidden reasoning. The turn cannot act or answer, so one directive
@@ -2499,6 +2507,23 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				continue
 			}
 			forceAnswer = true
+			reportTurn()
+			continue
+		}
+		// The model ignored a partially offered surface and kept naming tools
+		// the projection withheld. Ending here would report a block with no
+		// answer, which the host can only show as a review: the user gets the
+		// refusal trace instead of what the runtime already observed. Spend the
+		// bounded answer-only recovery instead — close the surface, ask for
+		// prose from the established evidence, and let completion judge it.
+		// The recovery is spent exactly once; a second ignored request is
+		// terminal.
+		if !forceAnswer && !closed {
+			forceAnswer = true
+			answerRetried = true
+			if strings.TrimSpace(l.cfg.AnswerRequest) != "" {
+				nudges = append(nudges, l.cfg.AnswerRequest)
+			}
 			reportTurn()
 			continue
 		}

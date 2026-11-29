@@ -274,3 +274,33 @@ func TestEntityClaimSkipsDisclaimedIdentifier(t *testing.T) {
 		t.Fatalf("a plain assertion was accepted: %+v", issues)
 	}
 }
+
+// A schema observed as source (session 1336: DDL embedded in a Rust file) names
+// a table and its columns as separate tokens, while the answer writes the
+// relational coordinate `table.column`. Requiring the literal dotted token
+// reviewed `nodes.project` and `edges.source_id` as invented even though the
+// read schema declared both. A column the same table does not declare is still
+// invented.
+func TestEntityClaimAcceptsTableQualifiedColumns(t *testing.T) {
+	schema := "1\tconst SCHEMA: &str = r#\"\n" +
+		"2\tCREATE TABLE IF NOT EXISTS nodes (\n" +
+		"3\t    id TEXT PRIMARY KEY,\n" +
+		"4\t    project TEXT NOT NULL,\n" +
+		"5\t    label TEXT\n" +
+		"6\t);\n" +
+		"7\tCREATE TABLE edges (\n" +
+		"8\t    source_id TEXT NOT NULL,\n" +
+		"9\t    target_id TEXT NOT NULL\n" +
+		"10\t);\n" +
+		"11\t\"#;\n"
+	turns := []Turn{{Results: []ToolOutcome{readOutcome("crates/gry-db/src/schema.rs", schema)}}}
+	answer := "The `nodes.project` column scopes a node, and `edges.source_id` names the source endpoint."
+	if issues := claimScopeIssues(answer, turns); len(issues) != 0 {
+		t.Fatalf("a declared table column was reviewed as invented: %+v", issues)
+	}
+	invented := "The `nodes.summary` column scopes a node."
+	issues := claimScopeIssues(invented, turns)
+	if len(issues) == 0 || issues[0].Code != "unsupported_code_entity" {
+		t.Fatalf("a column the table does not declare was accepted: %+v", issues)
+	}
+}

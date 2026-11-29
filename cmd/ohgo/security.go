@@ -152,9 +152,8 @@ func (g *securityGate) Evaluate(call ai.ToolCall, tool agent.Tool) security.Deci
 					Scope:      req.Scope,
 					Risk:       req.Risk,
 					Mutates:    req.Mutates,
-					Reason: fmt.Sprintf(
-						"denied by workspace authority: %q is outside the workspace", target),
-					Rule: security.RuleOutsideWorkspace,
+					Reason:     outsideWorkspaceReason(target),
+					Rule:       security.RuleOutsideWorkspace,
 				}
 			}
 		}
@@ -342,13 +341,25 @@ func (g *securityGate) EvaluateCommand(command string) security.Decision {
 			Scope:      req.Scope,
 			Risk:       req.Risk,
 			Mutates:    req.Mutates,
-			Reason:     fmt.Sprintf("denied by workspace authority: %q is outside the workspace", target),
+			Reason:     outsideWorkspaceReason(target),
 			Rule:       security.RuleOutsideWorkspace,
 		}
 	}
 	req.TaskID, req.SessionID = g.identity()
 	ws := g.authorityInForce()
 	return g.policy.Evaluate(req, escapeAuthority{ws: workspaceOf(ws)}, nil)
+}
+
+// outsideWorkspaceReason renders the recovery path for a command that named a
+// host path. The bare rule violation left models retrying the same probe with a
+// different directory; naming the supported host-launch alternative is what
+// turns the refusal into a different action instead of another search.
+func outsideWorkspaceReason(target string) string {
+	return fmt.Sprintf(
+		"denied by workspace authority: %q is outside the workspace. Nothing ran. "+
+			"Use only paths inside the workspace; to open a workspace file in the host browser, "+
+			"run `open <file>` (macOS) or `xdg-open <file>` (Linux) instead of enumerating host application directories.",
+		target)
 }
 
 // workspaceOf recovers the workspace from an authority produced by this

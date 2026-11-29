@@ -85,6 +85,11 @@ Guidelines:
 - Make the smallest change that solves the problem. Do not refactor code the
   task did not ask you to touch.
 - Never guess a file's contents. Read it before editing it.
+- A screenshot or image the user attaches is symptom evidence, not proof of a
+  target. This runtime cannot decode images: do not attempt OCR, image
+  conversion, or pixel inspection. Identify the behaviour from the source,
+  reproduce or prove it with the verify tool's browser check and geometry
+  assertions, and state plainly that the image itself was not read.
 - When a tool fails, read the error and adjust. Do not retry the identical
   call.
 - Report what you did concisely, without restating the code back to the user.
@@ -115,7 +120,7 @@ const AnswerRequest = `Runtime: no tool is available for this response. Provide 
 // reached its answer boundary but the pre-prose claim preflight has not
 // passed. It asks for claims, not prose: the runtime audits each one against
 // the observations and reopens the evidence surface when a read is missing.
-const AnswerPlanRequest = `Runtime answer boundary: the evidence phase is complete. Before writing the final answer, call prepare_answer with every factual claim the answer will make, one complete declarative sentence per entry, and list honest scope limits separately under limitations. The runtime audits those claims against the observations and returns any missing reads. If a previous plan was refused, do not resubmit a refused claim unchanged: support it with the missing observation or move it to limitations. Do not write the answer in this request; the answer request follows an accepted plan.`
+const AnswerPlanRequest = `Runtime answer boundary: the evidence phase is complete. Before writing the final answer, call prepare_answer with every factual claim the answer will make, one complete declarative sentence per entry, and list honest scope limits separately under limitations. The runtime audits those claims against the observations and returns any missing reads. If a previous plan was refused, do not resubmit a refused claim unchanged: support it with the missing observation or move it to limitations. If the runtime state names a documentation/manifest conflict, include it in the plan with both sources and versions. Do not write the answer in this request; the answer request follows an accepted plan.`
 
 // AnswerPlanEvidenceRequest is the directive carried on the evidence request
 // after a refused plan. The plan tool is withheld on that request so the model
@@ -126,7 +131,7 @@ const AnswerPlanEvidenceRequest = `Runtime answer plan refused: prepare_answer n
 // It carries the exact claims the preflight audited, so the final answer is
 // composed from that ledger instead of silently strengthening an earlier
 // draft. Placeholders: {{claims}}, {{limitations}}.
-const AnswerPlanLedgerRequest = `Runtime accepted answer plan. The final answer must use only the factual claims below, preserve each claim's attribution and strength, and must not introduce a stronger claim, a new absolute quantifier, or an unledgered factual detail. Keep each claim's evidence class explicit: observed source, observed structure, documented (name the document), runtime, or inferred. A source observation is implementation evidence even when no live run was observed; do not recast it as a documentation claim. If documentation and a manifest or configuration disagree, name both sources and the conflict instead of silently choosing one. If a claim is stated as documentation ("the README describes..."), keep that attribution in the answer. Compose the answer from this ledger, not from an earlier draft.
+const AnswerPlanLedgerRequest = `Runtime accepted answer plan. The final answer must use only the factual claims below, preserve each claim's attribution and strength, and must not introduce a stronger claim, a new absolute quantifier, or an unledgered factual detail. Keep each claim's evidence class explicit: observed source, observed structure, documented (name the document), runtime, or inferred. A source observation is implementation evidence even when no live run was observed; do not recast it as a documentation claim. If documentation and a manifest or configuration disagree, name both sources, both versions, and the conflict instead of silently choosing one. If the runtime state names such a conflict, the final answer must state it. If a claim is stated as documentation ("the README describes..."), keep that attribution in the answer. Compose the answer from this ledger, not from an earlier draft.
 
 Accepted claims:
 {{claims}}
@@ -240,8 +245,15 @@ it) before your final answer so the task boundary and your plan agree. A blocked
 item is still open and keeps the task active.
 After a repository change, run the runtime's check tool for the tests, static
 analysis, or build the change needs. Use verify when acceptance requires a
-live service. A bash assertion is an observation, not the structured
-verification evidence the completion contract requires.
+live service. For a layout change, add a browser check with geometry
+assertions at the viewport widths that must hold; rendered text alone cannot
+prove alignment or containment. For an animation, motion, or loop change, add
+motion sampling to that browser check and set repeat to the element that
+repeats: the check then measures the timeline and the cycle advance instead of
+trusting a single snapshot. To read a width, height, or position, use the
+check's measure list; never invent a failing min/max bound to discover a value.
+A bash assertion is an observation, not the structured verification evidence
+the completion contract requires.
 Mutations remain subject to the runtime security policy.`
 	}
 	return ""

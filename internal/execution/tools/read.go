@@ -74,6 +74,10 @@ func (t *ReadTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	if err != nil {
 		return agent.ErrorResult("resolve path: %v", err)
 	}
+	if isProjectState(t.Root, path) {
+		return agent.ErrorResult("%s is this run's own task state (objective, plan, progress), not project source; "+
+			"it is already part of your context. Read the project files the change needs instead.", raw)
+	}
 
 	info, err := os.Stat(path)
 	if err != nil {
@@ -137,8 +141,18 @@ func (t *ReadTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	if len(data) == 0 {
 		return agent.Result{Text: fmt.Sprintf("%s is empty.", raw), Useless: true}
 	}
+	if kind, image := rasterImageKind(raw); image {
+		return agent.ErrorResult("%s", imageInputRefusal(raw, kind, len(data)))
+	}
+	// A binary file is not text. Returning the bytes with line numbers invites
+	// a model to interpret noise; name the file's kind and let it choose a
+	// text source or an observable check instead.
+	text := string(data)
+	if !isTextContent(text) {
+		return agent.ErrorResult("%s is a binary file (%d bytes); the read tool returns text only. Use a text source or verify the rendered result instead.", raw, len(data))
+	}
 
-	lines := strings.Split(string(data), "\n")
+	lines := strings.Split(text, "\n")
 	// A trailing newline produces a final empty element that is not a line.
 	if len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]

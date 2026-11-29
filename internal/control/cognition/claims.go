@@ -80,6 +80,10 @@ type ClaimSummary struct {
 	// TestNames are bounded test symbols from the same declarations. They
 	// carry the semantic signal a bare file count does not.
 	TestNames []string
+	// DocumentationManifestConflicts are version disagreements between prose
+	// and a dependency manifest. They are derived observations, not a
+	// publication veto; the answer must name both sources.
+	DocumentationManifestConflicts []DocumentationManifestConflict
 	// ImplementationPaths, ConfigurationPaths, and DocumentationPaths are
 	// bounded coordinates the model can cite. They are evidence, not authority.
 	ImplementationPaths []string
@@ -271,6 +275,12 @@ func (s *EvidenceState) ClaimSummary() ClaimSummary {
 		}
 	}
 	summary.Components = sortedComponentEvidence(components)
+	summary.DocumentationManifestConflicts = append([]DocumentationManifestConflict(nil), s.DocumentationConflicts...)
+	if len(summary.DocumentationManifestConflicts) == 0 {
+		// A state loaded from an older checkpoint predates the persisted
+		// findings; derive them once from the items that are still present.
+		summary.DocumentationManifestConflicts = s.DocumentationManifestConflictsFromItems()
+	}
 	return summary
 }
 
@@ -293,6 +303,17 @@ func (s ClaimSummary) EvidenceFrontier() []string {
 			}
 		}
 		out = append(out, line)
+	}
+	// A documentation/manifest conflict changes how the project must be
+	// described. It goes before every acquisition gap because another read
+	// will not resolve it: the answer has to name both observed sources.
+	conflictLines := 0
+	for _, conflict := range s.DocumentationManifestConflicts {
+		if conflictLines >= 2 {
+			break
+		}
+		add("conflict -> " + conflict.Summary() + "; name both sources")
+		conflictLines++
 	}
 	// Test behavior is the highest-information gap after a survey discovers
 	// tests: a file count or test name is not evidence of what the suite

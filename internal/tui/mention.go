@@ -28,6 +28,21 @@ func mentionTokenAt(runes []rune, i int) (length int, ok bool) {
 	if i > 0 && !unicode.IsSpace(runes[i-1]) {
 		return 0, false
 	}
+	// A quoted reference carries a path with spaces: @"Screenshot 4 PM.png".
+	// While the closing quote is still missing the token is prose, so typing
+	// does not style or resolve a half-written filename.
+	if i+1 < len(runes) && runes[i+1] == '"' {
+		for j := i + 2; j < len(runes); j++ {
+			if runes[j] != '"' {
+				continue
+			}
+			if j == i+2 {
+				return 0, false
+			}
+			return j + 1 - i, true
+		}
+		return 0, false
+	}
 	j := i + 1
 	for j < len(runes) && isMentionPathRune(runes[j]) {
 		j++
@@ -106,17 +121,34 @@ func parseMentions(text string) []string {
 		}
 		token := string(runes[i : i+length])
 		i += length
-		if strings.HasSuffix(token, "/") {
-			continue
-		}
-		path := strings.TrimPrefix(token, "@")
-		if path == "" || seen[path] {
+		path := mentionPath(token)
+		if path == "" || strings.HasSuffix(path, "/") || seen[path] {
 			continue
 		}
 		seen[path] = true
 		out = append(out, path)
 	}
 	return out
+}
+
+// mentionReference renders a path as an "@" reference. A path with whitespace
+// is quoted so the token boundary is explicit: the parser and the palette
+// share this one form, so what accept inserts is exactly what resolves.
+func mentionReference(path string) string {
+	if strings.ContainsAny(path, " \t") {
+		return `@"` + path + `"`
+	}
+	return "@" + path
+}
+
+// mentionPath returns the workspace path a mention token names, unwrapping the
+// quotes the reference formatter adds for a path with whitespace.
+func mentionPath(token string) string {
+	path := strings.TrimPrefix(token, "@")
+	if len(path) >= 2 && path[0] == '"' && path[len(path)-1] == '"' {
+		return path[1 : len(path)-1]
+	}
+	return path
 }
 
 // mentionContext resolves the "@" references in text into one system-context

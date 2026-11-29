@@ -1053,7 +1053,7 @@ func AssessBehavior(intent contract.IntentContract, snapshot *TargetSnapshot, ev
 			class = record.evidence.EffectiveClass()
 		}
 		switch class {
-		case VerificationBehavioral:
+		case VerificationBehavioral, VerificationMotion, VerificationLoop:
 			result.BehavioralVerifications++
 		case VerificationTest:
 			result.TestVerifications++

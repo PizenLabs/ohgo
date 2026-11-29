@@ -539,3 +539,42 @@ func TestStructureToolNamesTargetedExcludedPath(t *testing.T) {
 		t.Errorf("target rule = %q, want the decisive .gitignore line", rule)
 	}
 }
+
+// The overview's file list is bounded, so a Rust workspace with no parsed
+// packages used to show only "files 10 of 127" and force a separate ls to learn
+// that the sources live under crates/. The top-level summary answers that from
+// the whole snapshot in the same call.
+func TestStructureToolOverviewSummarisesTopLevelLayout(t *testing.T) {
+	files := map[string]string{"Cargo.toml": "[workspace]\nmembers = [\"crates/c01\"]\n"}
+	for i := 1; i <= 14; i++ {
+		files[fmt.Sprintf("crates/c%02d/src/lib.rs", i)] = "pub fn f() {}\n"
+	}
+	root := structureFixture(t, files)
+	tool := NewStructureTool(NewStructuralSource(root))
+
+	overview := tool.Execute(testContext(), map[string]any{})
+	if overview.IsError {
+		t.Fatalf("overview: %s", overview.Text)
+	}
+	for _, want := range []string{
+		"result: TRUNCATED (files 10 of 16)",
+		"top_level:",
+		"  - Cargo.toml (config: cargo_manifest)",
+		"  - go.mod (config: module)",
+		"  - crates/ (14 files)",
+	} {
+		if !strings.Contains(overview.Text, want) {
+			t.Errorf("overview missing %q:\n%s", want, overview.Text)
+		}
+	}
+	rows, ok := structureDetails(t, overview)["top_level"].([]map[string]any)
+	if !ok || len(rows) != 3 {
+		t.Fatalf("top_level = %#v, want three rows", structureDetails(t, overview)["top_level"])
+	}
+	if rows[0]["path"] != "Cargo.toml" || rows[0]["config"] != "cargo_manifest" {
+		t.Errorf("manifest row = %+v", rows[0])
+	}
+	if rows[2]["path"] != "crates" || rows[2]["files"] != 14 {
+		t.Errorf("directory row = %+v", rows[2])
+	}
+}

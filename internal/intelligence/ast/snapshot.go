@@ -88,6 +88,60 @@ func configFacts(files map[string]fileRecord, module string) []ConfigInfo {
 	return out
 }
 
+// topLevelLimit bounds the immediate-children summary. A repository root with
+// more entries than this is not describable by a flat list anyway; the total
+// is stated and the rest is a targeted query.
+const topLevelLimit = 24
+
+// topLevelFacts projects the repository root's immediate children from one
+// snapshot's file records.
+//
+// It counts every file below a directory, so a multi-crate or monorepo layout
+// is visible from one metadata-only overview. The returned order is manifests
+// first (alphabetically), then directories by subtree size, because that is the
+// order a reader uses to decide what to inspect next.
+func topLevelFacts(files map[string]fileRecord) ([]TopLevelInfo, bool) {
+	counts := map[string]int{}
+	manifests := map[string]string{}
+	for rel, rec := range files {
+		first, rest, nested := strings.Cut(rel, "/")
+		if !nested {
+			if rec.kind == FileConfig || rec.kind == FileManifest {
+				manifests[first] = configKind(first)
+			}
+			continue
+		}
+		if rest != "" {
+			counts[first]++
+		}
+	}
+	out := make([]TopLevelInfo, 0, len(counts)+len(manifests))
+	for name, kind := range manifests {
+		out = append(out, TopLevelInfo{Path: name, Config: kind})
+	}
+	for name, count := range counts {
+		out = append(out, TopLevelInfo{Path: name, Files: count})
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		iConfig, jConfig := out[i].Config != "", out[j].Config != ""
+		if iConfig != jConfig {
+			return iConfig
+		}
+		if iConfig {
+			return out[i].Path < out[j].Path
+		}
+		if out[i].Files != out[j].Files {
+			return out[i].Files > out[j].Files
+		}
+		return out[i].Path < out[j].Path
+	})
+	truncated := len(out) > topLevelLimit
+	if truncated {
+		out = out[:topLevelLimit]
+	}
+	return out, truncated
+}
+
 // configKind names the configuration role without parsing its contents.
 func configKind(rel string) string {
 	base := path.Base(rel)

@@ -56,6 +56,12 @@ func ReadWorkspaceFile(root, path string) (string, error) {
 	if info.IsDir() {
 		return "", fmt.Errorf("%q is a directory", path)
 	}
+	// An image is refused by kind before size: "over the context limit" reads
+	// as a budget complaint and invites a resize or conversion attempt, while
+	// the runtime cannot decode the result either way.
+	if kind, image := rasterImageKind(path); image {
+		return "", fmt.Errorf("%s", imageInputRefusal(path, kind, int(info.Size())))
+	}
 	if info.Size() > MentionFileMaxBytes {
 		return "", fmt.Errorf("%q is %d bytes, over the %d-byte context limit", path, info.Size(), MentionFileMaxBytes)
 	}
@@ -63,7 +69,11 @@ func ReadWorkspaceFile(root, path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return string(data), nil
+	text := string(data)
+	if !isTextContent(text) {
+		return "", fmt.Errorf("%q is a binary file (%d bytes) and cannot be attached as text context", path, len(data))
+	}
+	return text, nil
 }
 
 // WorkspaceMentions walks root and returns up to limit entries for "@"

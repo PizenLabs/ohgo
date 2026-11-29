@@ -890,7 +890,9 @@ the model said. Two properties keep the loop honest and small:
   `repository_overview`, not a literal target, because the answer lives in
   whichever implementation files realize the flow. An explicit literal path is
   still satisfied only by that coordinate; a parent listing does not prove an
-  inspected directory's contents.
+  inspected directory's contents. A well-known dotfile typed without its
+  leading dot (`gitignore`) resolves to the file (`.gitignore`) instead of
+  becoming an unbounded objective.
 - **Breadth is semantic, not a phrase list.** A repository subject ("this
   project", "the codebase", "the system", including a modified form such as
   "this Go e-commerce project") combined with an
@@ -920,7 +922,11 @@ the model said. Two properties keep the loop honest and small:
   a concrete path, the path is the edit boundary; completion re-resolves every
   named symbol after the change, so the run does not also demand a separate
   `symbols` lookup before editing. A targetless mutation keeps the coordinate
-  requirement.
+  requirement. Once a targetless change is observed, its pre-action
+  implementation observation is no longer required: the change cannot be
+  undone, and verification is the remaining gate. Without that transition a
+  configuration edit such as `.gitignore` could loop forever, because only
+  source content satisfies the observation and the edited file is not source.
 - **A conceptual mutation branch is bounded by its check.** A mutation that
   names no literal target but does name a repository concept and an explicit
   check ("investigate the checkout flow; if confirmed, fix it and run the
@@ -1112,10 +1118,13 @@ the model said. Two properties keep the loop honest and small:
   the runtime closes it for one answer-only request instead of blocking. If the
   model stops with no text at all immediately after that refusal-only turn, the
   empty stop is not an answer either: the loop drops the empty assistant message
-  and makes the same single answer-only request. If the surface was already
-  closed, or the model kept calling tools the projection had withheld, the run
-  reports `agent.ErrTaskBlocked`. A turn with any non-refused outcome is work and
-  resets the count. The presentation layer publishes the terminal verdict after
+  and makes the same single answer-only request. The same request follows a
+  model that keeps naming tools the projection withheld while other tools
+  remain offered: the surface is closed and the answer is the only remaining
+  output. A second refusal-only turn after that answer request is terminal and
+  the run reports `agent.ErrTaskBlocked`; the model has now ignored the answer
+  boundary itself. A turn with any non-refused outcome is work and resets the
+  count. The presentation layer publishes the terminal verdict after
   the turn's outcomes and text, so the transcript ends at the decision instead of
   appearing to execute work after it.
 - **Required external knowledge is real evidence.** An explicit external
@@ -1409,6 +1418,16 @@ is available. Its `contains` assertions inspect extracted page text rather than
 serialized markup, normalize whitespace, and treat adjacent element text as
 separated words; attributes and head/script/style content cannot satisfy them.
 The core plan never requires Chromium.
+
+A browser check may also assert DOM bounding boxes. `viewports` names up to six
+CSS pixel sizes, and `geometry` names up to sixteen assertions evaluated at every
+viewport: same-edge comparison with another selector, whole-rect containment
+(`within`), and inclusive numeric `min`/`max` bounds, each with a pixel
+tolerance. The headless CLI refuses widths below 500 CSS pixels, so geometry
+emulates the requested viewport through the DevTools protocol, then evaluates a
+probe that waits for fonts and two animation frames. The verdict names the
+failing viewport and measured pixels, and every rect is retained in the check
+evidence. Text-only browser checks keep the CLI path and need no viewport.
 
 Plan arguments accept the equivalent shapes models routinely emit: a service
 `cwd` may be workspace-relative or an absolute path inside the workspace (an

@@ -673,3 +673,51 @@ func TestClaimFrontierOverviewTestCountRequestsSemanticInventory(t *testing.T) {
 		t.Fatal("an overview count alone required a test read without naming a test")
 	}
 }
+
+// An overview test-file count is not a semantic inventory. The survey must
+// query tests before describing them, then read one test's assertions.
+func TestOverviewTestCountRequiresSemanticInventoryThenTestSource(t *testing.T) {
+	shape := broadShape(RepositoryFacts{Go: true})
+	state := NewEvidenceState()
+	observeReads(state, shape,
+		readEvidenceForTest("read-1", "README.md", "# Project"),
+		readEvidenceForTest("read-2", "backend/cmd/product/main.go", "package main\nfunc main() {}\n"),
+		readEvidenceForTest("read-3", "backend/internal/product/service.go", "package product\nfunc Serve() {}\n"),
+	)
+	state.ObserveOutcome(structureTestOutcome("overview-1", "overview", map[string]any{
+		"view": "overview", "graph_state": "CURRENT", "complete": true,
+		"partial": false, "truncated": false, "scope_complete": true,
+		"inventory_complete": true, "structural_complete": true,
+		"completeness": "COMPLETE", "test_files": 2, "total": 0,
+	}))
+
+	suff := EvaluateSufficiency(shape, state, ExecutionState{}, false)
+	if suff.State != Insufficient || !containsString(suff.Missing, "test_inventory_observed") {
+		t.Fatalf("overview-only tests = %s/%s missing %v, want the semantic inventory requirement",
+			suff.State, suff.Stage, suff.Missing)
+	}
+
+	state.ObserveOutcome(structureTestOutcome("tests-1", "tests", map[string]any{
+		"view": "tests", "graph_state": "CURRENT", "complete": true,
+		"partial": false, "truncated": false, "scope_complete": true,
+		"inventory_complete": true, "structural_complete": true,
+		"completeness": "COMPLETE", "test_files": 2, "total": 1,
+		"coordinates": []map[string]any{
+			{"path": "backend/internal/product/service_test.go", "line": 10, "symbol": "product.TestServe", "kind": "test"},
+		},
+	}))
+	suff = EvaluateSufficiency(shape, state, ExecutionState{}, false)
+	if containsString(suff.Missing, "test_inventory_observed") {
+		t.Fatalf("semantic inventory did not satisfy the survey: %v", suff.Missing)
+	}
+	if !containsString(suff.Missing, "test_behavior") {
+		t.Fatalf("semantic inventory did not require a test read: %v", suff.Missing)
+	}
+
+	state.ObserveOutcome(readEvidenceForTest("read-4",
+		"backend/internal/product/service_test.go", "package product\nfunc TestServe(t *testing.T) {}\n"))
+	suff = EvaluateSufficiency(shape, state, ExecutionState{}, false)
+	if suff.State != Sufficient || suff.Stage != StageAnswer {
+		t.Fatalf("after test source = %s/%s missing %v, want SUFFICIENT/answer", suff.State, suff.Stage, suff.Missing)
+	}
+}

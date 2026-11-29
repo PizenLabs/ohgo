@@ -1,0 +1,565 @@
+package tools
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/PizenLabs/ohgo/internal/execution/sandbox"
+)
+
+// DevTools protocol bounds. The geometry payload is a handful of rects, so a
+// generous cap still refuses a runaway page without truncating a real answer.
+const (
+	cdpMaxMessageBytes = 16 << 20
+	cdpWebSocketGUID   = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+)
+
+// runHeadlessGeometry launches one isolated headless browser, emulates the
+// requested viewport through the DevTools protocol, and returns the measured
+// rects plus visible page text. Emulation is required because the headless CLI
+// refuses window widths below 500 CSS pixels, which would make a mobile
+// viewport check silently assert the wrong layout.
+func runHeadlessGeometry(ctx context.Context, binary, rawURL string, viewport verifyViewport, selectors []string, motion *verifyMotionSpec, timeout time.Duration) (verifyGeometryProbeResult, error) {
+	var empty verifyGeometryProbeResult
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	dir, err := os.MkdirTemp("", "ohgo-geometry-")
+	if err != nil {
+		return empty, fmt.Errorf("%w: %v", errGeometryUnsupported, err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	args := []string{
+		"--headless",
+		"--disable-gpu",
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--disable-extensions",
+		"--disable-background-networking",
+		"--hide-scrollbars",
+		"--force-device-scale-factor=1",
+		"--remote-debugging-port=0",
+		"--remote-debugging-address=127.0.0.1",
+		"--user-data-dir=" + dir,
+		"about:blank",
+	}
+	if os.Getenv("OHGO_BROWSER_NO_SANDBOX") == "1" {
+		args = append([]string{"--no-sandbox"}, args...)
+	}
+	cmd := exec.CommandContext(runCtx, binary, args...)
+	sandbox.Configure(cmd)
+	stderr := newBoundedOutput(verifyEvidenceTailBytes * 2)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		return empty, fmt.Errorf("%w: %v", errGeometryUnsupported, err)
+	}
+	var (
+		waitMu  sync.Mutex
+		waitErr error
+		exited  = make(chan struct{})
+	)
+	go func() {
+		err := cmd.Wait()
+		waitMu.Lock()
+		waitErr = err
+		waitMu.Unlock()
+		close(exited)
+	}()
+	defer func() {
+		_ = sandbox.Kill(cmd)
+		<-exited
+	}()
+
+	port, err := waitDevToolsPort(runCtx, dir, exited, &waitMu, &waitErr)
+	if err != nil {
+		return empty, fmt.Errorf("%w: %v: %s", errGeometryUnsupported, err, stderr.Tail(verifyEvidenceTailBytes))
+	}
+	wsURL, err := newCDPTarget(runCtx, port)
+	if err != nil {
+		return empty, fmt.Errorf("%w: %v", errGeometryUnsupported, err)
+	}
+	client, err := dialCDP(runCtx, wsURL, timeout)
+	if err != nil {
+		return empty, fmt.Errorf("%w: %v", errGeometryUnsupported, err)
+	}
+	defer client.Close()
+
+	if err := client.call("Page.enable", nil, nil); err != nil {
+		return empty, fmt.Errorf("%w: %v", errGeometryUnsupported, err)
+	}
+	// Verification measures the default experience. Headless Chromium reports
+	// prefers-reduced-motion: reduce, which collapses every animation with the
+	// site's reduced-motion rule; a real run then edited product CSS so the
+	// harness could see motion. Emulate no-preference before navigation so the
+	// check observes what an ordinary visitor sees.
+	_ = client.call("Emulation.setEmulatedMedia", map[string]any{
+		"features": []any{map[string]any{
+			"name":  "prefers-reduced-motion",
+			"value": "no-preference",
+		}},
+	}, nil)
+	if err := client.call("Emulation.setDeviceMetricsOverride", map[string]any{
+		"width":             viewport.Width,
+		"height":            viewport.Height,
+		"deviceScaleFactor": 1,
+		"mobile":            false,
+		"screenWidth":       viewport.Width,
+		"screenHeight":      viewport.Height,
+	}, nil); err != nil {
+		return empty, fmt.Errorf("%w: %v", errGeometryUnsupported, err)
+	}
+	if err := client.call("Page.navigate", map[string]any{"url": rawURL}, nil); err != nil {
+		return empty, err
+	}
+	if err := client.waitEvent("Page.loadEventFired"); err != nil {
+		return empty, fmt.Errorf("waiting for page load: %w", err)
+	}
+	var evaluated cdpEvaluateResult
+	if err := client.call("Runtime.evaluate", map[string]any{
+		"expression":    geometryExpression(selectors, motion),
+		"awaitPromise":  true,
+		"returnByValue": true,
+	}, &evaluated); err != nil {
+		return empty, err
+	}
+	if evaluated.ExceptionDetails != nil {
+		detail := evaluated.ExceptionDetails.Text
+		if evaluated.ExceptionDetails.Exception != nil && evaluated.ExceptionDetails.Exception.Description != "" {
+			detail = evaluated.ExceptionDetails.Exception.Description
+		}
+		return empty, fmt.Errorf("page geometry script failed: %s", detail)
+	}
+	var observed verifyGeometryProbeResult
+	if err := json.Unmarshal(evaluated.Result.Value, &observed); err != nil {
+		return empty, fmt.Errorf("geometry result is not readable: %w", err)
+	}
+	return observed, nil
+}
+
+// waitDevToolsPort reads the port Chromium writes into its profile when asked
+// for an ephemeral debugging port.
+func waitDevToolsPort(ctx context.Context, dir string, exited <-chan struct{}, waitMu *sync.Mutex, waitErr *error) (int, error) {
+	path := filepath.Join(dir, "DevToolsActivePort")
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if data, err := os.ReadFile(path); err == nil {
+			line := strings.TrimSpace(strings.SplitN(string(data), "\n", 2)[0])
+			if port, parseErr := strconv.Atoi(line); parseErr == nil && port > 0 && port <= 65535 {
+				return port, nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return 0, fmt.Errorf("browser did not expose a DevTools port: %w", ctx.Err())
+		case <-exited:
+			waitMu.Lock()
+			err := waitErr
+			waitMu.Unlock()
+			return 0, fmt.Errorf("browser exited before exposing a DevTools port: %v", err)
+		case <-ticker.C:
+		}
+	}
+}
+
+// newCDPTarget creates a blank page target and returns its WebSocket URL.
+// Chrome requires PUT for /json/new; the GET fallback keeps compatibility with
+// older builds.
+func newCDPTarget(ctx context.Context, port int) (string, error) {
+	endpoint := fmt.Sprintf("http://127.0.0.1:%d/json/new?about:blank", port)
+	client := &http.Client{Timeout: 5 * time.Second}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return "", err
+	}
+	if response.StatusCode == http.StatusMethodNotAllowed {
+		_ = response.Body.Close()
+		request, err = http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return "", err
+		}
+		response, err = client.Do(request)
+		if err != nil {
+			return "", err
+		}
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return "", fmt.Errorf("create target: status %d", response.StatusCode)
+	}
+	var target struct {
+		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&target); err != nil {
+		return "", fmt.Errorf("read target: %w", err)
+	}
+	if target.WebSocketDebuggerURL == "" {
+		return "", errors.New("target has no WebSocket URL")
+	}
+	return target.WebSocketDebuggerURL, nil
+}
+
+// cdpClient is a minimal RFC 6455 WebSocket client for the DevTools protocol.
+// It deliberately has no dependency: the geometry probe needs one loopback
+// connection and a handful of JSON messages.
+type cdpClient struct {
+	conn   net.Conn
+	reader *bufio.Reader
+	nextID int
+	events []cdpMessage
+}
+
+type cdpMessage struct {
+	ID     int             `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  *cdpProtocolErr `json:"error,omitempty"`
+}
+
+type cdpProtocolErr struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type cdpEvaluateResult struct {
+	Result struct {
+		Value json.RawMessage `json:"value"`
+	} `json:"result"`
+	ExceptionDetails *struct {
+		Text      string `json:"text"`
+		Exception *struct {
+			Description string `json:"description"`
+		} `json:"exception"`
+	} `json:"exceptionDetails"`
+}
+
+func dialCDP(ctx context.Context, rawURL string, timeout time.Duration) (*cdpClient, error) {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	if parsed.Scheme != "ws" || parsed.Host == "" {
+		return nil, fmt.Errorf("unsupported DevTools URL %q", rawURL)
+	}
+	dialer := &net.Dialer{Timeout: timeout}
+	conn, err := dialer.DialContext(ctx, "tcp", parsed.Host)
+	if err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(timeout)
+	_ = conn.SetDeadline(deadline)
+
+	keyBytes := make([]byte, 16)
+	if _, err := rand.Read(keyBytes); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	key := base64.StdEncoding.EncodeToString(keyBytes)
+	handshake := fmt.Sprintf(
+		"GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n",
+		parsed.RequestURI(), parsed.Host, key)
+	if _, err := conn.Write([]byte(handshake)); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	reader := bufio.NewReader(conn)
+	response, err := http.ReadResponse(reader, &http.Request{Method: http.MethodGet, URL: parsed})
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusSwitchingProtocols {
+		_ = conn.Close()
+		return nil, fmt.Errorf("DevTools handshake: status %d", response.StatusCode)
+	}
+	expected := base64.StdEncoding.EncodeToString(sha1Sum([]byte(key + cdpWebSocketGUID)))
+	if response.Header.Get("Sec-WebSocket-Accept") != expected {
+		_ = conn.Close()
+		return nil, errors.New("DevTools handshake: invalid accept key")
+	}
+	return &cdpClient{conn: conn, reader: reader}, nil
+}
+
+func sha1Sum(data []byte) []byte {
+	sum := sha1.Sum(data)
+	return sum[:]
+}
+
+func (c *cdpClient) Close() { _ = c.conn.Close() }
+
+// call sends one command and reads until its response, retaining any events
+// that arrive before it so waitEvent can still see them.
+func (c *cdpClient) call(method string, params any, result any) error {
+	c.nextID++
+	id := c.nextID
+	message := map[string]any{"id": id, "method": method}
+	if params != nil {
+		message["params"] = params
+	}
+	payload, err := json.Marshal(message)
+	if err != nil {
+		return err
+	}
+	if err := c.writeFrame(0x1, payload); err != nil {
+		return err
+	}
+	for {
+		msg, err := c.readMessage()
+		if err != nil {
+			return err
+		}
+		if msg.ID == id {
+			if msg.Error != nil {
+				return fmt.Errorf("%s: %s", method, msg.Error.Message)
+			}
+			if result != nil && len(msg.Result) > 0 {
+				if err := json.Unmarshal(msg.Result, result); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		if msg.Method != "" {
+			c.events = append(c.events, msg)
+		}
+	}
+}
+
+// waitEvent waits for one protocol event, checking events already seen during
+// a previous call first.
+func (c *cdpClient) waitEvent(method string) error {
+	for index, event := range c.events {
+		if event.Method == method {
+			c.events = append(c.events[:index], c.events[index+1:]...)
+			return nil
+		}
+	}
+	for {
+		msg, err := c.readMessage()
+		if err != nil {
+			return err
+		}
+		if msg.Method == method {
+			return nil
+		}
+		if msg.Method != "" {
+			c.events = append(c.events, msg)
+		}
+	}
+}
+
+func (c *cdpClient) readMessage() (cdpMessage, error) {
+	payload, err := c.readFrame()
+	if err != nil {
+		return cdpMessage{}, err
+	}
+	var message cdpMessage
+	if err := json.Unmarshal(payload, &message); err != nil {
+		return cdpMessage{}, fmt.Errorf("DevTools message: %w", err)
+	}
+	return message, nil
+}
+
+func (c *cdpClient) readFrame() ([]byte, error) {
+	var message []byte
+	for {
+		var header [2]byte
+		if _, err := io.ReadFull(c.reader, header[:]); err != nil {
+			return nil, err
+		}
+		fin := header[0]&0x80 != 0
+		opcode := header[0] & 0x0f
+		masked := header[1]&0x80 != 0
+		length := int64(header[1] & 0x7f)
+		switch length {
+		case 126:
+			var extended [2]byte
+			if _, err := io.ReadFull(c.reader, extended[:]); err != nil {
+				return nil, err
+			}
+			length = int64(binary.BigEndian.Uint16(extended[:]))
+		case 127:
+			var extended [8]byte
+			if _, err := io.ReadFull(c.reader, extended[:]); err != nil {
+				return nil, err
+			}
+			unsigned := binary.BigEndian.Uint64(extended[:])
+			if unsigned > cdpMaxMessageBytes {
+				return nil, fmt.Errorf("DevTools frame exceeds %d bytes", cdpMaxMessageBytes)
+			}
+			length = int64(unsigned)
+		}
+		if length < 0 || int64(len(message))+length > cdpMaxMessageBytes {
+			return nil, fmt.Errorf("DevTools frame exceeds %d bytes", cdpMaxMessageBytes)
+		}
+		var mask [4]byte
+		if masked {
+			if _, err := io.ReadFull(c.reader, mask[:]); err != nil {
+				return nil, err
+			}
+		}
+		data := make([]byte, length)
+		if _, err := io.ReadFull(c.reader, data); err != nil {
+			return nil, err
+		}
+		if masked {
+			for index := range data {
+				data[index] ^= mask[index%4]
+			}
+		}
+		switch opcode {
+		case 0x8:
+			return nil, io.EOF
+		case 0x9:
+			if err := c.writeFrame(0xA, data); err != nil {
+				return nil, err
+			}
+			continue
+		case 0xA:
+			continue
+		case 0x0, 0x1, 0x2:
+			message = append(message, data...)
+			if fin {
+				return message, nil
+			}
+		default:
+			return nil, fmt.Errorf("DevTools frame opcode %d is unsupported", opcode)
+		}
+	}
+}
+
+func (c *cdpClient) writeFrame(opcode byte, payload []byte) error {
+	header := make([]byte, 0, 14)
+	header = append(header, 0x80|opcode)
+	switch {
+	case len(payload) < 126:
+		header = append(header, 0x80|byte(len(payload)))
+	case len(payload) <= 0xffff:
+		header = append(header, 0x80|126, byte(len(payload)>>8), byte(len(payload)))
+	default:
+		header = append(header, 0x80|127)
+		var extended [8]byte
+		binary.BigEndian.PutUint64(extended[:], uint64(len(payload)))
+		header = append(header, extended[:]...)
+	}
+	var mask [4]byte
+	if _, err := rand.Read(mask[:]); err != nil {
+		return err
+	}
+	header = append(header, mask[:]...)
+	masked := make([]byte, len(payload))
+	for index := range payload {
+		masked[index] = payload[index] ^ mask[index%4]
+	}
+	if _, err := c.conn.Write(header); err != nil {
+		return err
+	}
+	_, err := c.conn.Write(masked)
+	return err
+}
+
+// geometryExpression evaluates layout after fonts settle and two animation
+// frames. The rect map and visible text are returned together so a contains
+// assertion observes the same document the measurements came from.
+func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
+	encoded, _ := json.Marshal(selectors)
+	motionScript := "null"
+	if motion != nil {
+		spec, _ := json.Marshal(map[string]any{
+			"selector":  motion.Selector,
+			"property":  motion.Property,
+			"samples":   motion.Samples,
+			"tolerance": motion.Tolerance,
+		})
+		motionScript = `(function(spec){` +
+			// The timeline is sampled through the Web Animations API, so the
+			// result does not depend on wall-clock timing or a resize.
+			`var el=document.querySelector(spec.selector);` +
+			`var m={found:false,infinite:false,duration:0,samples:[]};` +
+			`if(!el||!el.getAnimations){return m;}` +
+			`var prop=spec.property||'transform';` +
+			`var camel=prop.replace(/-([a-z])/g,function(_,c){return c.toUpperCase();});` +
+			`var anims=el.getAnimations();` +
+			`var chosen=null,fallback=null;` +
+			`for(var j=0;j<anims.length;j++){` +
+			`var a=anims[j];if(!a.effect){continue;}` +
+			`var t=a.effect.getComputedTiming();` +
+			`if(typeof t.duration!=='number'||!(t.duration>0)){continue;}` +
+			`if(!fallback){fallback={a:a,t:t};}` +
+			`var keys=[];` +
+			`try{keys=a.effect.getKeyframes();}catch(e){}` +
+			`for(var k=0;k<keys.length;k++){` +
+			`if(Object.prototype.hasOwnProperty.call(keys[k],prop)||Object.prototype.hasOwnProperty.call(keys[k],camel)){chosen={a:a,t:t};break;}` +
+			`}` +
+			`if(chosen){break;}` +
+			`}` +
+			`if(!chosen){chosen=fallback;}` +
+			`if(!chosen){return m;}` +
+			`var duration=chosen.t.duration;` +
+			`var delay=(typeof chosen.t.delay==='number')?chosen.t.delay:0;` +
+			`var n=spec.samples||5;` +
+			// An infinite animation wraps at currentTime == duration, so the
+			// endpoint sample would read the next iteration's first frame (the
+			// same value as the start). Sampling a microsecond before the wrap
+			// reads the end of the cycle the user actually sees.
+			`var eps=Math.min(1,Math.max(1e-6,duration*1e-6));` +
+			`m.found=true;m.infinite=(chosen.t.iterations===Infinity);m.duration=duration;` +
+			`chosen.a.pause();` +
+			`for(var i=0;i<n;i++){` +
+			`var at=delay+duration*(i/(n-1));` +
+			`if(i===n-1){at=delay+duration-eps;}` +
+			`chosen.a.currentTime=at;` +
+			`var cs=getComputedStyle(el);` +
+			`var value=(cs.getPropertyValue(prop)||cs.transform||'none').trim();` +
+			`m.samples.push({progress:i/(n-1),value:value});` +
+			`}` +
+			`chosen.a.currentTime=delay;` +
+			`return m;` +
+			`})(` + string(spec) + `)`
+	}
+	return `(async function(){` +
+		`if(document.fonts&&document.fonts.ready){try{await Promise.race([document.fonts.ready,new Promise(function(r){setTimeout(r,1500);})]);}catch(e){}}` +
+		`await new Promise(function(r){requestAnimationFrame(function(){requestAnimationFrame(r);});});` +
+		// Boxes are measured at a fixed phase. Without this, a moving track
+		// reports whatever x its animation happened to reach, and the same
+		// plan produces different numbers on every run.
+		`try{document.getAnimations().forEach(function(a){a.pause();a.currentTime=0;});}catch(e){}` +
+		`var s=` + string(encoded) + `;var rects={};` +
+		`for(var i=0;i<s.length;i++){` +
+		`var e=document.querySelector(s[i]);` +
+		`if(!e){rects[s[i]]=null;continue;}` +
+		`var r=e.getBoundingClientRect();` +
+		`rects[s[i]]={x:r.x,y:r.y,left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height};` +
+		`}` +
+		`var text=document.body?document.body.innerText:'';` +
+		`if(text.length>200000){text=text.slice(0,200000);}` +
+		`var motion=` + motionScript + `;` +
+		`return {rects:rects,text:text,motion:motion};` +
+		`})()`
+}

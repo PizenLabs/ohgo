@@ -162,7 +162,18 @@ func (p *Projector) trackProgress(turns []agent.Turn, suff Sufficiency, novel in
 	}
 	completed := turns[tracker.lastTurn:]
 	advanced := false
+	// A turn the provider aborted with malformed tool syntax produced neither
+	// an attempt nor an answer. The loop spends its one recovery on it, so
+	// charging it to a semantic window shortens the model's budget for a
+	// failure it never saw and cannot avoid. Only a batch made entirely of
+	// such turns is exempt: a protocol failure next to a real observation is
+	// still a turn the model acted in.
+	semantic := false
 	for _, turn := range completed {
+		if len(turn.Results) == 0 && turn.Assistant.ProtocolResidue {
+			continue
+		}
+		semantic = true
 		for _, outcome := range turn.Results {
 			if outcome.Refused() || outcome.Result.IsError {
 				continue
@@ -175,6 +186,7 @@ func (p *Projector) trackProgress(turns []agent.Turn, suff Sufficiency, novel in
 			}
 		}
 	}
+	activity.onlyProtocolFailure = len(completed) > 0 && !semantic
 	if suff.Stage != tracker.stage || strings.Join(suff.Missing, "\x00") != tracker.missing ||
 		suff.Kind != tracker.kind ||
 		(suff.Stage != StageVerify && novel > 0) {
@@ -198,6 +210,11 @@ func (p *Projector) trackProgress(turns []agent.Turn, suff Sufficiency, novel in
 type turnActivity struct {
 	// mutated reports a change the runtime admitted and observed.
 	mutated bool
+	// onlyProtocolFailure reports that every completed turn in the batch was a
+	// provider tool-syntax failure the loop is recovering from. It is a
+	// protocol defect, not a failed action, so it must not consume a semantic
+	// window (verification, observation, or conclusion).
+	onlyProtocolFailure bool
 }
 
 // stall applies the semantic stop to a sufficiency verdict that has not
@@ -327,8 +344,9 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		// Progress is free while the window is open, but it cannot extend an
 		// already-exhausted window indefinitely: at that point it is a report
 		// boundary, not another investigation attempt.
-		if !lastTurnWasConclusionProgress(req.Turns) ||
-			p.conclusionTurns >= MaxConclusionObservationTurns {
+		if !activity.onlyProtocolFailure &&
+			(!lastTurnWasConclusionProgress(req.Turns) ||
+				p.conclusionTurns >= MaxConclusionObservationTurns) {
 			p.conclusionTurns++
 		}
 		if p.conclusionTurns > MaxConclusionObservationTurns {
@@ -352,15 +370,20 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// legitimate first pass over a multi-file project. It is deliberately not a
 	// wall-clock limit.
 	if preActionObservation(shape, suff) {
-		p.preActionTurns++
-		if p.preActionTurns > PreActionObservationAllowance(shape) {
-			suff.State = Blocked
-			suff.Stage = StageBlocked
-			suff.Kind = BlockProgressStalled
-			suff.Reasons = append(suff.Reasons,
-				fmt.Sprintf("the requested %s was not performed in %d observation turns; further evidence cannot be acquired by another survey",
-					preActionDeliverable(shape), p.preActionTurns))
-			suff.Next = []string{"perform the requested action with the tools already offered, or report the remaining gap and the work performed"}
+		// A provider protocol failure is not an observation attempt, so it
+		// leaves the window unchanged instead of charging the model for a turn
+		// it never saw.
+		if !activity.onlyProtocolFailure {
+			p.preActionTurns++
+			if p.preActionTurns > PreActionObservationAllowance(shape) {
+				suff.State = Blocked
+				suff.Stage = StageBlocked
+				suff.Kind = BlockProgressStalled
+				suff.Reasons = append(suff.Reasons,
+					fmt.Sprintf("the requested %s was not performed in %d observation turns; further evidence cannot be acquired by another survey",
+						preActionDeliverable(shape), p.preActionTurns))
+				suff.Next = []string{"perform the requested action with the tools already offered, or report the remaining gap and the work performed"}
+			}
 		}
 	} else if suff.Stage != StageExplore && suff.Stage != StageAct {
 		p.preActionTurns = 0
@@ -375,7 +398,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	if activity.mutated {
 		p.verifyTurns = 0
 	}
-	if suff.Stage == StageVerify && suff.Kind == BlockNone {
+	if suff.Stage == StageVerify && suff.Kind == BlockNone && !activity.onlyProtocolFailure {
 		p.verifyTurns++
 		if p.verifyTurns > MaxVerifyObservationTurns {
 			suff.State = Blocked

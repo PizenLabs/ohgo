@@ -80,9 +80,18 @@ const (
 	// completed, which is stronger than a static property but still not a
 	// live application observation.
 	VerificationTest VerificationClass = "TEST"
-	// VerificationBehavioral is a live service or browser observation. It is
-	// the only class that can support a claim about runtime behavior.
+	// VerificationBehavioral is a live service or browser observation. It
+	// supports a claim about runtime state and rendered content.
 	VerificationBehavioral VerificationClass = "BEHAVIORAL"
+	// VerificationMotion is a live observation of a property sampled across
+	// an animation timeline. It supports a claim that something moved, which a
+	// single rendered snapshot cannot establish.
+	VerificationMotion VerificationClass = "MOTION"
+	// VerificationLoop is a motion observation whose cycle boundary was
+	// measured: either the translation over one iteration equals the repeated
+	// unit, or the sampled state returns to where it started. It supports a
+	// claim that a motion repeats continuously.
+	VerificationLoop VerificationClass = "LOOP"
 )
 
 // EffectiveClass returns Class, or VerificationStatic when the field is unset.
@@ -92,7 +101,8 @@ const (
 // never a behavioral one.
 func (c VerificationClass) EffectiveClass() VerificationClass {
 	switch c {
-	case VerificationBehavioral, VerificationTest, VerificationStatic:
+	case VerificationBehavioral, VerificationMotion, VerificationLoop,
+		VerificationTest, VerificationStatic:
 		return c
 	default:
 		return VerificationStatic
@@ -103,6 +113,10 @@ func (c VerificationClass) EffectiveClass() VerificationClass {
 // evidence a verification plan produced.
 func (c VerificationClass) Rank() int {
 	switch c.EffectiveClass() {
+	case VerificationLoop:
+		return 5
+	case VerificationMotion:
+		return 4
 	case VerificationBehavioral:
 		return 3
 	case VerificationTest:
@@ -112,9 +126,21 @@ func (c VerificationClass) Rank() int {
 	}
 }
 
-// Behavioral reports whether the class observed runtime behavior.
+// Behavioral reports whether the class observed runtime behavior. Motion and
+// loop observations are strictly stronger than a behavioral snapshot, so they
+// satisfy every behavioral requirement.
 func (c VerificationClass) Behavioral() bool {
-	return c.EffectiveClass() == VerificationBehavioral
+	switch c.EffectiveClass() {
+	case VerificationBehavioral, VerificationMotion, VerificationLoop:
+		return true
+	default:
+		return false
+	}
+}
+
+// Loops reports whether the class measured a complete motion cycle.
+func (c VerificationClass) Loops() bool {
+	return c.EffectiveClass() == VerificationLoop
 }
 
 // VerificationEvidence records what a successful check actually checked.

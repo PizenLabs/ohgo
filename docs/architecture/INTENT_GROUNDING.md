@@ -143,7 +143,10 @@ before dispatch rather than executed or returned as a tool error (the closure
 contract lives in [`ARCHITECTURE.md`](ARCHITECTURE.md)). If the recovery also
 proposes only refused actions and emits no answer, the loop closes the
 still-open action surface and makes one answer-only request instead of
-blocking. The same recovery applies when the model stops with no text at all
+blocking. The same fallback applies when the refusal names a tool the
+projection withheld: a partially offered surface is still an action surface,
+so the runtime closes it and asks for the answer before reporting a block.
+The same recovery applies when the model stops with no text at all
 immediately after a refusal-only turn: an empty stop is not an answer, so the
 loop drops the empty assistant message and asks once for the answer from the
 evidence. Nothing can execute, so the evidence already gathered is the only
@@ -505,13 +508,18 @@ An explicit source citation (`path`, optionally with a line range) is supported
 by a whole or paged read, a shell content read, or a grep-shaped observation
 that reports `path:line: content` for a line inside the cited window. A
 listing or `find` result that only names the path is not content; an observed
-match outside the cited window does not support it. A sentence that names the
-path only to say it was not opened, read, or inspected is a limitation, not a
-citation. A package- or type-qualified reference (`checkout.New`,
-`StockReserver.Reserve`, `httpHandler.Checkout`) is supported by its package
-declaration, interface block, or receiver method in the observed source even
-though the dotted spelling never appears there. Runtime status tokens
-(`NOT_OBSERVED`, `PARTIAL`) are the runtime's vocabulary, not code entities.
+match outside the cited window does not support it. A sentence whose claim stops
+at presence (`contains`, `includes`, `lists`) is the one exception: a listing
+that named the path supports it, because that is all the sentence asserts. A
+role or behavior word turns the same citation back into a content claim that
+needs the file. A sentence that names the path only to say it was not opened,
+read, or inspected is a limitation, not a citation. A package-, type-, or
+container-qualified reference (`checkout.New`, `StockReserver.Reserve`,
+`nodes.project`) is supported by its package declaration, interface block,
+receiver method, or the body that opens after its qualifier (a SQL table
+declaration, for example) even though the dotted spelling never appears there.
+Runtime status tokens (`NOT_OBSERVED`, `PARTIAL`) are the runtime's vocabulary,
+not code entities.
 
 The claim audit applies to informational answers only. A mutation answer is
 judged by target, mutation, and verification evidence, not by its prose. The

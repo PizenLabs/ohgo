@@ -245,6 +245,13 @@ func ClassifyPrediction(text string) Prediction {
 		if i > 0 && !headMatches(readHeads, token) && containsPhrase(entry.text, executePhrases) {
 			executeClause = true
 		}
+		// A mutation signal in the leading clause is still the objective. A
+		// desire frame ("I want it to …") has no imperative head, so without
+		// this the eligible change would be read as the READ fallback and the
+		// runtime would refuse to perform the change it was asked for.
+		if clauseRequestsMutation(entry) {
+			executeClause = true
+		}
 	}
 	requestedText := strings.Join(requested, " ")
 	investigate := phraseEvidence(investigateHead, containsPhrase(requestedText, investigatePhrases))
@@ -514,15 +521,37 @@ func IsTaskFollowUp(text string) bool {
 // IsExecutionFollowUp reports whether a short request asks to perform the open
 // task's execution again, rather than to check the task's result.
 //
-// "Run it" after "run this project" is a new attempt at the action, not a
-// verification of the old one. It must attach to an open execution task so the
-// request is not refused as a new conflicting objective; a finished task does
-// not own it, so the attempt starts fresh and must produce its own observation.
+// "Run it" or "open it" after "run this project" is a new attempt at the
+// action, not a verification of the old one. It must attach to an open
+// execution task so the request is not refused as a new conflicting objective;
+// a finished task does not own it, so the attempt starts fresh and must produce
+// its own observation. The launch verbs matter because an execution task's
+// deliverable may be a window, not a process.
 func IsExecutionFollowUp(text string) bool {
-	switch normalizeRequest(text) {
+	// An acknowledgement may prefix the imperative ("ok, open it"). Strip it
+	// here rather than in politenessPrefixes: the general classifier reads the
+	// head verb, and dropping "ok" there also dropped the head of a new
+	// objective such as "ok, convert this project".
+	normalized := normalizeRequest(text)
+	for _, prefix := range []string{"ok", "okay", "alright"} {
+		if normalized == prefix {
+			return false
+		}
+		if strings.HasPrefix(normalized, prefix+" ") {
+			normalized = strings.TrimSpace(normalized[len(prefix):])
+			break
+		}
+	}
+	normalized = strings.TrimSpace(strings.TrimPrefix(normalized, ", "))
+	if normalized == "" {
+		return false
+	}
+	switch stripPoliteness(normalized) {
 	case "run it", "run this", "run that", "run it again", "run this again",
 		"start it", "start this", "start that", "start it again",
-		"launch it", "launch this", "launch that", "launch it again":
+		"launch it", "launch this", "launch that", "launch it again",
+		"open it", "open this", "open that", "open it again", "open this again",
+		"open the website", "open the site", "open the page", "open the app":
 		return true
 	default:
 		return false
@@ -971,6 +1000,9 @@ var executeHeads = map[string]bool{
 	"seed": true, "compile": true, "bundle": true, "connect": true,
 	"disconnect": true, "set": true, "tidy": true, "ensure": true,
 	"organize": true, "organise": true,
+	// Layout changes name the desired geometry. They are changes, not
+	// questions about it.
+	"limit": true, "constrain": true, "align": true,
 	// Running a service is execution, not understanding. "use", "serve",
 	// "start", and "launch" are how a request names a long-running capability
 	// ("use npx live-server test this project"); without them the classifier
@@ -1030,6 +1062,12 @@ var executePhrases = []string{
 	"start the server", "start the dev server", "start the development server",
 	"start the app", "start the application", "start it", "launch the",
 	"launch this", "launch it", "spin up", "boot the",
+	// A layout request often wraps the change in "I want to ...", so the head
+	// token is not a verb. These phrases keep the change visible without
+	// promoting a question, which the clause model already filters.
+	"limit the", "limit this", "limit it",
+	"constrain the", "constrain this", "constrain it",
+	"align the", "align this", "align it",
 	// Re work framing ("I want to redesign the page", "we should revamp it")
 	// puts a non-verb token at the head. The phrase keeps the change visible
 	// without promoting a question, which the clause model already filters.
@@ -1066,6 +1104,9 @@ var mutationHeads = map[string]bool{
 	"vendor": true, "pin": true, "port": true, "convert": true,
 	"seed": true, "set": true, "organize": true, "organise": true,
 	"ensure": true,
+	// Geometry verbs change an existing object rather than describing it:
+	// "limit the marquee to the content width" is a change.
+	"limit": true, "constrain": true, "align": true,
 	// The rework family changes the existing object rather than describing it.
 	"redesign": true, "rework": true, "revamp": true, "restyle": true,
 	"redo": true, "overhaul": true, "modernize": true, "modernise": true,
@@ -1087,6 +1128,12 @@ var mutationPhrases = []string{
 	"make the change", "make the fix", "make it work",
 	"commit the", "revert the", "replace the", "replace it", "patch the",
 	"bump the", "install the", "migrate the",
+	// A layout request often wraps the change in "I want to ...", so the head
+	// token is not a verb. The phrase is the only mutation signal in that
+	// clause, and the clause model keeps questions out.
+	"limit the", "limit this", "limit it",
+	"constrain the", "constrain this", "constrain it",
+	"align the", "align this", "align it",
 	// A rework phrase after a non-verb head ("I want to…", "we should…")
 	// still requests the change; the clause model keeps questions out.
 	"redesign the", "redesign this", "redesign that", "redesign it",
@@ -1100,6 +1147,29 @@ var mutationPhrases = []string{
 	"redraw the", "redraw this", "redraw it",
 	"reimplement the", "reimplement this", "reimplement it",
 	"rearchitect the", "rearchitect this", "rearchitect it",
+}
+
+// desiredStatePhrases name a required behaviour through a first-person desire
+// frame instead of an imperative verb. "I want it to loop" is a change
+// request even though its head is a pronoun; without the frame the
+// classifier falls back to READ, sets mutation=forbidden, and the runtime
+// refuses to perform the change the user asked for.
+//
+// The frame is deliberately narrow. A bare "I want to …" also introduces
+// epistemic requests ("I want to understand …"), while naming the object and
+// its infinitive ("I want it to …") asks for a different behaviour of that
+// object. The clause model still marks questions as asked, and a read-headed
+// clause is not promoted by a phrase alone.
+var desiredStatePhrases = []string{
+	"i want it to", "i want this to", "i want that to", "i want them to",
+	"i'd like it to", "i would like it to", "i need it to", "i need them to",
+	"we want it to", "we need it to",
+}
+
+// clauseDesiresChange reports whether one clause states a required behaviour
+// through a first-person desire frame.
+func clauseDesiresChange(clause string) bool {
+	return containsPhrase(clause, desiredStatePhrases)
 }
 
 // RequestsMutation reports whether a request clearly contains a clause that
@@ -1149,7 +1219,8 @@ func clauseRequestsMutation(entry clause) bool {
 		// effect ("make sure the timeout is applied").
 		return false
 	}
-	return !headMatches(readHeads, head) && containsPhrase(entry.text, mutationPhrases)
+	return !headMatches(readHeads, head) &&
+		(containsPhrase(entry.text, mutationPhrases) || clauseDesiresChange(entry.text))
 }
 
 // verificationObservationPhrases name observable behaviour a check can
