@@ -138,7 +138,7 @@ func geometryPlan() map[string]any {
 // the layout, while the passing desktop probe is not reported as a failure.
 func TestVerifyToolBrowserGeometryRunsAcrossViewports(t *testing.T) {
 	tool := NewVerifyTool(t.TempDir())
-	tool.GeometryProbe = func(_ context.Context, _ string, viewport verifyViewport, _ []string, _ time.Duration) (verifyGeometryProbeResult, error) {
+	tool.GeometryProbe = func(_ context.Context, _ string, viewport verifyViewport, _ []string, _ *verifyMotionSpec, _ time.Duration) (verifyGeometryProbeResult, error) {
 		if viewport.Width == 390 {
 			return verifyGeometryProbeResult{Rects: map[string]*verifyRect{
 				".row":  {Left: 0, Right: 390, Width: 390},
@@ -166,7 +166,7 @@ func TestVerifyToolBrowserGeometryRunsAcrossViewports(t *testing.T) {
 // as evidence, so a later reader can see the pixels the verdict rests on.
 func TestVerifyToolBrowserGeometryPassesAndReportsMeasurements(t *testing.T) {
 	tool := NewVerifyTool(t.TempDir())
-	tool.GeometryProbe = func(_ context.Context, _ string, _ verifyViewport, _ []string, _ time.Duration) (verifyGeometryProbeResult, error) {
+	tool.GeometryProbe = func(_ context.Context, _ string, _ verifyViewport, _ []string, _ *verifyMotionSpec, _ time.Duration) (verifyGeometryProbeResult, error) {
 		return verifyGeometryProbeResult{
 			Rects: map[string]*verifyRect{
 				".row":  {Left: 20, Right: 380, Width: 360},
@@ -202,7 +202,7 @@ func TestVerifyToolBrowserGeometryPassesAndReportsMeasurements(t *testing.T) {
 // A missing browser capability remains UNSUPPORTED, not a failed assertion.
 func TestVerifyToolBrowserGeometryReportsUnsupported(t *testing.T) {
 	tool := NewVerifyTool(t.TempDir())
-	tool.GeometryProbe = func(_ context.Context, _ string, _ verifyViewport, _ []string, _ time.Duration) (verifyGeometryProbeResult, error) {
+	tool.GeometryProbe = func(_ context.Context, _ string, _ verifyViewport, _ []string, _ *verifyMotionSpec, _ time.Duration) (verifyGeometryProbeResult, error) {
 		return verifyGeometryProbeResult{}, fmt.Errorf("%w: test", errGeometryUnsupported)
 	}
 	result := tool.Execute(agent.Context{Ctx: context.Background()}, geometryPlan())

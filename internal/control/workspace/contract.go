@@ -680,6 +680,17 @@ var expectedOutcomePatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b(?:should|must)\s+(?:be|equal|show|display|render|return)\b[^.]{0,60}?(?:\d|times|equal|same|instead\s+of)`),
 	regexp.MustCompile(`(?i)\b(?:no\s+longer|does\s+not|doesn't|must\s+not)\s+(?:crash(?:es)?|fail(?:s)?|error(?:s)?|hang(?:s)?|panic(?:s)?|leak(?:s)?|break(?:s)?|throw(?:s)?)\b`),
 	regexp.MustCompile(`(?i)\bexpected\s+(?:behaviou?r|result|output|value|outcome)\b`),
+	// A continuous outcome is observable without naming a file: "display
+	// continuously in a closed loop", "always fills the row".
+	regexp.MustCompile(`(?i)\b(?:continuously|endlessly|non-?stop|seamless(?:ly)?|` +
+		`closed[\s-]+loop|repeat(?:s|ing)?\s+(?:forever|endlessly)|loop(?:s|ing)?\s+(?:forever|endlessly)|` +
+		`never\s+(?:stops|breaks|jumps|resets))\b`),
+	// A defect contrast is an outcome: the named defect must stop happening.
+	// "instead of creating a gap" and "no flicker" are as checkable as
+	// "does not crash"; the noun is the observable state, not an adjective.
+	regexp.MustCompile(`(?i)\b(?:no|without|instead\s+of|never|always)\b[^.]{0,80}\b(?:gap|overlap|` +
+		`flicker|jump|stutter|lag|jank|blank|clip(?:ped)?|cut\s+off|overflow|misalign(?:ed|ment)?|` +
+		`ghost(?:ing)?|tearing|dead\s+space|whitespace|double\s+scroll)\b`),
 }
 
 // behavioralMutationObjective reports that the request's success condition is

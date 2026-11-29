@@ -41,7 +41,7 @@ func TestMutationWithStaticVerificationDoesNotCompleteBehavioralClaim(t *testing
 	turns := []Turn{
 		mutationTurn(),
 		classedVerification(VerificationStatic, contract.CheckAny),
-		answerTurn("The project section now scrolls seamlessly with no lag."),
+		answerTurn("The project section now scrolls seamlessly."),
 	}
 	verdict := EvaluateTaskCompletion(CompletionInput{
 		Turns:    turns,
@@ -109,7 +109,7 @@ func TestBehavioralVerificationSupportsBehavioralClaim(t *testing.T) {
 	// The same behavioral check proves rendered content, not motion. A
 	// stronger sentence must still be refused.
 	motion := FinalizeAnswer(behavioralMutationContract(), turns,
-		"The page scrolls seamlessly with no lag.", EvidenceProvenance{}, "")
+		"The page scrolls seamlessly.", EvidenceProvenance{}, "")
 	if motion.Audit.Approved() {
 		t.Fatal("a rendered-text check was promoted into proof of motion")
 	}

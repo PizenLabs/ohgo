@@ -358,6 +358,24 @@ func withinRoot(root, path string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// projectStateDir is where ohgo persists its own task state in a workspace
+// (objective, plan, progress, experience). It is runtime state, not project
+// source: a model that reads it spends turns re-deriving context the runtime
+// already injected, and a real run burned a dozen turns on these files.
+const projectStateDir = ".ohgo"
+
+// isProjectState reports whether an absolute, resolved path is inside the
+// workspace's own state directory. Only the workspace root is state; a nested
+// directory that happens to share the name is ordinary project content.
+func isProjectState(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return false
+	}
+	rel = filepath.ToSlash(rel)
+	return rel == projectStateDir || strings.HasPrefix(rel, projectStateDir+"/")
+}
+
 // checkCancelled reports a uniform error when the context is done, so every
 // tool aborts the same way instead of returning a partial result.
 func checkCancelled(ctx context.Context) error {

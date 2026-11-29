@@ -102,9 +102,33 @@ func TestReadWorkspaceFileRefusesDirectoryAndOversize(t *testing.T) {
 func TestReadWorkspaceFileRefusesBinary(t *testing.T) {
 	root := t.TempDir()
 	writeTree(t, root, map[string]string{
-		"Screenshot.png": "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
+		"payload.bin": "\x00\x01\x02\x03",
 	})
-	if _, err := ReadWorkspaceFile(root, "Screenshot.png"); err == nil {
+	if _, err := ReadWorkspaceFile(root, "payload.bin"); err == nil {
 		t.Fatal("a binary file was attached as text, want an error")
+	}
+}
+
+// An image is refused by kind, above the size limit, and the error names the
+// alternative. A 2.1 MB screenshot used to report only "over the 262144-byte
+// context limit", which invites a resize or OCR attempt the runtime still
+// cannot use. The observable contract is the directive, not the byte count.
+func TestReadWorkspaceFileRefusesImageWithVerificationAlternative(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{
+		"Screenshot.png": "\x89PNG\r\n\x1a\n" + strings.Repeat("\x00", MentionFileMaxBytes),
+	})
+	_, err := ReadWorkspaceFile(root, "Screenshot.png")
+	if err == nil {
+		t.Fatal("an image was attached as text context, want an error")
+	}
+	message := err.Error()
+	for _, want := range []string{"PNG image", "cannot decode images", "verify tool", "not read"} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("error = %q, want it to contain %q", message, want)
+		}
+	}
+	if strings.Contains(message, "context limit") {
+		t.Fatalf("error = %q, want the image directive instead of a size complaint", message)
 	}
 }

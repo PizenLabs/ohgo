@@ -195,6 +195,22 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		}
 	}
 
+	// Discarding uncommitted changes is not a normal mutation. The tree can
+	// hold the user's own work or a pending fix from an earlier run, and the
+	// runtime cannot restore it. Refusing here keeps a "clean baseline" from
+	// silently deleting the thing the task was asked to complete.
+	if segment, discards := discardingGitCommand(command); discards {
+		return agent.Result{
+			Text: fmt.Sprintf(
+				"command refused: %q discards uncommitted workspace changes. That work may be the user's "+
+					"or a previous run's; edit the files the task asks for directly, or ask the human to revert explicitly.",
+				segment),
+			IsError:      true,
+			Refused:      true,
+			FailureClass: agent.ToolFailureAuthorization,
+		}
+	}
+
 	// A per-call working directory is how a model scopes a build or test
 	// command to a submodule without a shell `cd`. It is resolved through the
 	// same containment rule as every other path argument: a command may move

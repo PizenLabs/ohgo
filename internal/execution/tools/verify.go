@@ -59,7 +59,7 @@ type VerifyTool struct {
 	// GeometryProbe measures selectors at one viewport. Nil uses the headless
 	// browser through the DevTools protocol. Tests substitute it to assert the
 	// measurement contract without launching a browser.
-	GeometryProbe func(ctx context.Context, rawURL string, viewport verifyViewport, selectors []string, timeout time.Duration) (verifyGeometryProbeResult, error)
+	GeometryProbe func(ctx context.Context, rawURL string, viewport verifyViewport, selectors []string, motion *verifyMotionSpec, timeout time.Duration) (verifyGeometryProbeResult, error)
 }
 
 // NewVerifyTool returns the verification capability for one workspace.
@@ -74,7 +74,11 @@ func NewVerifyTool(root string) *VerifyTool {
 			"opening pages, and killing the process. Browser checks are optional "+
 			"and report unsupported when no headless browser is available. A browser "+
 			"check can also measure DOM bounding boxes across viewport widths, so a "+
-			"layout alignment or containment requirement is verified as pixels, not prose.",
+			"layout alignment or containment requirement is verified as pixels, not prose; "+
+			"motion sampling measures an animation across one cycle, so movement and loop "+
+			"continuity are observed instead of asserted; measure reports box values "+
+			"without asserting, so reading a width never requires a deliberately "+
+			"failing bound. Browser checks emulate the default motion preference.",
 		map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -136,8 +140,10 @@ func NewVerifyTool(root string) *VerifyTool {
 								"type": "string", "description": "Short label for this check.",
 							},
 							"url": map[string]any{
-								"type":        "string",
-								"description": "Loopback URL. Supports {url} and {port} from the discovered service URL; defaults to the service URL.",
+								"type": "string",
+								"description": "Loopback URL. {url} expands to the service origin (scheme://host:port), " +
+									"so {url}/index.html is always valid; {port} expands to its port. " +
+									"An omitted URL defaults to the readiness page.",
 							},
 							"status": map[string]any{
 								"type":        "integer",
@@ -156,6 +162,8 @@ func NewVerifyTool(root string) *VerifyTool {
 							},
 							"viewports": verifyViewportsSchema(),
 							"geometry":  verifyGeometrySchema(),
+							"motion":    verifyMotionSchema(),
+							"measure":   verifyMeasureSchema(),
 							"command": map[string]any{
 								"type":        "string",
 								"description": "Command for a command check.",
@@ -258,6 +266,8 @@ type verifyCheckPlan struct {
 	Contains  []string
 	Viewports []verifyViewport
 	Geometry  []verifyGeometryAssertion
+	Motion    *verifyMotionSpec
+	Measure   []string
 	Command   string
 	Timeout   time.Duration
 }
@@ -419,7 +429,7 @@ func (t *VerifyTool) execute(ctx agent.Context, args map[string]any) agent.Resul
 		Details:      details,
 		Executes:     service != nil || anyCommandCheck(results),
 		Finished:     true,
-		Verifies:     verdict.Status == "PASS",
+		Verifies:     verdict.Status == "PASS" && anyCheckAsserts(results),
 		Verification: verification,
 		Mutates:      anyCheckMutated(results),
 	}
@@ -959,9 +969,23 @@ func expandVerifyURL(raw, baseURL, port string) string {
 	if raw == "" {
 		return ""
 	}
-	raw = strings.ReplaceAll(raw, "{url}", strings.TrimSuffix(baseURL, "/"))
+	raw = strings.ReplaceAll(raw, "{url}", verifyOrigin(baseURL))
 	raw = strings.ReplaceAll(raw, "{port}", port)
 	return raw
+}
+
+// verifyOrigin returns the scheme and host of a service URL.
+//
+// {url} used to expand to the whole readiness URL, so {url}/index.html became
+// /index.html/index.html when readiness named a page. The origin is the part a
+// path can always be appended to, and the readiness page remains the default
+// when a check omits its URL.
+func verifyOrigin(rawURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return strings.TrimSuffix(strings.TrimSpace(rawURL), "/")
+	}
+	return parsed.Scheme + "://" + parsed.Host
 }
 
 type verifyCheckResult struct {
@@ -978,6 +1002,10 @@ type verifyCheckResult struct {
 	ExitCode     int
 	Output       string
 	Geometry     []verifyGeometryMeasurement
+	Motion       []verifyMotionMeasurement
+	// Asserts reports whether the check made a claim that can pass or fail.
+	// A measure-only browser check observes values but proves nothing.
+	Asserts      bool
 	Verification *agent.VerificationEvidence
 	Mutated      bool
 }
@@ -988,7 +1016,7 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 		timeout = DefaultVerifyCheckTimeout
 	}
 	started := time.Now()
-	result := verifyCheckResult{Kind: check.Kind, Name: check.Name, Command: check.Command}
+	result := verifyCheckResult{Kind: check.Kind, Name: check.Name, Command: check.Command, Asserts: true}
 	switch check.Kind {
 	case "http":
 		if strings.TrimSpace(check.URL) == "" {
@@ -1045,7 +1073,7 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 			result.Detail = "browser check requires a URL or a service with a discovered URL"
 			return result
 		}
-		if len(check.Geometry) > 0 {
+		if len(check.Geometry) > 0 || check.Motion != nil || len(check.Measure) > 0 {
 			geometry := t.runGeometryCheck(ctx, check, timeout)
 			geometry.Duration = time.Since(started)
 			return geometry
@@ -1334,11 +1362,13 @@ func verificationEvidence(plan verifyPlan, results []verifyCheckResult) *agent.V
 	}
 	bestClass := -1
 	bestRank := -1
+	found := false
 	for _, result := range results {
 		candidate := result.Verification
 		if candidate == nil {
 			continue
 		}
+		found = true
 		class := candidate.Class.Rank()
 		rank := verificationCheckRank(candidate.EffectiveCheck())
 		if class > bestClass || (class == bestClass && rank > bestRank) {
@@ -1346,6 +1376,12 @@ func verificationEvidence(plan verifyPlan, results []verifyCheckResult) *agent.V
 			bestRank = rank
 			evidence = candidate
 		}
+	}
+	// A measure-only browser check makes no claim, so it carries no evidence.
+	// Reporting a default static class would let a pure observation satisfy a
+	// verification requirement it never asserted.
+	if !found && len(results) > 0 {
+		return nil
 	}
 	// A service that reached readiness is live-runtime evidence, but it does
 	// not upgrade a shell assertion into a behavioral observation. HTTP and
@@ -1357,6 +1393,17 @@ func verificationEvidence(plan verifyPlan, results []verifyCheckResult) *agent.V
 
 // verificationCheckRank prefers the strongest check a plan produced. A test is
 // stronger than a build, which is stronger than an untyped behavioural check.
+// anyCheckAsserts reports whether the plan made at least one claim. A plan of
+// pure measurements is an observation, not verification evidence.
+func anyCheckAsserts(results []verifyCheckResult) bool {
+	for _, result := range results {
+		if result.Asserts {
+			return true
+		}
+	}
+	return false
+}
+
 func verificationCheckRank(check contract.VerificationCheck) int {
 	switch check {
 	case contract.CheckTest:
@@ -1516,6 +1563,26 @@ func verificationDetails(plan verifyPlan, service *verifyService, results []veri
 				})
 			}
 			item["geometry"] = measurements
+		}
+		if len(result.Motion) > 0 {
+			samples := make([]map[string]any, 0, len(result.Motion))
+			for _, measurement := range result.Motion {
+				phases := make([]map[string]any, 0, len(measurement.Observation.Samples))
+				for _, phase := range measurement.Observation.Samples {
+					phases = append(phases, map[string]any{
+						"progress": phase.Progress,
+						"value":    phase.Value,
+					})
+				}
+				samples = append(samples, map[string]any{
+					"viewport": measurement.Viewport.String(),
+					"found":    measurement.Observation.Found,
+					"infinite": measurement.Observation.Infinite,
+					"duration": measurement.Observation.Duration,
+					"samples":  phases,
+				})
+			}
+			item["motion"] = samples
 		}
 		checkDetails = append(checkDetails, item)
 	}
@@ -1703,11 +1770,21 @@ func parseCheckPlan(raw map[string]any) (verifyCheckPlan, error) {
 		return plan, err
 	}
 	plan.Geometry = geometry
-	if len(plan.Viewports) > 0 && len(plan.Geometry) == 0 {
-		return plan, fmt.Errorf("viewports requires at least one geometry assertion")
+	motion, err := parseMotion(raw["motion"])
+	if err != nil {
+		return plan, err
 	}
-	if len(plan.Geometry) > 0 && plan.Kind != "browser" {
-		return plan, fmt.Errorf("geometry requires the browser check kind")
+	plan.Motion = motion
+	measure, err := parseMeasure(raw["measure"])
+	if err != nil {
+		return plan, err
+	}
+	plan.Measure = measure
+	if len(plan.Viewports) > 0 && len(plan.Geometry) == 0 && plan.Motion == nil && len(plan.Measure) == 0 {
+		return plan, fmt.Errorf("viewports requires at least one geometry assertion, motion sample, or measured selector")
+	}
+	if (len(plan.Geometry) > 0 || plan.Motion != nil || len(plan.Measure) > 0) && plan.Kind != "browser" {
+		return plan, fmt.Errorf("geometry, motion, and measure require the browser check kind")
 	}
 	if timeout, ok := raw["timeout_ms"]; ok {
 		parsed, err := milliseconds(timeout)

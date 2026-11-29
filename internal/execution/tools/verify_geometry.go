@@ -73,10 +73,12 @@ type verifyGeometryMeasurement struct {
 	Rect     verifyRect
 }
 
-// verifyGeometryProbeResult is one viewport's observable layout.
+// verifyGeometryProbeResult is one viewport's observable layout and, when
+// requested, one animation's sampled timeline.
 type verifyGeometryProbeResult struct {
-	Rects map[string]*verifyRect `json:"rects"`
-	Text  string                 `json:"text"`
+	Rects  map[string]*verifyRect   `json:"rects"`
+	Text   string                   `json:"text"`
+	Motion *verifyMotionObservation `json:"motion"`
 }
 
 // verifyViewportsSchema is the model-facing viewport list schema.
@@ -433,7 +435,11 @@ func evaluateGeometry(assertions []verifyGeometryAssertion, rects map[string]*ve
 // UNSUPPORTED, while a page that fails to report the measured elements is a
 // verification failure.
 func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, timeout time.Duration) verifyCheckResult {
-	result := verifyCheckResult{Kind: check.Kind, Name: check.Name}
+	result := verifyCheckResult{
+		Kind:    check.Kind,
+		Name:    check.Name,
+		Asserts: len(check.Geometry) > 0 || check.Motion != nil,
+	}
 	target, err := loopbackURL(check.URL)
 	if err != nil {
 		result.Status = "FAIL"
@@ -450,8 +456,8 @@ func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, 
 			result.Detail = err.Error()
 			return result
 		}
-		probe = func(ctx context.Context, rawURL string, viewport verifyViewport, selectors []string, timeout time.Duration) (verifyGeometryProbeResult, error) {
-			return runHeadlessGeometry(ctx, binary, rawURL, viewport, selectors, timeout)
+		probe = func(ctx context.Context, rawURL string, viewport verifyViewport, selectors []string, motion *verifyMotionSpec, timeout time.Duration) (verifyGeometryProbeResult, error) {
+			return runHeadlessGeometry(ctx, binary, rawURL, viewport, selectors, motion, timeout)
 		}
 	}
 	viewports := check.Viewports
@@ -459,12 +465,20 @@ func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, 
 		viewports = []verifyViewport{{Width: DefaultVerifyViewportWidth, Height: DefaultVerifyViewportHeight}}
 	}
 	selectors := geometrySelectors(check.Geometry)
+	for _, extra := range [][]string{motionSelectors(check.Motion), check.Measure} {
+		for _, selector := range extra {
+			if !containsString(selectors, selector) {
+				selectors = append(selectors, selector)
+			}
+		}
+	}
 	checkCtx, cancel := context.WithTimeout(ctx.Ctx, timeout)
 	defer cancel()
 
 	var failures []string
 	var measurements []verifyGeometryMeasurement
 	var observedText []string
+	loopVerified := check.Motion != nil
 	for _, viewport := range viewports {
 		remaining := timeout
 		if deadline, ok := checkCtx.Deadline(); ok {
@@ -472,9 +486,10 @@ func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, 
 		}
 		if remaining <= 0 {
 			failures = append(failures, "browser geometry timed out")
+			loopVerified = false
 			break
 		}
-		observed, probeErr := probe(checkCtx, target.String(), viewport, selectors, remaining)
+		observed, probeErr := probe(checkCtx, target.String(), viewport, selectors, check.Motion, remaining)
 		if probeErr != nil {
 			if errors.Is(probeErr, errGeometryUnsupported) {
 				result.Status = "UNSUPPORTED"
@@ -483,6 +498,7 @@ func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, 
 				return result
 			}
 			failures = append(failures, fmt.Sprintf("viewport %s: %v", viewport, probeErr))
+			loopVerified = false
 			continue
 		}
 		observedText = append(observedText, observed.Text)
@@ -496,12 +512,35 @@ func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, 
 		for _, failure := range evaluateGeometry(check.Geometry, observed.Rects) {
 			failures = append(failures, fmt.Sprintf("viewport %s: %s", viewport, failure))
 		}
+		if check.Motion != nil {
+			if observed.Motion != nil {
+				result.Motion = append(result.Motion, verifyMotionMeasurement{
+					Viewport: viewport, Observation: *observed.Motion,
+				})
+			}
+			motionFailures, closed := evaluateMotion(check.Motion, observed.Motion, observed.Rects)
+			for _, failure := range motionFailures {
+				failures = append(failures, fmt.Sprintf("viewport %s: %s", viewport, failure))
+			}
+			if !closed {
+				loopVerified = false
+			}
+		}
 	}
 	result.Target = check.URL
-	result.Verification = &agent.VerificationEvidence{
-		Command: check.URL,
-		Check:   contract.CheckAny,
-		Class:   agent.VerificationBehavioral,
+	class := agent.VerificationBehavioral
+	if check.Motion != nil {
+		class = agent.VerificationMotion
+		if loopVerified {
+			class = agent.VerificationLoop
+		}
+	}
+	if result.Asserts {
+		result.Verification = &agent.VerificationEvidence{
+			Command: check.URL,
+			Check:   contract.CheckAny,
+			Class:   class,
+		}
 	}
 	result.Geometry = measurements
 	if len(check.Contains) > 0 {
@@ -523,6 +562,40 @@ func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, 
 		return result
 	}
 	result.Status = "PASS"
-	result.Detail = fmt.Sprintf("%d geometry assertion(s) across %d viewport(s)", len(check.Geometry), len(viewports))
+	var parts []string
+	if len(check.Geometry) > 0 {
+		parts = append(parts, fmt.Sprintf("%d geometry assertion(s)", len(check.Geometry)))
+	}
+	if check.Motion != nil {
+		verb := "motion sampled"
+		if class == agent.VerificationLoop {
+			verb = "motion cycle measured"
+		}
+		parts = append(parts, verb)
+	}
+	if len(check.Measure) > 0 {
+		parts = append(parts, fmt.Sprintf("%d measured selector(s)", len(check.Measure)))
+	}
+	result.Detail = fmt.Sprintf("%s across %d viewport(s)", strings.Join(parts, ", "), len(viewports))
+	if line := motionText(check.Motion, result.Motion, result.Geometry); line != "" {
+		result.Detail += "; " + line
+	}
+	if measured := measuredText(check.Measure, result.Geometry); measured != "" {
+		result.Detail += "; " + measured
+		if len(result.Detail) > 1600 {
+			result.Detail = result.Detail[:1580] + " …"
+		}
+	}
 	return result
+}
+
+// containsString reports membership without importing a set type for a list
+// this small.
+func containsString(list []string, value string) bool {
+	for _, entry := range list {
+		if entry == value {
+			return true
+		}
+	}
+	return false
 }

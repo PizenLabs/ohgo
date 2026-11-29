@@ -25,15 +25,25 @@ var runtimeRenderingPattern = regexp.MustCompile(
 	`(?i)\b(?:renders?|rendered|rendering|serves?|served|responding|responds|` +
 		`loads?|loaded|shows?|shown|displayed\s+as|displays\s+as)\b`)
 
-// unmeasuredBehaviorPattern names a motion or performance claim. No current
-// verification class measures whether an animation moves, a scroll is
-// seamless, or a page has no lag. A browser text check proves the rendered
-// content, not the motion; a static check proves even less. These claims stay
-// unverified until the runtime has an observation that actually measures them.
-var unmeasuredBehaviorPattern = regexp.MustCompile(
-	`(?i)\b(?:seamless(?:ly)?|without\s+(?:any\s+)?lag|no\s+lag|smooth(?:ly)?|` +
-		`jank(?:y|iness)?|works?|moves?|moving|scrolls?|scrolled|animates?|animating|` +
-		`loops?|looping|slides?|sliding|plays?|playing)\b`)
+// performanceClaimPattern names a claim about timing or resource use. No
+// verification class measures frame timing, latency, or load cost, so these
+// stay unverified no matter how many motion or geometry samples passed.
+var performanceClaimPattern = regexp.MustCompile(
+	`(?i)\b(?:jank(?:y|iness)?|no\s+lag|without\s+(?:any\s+)?lag|smooth(?:ly)?|` +
+		`fps|frame\s+rate|latency|responsive|fast(?:er)?|slow(?:er)?|performance)\b`)
+
+// motionClaimPattern names movement over time. A rendered snapshot cannot
+// establish it; a sampled animation timeline (VerificationMotion) can.
+var motionClaimPattern = regexp.MustCompile(
+	`(?i)\b(?:moves?|moving|scrolls?|scrolled|animates?|animating|` +
+		`slides?|sliding|plays?|playing|has\s+motion)\b`)
+
+// loopClaimPattern names a continuous cycle: the animation repeats and the
+// seam closes. Only a loop-class observation measured the cycle boundary.
+var loopClaimPattern = regexp.MustCompile(
+	`(?i)\b(?:loops?|looping|repeats?|repeating|cycles?|cycling|` +
+		`continuously|endlessly|non-?stop|seamless(?:ly)?|closed[\s-]+loop|` +
+		`wraps?\s+around|without\s+(?:a\s+)?(?:gap|jump|break|reset))\b`)
 
 // runtimePagePattern catches a present-tense observation whose subject is the
 // running artifact. "The page shows the cards" is runtime behavior; "the card
@@ -52,11 +62,12 @@ var runtimeStatePattern = regexp.MustCompile(
 // AssessVerificationClaims checks whether a mutation or execution answer
 // claims observed behavior that the run's verification class cannot support.
 //
-// Only VerificationBehavioral after the last change can support these claims.
-// A test run is not a live observation, and a static build or shell assertion
-// is weaker still. The audit is intentionally conservative: implementation
-// statements that do not use an observation verb are left to the existing
-// source and target audits.
+// A rendering claim needs behavioral evidence after the last change. Movement
+// needs a sampled timeline (VerificationMotion), and continuity needs a
+// measured cycle boundary (VerificationLoop). A test run is not a live
+// observation, and a static build or shell assertion is weaker still. The
+// audit is intentionally conservative: implementation statements that do not
+// use an observation verb are left to the existing source and target audits.
 func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answer string) contract.GroundingAssessment {
 	assessment := contract.GroundingAssessment{Verdict: contract.GroundingPass}
 	if intent.Kind != contract.ObjectiveMutation && intent.Kind != contract.ObjectiveExecution {
@@ -77,12 +88,15 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 			continue
 		}
 		rendering := runtimeRenderingPattern.MatchString(sentence)
-		motion := unmeasuredBehaviorPattern.MatchString(sentence)
+		motion := motionClaimPattern.MatchString(sentence)
+		loop := loopClaimPattern.MatchString(sentence)
+		performance := performanceClaimPattern.MatchString(sentence)
 		page := runtimePagePattern.MatchString(sentence)
-		if !rendering && !motion && !page {
+		if !rendering && !motion && !loop && !performance && !page {
 			continue
 		}
-		if runtimeObserved && runtimeStatePattern.MatchString(sentence) && !rendering && !motion {
+		if runtimeObserved && runtimeStatePattern.MatchString(sentence) &&
+			!rendering && !motion && !loop && !performance {
 			// "The service is running" is exactly what a live runtime
 			// observation proves, even without an HTTP/browser assertion.
 			continue
@@ -91,17 +105,40 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 		action := "run a live or browser check that exercises the reported behavior, or qualify the claim as unverified"
 		detail := "the answer claims observed behavior (%q), but no behavioral check followed the last change; " +
 			"a static build, static analysis, or test-only check cannot establish runtime behavior"
-		if motion {
-			// A browser text check is behavioral evidence for what the page
-			// rendered, not for how it moved. Never promote one into the other.
-			requirement = "behavioral observation of the claimed motion or performance"
-			action = "measure the animation, scroll, or performance behavior, or state the claim as unverified"
-			detail = "the answer claims motion or performance (%q) that no current verification class measures; " +
-				"a rendered-text check or a static assertion cannot establish it"
-		} else if behavioralVerificationAfter(evidence, evidence.lastPotentialMutation) {
-			// The rendering claim is exactly what the behavioral check
-			// observed.
-			continue
+		switch {
+		case performance:
+			// Performance has no evidence class yet. Say so instead of
+			// letting a motion or geometry sample imply it.
+			requirement = "a measurement of the claimed timing or performance"
+			action = "remove the timing or performance claim, or state it as unverified"
+			detail = "the answer claims timing or performance (%q) that no verification class measures; " +
+				"a geometry sample and a rendered snapshot cannot establish it"
+		case loop:
+			if !classedVerificationAfter(evidence, evidence.lastPotentialMutation, VerificationLoop) {
+				requirement = "a full motion cycle measured at its seam"
+				action = "add motion sampling to a browser verify check with repeat set to the repeated unit, " +
+					"or state the claim as unverified"
+				detail = "the answer claims a continuous loop (%q) but no check measured a complete motion cycle; " +
+					"a movement sample alone cannot establish that the seam closes"
+			} else {
+				continue
+			}
+		case motion:
+			if !classedVerificationAfter(evidence, evidence.lastPotentialMutation, VerificationMotion) {
+				requirement = "a sampled animation timeline"
+				action = "add motion sampling to a browser verify check (`motion.selector`) that runs the animation, " +
+					"or state the claim as unverified"
+				detail = "the answer claims motion (%q) but no check sampled the animation; " +
+					"a rendered snapshot or a static assertion cannot establish movement"
+			} else {
+				continue
+			}
+		default:
+			if behavioralVerificationAfter(evidence, evidence.lastPotentialMutation) {
+				// The rendering claim is exactly what the behavioral check
+				// observed.
+				continue
+			}
 		}
 		claim := boundedClaim(sentence)
 		if seen[claim] {
@@ -133,6 +170,21 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 func behavioralVerificationAfter(evidence completionEvidence, after int) bool {
 	for _, record := range evidence.verificationsAfter(after) {
 		if record.evidence != nil && record.evidence.Class.Behavioral() {
+			return true
+		}
+	}
+	return false
+}
+
+// classedVerificationAfter reports whether a check of at least this class
+// followed the last potential change. Motion and loop observations are newer
+// than behavioral ones, so an older snapshot must not satisfy them.
+func classedVerificationAfter(evidence completionEvidence, after int, required VerificationClass) bool {
+	for _, record := range evidence.verificationsAfter(after) {
+		if record.evidence == nil {
+			continue
+		}
+		if record.evidence.Class.Rank() >= required.Rank() {
 			return true
 		}
 	}

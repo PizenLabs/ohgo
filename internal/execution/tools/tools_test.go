@@ -39,16 +39,37 @@ func TestReadToolNumbersLinesAndPagesWithOffset(t *testing.T) {
 	}
 }
 
-// Binary bytes have no line structure to read. The tool must refuse them with
-// a message that names the limitation rather than returning line-numbered
-// noise the model would try to interpret.
-func TestReadToolRefusesBinaryFile(t *testing.T) {
+// A raster image cannot be read as text, and the refusal must name the
+// alternative instead of only the limitation. A generic binary error sent a
+// real run through sips, raw PNG decoding, and Vision OCR trying to see the
+// screenshot, so the observable contract is: say the image was not read, and
+// name the browser check that can prove the behaviour instead.
+func TestReadToolRefusesImageWithVerificationAlternative(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "Screenshot.png")
 	if err := os.WriteFile(path, []byte("\x89PNG\r\n\x1a\n\x00\x00"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	result := NewReadTool(root).Execute(testContext(), map[string]any{"path": "Screenshot.png"})
+	if !result.IsError {
+		t.Fatalf("text = %q, want an image-input error", result.Text)
+	}
+	for _, want := range []string{"PNG image", "cannot decode images", "verify tool", "not read"} {
+		if !strings.Contains(result.Text, want) {
+			t.Fatalf("error = %q, want it to contain %q", result.Text, want)
+		}
+	}
+}
+
+// A non-image binary keeps the generic refusal: it has no visual alternative,
+// and the model must fall back to a text source or a rendered check.
+func TestReadToolRefusesNonImageBinaryFile(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "payload.bin")
+	if err := os.WriteFile(path, []byte("\x00\x01\x02\x03"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result := NewReadTool(root).Execute(testContext(), map[string]any{"path": "payload.bin"})
 	if !result.IsError {
 		t.Fatalf("text = %q, want a binary-file error", result.Text)
 	}
@@ -721,5 +742,42 @@ func TestBashToolRefusesCWDOutsideWorkspace(t *testing.T) {
 		if !result.IsError {
 			t.Fatalf("cwd %q was accepted: %s", cwd, result.Text)
 		}
+	}
+}
+
+// The runtime's own task state is not project source. A run that reads it
+// spends turns re-deriving the objective and plan the runtime already injected,
+// so the read surface names the reason and points back at the repository.
+func TestReadToolRefusesProjectState(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".ohgo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".ohgo", "task.md"), []byte("objective: x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result := NewReadTool(root).Execute(testContext(), map[string]any{"path": ".ohgo/task.md"})
+	if !result.IsError {
+		t.Fatalf("task state was read as source: %q", result.Text)
+	}
+	if !strings.Contains(result.Text, "own task state") {
+		t.Fatalf("error = %q, want the runtime-state reason", result.Text)
+	}
+}
+
+// Refusing the discard before the process starts keeps a model's "clean
+// baseline" from deleting uncommitted work it was asked to complete.
+func TestBashRefusesWorktreeDiscard(t *testing.T) {
+	result := NewBashTool(t.TempDir()).Execute(testContext(), map[string]any{
+		"command": "git checkout HEAD -- index.html styles.css",
+	})
+	if !result.IsError || !result.Refused {
+		t.Fatalf("discard was allowed: error=%v refused=%v text=%q", result.IsError, result.Refused, result.Text)
+	}
+	if result.FailureClass != agent.ToolFailureAuthorization {
+		t.Fatalf("failure class = %q, want %q", result.FailureClass, agent.ToolFailureAuthorization)
+	}
+	if !strings.Contains(result.Text, "discards uncommitted") {
+		t.Fatalf("error = %q, want the discard reason", result.Text)
 	}
 }

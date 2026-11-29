@@ -455,3 +455,18 @@ func TestQuotedMentionIsContextNotATarget(t *testing.T) {
 		t.Fatalf("unquoted @path targets = %+v, want styles.css", unquoted.Targets)
 	}
 }
+
+// A request can name an observable outcome without naming a file. "Display
+// continuously in a closed loop instead of creating a gap" states a checkable
+// state; treating it as ambiguous made a correct, verified change
+// unpublishable. The defect contrast and the continuity adverb are the oracle.
+func TestContinuousOutcomeIsAssessableWithoutAPath(t *testing.T) {
+	contract := BuildIntentContract("I want it to display continuously in a closed loop " +
+		"instead of creating a gap like in the illustration.")
+	if contract.Kind != ObjectiveMutation {
+		t.Fatalf("kind = %s, want mutation", contract.Kind)
+	}
+	if contract.Ambiguous || !contract.BehavioralObjective {
+		t.Fatalf("contract = %+v, want a behavioural objective with an observable outcome", contract)
+	}
+}

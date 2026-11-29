@@ -37,7 +37,7 @@ const (
 // rects plus visible page text. Emulation is required because the headless CLI
 // refuses window widths below 500 CSS pixels, which would make a mobile
 // viewport check silently assert the wrong layout.
-func runHeadlessGeometry(ctx context.Context, binary, rawURL string, viewport verifyViewport, selectors []string, timeout time.Duration) (verifyGeometryProbeResult, error) {
+func runHeadlessGeometry(ctx context.Context, binary, rawURL string, viewport verifyViewport, selectors []string, motion *verifyMotionSpec, timeout time.Duration) (verifyGeometryProbeResult, error) {
 	var empty verifyGeometryProbeResult
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -107,6 +107,17 @@ func runHeadlessGeometry(ctx context.Context, binary, rawURL string, viewport ve
 	if err := client.call("Page.enable", nil, nil); err != nil {
 		return empty, fmt.Errorf("%w: %v", errGeometryUnsupported, err)
 	}
+	// Verification measures the default experience. Headless Chromium reports
+	// prefers-reduced-motion: reduce, which collapses every animation with the
+	// site's reduced-motion rule; a real run then edited product CSS so the
+	// harness could see motion. Emulate no-preference before navigation so the
+	// check observes what an ordinary visitor sees.
+	_ = client.call("Emulation.setEmulatedMedia", map[string]any{
+		"features": []any{map[string]any{
+			"name":  "prefers-reduced-motion",
+			"value": "no-preference",
+		}},
+	}, nil)
 	if err := client.call("Emulation.setDeviceMetricsOverride", map[string]any{
 		"width":             viewport.Width,
 		"height":            viewport.Height,
@@ -125,7 +136,7 @@ func runHeadlessGeometry(ctx context.Context, binary, rawURL string, viewport ve
 	}
 	var evaluated cdpEvaluateResult
 	if err := client.call("Runtime.evaluate", map[string]any{
-		"expression":    geometryExpression(selectors),
+		"expression":    geometryExpression(selectors, motion),
 		"awaitPromise":  true,
 		"returnByValue": true,
 	}, &evaluated); err != nil {
@@ -476,11 +487,69 @@ func (c *cdpClient) writeFrame(opcode byte, payload []byte) error {
 // geometryExpression evaluates layout after fonts settle and two animation
 // frames. The rect map and visible text are returned together so a contains
 // assertion observes the same document the measurements came from.
-func geometryExpression(selectors []string) string {
+func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 	encoded, _ := json.Marshal(selectors)
+	motionScript := "null"
+	if motion != nil {
+		spec, _ := json.Marshal(map[string]any{
+			"selector":  motion.Selector,
+			"property":  motion.Property,
+			"samples":   motion.Samples,
+			"tolerance": motion.Tolerance,
+		})
+		motionScript = `(function(spec){` +
+			// The timeline is sampled through the Web Animations API, so the
+			// result does not depend on wall-clock timing or a resize.
+			`var el=document.querySelector(spec.selector);` +
+			`var m={found:false,infinite:false,duration:0,samples:[]};` +
+			`if(!el||!el.getAnimations){return m;}` +
+			`var prop=spec.property||'transform';` +
+			`var camel=prop.replace(/-([a-z])/g,function(_,c){return c.toUpperCase();});` +
+			`var anims=el.getAnimations();` +
+			`var chosen=null,fallback=null;` +
+			`for(var j=0;j<anims.length;j++){` +
+			`var a=anims[j];if(!a.effect){continue;}` +
+			`var t=a.effect.getComputedTiming();` +
+			`if(typeof t.duration!=='number'||!(t.duration>0)){continue;}` +
+			`if(!fallback){fallback={a:a,t:t};}` +
+			`var keys=[];` +
+			`try{keys=a.effect.getKeyframes();}catch(e){}` +
+			`for(var k=0;k<keys.length;k++){` +
+			`if(Object.prototype.hasOwnProperty.call(keys[k],prop)||Object.prototype.hasOwnProperty.call(keys[k],camel)){chosen={a:a,t:t};break;}` +
+			`}` +
+			`if(chosen){break;}` +
+			`}` +
+			`if(!chosen){chosen=fallback;}` +
+			`if(!chosen){return m;}` +
+			`var duration=chosen.t.duration;` +
+			`var delay=(typeof chosen.t.delay==='number')?chosen.t.delay:0;` +
+			`var n=spec.samples||5;` +
+			// An infinite animation wraps at currentTime == duration, so the
+			// endpoint sample would read the next iteration's first frame (the
+			// same value as the start). Sampling a microsecond before the wrap
+			// reads the end of the cycle the user actually sees.
+			`var eps=Math.min(1,Math.max(1e-6,duration*1e-6));` +
+			`m.found=true;m.infinite=(chosen.t.iterations===Infinity);m.duration=duration;` +
+			`chosen.a.pause();` +
+			`for(var i=0;i<n;i++){` +
+			`var at=delay+duration*(i/(n-1));` +
+			`if(i===n-1){at=delay+duration-eps;}` +
+			`chosen.a.currentTime=at;` +
+			`var cs=getComputedStyle(el);` +
+			`var value=(cs.getPropertyValue(prop)||cs.transform||'none').trim();` +
+			`m.samples.push({progress:i/(n-1),value:value});` +
+			`}` +
+			`chosen.a.currentTime=delay;` +
+			`return m;` +
+			`})(` + string(spec) + `)`
+	}
 	return `(async function(){` +
 		`if(document.fonts&&document.fonts.ready){try{await Promise.race([document.fonts.ready,new Promise(function(r){setTimeout(r,1500);})]);}catch(e){}}` +
 		`await new Promise(function(r){requestAnimationFrame(function(){requestAnimationFrame(r);});});` +
+		// Boxes are measured at a fixed phase. Without this, a moving track
+		// reports whatever x its animation happened to reach, and the same
+		// plan produces different numbers on every run.
+		`try{document.getAnimations().forEach(function(a){a.pause();a.currentTime=0;});}catch(e){}` +
 		`var s=` + string(encoded) + `;var rects={};` +
 		`for(var i=0;i<s.length;i++){` +
 		`var e=document.querySelector(s[i]);` +
@@ -490,6 +559,7 @@ func geometryExpression(selectors []string) string {
 		`}` +
 		`var text=document.body?document.body.innerText:'';` +
 		`if(text.length>200000){text=text.slice(0,200000);}` +
-		`return {rects:rects,text:text};` +
+		`var motion=` + motionScript + `;` +
+		`return {rects:rects,text:text,motion:motion};` +
 		`})()`
 }

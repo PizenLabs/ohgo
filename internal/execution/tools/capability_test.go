@@ -481,3 +481,35 @@ func TestCommandAbsenceClassifiesSearchNoMatch(t *testing.T) {
 		}
 	}
 }
+
+// A worktree discard is not an ordinary mutation. The tree may hold the user's
+// uncommitted work, and a real run deleted a pending fix with
+// `git checkout HEAD -- ...` to get a "clean baseline".
+func TestGitDiscardsWorktree(t *testing.T) {
+	cases := []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"checkout", "HEAD", "--", "index.html", "styles.css"}, true},
+		{[]string{"checkout", "--", "."}, true},
+		{[]string{"checkout", "."}, true},
+		{[]string{"checkout", "-f", "main"}, true},
+		{[]string{"-C", "repo", "checkout", "--", "styles.css"}, true},
+		{[]string{"checkout", "-b", "feature"}, false},
+		{[]string{"checkout", "main"}, false},
+		{[]string{"restore", "styles.css"}, true},
+		{[]string{"restore", "--staged", "styles.css"}, false},
+		{[]string{"restore", "--staged", "--worktree", "styles.css"}, true},
+		{[]string{"reset", "--hard"}, true},
+		{[]string{"reset", "styles.css"}, false},
+		{[]string{"clean", "-fd"}, true},
+		{[]string{"clean", "-nd"}, false},
+		{[]string{"switch", "--discard-changes", "main"}, true},
+		{[]string{"switch", "main"}, false},
+	}
+	for _, test := range cases {
+		if got := gitDiscardsWorktree(test.args); got != test.want {
+			t.Errorf("gitDiscardsWorktree(%v) = %v, want %v", test.args, got, test.want)
+		}
+	}
+}

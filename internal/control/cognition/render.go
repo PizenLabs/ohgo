@@ -591,6 +591,10 @@ func verificationObservation(execution ExecutionState) string {
 		return ""
 	}
 	switch best {
+	case agent.VerificationLoop:
+		return "LOOP (one full motion cycle measured)"
+	case agent.VerificationMotion:
+		return "MOTION (animation timeline sampled)"
 	case agent.VerificationBehavioral:
 		return "BEHAVIORAL (runtime behavior observed)"
 	case agent.VerificationTest:

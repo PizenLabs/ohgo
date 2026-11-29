@@ -387,6 +387,59 @@ immutable.
 
 ### Fixed
 
+- A mutation or execution completion records whether the final turn delivered a
+  committed answer (`CompletionProof.answered`). The field was informational-
+  only, so a host or benchmark reading the durable task saw no answer even when
+  the transcript carried one. It is still never evidence that the change
+  happened; it only distinguishes a reported completion from a silent one.
+- A shell command that discards uncommitted work is refused before it runs:
+  `git checkout <tree> -- <path>`, `git checkout .`, `git checkout -f`,
+  `git restore` (worktree), `git reset --hard`, `git clean -f`, and
+  `git switch --discard-changes`. A real run ran
+  `git checkout HEAD -- index.html styles.css` for a "clean baseline" and
+  deleted the uncommitted fix it had been asked to complete. Branch creation and
+  ordinary branch switches are unaffected.
+- A passing motion check reports the measured cycle, not only a verdict:
+  `1280x800 cycle 1147.2px = .projects__group width 1147.2px (5 samples,
+  infinite)`. The answer can cite the advance and the repeated unit instead of
+  asserting that something looped.
+- Browser verification reports measured boxes. A `measure` selector list returns
+  each element's width, height, and position in the check text without asserting
+  anything, and a measure-only check is not verification evidence. Animations
+  are paused at their start for the measurement, so a moving track reports the
+  same box on every run. A real run guessed `min: 99999` three times, failing
+  whole checks, just to read a width.
+- `{url}` in a verify check is the service origin, not the readiness page.
+  Appending a path is the common form, and the old expansion produced
+  `/index.html/index.html` or `:8765index.html` before the model found a form
+  that worked.
+- Browser verification emulates `prefers-reduced-motion: no-preference`.
+  Headless Chromium reports `reduce`, so a site that collapses animations under
+  that preference looked motionless; a real run then edited product CSS to make
+  the harness see an animation it already had.
+- An animation change can be verified as motion and as a loop. A browser check
+  accepts `motion: {selector, repeat}`: it samples the element's animation
+  across one iteration through the Web Animations API and requires the cycle
+  advance to equal the repeated unit's size. Passing checks are classified
+  `MOTION` and `LOOP`, so a continuity claim rests on the measured seam rather
+  than on a single rendered snapshot. The previous answer gate refused every
+  motion or performance sentence because no class measured it, and therefore
+  withdrew a correct, geometry-verified fix.
+- A request that states an observable continuity outcome ("display
+  continuously in a closed loop instead of creating a gap") is no longer
+  ambiguous. The defect contrast and continuity clause are an oracle, so the
+  contract asks for behavioural evidence instead of reporting that the request
+  names no verifiable target.
+- A screenshot or other raster image is refused with a directive that names the
+  alternative, not a generic "binary file" or "over the context limit" error.
+  The refusal states that the image was not read, forbids OCR, image
+  conversion, and pixel inspection, and points at the `verify` browser geometry
+  check. A real run spent five minutes on `sips`, raw PNG decoding, and Vision
+  OCR trying to read a 2.1 MB screenshot, then never attempted the change.
+- A provider tool-call normalization failure no longer consumes a semantic
+  window (verification, pre-action observation, or investigation conclusion).
+  The loop already spends its one recovery on that protocol error; charging it
+  to the model shortened a budget the model never saw and could not avoid.
 - "update gitignore" now names `.gitignore` as a concrete mutation target.
   Without the leading dot the extractor found no path, so the contract was
   ambiguous and a real edit plus a passing check still ended `NEEDS_REVIEW`.

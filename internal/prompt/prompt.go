@@ -85,6 +85,11 @@ Guidelines:
 - Make the smallest change that solves the problem. Do not refactor code the
   task did not ask you to touch.
 - Never guess a file's contents. Read it before editing it.
+- A screenshot or image the user attaches is symptom evidence, not proof of a
+  target. This runtime cannot decode images: do not attempt OCR, image
+  conversion, or pixel inspection. Identify the behaviour from the source,
+  reproduce or prove it with the verify tool's browser check and geometry
+  assertions, and state plainly that the image itself was not read.
 - When a tool fails, read the error and adjust. Do not retry the identical
   call.
 - Report what you did concisely, without restating the code back to the user.
@@ -242,8 +247,13 @@ After a repository change, run the runtime's check tool for the tests, static
 analysis, or build the change needs. Use verify when acceptance requires a
 live service. For a layout change, add a browser check with geometry
 assertions at the viewport widths that must hold; rendered text alone cannot
-prove alignment or containment. A bash assertion is an observation, not the
-structured verification evidence the completion contract requires.
+prove alignment or containment. For an animation, motion, or loop change, add
+motion sampling to that browser check and set repeat to the element that
+repeats: the check then measures the timeline and the cycle advance instead of
+trusting a single snapshot. To read a width, height, or position, use the
+check's measure list; never invent a failing min/max bound to discover a value.
+A bash assertion is an observation, not the structured verification evidence
+the completion contract requires.
 Mutations remain subject to the runtime security policy.`
 	}
 	return ""

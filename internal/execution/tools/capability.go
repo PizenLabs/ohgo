@@ -1044,6 +1044,78 @@ func gitMutates(args []string) bool {
 	return false
 }
 
+// gitDiscardsWorktree reports whether a git invocation throws away edits or
+// untracked files in the working tree.
+//
+// These commands are refused before execution: the changes may be the user's
+// own work or a previous run's pending fix, and a real run ran
+// `git checkout HEAD -- index.html styles.css` to get a "clean baseline",
+// deleting the uncommitted fix it had been asked to complete. A branch switch
+// is not a discard (git itself refuses one that would overwrite), so only the
+// path and force forms match.
+func gitDiscardsWorktree(args []string) bool {
+	sub, rest := gitSubcommand(args)
+	switch sub {
+	case "checkout":
+		if hasFlag(rest, "-f") || hasFlag(rest, "--force") {
+			return true
+		}
+		for index, arg := range rest {
+			if arg == "--" {
+				return index+1 < len(rest)
+			}
+		}
+		// `git checkout .` names the whole worktree even without `--`. A bare
+		// name stays a branch reference, because refusing `git checkout main`
+		// would break an ordinary branch switch.
+		return firstNonFlag(rest) == "."
+	case "restore":
+		if hasFlag(rest, "--worktree") || hasFlag(rest, "-W") {
+			return true
+		}
+		return !hasFlag(rest, "--staged") && !hasFlag(rest, "-S")
+	case "reset":
+		return hasFlag(rest, "--hard")
+	case "clean":
+		if hasFlag(rest, "-n") || hasFlag(rest, "--dry-run") {
+			return false
+		}
+		return hasFlag(rest, "--force") || shortFlagSet(rest, 'f')
+	case "switch":
+		return hasFlag(rest, "--discard-changes") || hasFlag(rest, "-f") || hasFlag(rest, "--force")
+	}
+	return false
+}
+
+// discardingGitCommand returns the shell segment that discards uncommitted
+// worktree changes, if any.
+func discardingGitCommand(command string) (string, bool) {
+	for _, segment := range shellSegments(command) {
+		program, args := programAndArgs(shellWords(segment))
+		if path.Base(program) != "git" {
+			continue
+		}
+		if gitDiscardsWorktree(args) {
+			return strings.TrimSpace(segment), true
+		}
+	}
+	return "", false
+}
+
+// shortFlagSet reports whether a combined short flag such as -fd contains
+// flag.
+func shortFlagSet(args []string, flag byte) bool {
+	for _, arg := range args {
+		if len(arg) < 2 || !strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "--") {
+			continue
+		}
+		if strings.ContainsRune(arg[1:], rune(flag)) {
+			return true
+		}
+	}
+	return false
+}
+
 // gitGlobalValueOptions are the git options whose next word is a value, not the
 // subcommand. An option spelled with an attached value (`--git-dir=.git`)
 // already starts with a dash and needs no special case.
