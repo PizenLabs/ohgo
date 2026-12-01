@@ -470,8 +470,8 @@ func statusLineFor(p statusBarProjection) string {
 
 // renderStatusBar is the single footer renderer: project, budget, style, and
 // compose. A nil palette renders plain text, which is what the live region
-// and tests need; a styled row keeps telemetry in the readable muted role,
-// action hints in faint, and only genuine context pressure in a signal role.
+// and tests need; a styled row gives telemetry the secondary text role,
+// action hints the faint role, and only genuine context pressure a signal role.
 func renderStatusBar(state State, pal *Palette, width int) string {
 	p := projectStatusBar(state)
 	layout := layoutStatusBar(p, width)
@@ -527,9 +527,9 @@ func styleStatusItems(pal *Palette, items []statusItem) string {
 }
 
 // statusToneStyle resolves the semantic role for one tone from the active
-// palette, not from a category. Neutral telemetry is the readable muted role;
-// warning and danger are the only semantic signals the footer uses, and they
-// always accompany a number or word.
+// palette, not from a category. Neutral telemetry uses the secondary text role
+// so runtime facts remain easy to scan; warning and danger are the only
+// semantic signals the footer uses, and they always accompany a number or word.
 func statusToneStyle(pal *Palette, tone statusTone) lipgloss.Style {
 	switch tone {
 	case statusToneWarning:
@@ -537,7 +537,7 @@ func statusToneStyle(pal *Palette, tone statusTone) lipgloss.Style {
 	case statusToneDanger:
 		return pal.ToolError
 	default:
-		return pal.Muted
+		return pal.Secondary
 	}
 }
 
