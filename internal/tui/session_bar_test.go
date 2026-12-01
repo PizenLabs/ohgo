@@ -329,10 +329,10 @@ func TestBusyFooterPinsActionKeysToTheFarEdge(t *testing.T) {
 	}
 }
 
-// The zones render one focus tier apart: measured telemetry keeps the readable
-// muted role it must be acted on in, while the action keys drop to faint so the
-// footer stops competing with the timeline. A single style for the whole row
-// erased that distinction.
+// The zones render one focus tier apart: measured telemetry uses the secondary
+// role so it stays legible, while the action keys drop to faint so the footer
+// stops competing with the timeline. A single style for the whole row erased
+// that distinction.
 func TestHintZoneRendersOneFocusTierBelowTelemetry(t *testing.T) {
 	s := New()
 	s.Status.Model = "p/m"
@@ -346,18 +346,18 @@ func TestHintZoneRendersOneFocusTierBelowTelemetry(t *testing.T) {
 		t.Fatalf("busy zones = (%q, %q), want both populated", left, right)
 	}
 	row := composerHintRow(s, pal, 120)
-	mutedAt := strings.Index(row, pal.Muted.Render(left))
+	secondaryAt := strings.Index(row, pal.Secondary.Render(left))
 	faintAt := strings.Index(row, pal.Faint.Render(right))
-	if mutedAt < 0 {
-		t.Fatalf("telemetry is not in the muted tier: %q", row)
+	if secondaryAt < 0 {
+		t.Fatalf("telemetry is not in the secondary tier: %q", row)
 	}
 	if faintAt < 0 {
 		t.Fatalf("action keys are not in the faint tier: %q", row)
 	}
-	if faintAt < mutedAt {
+	if faintAt < secondaryAt {
 		t.Fatalf("footer = %q, want the metrics ahead of the faint keys", row)
 	}
-	if strings.Contains(row, pal.Muted.Render(right)) {
+	if strings.Contains(row, pal.Secondary.Render(right)) {
 		t.Fatalf("footer = %q, want the keys held back from the readable tier", row)
 	}
 }
