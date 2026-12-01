@@ -5,6 +5,8 @@ immutable.
 
 ## [Unreleased]
 
+## [v0.1.4] - 2026-12-02
+
 ### Added
 
 - `@` image references now reach the model as real image input. The turn
