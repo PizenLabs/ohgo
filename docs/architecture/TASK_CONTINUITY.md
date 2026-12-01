@@ -460,7 +460,7 @@ failure leaves the task state and working conversation unchanged.
 
 ## 6. Persistence and compatibility
 
-`ProgressVersion` is **8**. Version 2 added the persisted completion contract,
+`ProgressVersion` is **9**. Version 2 added the persisted completion contract,
 pre-run target snapshot, and review reason; version 3 is a **downgrade
 barrier**, not a shape change; version 4 adds `executionContract` (origin and
 human-authorized capabilities) and is also a downgrade barrier, because a
@@ -479,7 +479,12 @@ on load, treats an unclassified verification as static, and treats a legacy
 record with no target as unable to prove a same-target recovery. Version 8
 adds the reference artifact and enumerated candidate id to the durable binding
 and completion proof; a version-7 reader would drop both on its next write, so
-it is a downgrade barrier. Structured context is an additive,
+it is a downgrade barrier. Version 9 adds the `VISUAL` observation and class;
+a version-8 reader would read the unknown class as static, so an appearance
+requirement could be satisfied by a build. A version-9 reader reconciles an
+older contract from its persisted objective; an appearance request that only
+asks for the result stays advisory, while an explicit visual-verification
+request adds the required class. Structured context is an additive,
 self-versioned subdocument (`ContextVersion = 1`), and `activeRole`, `handoff`,
 `timeline`, and `completion` are additive optional fields.
 
@@ -960,6 +965,62 @@ The four evidence notions stay distinct: `Answered` is answer production,
 and `Verified` is a check that passed under recorded conditions. `PROVEN`
 requires the contract's combination of them; it never means independent
 semantic correctness.
+
+#### Proof status versus fix status
+
+`agent.Completion.Proof` records the evidence the run actually established,
+independently of whether the completion gate accepted the result:
+
+| Tier | Evidence |
+| --- | --- |
+| `IMPLEMENTED` | a definite change or a successful execution |
+| `BEHAVIOR_VERIFIED` | a successful check after the result, or a live runtime observation |
+| `VISUAL_VERIFIED` | a rendered-appearance observation after the result |
+
+`Tier` is evidence, not an answer lifecycle. Whether the model's prose was
+committed is `Proof.Answer` (`COMMITTED`, `REJECTED`, `SUPERSEDED`,
+`NARRATION`, or `UNCLASSIFIED`), and `Proof.Published` is its convenience
+projection. An informational objective has `Tier: NONE` because it requested no
+change; its proof is the answer lifecycle, not a change tier. A host must not
+read a published answer as a stronger implementation tier.
+
+A plain appearance request ("make the edge soft", "add a subtle fade") is not a
+request for a screenshot. When the change exists and the behavior check passed
+but no appearance was observed, completion returns
+`COMPLETED_LIMITED_VERIFICATION` with `proof.missing: visual appearance`; it
+does not turn a valid fix into `NEEDS_REVIEW`. A request that explicitly asks to
+verify the appearance ("verify the appearance visually", "check it by eye")
+adds `ObserveVisual` as a required class, and a behavioral check cannot satisfy
+it. The `verify` tool's browser `appearance` assertion produces the `VISUAL`
+class by reading the resolved mask/opacity the browser will paint and measuring
+the left/right fade width, centre opacity, and symmetry. It deliberately does
+not sample pixels; that stronger observation is not claimed by this class.
+
+The answer side has the same boundary. A sentence that claims an observed
+rendered appearance ("the edges look soft", "visually the fade is balanced",
+"by eye the border is smooth") needs a `VISUAL` check after the last change; a
+behavioral check proves the page ran, not how the surface looked. The review
+names the claim and keeps the fix proof (`IMPLEMENTED` / `BEHAVIOR_VERIFIED`)
+instead of erasing what the run did establish. A plain result description
+("the cards now have a soft fade") is not an observation claim and stays the
+limited-verification case above. An aesthetic judgement ("polished",
+"beautiful", "professional") exceeds what resolved-style geometry can establish
+even when the `VISUAL` check passed, so the answer must state the measured
+property (fade width, symmetry, opacity) or qualify the judgement as
+subjective. Implementation wording, predictions ("should look soft"), causal
+statements ("the mask makes the edges look softer"), and restatements of the
+request are not appearance claims.
+
+`VISUAL` is one visual sub-class, not a complete visual oracle. It observes the
+resolved compositing style; it does not observe layout overlap, clipped
+shadows, z-index occlusion, image distortion, font rendering, or animation
+frames. Those remain separate sub-classes (rendered geometry, pixel
+observation, interaction/render observation), and a `VISUAL` pass must never be
+reported as proof that every visual defect is absent. The answer-claim audit
+binds a claim to the evidence class and to the aesthetic-versus-measured
+boundary; it does not yet bind the claim to the specific measured value or
+target selector, so a claim about the wrong element of the same target kind is
+not caught by this pass.
 
 Specific rules:
 

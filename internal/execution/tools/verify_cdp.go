@@ -650,9 +650,18 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 		`}` +
 		`var text=document.body?document.body.innerText:'';` +
 		`if(text.length>200000){text=text.slice(0,200000);}` +
+		`var styles={};` +
+		`for(var i=0;i<s.length;i++){` +
+		`var se=document.querySelector(s[i]);` +
+		`if(!se){continue;}` +
+		`var cs=getComputedStyle(se);` +
+		`var mask=(cs.getPropertyValue('mask-image')||'').trim();` +
+		`var webkitMask=(cs.getPropertyValue('-webkit-mask-image')||'').trim();` +
+		`styles[s[i]]={maskImage:mask,webkitMaskImage:webkitMask,opacity:parseFloat(cs.opacity||'1'),borderRadius:cs.borderRadius||'',backgroundImage:cs.backgroundImage||''};` +
+		`}` +
 		`var fonts={family:'',loaded:true,status:'',faces:[]};` +
 		`try{var ff=getComputedStyle(document.body).fontFamily||'';var first=(ff.split(',')[0]||'').replace(/["']/g,'').trim();fonts.family=first;if(first&&document.fonts){var faces=[];document.fonts.forEach(function(f){if((f.family||'').replace(/["']/g,'')===first){faces.push(f.family+':'+f.status);}});fonts.faces=faces;fonts.loaded=faces.length===0||faces.some(function(x){return x.slice(-7)===':loaded';});fonts.status=document.fonts.status;}}catch(e){}` +
 		`var motion=` + motionScript + `;` +
-		`return {rects:rects,text:text,motion:motion,fonts:fonts};` +
+		`return {rects:rects,text:text,motion:motion,fonts:fonts,styles:styles};` +
 		`})()`
 }

@@ -102,6 +102,11 @@ type Completion struct {
 	// evidence class it needs, and which action is permitted — data the flat
 	// reason string already collapsed.
 	Issues []contract.GroundingIssue
+	// Proof is what the runtime actually established, separate from the
+	// verdict. A completed change with a behavior check but no appearance
+	// observation carries a behavior proof and names visual appearance as
+	// missing; that is a limitation to report, not a failed fix.
+	Proof Proof
 }
 
 // Complete reports whether the verdict is a terminal completion.
@@ -892,8 +897,26 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 			}
 		}
 	}
+	// The proof boundary is independent of the verdict. Compute it once so a
+	// review can still show what the run actually established: a visual claim
+	// the evidence does not support is a review, but the fix behind it may be
+	// implemented and behaviorally verified.
+	proof := assessProof(effective, input.Turns, evidence, answer, input.PriorChange)
+	if last.Answer == AnswerRejected {
+		// The publication gate refused the final candidate. A completed
+		// verdict would contradict the answer the user can see (nothing), and
+		// the rejected draft carries the exact claims the gate refused.
+		verdict := needsReview("%s", unpublishedAnswerReason(last))
+		if issues := rejectedDraftIssues(last); len(issues) > 0 {
+			verdict = needsReviewIssues(issues, "%s", unpublishedAnswerReason(last))
+		}
+		verdict.Proof = proof
+		return verdict
+	}
 	if len(reasons) > 0 {
-		return needsReview("%s", strings.Join(orderedUnique(reasons), "; "))
+		verdict := needsReview("%s", strings.Join(orderedUnique(reasons), "; "))
+		verdict.Proof = proof
+		return verdict
 	}
 	// Semantic integrity comes before the model's claim of success. A
 	// deterministic answer check can veto completion even when every
@@ -901,14 +924,20 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	// negative conclusion is not a completed objective.
 	grounding := AssessGrounding(effective, input.Turns, answer)
 	if !grounding.Pass() {
-		return needsReviewIssues(grounding.Issues, "intent grounding: %s", grounding.Reason())
+		review := needsReviewIssues(grounding.Issues, "intent grounding: %s", grounding.Reason())
+		review.Proof = proof
+		return review
 	}
 	if claims := AssessVerificationClaims(effective, input.Turns, answer); !claims.Pass() {
-		return needsReviewIssues(claims.Issues, "verification claim: %s", claims.Reason())
+		review := needsReviewIssues(claims.Issues, "verification claim: %s", claims.Reason())
+		review.Proof = proof
+		return review
 	}
 	provenance := AssessAnswerProvenance(effective, answer, input.Provenance)
 	if !provenance.Pass() {
-		return needsReviewIssues(provenance.Issues, "answer provenance: %s", provenance.Reason())
+		review := needsReviewIssues(provenance.Issues, "answer provenance: %s", provenance.Reason())
+		review.Proof = proof
+		return review
 	}
 	if input.Provenance.ExternalRequired && !input.Provenance.ExternalObserved {
 		// A request that explicitly needs external knowledge is not complete
@@ -929,12 +958,31 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 		// The cognitive layer is authoritative about what evidence it has.
 		// A model answering while the runtime still reports missing evidence
 		// is a guess, not a proven completion.
-		return needsReview("%s", review)
+		verdict := needsReview("%s", review)
+		verdict.Proof = proof
+		return verdict
 	}
 	if limited != "" {
-		return Completion{State: CompletionCompletedLimited, Limitation: limited}
+		return Completion{State: CompletionCompletedLimited, Limitation: limited, Proof: proof}
 	}
-	return Completion{State: CompletionComplete}
+	if proof.VisualMissing() {
+		// The change exists and the contract's check passed. The rendered
+		// appearance was never observed, and the request only asked for the
+		// result, not a visual verification. Report the completed fix with the
+		// missing observation instead of turning a valid fix into a review.
+		limitation := "visual appearance was not directly observed"
+		if proof.BehaviorVerified {
+			limitation += "; implementation and behavior passed"
+		} else {
+			limitation += "; the change was verified only statically"
+		}
+		return Completion{
+			State:      CompletionCompletedLimited,
+			Limitation: limitation,
+			Proof:      proof,
+		}
+	}
+	return Completion{State: CompletionComplete, Proof: proof}
 }
 
 // verificationLimitation reports the control plane's "no supported check"
@@ -1123,6 +1171,12 @@ func unmeasurableObservation(requirements []contract.VerificationRequirement) co
 func requiredObservationClass(requirements []contract.VerificationRequirement) contract.Observation {
 	best := contract.Observation("")
 	for _, requirement := range requirements {
+		if requirement.Observation == contract.ObserveVisual {
+			// Appearance is independent of the motion ladder. If the request
+			// asks for it, it is the class no ordinary check command can
+			// establish, so a limited-verification reason must name it.
+			return contract.ObserveVisual
+		}
 		if requirement.Observation.Rank() > best.Rank() {
 			best = requirement.Observation
 		}
@@ -1153,7 +1207,7 @@ func AssessBehavior(intent contract.IntentContract, snapshot *TargetSnapshot, ev
 			class = record.evidence.EffectiveClass()
 		}
 		switch class {
-		case VerificationBehavioral, VerificationMotion, VerificationLoop, VerificationCoverage:
+		case VerificationBehavioral, VerificationVisual, VerificationMotion, VerificationLoop, VerificationCoverage:
 			result.BehavioralVerifications++
 		case VerificationTest:
 			result.TestVerifications++

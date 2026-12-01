@@ -604,6 +604,8 @@ func verificationObservation(execution ExecutionState) string {
 		return "LOOP (one full motion cycle measured)"
 	case agent.VerificationMotion:
 		return "MOTION (animation timeline sampled)"
+	case agent.VerificationVisual:
+		return "VISUAL (rendered appearance observed)"
 	case agent.VerificationBehavioral:
 		return "BEHAVIORAL (runtime behavior observed)"
 	case agent.VerificationTest:

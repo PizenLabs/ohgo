@@ -168,9 +168,15 @@ without a scoped proof, a documentation/configuration claim presented as
 implementation, or a dependency declaration presented as use is
 `NEEDS_REVIEW`. A behavioral claim also needs the matching verification class.
 The completion contract records the class the user's stated outcome requires
-(`TEST`, `BEHAVIORAL`, `MOTION`, `LOOP`, `COVERAGE`, or `PERFORMANCE`); evidence
+(`TEST`, `BEHAVIORAL`, `VISUAL`, `MOTION`, `LOOP`, `COVERAGE`, or
+`PERFORMANCE`); evidence
 of a weaker class cannot satisfy it, and a carefully worded answer cannot bypass
-a missing modality. A "no gap" outcome in a moving row requires `COVERAGE`, not
+a missing modality. `VISUAL` is independent of the motion ladder: a behavioral
+or motion check proves the page ran, not how a surface looked, so only a
+resolved-appearance observation satisfies it. A plain appearance request is
+advisory and records a limited proof when the surface was not observed; an
+explicit "verify visually" makes it required. A "no gap" outcome in a moving row
+requires `COVERAGE`, not
 only a closed cycle: the verifier samples the repeated cards at each phase and
 fails when a viewport-spanning hole exceeds its tolerance. Completion is also
 causal, not merely existential: a request that repairs a stated rendered or
@@ -840,14 +846,34 @@ user's request before execution and the evidence the runtime observed.
   objective; see [`WORKSPACE_AUTHORITY.md`](WORKSPACE_AUTHORITY.md).
 - **Limited verification is a completed state, not a review.** When the run
   observed the requested change and the check capability reports `NOT_RUN`
-  because the workspace has no supported command, the evaluator returns
-  `CompletionCompletedLimited` / `RunCompletedLimited`, and the durable proof
-  records `Limitation` with no `Verified` entries. `Task.ObjectiveState`
-  reports `COMPLETED_LIMITED_VERIFICATION`. The headless verdict stays
-  `COMPLETED` and its reason names the limitation; the exit status is still
-  `0`. A failing check is not this state: it remains an observed failure and a
-  review boundary. See
+  because the workspace has no supported command, or when a requested
+  appearance was not directly observed but the implementation and behavior
+  check passed, the evaluator returns `CompletionCompletedLimited` /
+  `RunCompletedLimited`, and the durable proof records `Limitation` with no
+  `Verified` entries. `Task.ObjectiveState` reports
+  `COMPLETED_LIMITED_VERIFICATION`. The headless verdict stays `COMPLETED` and
+  its reason names the limitation; the exit status is still `0`. A failing
+  check is not this state: it remains an observed failure and a review
+  boundary. See
   [the sufficiency section](#evidence-sufficiency-and-the-exploration-stop).
+- **Fix status and proof status are separate.** `agent.Proof` records what the
+  runtime actually established (`IMPLEMENTED`, `BEHAVIOR_VERIFIED`, or
+  `VISUAL_VERIFIED`) while `Completion.State` records whether the objective is
+  satisfied. `Proof.Answer` records the answer lifecycle (committed, rejected,
+  superseded, narration) and is not a proof tier; an informational objective has
+  `Tier: NONE` and proves its answer through that lifecycle. A request that only
+  asks for a visual result ("make the edge soft") is behaviorally verified
+  without a visual observation: that is an implemented, behaviorally verified
+  fix whose proof names `visual appearance` as missing, not `NEEDS_REVIEW`. Only
+  an explicit request to verify the appearance ("verify visually", "check the
+  appearance") makes the visual observation a required class; a behavioral check
+  then cannot satisfy it. The visual class is observed by the `verify` tool's
+  browser `appearance` assertion, which reads the resolved mask/opacity the
+  browser will paint and measures the left/right fade width, centre opacity,
+  and symmetry. The same boundary governs the answer: a claim to have observed
+  the rendered appearance needs the `VISUAL` class, and an aesthetic judgement
+  ("polished", "beautiful") exceeds what resolved-style geometry can establish.
+  See [`TASK_CONTINUITY.md`](TASK_CONTINUITY.md) §9.5.
 - **Phase completion.** A turn can run under ASK or FUZZ while the persisted
   contract needs BUILD, or under BUILD before a conditional mutation branch is
   entered. `workspace.PhaseContract` and `contract.IntentContract.
@@ -1050,9 +1076,12 @@ the model said. Two properties keep the loop honest and small:
 - **An unavailable check is a limitation, not an incomplete objective.** When
   the run observed the change and the check capability reports `NOT_RUN` (no
   supported command was discovered), the objective is
-  `COMPLETED_LIMITED_VERIFICATION`. A failing check is different: it remains an
-  observed failure and a review boundary. The distinction is read from the
-  check's own result payload, never from model prose.
+  `COMPLETED_LIMITED_VERIFICATION`. The same state records a requested
+  appearance that was not directly observed while the implementation and
+  behavior check passed; the limitation names the missing observation. A
+  failing check is different: it remains an observed failure and a review
+  boundary. The distinction is read from the check's own result payload,
+  never from model prose.
 - **An unenumerable workspace is one environment blocker, not a series of tool
   failures.** The probe records a root enumeration failure
   (`RepositoryFacts.RootError`) — a macOS TCC denial reports `operation not
@@ -1180,9 +1209,12 @@ the model said. Two properties keep the loop honest and small:
   also progress. New observations alone cannot close that obligation.
 - **A verification PASS is classed by what it observed.** Every
   `agent.VerificationEvidence` carries `STATIC`, `TEST`, `BEHAVIORAL`,
-  `MOTION`, `LOOP`, or `PERFORMANCE`. Builds, static analysis, and shell
-  assertions are static; a test run is a test observation; a live service,
-  HTTP probe, or browser check is behavioral. A motion sample observes movement
+  `VISUAL`, `MOTION`, `LOOP`, or `PERFORMANCE`. Builds, static analysis, and
+  shell assertions are static; a test run is a test observation; a live service,
+  HTTP probe, or browser check is behavioral. A `VISUAL` observation reads the
+  resolved compositing the browser will paint (mask, opacity, surface) and
+  measures the appearance; it is independent of motion, so a motion or
+  behavioral check cannot satisfy it. A motion sample observes movement
   across a timeline; only a loop observation measured the cycle boundary, so
   only it establishes continuity. The classes are evidence, not confidence: a
   static check closes a build or source requirement, never a claim that the
@@ -1448,6 +1480,13 @@ optional browser is `VERIFICATION_INSUFFICIENT`, never a fabricated pass.
 Cleanup is deferred and idempotent, so cancellation, a failed check, or a failed
 start cannot leave an orphaned server.
 
+Readiness discovery reads the service's advertised URL first. A server can
+buffer its startup line when its output is not a TTY (Python's `http.server`
+does), so an explicit `readiness.url` remains the direct path and the port
+named by the service command is the deterministic fallback. The fallback probes
+loopback only; it never treats a port mention as ownership of a process the
+plan did not start.
+
 HTTP targets are loopback-only. The browser check is optional: it discovers a
 headless Chromium/Chrome binary (`OHGO_CHROMIUM`/`OHGO_BROWSER` may override),
 runs it against the already-ready local URL, and reports unsupported when none
@@ -1455,6 +1494,17 @@ is available. Its `contains` assertions inspect extracted page text rather than
 serialized markup, normalize whitespace, and treat adjacent element text as
 separated words; attributes and head/script/style content cannot satisfy them.
 The core plan never requires Chromium.
+
+A browser check can also measure DOM boxes (`geometry`), sample an animation
+(`motion`), read boxes without asserting (`measure`), or observe the resolved
+surface (`appearance`). An appearance assertion reads the browser's computed
+mask/opacity for the selector, measures the left and right fade widths and the
+centre alpha, and compares the symmetry and transition band the plan declared.
+It proves the compositing the browser will paint, not sampled pixels; that
+stronger observation is not claimed. Appearance is its own `VISUAL` evidence
+class, because a geometry or behavioral check proves the page ran, not how the
+surface looked. A plan that also samples motion uses a separate browser check:
+one check carries one evidence class.
 
 A browser check may also assert DOM bounding boxes. `viewports` names up to six
 CSS pixel sizes, and `geometry` names up to sixteen assertions evaluated at every

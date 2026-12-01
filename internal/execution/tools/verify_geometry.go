@@ -87,6 +87,10 @@ type verifyGeometryProbeResult struct {
 	Text   string                   `json:"text"`
 	Motion *verifyMotionObservation `json:"motion"`
 	Fonts  verifyFontObservation    `json:"fonts"`
+	// Styles is the browser's resolved compositing style for the measured
+	// selectors. It is the live cascade, not a source declaration, so it can
+	// prove the appearance a visitor actually receives.
+	Styles map[string]verifyStyleObservation `json:"styles"`
 }
 
 // verifyViewportsSchema is the model-facing viewport list schema.
@@ -446,7 +450,7 @@ func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, 
 	result := verifyCheckResult{
 		Kind:    check.Kind,
 		Name:    check.Name,
-		Asserts: len(check.Geometry) > 0 || check.Motion != nil,
+		Asserts: len(check.Geometry) > 0 || check.Motion != nil || len(check.Appearance) > 0,
 	}
 	target, err := loopbackURL(check.URL)
 	if err != nil {
@@ -473,7 +477,7 @@ func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, 
 		viewports = []verifyViewport{{Width: DefaultVerifyViewportWidth, Height: DefaultVerifyViewportHeight}}
 	}
 	selectors := geometrySelectors(check.Geometry)
-	for _, extra := range [][]string{motionSelectors(check.Motion), check.Measure} {
+	for _, extra := range [][]string{motionSelectors(check.Motion), check.Measure, appearanceSelectors(check.Appearance)} {
 		for _, selector := range extra {
 			if !containsString(selectors, selector) {
 				selectors = append(selectors, selector)
@@ -520,6 +524,13 @@ func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, 
 		for _, failure := range evaluateGeometry(check.Geometry, observed.Rects) {
 			failures = append(failures, fmt.Sprintf("viewport %s: %s", viewport, failure))
 		}
+		if len(check.Appearance) > 0 {
+			appearanceFailures, measurements := evaluateAppearance(check.Appearance, observed.Styles, observed.Rects, viewport)
+			result.Appearance = append(result.Appearance, measurements...)
+			for _, failure := range appearanceFailures {
+				failures = append(failures, fmt.Sprintf("viewport %s: %s", viewport, failure))
+			}
+		}
 		if check.Motion != nil {
 			if observed.Motion != nil {
 				result.Motion = append(result.Motion, verifyMotionMeasurement{
@@ -555,6 +566,11 @@ func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, 
 			// no declared repeat measured no cycle and stays MOTION.
 			class = agent.VerificationCoverage
 		}
+	} else if len(check.Appearance) > 0 {
+		// Appearance is its own observation, not a weaker behavioral check.
+		// A plan that also samples motion needs a separate appearance check:
+		// one evidence record can only carry one class.
+		class = agent.VerificationVisual
 	}
 	if result.Asserts {
 		result.Verification = &agent.VerificationEvidence{
@@ -601,8 +617,14 @@ func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, 
 	if len(check.Measure) > 0 {
 		parts = append(parts, fmt.Sprintf("%d measured selector(s)", len(check.Measure)))
 	}
+	if len(check.Appearance) > 0 {
+		parts = append(parts, fmt.Sprintf("%d appearance assertion(s)", len(check.Appearance)))
+	}
 	result.Detail = fmt.Sprintf("%s across %d viewport(s)", strings.Join(parts, ", "), len(viewports))
 	if line := motionText(check.Motion, result.Motion, result.Geometry); line != "" {
+		result.Detail += "; " + line
+	}
+	if line := appearanceText(result.Appearance); line != "" {
 		result.Detail += "; " + line
 	}
 	if measured := measuredText(check.Measure, viewports, result.Geometry); measured != "" {

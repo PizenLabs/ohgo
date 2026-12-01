@@ -84,6 +84,7 @@ const (
 
 	ObserveTest        = contract.ObserveTest
 	ObserveBehavioral  = contract.ObserveBehavioral
+	ObserveVisual      = contract.ObserveVisual
 	ObserveMotion      = contract.ObserveMotion
 	ObserveLoop        = contract.ObserveLoop
 	ObserveCoverage    = contract.ObserveCoverage
@@ -166,7 +167,13 @@ func BuildIntentContract(text string) IntentContract {
 	}
 
 	contract.Verification = verificationRequirements(objective, contract.Kind)
-	contract.BehavioralObjective = contract.Kind == ObjectiveMutation && behavioralMutationObjective(objective)
+	// A rendered-appearance request is targetless in the path sense but not
+	// unbounded: the named surface property is its oracle. Without this flag a
+	// correct visual fix was reported as "no verifiable target" before the
+	// visual observation was even considered.
+	visualOracle := visualAppearanceObjective(objective)
+	contract.BehavioralObjective = contract.Kind == ObjectiveMutation &&
+		(behavioralMutationObjective(objective) || visualOracle)
 
 	// Command arguments are not mutation targets: "./tools" in
 	// "go test ./tools" is the verification scope, not the file to change.
@@ -265,7 +272,7 @@ func BuildIntentContract(text string) IntentContract {
 		// Forcing a repo-wide check there would reject a correct local fix
 		// because unrelated packages were not re-tested.
 		if contract.BehavioralObjective && len(contract.Targets) == 0 &&
-			!hasVerificationScope(contract.Verification) && !expectedOracle {
+			!hasVerificationScope(contract.Verification) && !expectedOracle && !visualOracle {
 			contract.Verification = []VerificationRequirement{{
 				Kind:  VerifyScope,
 				Scope: "*",
@@ -285,19 +292,59 @@ func BuildIntentContract(text string) IntentContract {
 	if contract.Kind != ObjectiveInformational && expectedOracle {
 		contract = addOutcomeObservations(contract, expectedOutcomeObservations(objective))
 	}
+	// An explicit visual-verification request is the one appearance case that
+	// is a hard obligation. A plain appearance request ("make the edge soft")
+	// only asks for the result; the evaluator records a limited proof when the
+	// rendered surface was not observed instead of refusing a correct change.
+	if contract.Kind != ObjectiveInformational && visualVerificationRequested(objective) {
+		contract = addVisualObservation(contract)
+	}
 	return contract
+}
+
+// visualVerificationRequested delegates to the contract vocabulary without
+// shadowing the package with the local IntentContract value.
+func visualVerificationRequested(text string) bool {
+	return contract.VisualVerificationRequested(text)
+}
+
+// visualAppearanceObjective delegates to the contract vocabulary without
+// shadowing the package with the local IntentContract value.
+func visualAppearanceObjective(text string) bool {
+	return contract.VisualAppearanceObjective(text)
+}
+
+// addVisualObservation attaches a required appearance observation. It lives
+// outside BuildIntentContract because the local IntentContract value shadows
+// the contract package identifier there.
+func addVisualObservation(intent IntentContract) IntentContract {
+	return addOutcomeObservations(intent, []contract.Observation{contract.ObserveVisual})
 }
 
 // ReconcileObservation attaches the observation requirements a checkpoint
 // written before the field existed is missing.
 //
 // It re-derives only the stated outcome's modalities from the persisted
-// objective. It never removes a requirement, changes the objective, narrows a
-// scope, or grants authority: the repaired contract can only demand a richer
-// observation than the recorded one.
+// objective. It never removes a verification requirement, changes the
+// objective, narrows a scope, or grants authority: the repaired contract can
+// only demand a richer observation than the recorded one. It may clear the
+// old "no verifiable target" ambiguity when the objective itself names a
+// visual oracle, because that oracle now bounds the evidence boundary.
 func ReconcileObservation(intent IntentContract) (IntentContract, bool) {
 	if intent.Kind == ObjectiveInformational {
 		return intent, false
+	}
+	changed := false
+	if intent.Kind == ObjectiveMutation && visualAppearanceObjective(intent.Objective) {
+		if !intent.BehavioralObjective {
+			intent.BehavioralObjective = true
+			changed = true
+		}
+		if intent.Ambiguous {
+			intent.Ambiguous = false
+			intent.Issues = removeIssue(intent.Issues, "the request does not name a verifiable target or behavioural check")
+			changed = true
+		}
 	}
 	required := expectedOutcomeObservations(intent.Objective)
 	for _, observation := range required {
@@ -312,7 +359,26 @@ func ReconcileObservation(intent IntentContract) (IntentContract, bool) {
 			return addOutcomeObservations(intent, required), true
 		}
 	}
-	return intent, false
+	if visualVerificationRequested(intent.Objective) {
+		for _, requirement := range intent.Verification {
+			if requirementObservation(requirement).Covers(contract.ObserveVisual) {
+				return intent, changed
+			}
+		}
+		return addOutcomeObservations(intent, []contract.Observation{contract.ObserveVisual}), true
+	}
+	return intent, changed
+}
+
+// removeIssue returns issues without the exact entry.
+func removeIssue(issues []string, remove string) []string {
+	out := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		if issue != remove {
+			out = append(out, issue)
+		}
+	}
+	return out
 }
 
 // ReconcileDiagnosis marks a checkpoint written before the diagnosis field

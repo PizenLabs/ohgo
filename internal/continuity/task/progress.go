@@ -71,12 +71,20 @@ import (
 // the persisted objective and treats a proof without a binding as unable to
 // support a reference-bound completion.
 //
+// Version 9 adds the VISUAL observation and verification class. A version-8
+// reader would treat the unknown observation as empty and the unknown class as
+// static, so an appearance requirement could be satisfied by a build or a
+// behavioral check. The downgrade barrier is required. A version-9 reader
+// reconciles a version-8 contract by deriving an explicit visual requirement
+// from its objective; an appearance request that only asked for the result
+// stays advisory and records a limited proof when no appearance was observed.
+//
 // Phase 9's evidenceState and audit fields are additive and optional. Phase 1's
 // structured context is an additive, self-versioned subdocument
 // (ContextVersion), and Phase 2's handoff record is additive in the same way.
 // None of them change the meaning of an existing field, so none of them move
 // the version on their own.
-const ProgressVersion = 8
+const ProgressVersion = 9
 
 // File names inside the project-local .ohgo directory.
 const (

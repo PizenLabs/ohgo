@@ -110,9 +110,10 @@ type CompletionProof struct {
 	// Reference is the reference artifact the binding used.
 	Reference string `json:"reference,omitempty"`
 	// Limitation is non-empty when the objective was completed with an
-	// unavailable observation. It currently records a verification limitation:
-	// the change was observed and the workspace has no supported check command.
-	// The proof stays a completion; it never claims the missing check happened.
+	// unavailable observation: the workspace had no supported check command, or
+	// the requested appearance was not directly observed while the change and
+	// its behavior check passed. The proof stays a completion; it never claims
+	// the missing observation happened.
 	Limitation string `json:"limitation,omitempty"`
 	// At is when the proof was recorded.
 	At time.Time `json:"at"`
@@ -488,6 +489,13 @@ func (c *Controller) CompleteWithEvidence(in CompletionEvidence) (Task, error) {
 			proof.Reference = reference
 			for _, record := range verified {
 				proof.EvidenceIDs = appendUniqueEvidenceIDs(proof.EvidenceIDs, record)
+			}
+			// A verified change can still carry a limitation: the behavior was
+			// checked, but a requested appearance was never observed. The
+			// contract's required classes were already checked above, so this
+			// limitation cannot stand in for a required modality.
+			if limitation != "" {
+				proof.Limitation = limitation
 			}
 		case limitation != "":
 			// A limitation is a statement about the workspace's check tooling,

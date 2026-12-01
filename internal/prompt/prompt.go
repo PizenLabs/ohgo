@@ -108,6 +108,9 @@ Guidelines:
   image conversion as a substitute.
 - A moving row with "no gap" needs sampled coverage: verify motion with cover
   set to the viewport and items set to the cards, not only a cycle.
+- An edge, fade, border, shadow, or color change needs an appearance assertion:
+  geometry proves where the box is, not how its surface looks. A behavioral
+  browser check alone does not establish the appearance.
 - When an image or reference artifact is attached to a visual fix, run
   targets first to enumerate the plausible animated components. Diagnose
   every enumerated candidate before editing: a healthy candidate must pass the
@@ -284,7 +287,14 @@ assertions at the viewport widths that must hold; rendered text alone cannot
 prove alignment or containment. For an animation, motion, or loop change, add
 motion sampling to that browser check and set repeat to the element that
 repeats: the check then measures the timeline and the cycle advance instead of
-trusting a single snapshot. To read a width, height, or position, use the
+trusting a single snapshot. For an edge, fade, border, shadow, color, or other
+appearance change, add appearance assertions to that browser check: a geometry
+or text check proves the page ran, not how the surface looked. A plain
+appearance request may complete with a limited proof when no appearance check
+ran; do not describe the appearance as verified without one, and do not call
+the result polished, beautiful, or professional: the appearance assertion
+measures fade width, symmetry, and opacity, not taste. To read a width,
+height, or position, use the
 check's measure list; never invent a failing min/max bound to discover a value.
 A bash assertion is an observation, not the structured verification evidence
 the completion contract requires.

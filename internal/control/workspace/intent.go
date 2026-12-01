@@ -253,6 +253,11 @@ func ClassifyPrediction(text string) Prediction {
 			executeClause = true
 		}
 	}
+	if visualMutationRequest(request) {
+		// The verb and surface noun may sit in different comma-separated
+		// clauses ("make the cards have a subtle, soft-edged appearance").
+		executeClause = true
+	}
 	requestedText := strings.Join(requested, " ")
 	investigate := phraseEvidence(investigateHead, containsPhrase(requestedText, investigatePhrases))
 	execute := phraseEvidence(executeHead, containsPhrase(requestedText, executePhrases) || executeClause)
@@ -1172,6 +1177,23 @@ func clauseDesiresChange(clause string) bool {
 	return containsPhrase(clause, desiredStatePhrases)
 }
 
+// visualMutationPattern names the change frame around appearance vocabulary.
+// The frame is required: "the edge is soft" describes the current state, while
+// "make the edge soft" and "I would like the panels to have a soft edge" ask
+// for a change. A read-headed clause is still excluded later, so "explain the
+// soft edge" stays informational.
+var visualMutationPattern = regexp.MustCompile(`(?i)(?:` +
+	`\b(?:i|we)(?:'d| would| want)\b[^.]{0,90}\b(?:to\s+(?:have|look|feel|appear)|should\s+(?:look|feel|appear|have))\b` +
+	`|\b(?:make|add|remove|reduce|increase|soften|sharpen|round|adjust|tweak|refine|update|restyle|apply|give)\b[^.]{0,70}\b(?:appearance|visual|soft(?:er|ly)?|subtle|rounded|edge(?:s|d)?|border|shadow|glow|gradient|fade|opacity|transparen(?:t|cy)|contrast|colou?r|corner)\b` +
+	`)`)
+
+// visualMutationRequest reports an appearance clause with an explicit change
+// frame. It is a contract-kind signal only; authority still comes from the
+// route and the live gate.
+func visualMutationRequest(text string) bool {
+	return contract.VisualAppearanceObjective(text) && visualMutationPattern.MatchString(text)
+}
+
 // RequestsMutation reports whether a request clearly contains a clause that
 // asks for a repository change.
 //
@@ -1191,7 +1213,11 @@ func RequestsMutation(text string) bool {
 			return true
 		}
 	}
-	return false
+	// A visual change can put its verb and its surface noun in different
+	// clauses: "make the cards have a subtle, soft-edged appearance". The
+	// clause model must not lose the change because the comma split the
+	// adjective list.
+	return visualMutationRequest(request)
 }
 
 // clauseRequestsMutation reports whether one parsed clause asks for a
@@ -1210,6 +1236,13 @@ func clauseRequestsMutation(entry clause) bool {
 	}
 	head := clauseHead(entry.text)
 	if headMatches(mutationHeads, head) {
+		return true
+	}
+	if visualMutationRequest(entry.text) {
+		// A visual change often has a desire head ("I would like the panels
+		// to have…") or a "make" head that is not in mutationHeads. The
+		// appearance vocabulary plus an explicit change frame is a change
+		// request, not a description.
 		return true
 	}
 	if verificationObservationPhrase(entry.text) {

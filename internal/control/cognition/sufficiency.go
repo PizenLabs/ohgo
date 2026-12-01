@@ -504,24 +504,6 @@ func maxInt(a, b int) int {
 	return a
 }
 
-// strongestVerificationAfter returns the strongest successful check class at or
-// after position.
-//
-// The zero value is the conservative static reading, so an empty or legacy
-// record can never satisfy a behavioural requirement.
-func (e ExecutionState) strongestVerificationAfter(position int) agent.VerificationClass {
-	best := agent.VerificationStatic
-	for _, record := range e.Verifications {
-		if record.Position < position {
-			continue
-		}
-		if record.Class.Rank() > best.Rank() {
-			best = record.Class
-		}
-	}
-	return best
-}
-
 // unsatisfiedObservation returns the strongest observation class the contract
 // requires that no successful check after the last relevant change observed.
 //
@@ -550,21 +532,6 @@ func requiredObservation(shape TaskShape) contract.Observation {
 }
 
 func unsatisfiedObservation(shape TaskShape, execution ExecutionState) (contract.Observation, bool) {
-	required := contract.Observation("")
-	for _, requirement := range shape.Verification {
-		// Performance is unmeasurable, not merely unmet. Keeping it out of
-		// this search lets the frontier demand the modalities that can still
-		// be observed, then report the timing gap as a limitation.
-		if requirement.Observation == contract.ObservePerformance {
-			continue
-		}
-		if requirement.Observation.Rank() > required.Rank() {
-			required = requirement.Observation
-		}
-	}
-	if required == "" {
-		return "", false
-	}
 	anchor := execution.LastMutation
 	if shape.Kind == contract.ObjectiveExecution && execution.LastExecution > anchor {
 		anchor = execution.LastExecution
@@ -572,10 +539,44 @@ func unsatisfiedObservation(shape TaskShape, execution ExecutionState) (contract
 	if anchor < 0 {
 		anchor = 0
 	}
-	if execution.strongestVerificationAfter(anchor).SatisfiesObservation(required) {
+	missing := contract.Observation("")
+	for _, requirement := range shape.Verification {
+		observation := requirement.Observation
+		// Performance is unmeasurable, not merely unmet. Keeping it out of
+		// this search lets the frontier demand the modalities that can still
+		// be observed, then report the timing gap as a limitation.
+		if observation == "" || observation == contract.ObservePerformance {
+			continue
+		}
+		if execution.verifiesObservationAfter(anchor, observation) {
+			continue
+		}
+		// Appearance and motion are independent, so a check that satisfies
+		// one may leave the other missing. Report the strongest unmet class;
+		// the next turn can still acquire it.
+		if missing == "" || observation.Rank() > missing.Rank() {
+			missing = observation
+		}
+	}
+	if missing == "" {
 		return "", false
 	}
-	return required, true
+	return missing, true
+}
+
+// verifiesObservationAfter reports any check after position that can establish
+// the observation. Independent modalities (appearance and motion) cannot be
+// judged by the single strongest class alone.
+func (e ExecutionState) verifiesObservationAfter(position int, observation contract.Observation) bool {
+	for _, record := range e.Verifications {
+		if record.Position < position {
+			continue
+		}
+		if record.Class.SatisfiesObservation(observation) {
+			return true
+		}
+	}
+	return false
 }
 
 // candidateArbitration is the pre-mutation candidate decision.
@@ -1552,6 +1553,8 @@ func nextEvidence(key string) string {
 			return "run a browser verify check with motion.selector and sample the animation timeline; a rendered snapshot cannot establish movement"
 		case contract.ObserveBehavioral:
 			return "run a live service or browser verify check that observes the rendered result; a build or isolated unit test cannot establish it"
+		case contract.ObserveVisual:
+			return "run a browser verify check with appearance.selector and appearance.effect; a behavioral check proves the page ran, not how the surface looked"
 		case contract.ObserveTest:
 			return "run the project's tests or a live check that exercises the requested behavior"
 		}

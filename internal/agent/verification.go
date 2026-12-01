@@ -83,6 +83,22 @@ const (
 	// VerificationBehavioral is a live service or browser observation. It
 	// supports a claim about runtime state and rendered content.
 	VerificationBehavioral VerificationClass = "BEHAVIORAL"
+	// VerificationVisual is a live observation of the resolved rendered
+	// appearance: the compositing a visitor sees (an edge fade, opacity,
+	// border, or color). A behavioral observation proves the page rendered; it
+	// does not prove how the surface looked, so appearance is a separate class.
+	//
+	// VISUAL is one visual sub-class, not a complete visual oracle:
+	//
+	//   - computed-style appearance (this class: resolved mask/opacity geometry)
+	//   - rendered geometry (layout boxes, overlap, clipping)
+	//   - pixel observation (not implemented)
+	//   - interaction/render observation (not implemented)
+	//
+	// Text overlap, clipped shadows, z-index occlusion, image distortion, font
+	// rendering, and animation frames are outside this class. A VISUAL pass
+	// must never be reported as proof that every visual defect is absent.
+	VerificationVisual VerificationClass = "VISUAL"
 	// VerificationMotion is a live observation of a property sampled across
 	// an animation timeline. It supports a claim that something moved, which a
 	// single rendered snapshot cannot establish.
@@ -110,7 +126,7 @@ const (
 func (c VerificationClass) EffectiveClass() VerificationClass {
 	switch c {
 	case VerificationPerformance, VerificationCoverage, VerificationBehavioral,
-		VerificationMotion, VerificationLoop, VerificationTest, VerificationStatic:
+		VerificationVisual, VerificationMotion, VerificationLoop, VerificationTest, VerificationStatic:
 		return c
 	default:
 		return VerificationStatic
@@ -122,12 +138,14 @@ func (c VerificationClass) EffectiveClass() VerificationClass {
 func (c VerificationClass) Rank() int {
 	switch c.EffectiveClass() {
 	case VerificationPerformance:
-		return 7
+		return 8
 	case VerificationCoverage:
-		return 6
+		return 7
 	case VerificationLoop:
-		return 5
+		return 6
 	case VerificationMotion:
+		return 5
+	case VerificationVisual:
 		return 4
 	case VerificationBehavioral:
 		return 3
@@ -140,10 +158,11 @@ func (c VerificationClass) Rank() int {
 
 // Behavioral reports whether the class observed runtime behavior. Motion and
 // loop observations are strictly stronger than a behavioral snapshot, so they
-// satisfy every behavioral requirement.
+// satisfy every behavioral requirement. A visual observation is a live
+// rendered observation, so it also satisfies the behavioral class.
 func (c VerificationClass) Behavioral() bool {
 	switch c.EffectiveClass() {
-	case VerificationBehavioral, VerificationMotion, VerificationLoop, VerificationCoverage:
+	case VerificationBehavioral, VerificationVisual, VerificationMotion, VerificationLoop, VerificationCoverage:
 		return true
 	default:
 		return false
@@ -177,6 +196,8 @@ func ObservationClass(observation contract.Observation) VerificationClass {
 		return VerificationMotion
 	case contract.ObserveBehavioral:
 		return VerificationBehavioral
+	case contract.ObserveVisual:
+		return VerificationVisual
 	case contract.ObserveTest:
 		return VerificationTest
 	default:
@@ -185,9 +206,16 @@ func ObservationClass(observation contract.Observation) VerificationClass {
 }
 
 // CoversClass reports whether this observation can establish the required
-// class. Performance is a separate property, never a stronger motion sample.
+// class. Performance and appearance are separate properties, never a stronger
+// motion sample.
 func (c VerificationClass) CoversClass(required VerificationClass) bool {
 	observed := c.EffectiveClass()
+	if required == VerificationVisual {
+		// Appearance is only established by an appearance observation. A
+		// motion sample, a loop measurement, or a rendered behavioral check
+		// says the page ran, not how the surface looked.
+		return observed == VerificationVisual
+	}
 	if observed == VerificationPerformance || required == VerificationPerformance {
 		return observed == required
 	}

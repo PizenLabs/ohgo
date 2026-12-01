@@ -237,6 +237,12 @@ const (
 	// ObserveBehavioral requires a live service or browser observation of the
 	// rendered result. A build or an isolated unit test does not observe it.
 	ObserveBehavioral Observation = "behavioral"
+	// ObserveVisual requires an observation of the rendered appearance: the
+	// resolved compositing a visitor sees (an edge fade, opacity, border, or
+	// color). A behavioural observation proves the page rendered and ran; it
+	// does not prove how a surface looked. Appearance is an independent
+	// property, so only a visual observation establishes it.
+	ObserveVisual Observation = "visual"
 	// ObserveMotion requires a property sampled across an animation timeline.
 	// A single rendered snapshot cannot establish movement.
 	ObserveMotion Observation = "motion"
@@ -262,12 +268,14 @@ const (
 func (o Observation) Rank() int {
 	switch o {
 	case ObservePerformance:
-		return 6
+		return 7
 	case ObserveCoverage:
-		return 5
+		return 6
 	case ObserveLoop:
-		return 4
+		return 5
 	case ObserveMotion:
+		return 4
+	case ObserveVisual:
 		return 3
 	case ObserveBehavioral:
 		return 2
@@ -288,6 +296,12 @@ func (o Observation) Rank() int {
 func (o Observation) Covers(required Observation) bool {
 	if required == Observation("") {
 		return true
+	}
+	if required == ObserveVisual {
+		// Appearance is a distinct property: a motion sample, a loop
+		// measurement, or a rendered behavioral check says the page ran, not
+		// how its surface looked. Only a visual observation covers it.
+		return o == ObserveVisual
 	}
 	if o == ObservePerformance || required == ObservePerformance {
 		return o == required

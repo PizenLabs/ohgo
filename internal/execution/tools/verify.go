@@ -78,7 +78,9 @@ func NewVerifyTool(root string) *VerifyTool {
 			"check can also measure DOM bounding boxes across viewport widths, so a "+
 			"layout alignment or containment requirement is verified as pixels, not prose; "+
 			"motion sampling measures an animation across one cycle, so movement and loop "+
-			"continuity are observed instead of asserted; measure reports box values "+
+			"continuity are observed instead of asserted; appearance measures the resolved "+
+			"edge fade or solid surface a visitor sees, so a soft edge is visual evidence "+
+			"rather than prose; measure reports box values "+
 			"without asserting, so reading a width never requires a deliberately "+
 			"failing bound. Browser checks emulate the default motion preference.",
 		map[string]any{
@@ -162,10 +164,11 @@ func NewVerifyTool(root string) *VerifyTool {
 									},
 								},
 							},
-							"viewports": verifyViewportsSchema(),
-							"geometry":  verifyGeometrySchema(),
-							"motion":    verifyMotionSchema(),
-							"measure":   verifyMeasureSchema(),
+							"viewports":  verifyViewportsSchema(),
+							"geometry":   verifyGeometrySchema(),
+							"motion":     verifyMotionSchema(),
+							"measure":    verifyMeasureSchema(),
+							"appearance": verifyAppearanceSchema(),
 							"command": map[string]any{
 								"type":        "string",
 								"description": "Command for a command check.",
@@ -271,17 +274,18 @@ type verifyReadiness struct {
 }
 
 type verifyCheckPlan struct {
-	Kind      string
-	Name      string
-	URL       string
-	Status    int
-	Contains  []string
-	Viewports []verifyViewport
-	Geometry  []verifyGeometryAssertion
-	Motion    *verifyMotionSpec
-	Measure   []string
-	Command   string
-	Timeout   time.Duration
+	Kind       string
+	Name       string
+	URL        string
+	Status     int
+	Contains   []string
+	Viewports  []verifyViewport
+	Geometry   []verifyGeometryAssertion
+	Motion     *verifyMotionSpec
+	Measure    []string
+	Appearance []verifyAppearanceAssertion
+	Command    string
+	Timeout    time.Duration
 }
 
 type verifyServiceState string
@@ -800,6 +804,14 @@ func (t *VerifyTool) waitReady(ctx agent.Context, service *verifyService, readin
 			if target == "" && advertised {
 				target = discovered
 			}
+			if target == "" {
+				// A server can buffer its startup line (Python does when its
+				// stdout is not a TTY), so discovery depends on output that
+				// never arrives. A port named by the command itself is a
+				// deterministic fallback: probe the loopback address the
+				// process was asked to bind.
+				target = readinessURLFromCommand(service.command)
+			}
 			if target != "" {
 				if kind == "tcp" {
 					parsed, err := url.Parse(target)
@@ -831,7 +843,10 @@ func (t *VerifyTool) waitReady(ctx agent.Context, service *verifyService, readin
 			if lastErr != nil {
 				detail += ": " + lastErr.Error()
 			}
-			if kind == "http" || kind == "tcp" {
+			if (kind == "http" || kind == "tcp") && strings.TrimSpace(readiness.URL) == "" {
+				// The hint is only true when the plan had no explicit target.
+				// Appending it after an explicit URL failed sent the model to
+				// change a URL that was already set.
 				detail += " (no loopback service URL was advertised; set readiness.url explicitly)"
 			}
 			t.setServiceState(service, verifyTimedOut)
@@ -859,6 +874,38 @@ func discoverServiceURL(output string) (string, bool) {
 		return "http://127.0.0.1:" + match[1], true
 	}
 	return "", false
+}
+
+// commandPortPatterns read a port the service command itself names. They are
+// the deterministic fallback for a process that buffers its startup output:
+// the command line already says where it was asked to listen.
+//
+// There is deliberately no generic ":PORT" form. A command that merely prints
+// a URL ("... printf 'serving at http://host:1234' ...") must still wait for
+// its own advertisement; treating that URL as readiness would run dependent
+// checks before the service finished starting.
+var commandPortPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\bhttp\.server\s+([0-9]{2,5})\b`),
+	regexp.MustCompile(`(?i)\bPORT=([0-9]{2,5})\b`),
+	regexp.MustCompile(`(?i)(?:--port(?:=|\s+)|-p(?:=|\s+)|--listen(?:=|\s+)|-l(?:=|\s+))([0-9]{2,5})\b`),
+}
+
+// readinessURLFromCommand returns a loopback URL for a port named by the
+// command, or "" when the command names no usable port. Port 0 is ephemeral,
+// so the actual address is only knowable from the process output.
+func readinessURLFromCommand(command string) string {
+	for _, pattern := range commandPortPatterns {
+		match := pattern.FindStringSubmatch(command)
+		if len(match) != 2 {
+			continue
+		}
+		port, err := strconv.Atoi(match[1])
+		if err != nil || port <= 0 || port > 65535 {
+			continue
+		}
+		return "http://127.0.0.1:" + match[1]
+	}
+	return ""
 }
 
 // probeHTTP performs one bounded loopback request.
@@ -1139,6 +1186,7 @@ type verifyCheckResult struct {
 	Output       string
 	Geometry     []verifyGeometryMeasurement
 	Motion       []verifyMotionMeasurement
+	Appearance   []verifyAppearanceMeasurement
 	// Asserts reports whether the check made a claim that can pass or fail.
 	// A measure-only browser check observes values but proves nothing.
 	Asserts      bool
@@ -1210,7 +1258,7 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 			result.Detail = "browser check requires a URL or a service with a discovered URL"
 			return result
 		}
-		if len(check.Geometry) > 0 || check.Motion != nil || len(check.Measure) > 0 {
+		if len(check.Geometry) > 0 || check.Motion != nil || len(check.Measure) > 0 || len(check.Appearance) > 0 {
 			geometry := t.runGeometryCheck(ctx, check, timeout)
 			geometry.Duration = time.Since(started)
 			return geometry
@@ -1729,6 +1777,20 @@ func verificationDetails(plan verifyPlan, service *verifyService, results []veri
 			}
 			item["motion"] = samples
 		}
+		if len(result.Appearance) > 0 {
+			measurements := make([]map[string]any, 0, len(result.Appearance))
+			for _, measurement := range result.Appearance {
+				measurements = append(measurements, map[string]any{
+					"viewport":        measurement.Viewport.String(),
+					"selector":        measurement.Selector,
+					"effect":          measurement.Effect,
+					"leftTransition":  measurement.LeftTransition,
+					"rightTransition": measurement.RightTransition,
+					"centerAlpha":     measurement.CenterAlpha,
+				})
+			}
+			item["appearance"] = measurements
+		}
 		checkDetails = append(checkDetails, item)
 	}
 	out["evidence"] = checkDetails
@@ -1939,11 +2001,17 @@ func parseCheckPlan(raw map[string]any) (verifyCheckPlan, error) {
 		return plan, err
 	}
 	plan.Measure = measure
-	if len(plan.Viewports) > 0 && len(plan.Geometry) == 0 && plan.Motion == nil && len(plan.Measure) == 0 {
-		return plan, fmt.Errorf("viewports requires at least one geometry assertion, motion sample, or measured selector")
+	appearance, err := parseAppearance(raw["appearance"])
+	if err != nil {
+		return plan, err
 	}
-	if (len(plan.Geometry) > 0 || plan.Motion != nil || len(plan.Measure) > 0) && plan.Kind != "browser" {
-		return plan, fmt.Errorf("geometry, motion, and measure require the browser check kind")
+	plan.Appearance = appearance
+	if len(plan.Viewports) > 0 && len(plan.Geometry) == 0 && plan.Motion == nil &&
+		len(plan.Measure) == 0 && len(plan.Appearance) == 0 {
+		return plan, fmt.Errorf("viewports requires at least one geometry assertion, motion sample, measured selector, or appearance assertion")
+	}
+	if (len(plan.Geometry) > 0 || plan.Motion != nil || len(plan.Measure) > 0 || len(plan.Appearance) > 0) && plan.Kind != "browser" {
+		return plan, fmt.Errorf("geometry, motion, measure, and appearance require the browser check kind")
 	}
 	if timeout, ok := raw["timeout_ms"]; ok {
 		parsed, err := milliseconds(timeout)
@@ -2079,6 +2147,24 @@ func verifyBrowserTarget(check verifyCheckPlan) agent.TargetIdentity {
 			Kind:       "browser",
 			Primary:    strings.TrimSpace(check.Motion.Selector),
 			Supporting: strings.Join(supporting, ","),
+		}
+	}
+	if len(check.Appearance) > 0 {
+		offsets := make([]string, 0, len(check.Appearance)*4)
+		for _, assertion := range check.Appearance {
+			offsets = append(offsets,
+				"effect="+assertion.Effect,
+				"min="+formatTargetFloat(assertion.MinTransition),
+				"max="+formatTargetFloat(assertion.MaxTransition),
+				"tolerance="+formatTargetFloat(assertion.Tolerance),
+			)
+		}
+		selectors := appearanceSelectors(check.Appearance)
+		sort.Strings(selectors)
+		return agent.TargetIdentity{
+			Kind:       "browser",
+			Primary:    strings.Join(selectors, ","),
+			Supporting: strings.Join(offsets, ","),
 		}
 	}
 	selectors := geometrySelectors(check.Geometry)
