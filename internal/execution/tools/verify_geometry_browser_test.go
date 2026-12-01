@@ -239,6 +239,58 @@ body{margin:0}
 	t.Fatalf("a masked hole passed as coverage: %s", result.Text)
 }
 
+// A mask fade can be shrunk to a pixel value below the generic gap tolerance.
+// The edge is still transparent, so it hides content; it must not pass as
+// layout spacing.
+func TestVerifyToolCoverageRejectsPixelMaskFade(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real browser measurement")
+	}
+	tool := NewVerifyTool(t.TempDir())
+	binary, err := tool.browserBinary()
+	if err != nil {
+		t.Skip(err)
+	}
+	tool.BrowserPath = binary
+	const mask = "linear-gradient(to right,transparent,#000 24px,#000 calc(100% - 24px),transparent)"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprint(w, `<html><head><style>
+body{margin:0}
+.vp{width:1000px;height:40px;overflow:hidden;mask-image:`+mask+`;-webkit-mask-image:`+mask+`}
+.track{display:flex;width:max-content;animation:shift 2s linear infinite}
+.unit{width:100px;height:40px;flex:none;background:#333}
+@keyframes shift{from{transform:translate3d(-100px,0,0)}to{transform:translate3d(0,0,0)}}
+</style></head><body><div class="vp"><div class="track">`+strings.Repeat(`<div class="unit"></div>`, 20)+`</div></div></body></html>`)
+	}))
+	defer server.Close()
+	result := tool.Execute(agent.Context{Ctx: context.Background()}, map[string]any{
+		"checks": []any{map[string]any{
+			"kind": "browser",
+			"url":  server.URL,
+			"motion": map[string]any{
+				"selector": ".track",
+				"repeat":   ".unit",
+				"cover":    ".vp",
+				"items":    ".unit",
+				"samples":  float64(6),
+				"maxGap":   float64(32),
+			},
+		}},
+	})
+	if result.IsError {
+		if result.FailureClass == agent.ToolFailureInsufficient {
+			t.Skipf("real browser coverage unavailable: %s", result.Text)
+		}
+		if !strings.Contains(strings.ToLower(result.Text), "mask") ||
+			!strings.Contains(strings.ToLower(result.Text), "gap") {
+			t.Fatalf("mask failure = %q, want the transparent mask gap", result.Text)
+		}
+		return
+	}
+	t.Fatalf("a 24px transparent mask edge passed below the 32px tolerance: %s", result.Text)
+}
+
 // A site that collapses its animation under reduced motion must still be
 // measured in its default state. Headless Chromium reports
 // prefers-reduced-motion: reduce, so without emulation this page has no

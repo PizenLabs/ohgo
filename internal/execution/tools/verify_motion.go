@@ -65,6 +65,10 @@ type verifyCoverageSample struct {
 	Progress float64 `json:"progress"`
 	Covered  bool    `json:"covered"`
 	Gap      float64 `json:"gap"`
+	// MaskGap is the widest fully transparent edge or hole in the cover's
+	// mask. It is a blank region the gap tolerance must not absorb: a mask
+	// fade hides content even when the same distance between cards is normal.
+	MaskGap float64 `json:"maskGap,omitempty"`
 }
 
 // verifyMotionObservation is what the page reported for one viewport.
@@ -303,6 +307,11 @@ func evaluateCoverage(spec *verifyMotionSpec, observed *verifyMotionObservation)
 	for _, sample := range observed.Coverage {
 		if sample.Covered {
 			continue
+		}
+		if sample.MaskGap > 0.5 {
+			return []string{fmt.Sprintf(
+				"%s leaves a %.1fpx transparent mask gap at %.0f%% of the cycle; a mask fade or hole is not coverage",
+				spec.Cover, sample.Gap, sample.Progress*100)}, false
 		}
 		return []string{fmt.Sprintf(
 			"%s leaves a %.1fpx gap at %.0f%% of the cycle (max %.1fpx)",

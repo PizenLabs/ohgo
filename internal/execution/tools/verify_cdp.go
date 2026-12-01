@@ -553,6 +553,7 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 			// intervals, is a real gap.
 			`var fullLeft=vr.left,fullRight=vr.right;` +
 			`var regions=[[fullLeft,fullRight]];` +
+			`var maskGap=0;` +
 			`var vcs=getComputedStyle(vp);` +
 			`var vmask=((vcs.maskImage&&vcs.maskImage!=='none')?vcs.maskImage:((vcs.webkitMaskImage&&vcs.webkitMaskImage!=='none')?vcs.webkitMaskImage:''));` +
 			`if(vmask.indexOf('linear-gradient')===0){` +
@@ -562,10 +563,17 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 			`var dir=((vmask.split('(')[1]||'').split(',')[0]||'').trim().toLowerCase();` +
 			`if(/^(?:to\s+(?:right|left)|90deg|270deg|-90deg)$/.test(dir)){` +
 			`var reverse=/^(?:to\s+left|270deg|-90deg)$/.test(dir);` +
-			`var stops=[];var mre=/(rgba?\([^)]*\)|#[0-9a-fA-F]{3,8}|transparent)\s+([\d.]+)%/g;var mm;` +
+			`var w=vr.width>0?vr.width:1;` +
+			`var stops=[];var mre=/(rgba?\([^)]*\)|#[0-9a-fA-F]{3,8}|transparent)\s+([^,]+)/g;var mm;` +
 			`while((mm=mre.exec(vmask))){` +
-			`var col=mm[1].toLowerCase();var at=parseFloat(mm[2])/100;var alpha=1;` +
-			`var am=col.match(/rgba?\(([^)]*)\)/);` +
+			`var col=mm[1].toLowerCase();var raw=mm[2].trim().toLowerCase();var at=NaN;` +
+			`if(/^-?[\d.]+%$/.test(raw)){at=parseFloat(raw)/100;}` +
+			`else if(/^-?[\d.]+px$/.test(raw)){at=parseFloat(raw)/w;}` +
+			`else if(/^-?[\d.]+$/.test(raw)){at=parseFloat(raw)/w;}` +
+			`else{var cm=raw.match(/^calc\(\s*([\d.]+)%\s*([+-])\s*([\d.]+)px\s*\)$/);` +
+			`if(cm){at=parseFloat(cm[1])/100+(cm[2]==='-'?-1:1)*parseFloat(cm[3])/w;}}` +
+			`if(isNaN(at)){continue;}` +
+			`var alpha=1;var am=col.match(/rgba?\(([^)]*)\)/);` +
 			`if(am){var parts=am[1].split(',');` +
 			`if(parts.length===4){alpha=parseFloat(parts[3]);}` +
 			`else if(parts.length===1){var slash=am[1].split('/');if(slash.length===2){alpha=parseFloat(slash[1]);}}}` +
@@ -578,10 +586,18 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 			`var painted=[];` +
 			`for(var q=1;q<stops.length;q++){` +
 			`if(stops[q-1].alpha>0.99&&stops[q].alpha>0.99&&stops[q].at>stops[q-1].at){` +
-			`painted.push([fullLeft+vr.width*stops[q-1].at,fullLeft+vr.width*stops[q].at]);` +
+			`painted.push([fullLeft+w*stops[q-1].at,fullLeft+w*stops[q].at]);` +
 			`}` +
 			`}` +
-			`if(painted.length){regions=painted;}` +
+			`if(painted.length){` +
+			`regions=painted;` +
+			// A mask blank is not layout spacing: a fully transparent edge or
+			// hole hides content even when the gap tolerance would allow it.
+			`for(var q=0;q<painted.length;q++){` +
+			`maskGap=Math.max(maskGap,painted[q][0]-fullLeft,fullRight-painted[q][1]);` +
+			`if(q>0){maskGap=Math.max(maskGap,painted[q][0]-painted[q-1][1]);}` +
+			`}` +
+			`}` +
 			`}` +
 			`}` +
 			`var nodes=document.querySelectorAll(spec.items);` +
@@ -595,7 +611,7 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 			`}` +
 			`}` +
 			`spans.sort(function(a,b){return a[0]-b[0];});` +
-			`if(!spans.length){return {progress:progress,covered:false,gap:vr.width};}` +
+			`if(!spans.length){return {progress:progress,covered:false,gap:Math.max(vr.width,maskGap),maskGap:maskGap};}` +
 			`var gap=Math.max(0,spans[0][0]-fullLeft);` +
 			`var end=spans[0][1];` +
 			`for(var q=1;q<spans.length;q++){` +
@@ -603,7 +619,7 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 			`if(spans[q][1]>end){end=spans[q][1];}` +
 			`}` +
 			`gap=Math.max(gap,fullRight-end);` +
-			`return {progress:progress,covered:gap<=spec.maxGap,gap:gap};` +
+			`return {progress:progress,covered:(gap<=spec.maxGap&&maskGap<=0.5),gap:Math.max(gap,maskGap),maskGap:maskGap};` +
 			`};` +
 			`for(var i=0;i<n;i++){` +
 			`var at=delay+duration*(i/(n-1));` +
