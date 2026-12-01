@@ -154,7 +154,9 @@ jobs:
           binary=$(find "$dir" -type f -name ohgo | head -n 1)
           # Doctor exits non-zero when unrelated checks fail on a bare runner;
           # the adapter row is the fact this job must prove before publishing.
-          "$binary" doctor 2>&1 | grep -q "tree-sitter-typescript"
+          # The compact summary only counts adapters, so the expanded row is
+          # what names the tree-sitter backends compiled into this artifact.
+          "$binary" doctor --verbose 2>&1 | grep -q "tree-sitter-typescript"
           "$binary" version
       - name: Upload archive
         uses: actions/upload-artifact@v7
