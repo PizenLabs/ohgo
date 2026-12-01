@@ -62,6 +62,11 @@ type TaskShape struct {
 	ExecutionMode contract.ExecutionMode `json:"executionMode,omitempty"`
 	// Intent is the routed intent (read, execute, investigate), when known.
 	Intent string `json:"intent,omitempty"`
+	// DiagnosisRequired reports that the objective states a defect, so the
+	// runtime must observe the target failing before the change and observe
+	// the same target recovering after it. A feature request is not a
+	// diagnosis.
+	DiagnosisRequired bool `json:"diagnosisRequired,omitempty"`
 	// Phase reports that this shape describes the informational phase of an
 	// objective that needs a stronger authority later. A deferred phase may
 	// still need the execution tools its authority permits; it is not the same
@@ -483,13 +488,14 @@ func BuildShape(intent contract.IntentContract, params ShapeParams) TaskShape {
 		authority = "build"
 	}
 	shape := TaskShape{
-		Version:         ShapeVersion,
-		Objective:       strings.TrimSpace(intent.Objective),
-		Kind:            intent.Kind,
-		ExecutionMode:   intent.ExecutionMode,
-		Intent:          strings.ToLower(strings.TrimSpace(params.Intent)),
-		Phase:           params.Phase,
-		RepositoryFacts: params.Facts,
+		Version:           ShapeVersion,
+		Objective:         strings.TrimSpace(intent.Objective),
+		Kind:              intent.Kind,
+		ExecutionMode:     intent.ExecutionMode,
+		DiagnosisRequired: intent.DiagnosisRequired,
+		Intent:            strings.ToLower(strings.TrimSpace(params.Intent)),
+		Phase:             params.Phase,
+		RepositoryFacts:   params.Facts,
 		Authority: Authority{
 			Workspace:        authority,
 			ExecutionAllowed: authority == "build" || authority == "fuzz",
@@ -1585,6 +1591,12 @@ func completionConditions(shape TaskShape, intent contract.IntentContract) []Com
 		}
 		if len(shape.Verification) > 0 {
 			out = append(out, CompletionCondition{Key: "verification_after_change", Description: "a successful check followed the last change"})
+		}
+		if shape.DiagnosisRequired {
+			out = append(out, CompletionCondition{
+				Key:         "diagnosis_before_change",
+				Description: "a failing observation of the same target preceded the change, and the recovery was observed on that target",
+			})
 		}
 		if shape.Mutation.UnrelatedForbidden {
 			out = append(out, CompletionCondition{Key: "no_unrelated_mutation", Description: "no path outside the requested scope changed"})

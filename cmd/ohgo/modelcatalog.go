@@ -254,6 +254,16 @@ func mentionReader(root string) func(path string) (string, error) {
 	}
 }
 
+// mentionImageReader reads a workspace-relative image for "@" image input.
+// Selection, readability, and observation stay distinct: the tool validates
+// the bytes, and the TUI attaches them only when the active model advertises
+// image support. Root containment is the same as the text reference.
+func mentionImageReader(root string) func(path string) (ai.ImageContent, error) {
+	return func(path string) (ai.ImageContent, error) {
+		return tools.ReadWorkspaceImage(root, path)
+	}
+}
+
 // validateProvider checks a credential and lists models: probe first (cheap,
 // precise errors), discovery second. An empty key resolves the detected
 // credential, so choosing "use detected" never pastes anything anywhere.

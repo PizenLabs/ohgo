@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -557,4 +558,38 @@ func TestVerifyToolReadinessTimeoutIsOwnedAndCleaned(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("timed-out service pid %s survived cleanup", pid)
+}
+
+// A readiness URL may use the same {port} placeholder as a check URL. Without
+// expansion, the verify tool rejected the plan before observing the page.
+func TestWaitReadyExpandsReadinessPortTemplate(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	parsed, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := newBoundedOutput(0)
+	_, _ = fmt.Fprintf(output, "Serving HTTP on 127.0.0.1 port %s ...\n", parsed.Port())
+	service := &verifyService{output: output, done: make(chan struct{}), startedAt: time.Now()}
+	tool := NewVerifyTool(t.TempDir())
+	readiness := verifyReadiness{
+		Kind:    "http",
+		URL:     "http://127.0.0.1:{port}/index.html",
+		Timeout: 2 * time.Second,
+	}
+	if err := tool.waitReady(agent.Context{Ctx: context.Background()}, service, readiness); err != nil {
+		t.Fatalf("readiness = %v, want the {port} template expanded", err)
+	}
+}
+
+// The standard http.server banner names the IP before the port. The discovery
+// must return the advertised port, not the first number in the address.
+func TestDiscoverServiceURLReadsTheAdvertisedPort(t *testing.T) {
+	got, ok := discoverServiceURL("Serving HTTP on 127.0.0.1 port 51234 ...")
+	if !ok || got != "http://127.0.0.1:51234" {
+		t.Fatalf("discoverServiceURL = %q, %v; want the advertised port", got, ok)
+	}
 }

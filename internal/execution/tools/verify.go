@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -108,7 +110,7 @@ func NewVerifyTool(root string) *VerifyTool {
 								},
 								"url": map[string]any{
 									"type":        "string",
-									"description": "Explicit loopback readiness URL. Omit to discover the advertised URL.",
+									"description": "Explicit loopback readiness URL. {url} and {port} expand from the service's advertised address; omit to discover the advertised URL.",
 								},
 								"expect": map[string]any{
 									"type":        "string",
@@ -180,6 +182,14 @@ func NewVerifyTool(root string) *VerifyTool {
 					"type":        "boolean",
 					"description": "Run independent checks concurrently after readiness (default true, capped).",
 				},
+				"candidate": map[string]any{
+					"type":        "string",
+					"description": "Target candidate id from the targets tool. Binds this observation to the enumerated component.",
+				},
+				"reference": map[string]any{
+					"type":        "string",
+					"description": "Reference artifact the candidate was matched against, for example the @image name.",
+				},
 			},
 		},
 		agent.Approval{Tier: agent.TierExec, Reason: "starts a bounded service and runs verification checks"},
@@ -240,9 +250,11 @@ func (t *VerifyTool) now() time.Time {
 
 // verifyPlan is the validated internal form of one plan.
 type verifyPlan struct {
-	Service  *verifyServicePlan
-	Checks   []verifyCheckPlan
-	Parallel bool
+	Service   *verifyServicePlan
+	Checks    []verifyCheckPlan
+	Parallel  bool
+	Candidate string
+	Reference string
 }
 
 type verifyServicePlan struct {
@@ -423,6 +435,10 @@ func (t *VerifyTool) execute(ctx agent.Context, args map[string]any) agent.Resul
 	elapsed := t.now().Sub(started)
 	text := renderVerification(plan, service, results, verdict, cleanup, elapsed)
 	verification := verificationEvidence(plan, results)
+	if verification != nil {
+		verification.CandidateID = plan.Candidate
+		verification.Reference = plan.Reference
+	}
 
 	base := agent.Result{
 		Text:         text,
@@ -454,6 +470,13 @@ func (t *VerifyTool) execute(ctx agent.Context, args map[string]any) agent.Resul
 	}
 	base.IsError = true
 	base.FailureClass = verdict.FailureClass
+	if verdict.Status == "FAIL" && verdict.FailureClass == agent.ToolFailureVerification {
+		// A failed assertion is a successful diagnosis of the target's
+		// condition. Keeping it separate from Verification makes the
+		// pre-change observation usable without letting it satisfy the
+		// post-change obligation.
+		base.Diagnosis = verification
+	}
 	details["verification"] = verificationDetails(plan, service, results, verdict, cleanup, elapsed)
 	return base
 }
@@ -699,10 +722,24 @@ func (t *VerifyTool) waitReady(ctx agent.Context, service *verifyService, readin
 			}
 		case "tcp", "http":
 			target := strings.TrimSpace(readiness.URL)
-			if target == "" {
-				if discovered, ok := discoverServiceURL(service.output.String()); ok {
-					target = discovered
+			discovered, advertised := discoverServiceURL(service.output.String())
+			if target != "" && (strings.Contains(target, "{url}") || strings.Contains(target, "{port}")) {
+				// The readiness URL may use the same service placeholders as a
+				// check URL. Without expansion, a model that follows
+				// {port}/index.html gets "invalid port :{port}" and never
+				// observes the page it was about to test.
+				if advertised {
+					port := ""
+					if parsed, err := url.Parse(discovered); err == nil {
+						port = parsed.Port()
+					}
+					target = expandVerifyURL(target, discovered, port)
+				} else {
+					target = ""
 				}
+			}
+			if target == "" && advertised {
+				target = discovered
 			}
 			if target != "" {
 				if kind == "tcp" {
@@ -753,7 +790,7 @@ func (t *VerifyTool) waitReady(ctx agent.Context, service *verifyService, readin
 
 // discoverServiceURL finds the first loopback URL a service advertised.
 var advertisedURL = regexp.MustCompile(`(?i)https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):[0-9]{2,5}(?:/[^\s"']*)?`)
-var advertisedPort = regexp.MustCompile(`(?i)(?:port|listening(?:\s+on)?|serving(?:\s+at)?)\D{0,24}([0-9]{2,5})`)
+var advertisedPort = regexp.MustCompile(`(?i)(?:\bport\s+|\blistening(?:\s+(?:on|at))?\s+|\bserving(?:\s+(?:at|on))?\s+)(?:[a-z]+://)?(?:[^\s:/]+:)?([0-9]{2,5})`)
 
 func discoverServiceURL(output string) (string, bool) {
 	if match := advertisedURL.FindString(output); match != "" {
@@ -1029,6 +1066,7 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 			Command: check.URL,
 			Check:   contract.CheckAny,
 			Class:   agent.VerificationBehavioral,
+			Target:  verifyURLTarget(check.URL),
 		}
 		observation, err := probeHTTP(ctx.Ctx, check.URL, DefaultVerifyBodyBytes, timeout)
 		result.Duration = time.Since(started)
@@ -1091,6 +1129,7 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 			Command: check.URL,
 			Check:   contract.CheckAny,
 			Class:   agent.VerificationBehavioral,
+			Target:  verifyURLTarget(check.URL),
 		}
 		result.Bytes = len(dom)
 		pageText := browserCheckText(dom)
@@ -1135,6 +1174,9 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 				Check:   contract.CheckAny,
 				Class:   agent.VerificationStatic,
 			}
+		}
+		if result.Verification.Target.Empty() {
+			result.Verification.Target = verifyCommandTarget(check.Command)
 		}
 		if outcome.IsError {
 			result.Status = "FAIL"
@@ -1606,6 +1648,20 @@ func verifyFailure(class, text string, executed, finished bool, details map[stri
 func parseVerifyPlan(args map[string]any) (verifyPlan, error) {
 	var plan verifyPlan
 	plan.Parallel = true
+	if raw, ok := args["candidate"]; ok {
+		value, ok := raw.(string)
+		if !ok {
+			return plan, fmt.Errorf("candidate must be a string")
+		}
+		plan.Candidate = strings.TrimSpace(value)
+	}
+	if raw, ok := args["reference"]; ok {
+		value, ok := raw.(string)
+		if !ok {
+			return plan, fmt.Errorf("reference must be a string")
+		}
+		plan.Reference = strings.TrimSpace(value)
+	}
 	if raw, ok := args["parallel"]; ok {
 		value, ok := raw.(bool)
 		if !ok {
@@ -1867,4 +1923,101 @@ func firstNonEmptyLine(text string, max int) string {
 		return line
 	}
 	return ""
+}
+
+// verifyURLTarget identifies an HTTP or rendered-page target by its URL path.
+// The origin is excluded because a verification run may restart the service on
+// a different port; the path is the stable object the user asked about.
+func verifyURLTarget(raw string) agent.TargetIdentity {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return agent.TargetIdentity{}
+	}
+	if parsed, err := url.Parse(raw); err == nil && parsed.Path != "" {
+		return agent.TargetIdentity{Kind: "http", Primary: parsed.Path}
+	}
+	return agent.TargetIdentity{Kind: "http", Primary: raw}
+}
+
+// verifyCommandTarget identifies a command check by its command line. A
+// failing test and the passing rerun are the same target only when the command
+// is the same.
+func verifyCommandTarget(command string) agent.TargetIdentity {
+	command = strings.Join(strings.Fields(command), " ")
+	if command == "" {
+		return agent.TargetIdentity{}
+	}
+	return agent.TargetIdentity{Kind: "command", Primary: command}
+}
+
+// verifyBrowserTarget identifies the component a browser check asserts. A
+// motion check names one animated element; geometry names the measured
+// elements. Viewports, samples, and thresholds are not part of the identity:
+// changing them observes the same object more or less precisely.
+func verifyBrowserTarget(check verifyCheckPlan) agent.TargetIdentity {
+	if check.Motion != nil {
+		supporting := make([]string, 0, 8)
+		for _, value := range []string{check.Motion.Repeat, check.Motion.Cover, check.Motion.Items} {
+			if value = strings.TrimSpace(value); value != "" {
+				supporting = append(supporting, value)
+			}
+		}
+		// The claim's thresholds are part of the identity. A check that fails a
+		// healthy target only because it demanded maxGap=0, then passes after
+		// widening the tolerance, did not repair the target; it weakened the
+		// proposition. Including the threshold in the key makes the diagnosis
+		// and recovery incomparable.
+		supporting = append(supporting,
+			"property="+strings.TrimSpace(check.Motion.Property),
+			"tolerance="+formatTargetFloat(check.Motion.Tolerance),
+			"maxGap="+formatTargetFloat(check.Motion.MaxGap),
+		)
+		return agent.TargetIdentity{
+			Kind:       "browser",
+			Primary:    strings.TrimSpace(check.Motion.Selector),
+			Supporting: strings.Join(supporting, ","),
+		}
+	}
+	selectors := geometrySelectors(check.Geometry)
+	if len(selectors) == 0 {
+		selectors = append(selectors, check.Measure...)
+	}
+	if len(selectors) == 0 {
+		return verifyURLTarget(check.URL)
+	}
+	sort.Strings(selectors)
+	out := selectors[:0]
+	for _, selector := range selectors {
+		if selector = strings.TrimSpace(selector); selector != "" && (len(out) == 0 || out[len(out)-1] != selector) {
+			out = append(out, selector)
+		}
+	}
+	assertions := make([]string, 0, len(check.Geometry))
+	for _, assertion := range check.Geometry {
+		part := strings.Join([]string{
+			assertion.Selector, assertion.Edge, assertion.RelativeTo,
+			assertion.RelativeEdge, assertion.Within,
+			formatTargetFloat(assertion.Tolerance),
+		}, ":")
+		if assertion.Min != nil {
+			part += ":min=" + formatTargetFloat(*assertion.Min)
+		}
+		if assertion.Max != nil {
+			part += ":max=" + formatTargetFloat(*assertion.Max)
+		}
+		assertions = append(assertions, part)
+	}
+	sort.Strings(assertions)
+	return agent.TargetIdentity{
+		Kind:       "browser",
+		Primary:    strings.Join(out, ","),
+		Supporting: strings.Join(assertions, "|"),
+	}
+}
+
+// formatTargetFloat renders a threshold into a stable identity. Numbers are
+// formatted rather than compared as floats because the identity is a string
+// carried across processes and persisted evidence.
+func formatTargetFloat(value float64) string {
+	return strconv.FormatFloat(value, 'g', -1, 64)
 }

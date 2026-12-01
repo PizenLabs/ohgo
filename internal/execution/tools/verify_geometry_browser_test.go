@@ -185,3 +185,70 @@ body{margin:0}
 		t.Fatalf("verification = %+v, want the LOOP class", result.Verification)
 	}
 }
+
+// A closed cycle is not a covered row. The browser probe samples card rects at
+// each phase, so a mathematically perfect loop with a visible hole fails while
+// a row that fills the viewport earns the stronger COVERAGE class.
+func TestVerifyToolCoverageMeasuresRealViewport(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real browser measurement")
+	}
+	tool := NewVerifyTool(t.TempDir())
+	binary, err := tool.browserBinary()
+	if err != nil {
+		t.Skip(err)
+	}
+	tool.BrowserPath = binary
+	page := func(gap string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = fmt.Fprintf(w, `<html><head><style>
+body{margin:0}
+.vp{width:250px;height:40px;overflow:hidden}
+.track{display:flex;width:max-content;gap:%s;animation:shift 2s linear infinite}
+.unit{width:100px;height:40px;flex:none;background:#333}
+@keyframes shift{from{transform:translate3d(-100px,0,0)}to{transform:translate3d(0,0,0)}}
+</style></head><body><div class="vp"><div class="track"><div class="unit"></div><div class="unit"></div><div class="unit"></div><div class="unit"></div></div></div></body></html>`, gap)
+		}))
+	}
+	check := func(url string) agent.Result {
+		return tool.Execute(agent.Context{Ctx: context.Background()}, map[string]any{
+			"checks": []any{map[string]any{
+				"kind": "browser",
+				"url":  url,
+				"motion": map[string]any{
+					"selector": ".track",
+					"repeat":   ".unit",
+					"cover":    ".vp",
+					"items":    ".unit",
+					"samples":  float64(6),
+				},
+			}},
+		})
+	}
+	covered := page("0px")
+	defer covered.Close()
+	result := check(covered.URL)
+	if result.IsError {
+		if result.FailureClass == agent.ToolFailureInsufficient {
+			t.Skipf("real browser coverage unavailable: %s", result.Text)
+		}
+		t.Fatalf("a covered row failed: %s", result.Text)
+	}
+	if result.Verification == nil || result.Verification.Class != agent.VerificationCoverage {
+		t.Fatalf("verification = %+v, want the COVERAGE class", result.Verification)
+	}
+	if !strings.Contains(result.Text, "coverage") {
+		t.Fatalf("detail = %q, want the sampled coverage reported", result.Text)
+	}
+
+	broken := page("100px")
+	defer broken.Close()
+	result = check(broken.URL)
+	if !result.IsError {
+		t.Fatalf("a cycle with a 100px hole passed: %s", result.Text)
+	}
+	if !strings.Contains(strings.ToLower(result.Text), "gap") {
+		t.Fatalf("failure = %q, want the measured gap", result.Text)
+	}
+}

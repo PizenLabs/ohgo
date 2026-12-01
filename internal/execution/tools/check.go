@@ -833,7 +833,11 @@ func (t *CheckTool) runPlan(ctx agent.Context, plan checkPlan, timeout time.Dura
 			result.Status, result.Counts = classifyCheck(command.kind, execution.exitCode, execution.output)
 		}
 		result.Output, result.Truncated = tailCheckOutput(execution.output, checkDisplayBytes)
-		if result.Status == "PASS" {
+		if result.Status == "PASS" ||
+			(result.Status == "FAIL" && result.Executed && !result.TimedOut && result.ExitCode > 0) {
+			// A failing check is a diagnosis of the command's target, not a
+			// successful verification. Keeping the evidence on the result
+			// lets completion require the same target to recover later.
 			result.Verification = checkVerificationEvidence(t.Root, command)
 		}
 		results = append(results, result)
@@ -961,6 +965,9 @@ func tailCheckOutput(output string, limit int) (string, bool) {
 func checkVerificationEvidence(root string, command checkCommand) *agent.VerificationEvidence {
 	line := command.String()
 	if evidence := VerificationForIn(root, line); evidence != nil {
+		if evidence.Target.Empty() {
+			evidence.Target = verifyCommandTarget(line)
+		}
 		return evidence
 	}
 	check := contract.CheckAny
@@ -974,7 +981,32 @@ func checkVerificationEvidence(root string, command checkCommand) *agent.Verific
 	case checkStatic:
 		check = contract.CheckVet
 	}
-	return &agent.VerificationEvidence{Command: line, Check: check, Class: class}
+	return &agent.VerificationEvidence{
+		Command: line,
+		Check:   check,
+		Class:   class,
+		Target:  verifyCommandTarget(line),
+	}
+}
+
+// strongestFailedCheckDiagnosis returns the strongest failed check that was
+// actually executed. A refused command, a timeout, or a start failure is not a
+// diagnosis of the target's condition.
+func strongestFailedCheckDiagnosis(results []checkResult) *agent.VerificationEvidence {
+	var best *agent.VerificationEvidence
+	bestClass := -1
+	for _, result := range results {
+		if result.Status != "FAIL" || result.Verification == nil ||
+			!result.Executed || result.TimedOut || result.ExitCode <= 0 {
+			continue
+		}
+		class := result.Verification.Class.Rank()
+		if class > bestClass {
+			best = result.Verification
+			bestClass = class
+		}
+	}
+	return best
 }
 
 func checkRunResult(plan checkPlan, results []checkResult) agent.Result {
@@ -997,6 +1029,7 @@ func checkRunResult(plan checkPlan, results []checkResult) agent.Result {
 		overall = "PASS"
 	}
 	verification := strongestCheckVerification(results)
+	diagnosis := strongestFailedCheckDiagnosis(results)
 	verifies := overall == "PASS" && passed > 0
 	executed := false
 	for _, result := range results {
@@ -1061,6 +1094,7 @@ func checkRunResult(plan checkPlan, results []checkResult) agent.Result {
 		Finished:     executed,
 		Verifies:     verifies,
 		Verification: verification,
+		Diagnosis:    diagnosis,
 	}
 	if overall == "FAIL" {
 		result.IsError = true

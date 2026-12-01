@@ -166,8 +166,33 @@ unsupported runtime claim, an unobserved test count, an unbound structural
 relationship, an absence claim without complete coverage, a concept absence
 without a scoped proof, a documentation/configuration claim presented as
 implementation, or a dependency declaration presented as use is
-`NEEDS_REVIEW`. A behavioral claim also needs the matching verification class;
-a static build or source assertion cannot certify it. A behavior claim that names a port must find that port in a
+`NEEDS_REVIEW`. A behavioral claim also needs the matching verification class.
+The completion contract records the class the user's stated outcome requires
+(`TEST`, `BEHAVIORAL`, `MOTION`, `LOOP`, `COVERAGE`, or `PERFORMANCE`); evidence
+of a weaker class cannot satisfy it, and a carefully worded answer cannot bypass
+a missing modality. A "no gap" outcome in a moving row requires `COVERAGE`, not
+only a closed cycle: the verifier samples the repeated cards at each phase and
+fails when a viewport-spanning hole exceeds its tolerance. Completion is also
+causal, not merely existential: a request that repairs a stated rendered or
+runtime defect must carry a failing observation of one target before the change
+and a successful observation of that same target after it. Check evidence carries a target
+identity derived from its selectors, URL path, or command, and from the claim's
+thresholds; a passing check on a healthy sibling, or the same check with a
+widened tolerance, is evidence for a different proposition. A negative target
+constraint ("do not change the ticker") rejects a recovery on that component
+even when its causal chain is internally consistent. A visual fix with an
+attached reference must enumerate plausible animated components with `targets`,
+then bind the chosen candidate id and reference in `verify`. The
+reference-bound candidate selects the scope for a broad enumeration,
+so unrelated animated elements do not become obligations. Every candidate in
+that scope must be observed on the defect check before the first change;
+exactly one must fail. No failure means no reproduced defect; multiple failures
+are ambiguous. The recovery must match the full target identity, including its
+thresholds. Completion validates the unique candidate against the enumeration,
+the observed selector, the reference artifact, and the component the request
+names. Multiple distinct
+targets failing before the change is an ambiguity and ends in `NEEDS_REVIEW`,
+not a choice. A behavior claim that names a port must find that port in a
 source observation for the named component, or in the command/address of a live
 runtime observation; reading one service's listener does not prove another
 service's port.
@@ -375,6 +400,14 @@ runtime suffix       ONE ai.RuntimeStateMessage: the per-turn briefing
   blocks: a volatile system block sits ahead of the whole conversation on every
   wire protocol, so it would make the provider re-read the history on every
   turn.
+- **An `@` reference is resolved once, at the turn boundary.** The full-screen
+  turn, one-shot run, and plain REPL share `tui.ResolveMentions`, so the
+  composer's syntax and the request's attachments cannot drift. A text file
+  becomes runtime context; a supported image is validated by its bytes and
+  becomes an `ai.ImageContent` block on the user message. Image input is gated
+  by `ai.Model.SupportsImages`: a text-only model receives the reference text
+  and an explicit warning, never pixels it cannot observe. A reference that
+  cannot be read or attached warns instead of contributing empty context.
 - **The conversation is append-only.** `Loop.freezePrefix` restores the bytes an
   already-sent message was first sent with and reports any projector rewrite it
   suppressed. A projection still bounds each result, but the bound is a function
@@ -1146,18 +1179,22 @@ the model said. Two properties keep the loop honest and small:
   next evidence. A successful check advances the stage; a corrective change is
   also progress. New observations alone cannot close that obligation.
 - **A verification PASS is classed by what it observed.** Every
-  `agent.VerificationEvidence` carries `STATIC`, `TEST`, or `BEHAVIORAL`.
-  Builds, static analysis, and shell assertions are static; a test run is a
-  test observation; a live service, HTTP probe, or browser check is
-  behavioral. The classes are evidence, not confidence: a static check closes a
-  build or source requirement, never a claim that the page moves, scrolls, or
-  otherwise behaves. The answer gate rejects a behavioral sentence when no
-  behavioral check followed the last change, and completion uses the same
-  claim audit, so a published answer cannot be stronger than the durable
-  verification. A test-only PASS does not upgrade to a behavioral claim. A
-  rendered-text browser check proves what the page rendered, not that an
-  animation moved or had no lag; motion and performance claims remain
-  unverified until the runtime has an observation that measures them.
+  `agent.VerificationEvidence` carries `STATIC`, `TEST`, `BEHAVIORAL`,
+  `MOTION`, `LOOP`, or `PERFORMANCE`. Builds, static analysis, and shell
+  assertions are static; a test run is a test observation; a live service,
+  HTTP probe, or browser check is behavioral. A motion sample observes movement
+  across a timeline; only a loop observation measured the cycle boundary, so
+  only it establishes continuity. The classes are evidence, not confidence: a
+  static check closes a build or source requirement, never a claim that the
+  page moves, scrolls, or otherwise behaves. The contract records the required
+  class, sufficiency keeps the run in `verify` until a check of that class
+  follows the last change, and completion reads the same requirement, so a
+  carefully worded answer cannot bypass a missing modality. A rendered-text
+  browser check proves what the page rendered, not that an animation moved; a
+  movement sample does not prove the seam closes; and timing or performance is
+  its own class with no producing capability. A performance requirement ends
+  in review with the limitation named, and no motion or geometry sample stands
+  in for it.
 - **A user contradiction is an explicit verification conflict, not a fresh
   discovery.** When the user reports observed behavior that disputes a
   current successful check, the task layer records a contradiction against the

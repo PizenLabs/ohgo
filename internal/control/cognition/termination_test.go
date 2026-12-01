@@ -362,16 +362,21 @@ func TestFirstPassOverAMultiFileFrontEndIsNotBlocked(t *testing.T) {
 			t.Fatalf("stage %q after %d turns: %+v", projected.Report.Stage, i+1, projected.Report)
 		}
 	}
-	// The lifecycle still ends the way the request asks: the change is applied
-	// and the missing check is recorded as a verification limitation.
+	// The change is applied, but a generic "no supported check command"
+	// limitation cannot stand in for the motion observation the request's
+	// outcome requires. The frontier stays in verification and names the
+	// missing class.
 	turns = append(turns, mutationTurn("edit-1", "styles.css"), checkNotRun("check-1"))
 	final := projector.Project(agent.ProjectionRequest{Turns: turns, Tools: tools})
-	if final.Report.Stage != string(StageComplete) {
-		t.Fatalf("stage = %q, want complete (missing=%v): %s",
+	if final.Report.Stage != string(StageVerify) {
+		t.Fatalf("stage = %q, want verify (missing=%v): %s",
 			final.Report.Stage, final.Report.Missing, final.Report.StopReason)
 	}
-	if final.Report.VerificationLimited == "" {
-		t.Fatal("the unavailable check was not recorded as a limitation")
+	if !containsString(final.Report.Missing, "verification:loop") {
+		t.Fatalf("missing = %v, want the loop observation the request requires", final.Report.Missing)
+	}
+	if final.Report.VerificationLimited != "" {
+		t.Fatalf("a generic check limitation stood in for a motion requirement: %+v", final.Report)
 	}
 }
 

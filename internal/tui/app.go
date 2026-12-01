@@ -321,6 +321,11 @@ type Program struct {
 	// completion affordance. It is called on the turn goroutine, once per
 	// reference per submitted prompt.
 	readMention func(path string) (string, error)
+	// readMentionImage validates and returns one workspace-relative image for
+	// "@" image input. Nil means image references are reported as unavailable,
+	// never read as text. It is separate from readMention because observation
+	// is a different capability from text context.
+	readMentionImage func(path string) (ai.ImageContent, error)
 	// mentionsLoaded records that the "@" roster was installed, so a session
 	// that references files walks the workspace at most once.
 	mentionsLoaded bool
@@ -6236,7 +6241,27 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	}
 	defer p.loop.SetCompactionProjection(nil)
 
+	// "@" references are resolved once, at the turn boundary, before the
+	// message is persisted or sent. Text files become context; images become
+	// real image blocks. The active model's declared modalities gate the
+	// latter: a text-only model is told the reference was not attached rather
+	// than being led to believe it saw the image.
+	contextText, images, warnings := ResolveMentions(text, p.readMention, p.readMentionImage)
+	if len(images) > 0 {
+		model := p.loop.Model()
+		if !model.SupportsImages() {
+			for _, image := range images {
+				warnings = append(warnings, fmt.Sprintf(
+					"could not attach @%s: model %s does not accept image input",
+					image.Path, ai.Ref(model.Provider, model.ID)))
+			}
+			images = nil
+		}
+	}
 	user := agent.UserMessage{Text: text}
+	for _, image := range images {
+		user.Images = append(user.Images, image.Content)
+	}
 	persistTo(user)
 
 	// The grounding belongs to this turn. It is cleared when runTurn returns,
@@ -6408,7 +6433,6 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	// every turn — including to nil — so a prompt with no reference never
 	// inherits the previous turn's files. A reference that cannot be read warns
 	// in the transcript rather than sending nothing.
-	contextText, warnings := mentionContext(text, p.readMention)
 	for _, warning := range warnings {
 		p.publish(Notice{Text: warning})
 	}
@@ -7172,6 +7196,18 @@ func (p *Program) SetMentionLister(lister func() []string) {
 // affordance for embedders and tests that do not own a workspace.
 func (p *Program) SetMentionReader(reader func(path string) (string, error)) {
 	p.readMention = reader
+}
+
+// SetMentionImageReader installs the workspace image reader behind "@" image
+// input.
+//
+// It is the observation half of the "@" contract. Selection and readability do
+// not imply observation: the reader validates the bytes, and the turn attaches
+// them as image input only when the active model advertises image support. A
+// nil reader keeps images unavailable with an explicit warning rather than
+// reading their bytes as text.
+func (p *Program) SetMentionImageReader(reader func(path string) (ai.ImageContent, error)) {
+	p.readMentionImage = reader
 }
 
 // SetCompletionContext installs the workspace root and structural resolver

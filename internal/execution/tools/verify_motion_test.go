@@ -99,25 +99,77 @@ func TestEvaluateMotionCycleAdvanceEqualsRepeatedUnit(t *testing.T) {
 	}
 }
 
-// An infinite animation with no repeated unit can only be closed by returning
-// to its start. A strip that advances without naming the unit must be refused,
-// because the runtime cannot assume the content repeats.
-func TestEvaluateMotionInfiniteWithoutRepeatRequiresReturn(t *testing.T) {
+// Without a declared repeated unit there is no seam to measure. Movement is
+// the observation; an advancing or alternating animation must not be recorded
+// as a failed loop just because its one-iteration endpoints differ.
+func TestEvaluateMotionWithoutRepeatObservesMovementOnly(t *testing.T) {
 	spec := &verifyMotionSpec{Selector: ".track", Property: "transform", Samples: 3, Tolerance: 2}
-	returning := &verifyMotionObservation{Found: true, Infinite: true, Duration: 1000, Samples: []verifyMotionSample{
-		{Progress: 0, Value: "matrix(1, 0, 0, 1, 0, 0)"},
-		{Progress: 0.5, Value: "matrix(0, 1, -1, 0, 0, 0)"},
-		{Progress: 1, Value: "matrix(1, 0, 0, 1, 0, 0)"},
-	}}
-	if failures, closed := evaluateMotion(spec, returning, nil); len(failures) != 0 || !closed {
-		t.Fatalf("returning animation = %v closed=%v, want pass", failures, closed)
+	cases := []struct {
+		name string
+		last string
+	}{
+		{"returning", "matrix(1, 0, 0, 1, 0, 0)"},
+		{"advancing", "matrix(1, 0, 0, 1, -100, 0)"},
+		{"alternating", "matrix(1.1, 0, 0, 1.1, -38.0156, 50.6875)"},
 	}
-	advancing := &verifyMotionObservation{Found: true, Infinite: true, Duration: 1000, Samples: []verifyMotionSample{
-		{Progress: 0, Value: "matrix(1, 0, 0, 1, 0, 0)"},
-		{Progress: 1, Value: "matrix(1, 0, 0, 1, -100, 0)"},
-	}}
-	if failures, closed := evaluateMotion(spec, advancing, nil); len(failures) == 0 || closed {
-		t.Fatalf("advancing animation passed without repeat: %v closed=%v", failures, closed)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			observed := &verifyMotionObservation{Found: true, Infinite: true, Duration: 1000, Samples: []verifyMotionSample{
+				{Progress: 0, Value: "matrix(1, 0, 0, 1, 0, 0)"},
+				{Progress: 0.5, Value: "matrix(1, 0, 0, 1, -50, 0)"},
+				{Progress: 1, Value: tc.last},
+			}}
+			failures, closed := evaluateMotion(spec, observed, nil)
+			if len(failures) != 0 || closed {
+				t.Fatalf("movement-only observation = %v closed=%v, want a pass without a loop class", failures, closed)
+			}
+		})
+	}
+}
+
+// A passing coverage sample without a declared repeated unit did not measure a
+// cycle. It must stay MOTION evidence; COVERAGE is reserved for a measured
+// cycle whose phases also covered the viewport.
+func TestVerifyToolCoverageWithoutRepeatIsNotCoverageClass(t *testing.T) {
+	tool := NewVerifyTool(t.TempDir())
+	tool.GeometryProbe = func(_ context.Context, _ string, _ verifyViewport, _ []string, _ *verifyMotionSpec, _ time.Duration) (verifyGeometryProbeResult, error) {
+		return verifyGeometryProbeResult{
+			Rects: map[string]*verifyRect{
+				".viewport": {Width: 300},
+				".unit":     {Width: 100},
+			},
+			Motion: &verifyMotionObservation{
+				Found: true, Infinite: true, Duration: 1000,
+				Samples: []verifyMotionSample{
+					{Progress: 0, Value: "matrix(1, 0, 0, 1, 0, 0)"},
+					{Progress: 0.5, Value: "matrix(1, 0, 0, 1, -50, 0)"},
+					{Progress: 1, Value: "matrix(1, 0, 0, 1, -100, 0)"},
+				},
+				Coverage: []verifyCoverageSample{
+					{Progress: 0, Covered: true},
+					{Progress: 0.5, Covered: true},
+					{Progress: 1, Covered: true},
+				},
+			},
+		}, nil
+	}
+	result := tool.Execute(agent.Context{Ctx: context.Background()}, map[string]any{
+		"checks": []any{map[string]any{
+			"kind": "browser",
+			"url":  "http://127.0.0.1:1/",
+			"motion": map[string]any{
+				"selector": ".track",
+				"cover":    ".viewport",
+				"items":    ".unit",
+				"samples":  float64(3),
+			},
+		}},
+	})
+	if result.IsError {
+		t.Fatalf("a covered movement-only check failed: %s", result.Text)
+	}
+	if result.Verification == nil || result.Verification.Class != agent.VerificationMotion {
+		t.Fatalf("verification = %+v, want MOTION without a declared repeat", result.Verification)
 	}
 }
 
@@ -302,5 +354,83 @@ func TestVerifyToolMeasureReportsValuesWithoutAsserting(t *testing.T) {
 	}
 	if result.Verification != nil {
 		t.Fatalf("measure-only check carried verification evidence: %+v", result.Verification)
+	}
+}
+
+// A mathematically closed cycle can still expose a hole. Coverage is a
+// separate property: every sampled phase must fill the viewport, and an
+// excessive blank span must fail the check even though the advance equals one
+// repeated unit.
+func TestEvaluateMotionCoverageRejectsAClosedCycleWithAHole(t *testing.T) {
+	spec := &verifyMotionSpec{
+		Selector: ".track", Repeat: ".unit", Property: "transform",
+		Samples: 5, Tolerance: 2, Cover: ".viewport", Items: ".card", MaxGap: 32,
+	}
+	rects := map[string]*verifyRect{".unit": {Width: 100, Height: 40}}
+	observation := &verifyMotionObservation{
+		Found: true, Infinite: true, Duration: 1000,
+		Samples: []verifyMotionSample{
+			{Progress: 0, Value: "matrix(1, 0, 0, 1, 0, 0)"},
+			{Progress: 1, Value: "matrix(1, 0, 0, 1, -100, 0)"},
+		},
+		Coverage: []verifyCoverageSample{
+			{Progress: 0, Covered: true, Gap: 10},
+			{Progress: 0.5, Covered: false, Gap: 375},
+			{Progress: 1, Covered: true, Gap: 10},
+		},
+	}
+	failures, closed := evaluateMotion(spec, observation, rects)
+	if len(failures) == 0 || closed {
+		t.Fatalf("a closed cycle with a 375px hole passed: failures=%v closed=%v", failures, closed)
+	}
+	if !strings.Contains(failures[0], "375") || !strings.Contains(failures[0], "gap") {
+		t.Fatalf("failure = %q, want the measured gap", failures[0])
+	}
+	observation.Coverage = []verifyCoverageSample{
+		{Progress: 0, Covered: true, Gap: 10},
+		{Progress: 0.5, Covered: true, Gap: 14},
+		{Progress: 1, Covered: true, Gap: 10},
+	}
+	if failures, closed := evaluateMotion(spec, observation, rects); len(failures) != 0 || !closed {
+		t.Fatalf("a covered cycle failed: %v closed=%v", failures, closed)
+	}
+}
+
+// The coverage pair and its tolerance are parsed explicitly and reject a
+// half-specified plan.
+func TestParseVerifyPlanMotionCoverage(t *testing.T) {
+	plan, err := parseVerifyPlan(map[string]any{
+		"checks": []any{map[string]any{
+			"kind": "browser",
+			"url":  "http://127.0.0.1:1/",
+			"motion": map[string]any{
+				"selector": ".track",
+				"repeat":   ".unit",
+				"cover":    ".viewport",
+				"items":    ".card",
+				"maxGap":   float64(20),
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("parseVerifyPlan: %v", err)
+	}
+	motion := plan.Checks[0].Motion
+	if motion.Cover != ".viewport" || motion.Items != ".card" || motion.MaxGap != 20 {
+		t.Fatalf("motion = %+v, want the coverage selectors and tolerance", motion)
+	}
+	for _, bad := range []map[string]any{
+		{"selector": ".track", "cover": ".viewport"},
+		{"selector": ".track", "items": ".card"},
+		{"selector": ".track", "maxGap": float64(10)},
+		{"selector": ".track", "cover": ".viewport", "items": ".card", "maxGap": float64(MaxVerifyGapTolerance + 1)},
+	} {
+		if _, err := parseVerifyPlan(map[string]any{
+			"checks": []any{map[string]any{
+				"kind": "browser", "url": "http://127.0.0.1:1/", "motion": bad,
+			}},
+		}); err == nil {
+			t.Fatalf("motion %#v parsed, want an error", bad)
+		}
 	}
 }

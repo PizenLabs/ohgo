@@ -134,3 +134,36 @@ func TestCompleteWithEvidenceRecordsAnswerForMutation(t *testing.T) {
 		t.Fatalf("proof = %+v (present=%v), want the delivered answer recorded", proof, ok)
 	}
 }
+
+// A limitation is not a substitute for the observation class the request
+// requires. The durable boundary must refuse it even when a host hands it a
+// complete verdict, so a second completion authority cannot publish a weaker
+// proof.
+func TestVerificationLimitationDoesNotStandInForAnObservationClass(t *testing.T) {
+	controller := NewController(NewStore(t.TempDir()), nil)
+	intent := workspace.BuildIntentContract("I want it to display continuously in a closed loop.")
+	if required := requiredObservation(&intent); required == "" {
+		t.Fatalf("fixture contract carries no observation requirement: %+v", intent)
+	}
+	if _, err := controller.Begin(intent, nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	controller.ObserveTurns([]agent.Turn{{Results: []agent.ToolOutcome{{
+		CallID: "write-1", ToolName: "write", Args: map[string]any{"path": "index.html"},
+		Result: agent.Result{Text: "wrote", Mutates: true, Details: map[string]any{
+			"path": "index.html", "bytes": 10, "diff": "changed",
+		}},
+	}}}})
+	_, err := controller.CompleteWithEvidence(CompletionEvidence{
+		Complete:               true,
+		VerificationLimitation: "no supported verification command was discovered for this workspace",
+	})
+	if !errors.Is(err, ErrUnprovenCompletion) {
+		t.Fatalf("completion error = %v, want ErrUnprovenCompletion", err)
+	}
+	current, _ := controller.Current()
+	if current.ObjectiveState() == ObjectiveCompletedLimited || current.Status.IsTerminal() {
+		t.Fatalf("a limitation completed a modality objective: status=%s objective=%s",
+			current.Status, current.ObjectiveState())
+	}
+}

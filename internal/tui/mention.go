@@ -6,6 +6,7 @@ import (
 	"unicode"
 
 	"github.com/PizenLabs/ohgo/internal/prompt"
+	"github.com/PizenLabs/ohgo/internal/provider/ai"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -151,21 +152,52 @@ func mentionPath(token string) string {
 	return path
 }
 
-// mentionContext resolves the "@" references in text into one system-context
-// block plus a warning per reference that could not be read.
+// MentionAttachment is one image reference resolved to provider image input.
+// Path is preserved so a capability refusal can name the artifact the user
+// chose instead of a bare media type.
+type MentionAttachment struct {
+	Path    string
+	Content ai.ImageContent
+}
+
+// isImageReference reports whether an "@" path names a supported image. It is
+// a routing decision; ReadWorkspaceImage still validates the bytes.
+func isImageReference(path string) bool {
+	_, ok := ai.ImageMediaTypeForPath(path)
+	return ok
+}
+
+// ResolveMentions resolves the "@" references in text into a text-context
+// block and image attachments, plus a warning per reference that could not
+// resolve.
 //
-// read is the workspace seam: production reads through the read tool's root
-// containment, and a test substitutes a map. A reference that fails to read
-// produces an explicit warning instead of silently contributing nothing, so a
-// typo never reaches the model as an empty attachment. A nil read leaves "@" a
-// pure completion affordance and resolves nothing.
-func mentionContext(text string, read func(path string) (string, error)) (string, []string) {
-	if read == nil {
-		return "", nil
-	}
+// The two seams are deliberately separate. A text file is read as bytes the
+// model reasons over; an image is validated and sent as an image block the
+// model can actually observe. A reference that fails produces an explicit
+// warning instead of silently contributing nothing. A nil text reader resolves
+// no text; a nil image reader reports that image input is unavailable rather
+// than reading the image as text.
+func ResolveMentions(text string, read func(path string) (string, error), readImage func(path string) (ai.ImageContent, error)) (string, []MentionAttachment, []string) {
 	var files []prompt.ReferencedFile
+	var images []MentionAttachment
 	var warnings []string
 	for _, path := range parseMentions(text) {
+		if isImageReference(path) {
+			if readImage == nil {
+				warnings = append(warnings, fmt.Sprintf("could not attach @%s: this runtime has no image input", path))
+				continue
+			}
+			image, err := readImage(path)
+			if err != nil {
+				warnings = append(warnings, fmt.Sprintf("could not attach @%s: %v", path, err))
+				continue
+			}
+			images = append(images, MentionAttachment{Path: path, Content: image})
+			continue
+		}
+		if read == nil {
+			continue
+		}
 		content, err := read(path)
 		if err != nil {
 			// Name the reference the way the user wrote it, so the warning
@@ -175,7 +207,7 @@ func mentionContext(text string, read func(path string) (string, error)) (string
 		}
 		files = append(files, prompt.ReferencedFile{Path: path, Content: content})
 	}
-	return prompt.MentionContext(files), warnings
+	return prompt.MentionContext(files), images, warnings
 }
 
 // systemContextBlocks wraps rendered file context as one runtime block.

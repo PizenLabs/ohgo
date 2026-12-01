@@ -345,17 +345,29 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 		// before any provider request can compete with the turn.
 		applyLocalSessionTitle(h.store, h.sess, text)
 
+		// "@" references are resolved at the turn boundary, exactly as in the
+		// full-screen UI. Text becomes runtime context; images become image
+		// blocks only when the active model accepts them. A reference that
+		// could not be attached warns here instead of vanishing.
+		user, mentionContext := resolveTurnMentions(h.root, text, h.loop.Model(), func(warning string) {
+			_, _ = fmt.Fprintln(out, "ohgo: "+warning)
+		})
+		if strings.TrimSpace(mentionContext) == "" {
+			h.loop.SetRuntimeContext(nil)
+		} else {
+			h.loop.SetRuntimeContext([]string{mentionContext})
+		}
+
 		// The user's own turn is persisted alongside the assistant's, or a
 		// replay would start with the answer to a question it never saw.
 		if h.store != nil && h.sess != nil {
-			if stored, err := session.FromAgentMessage(agent.UserMessage{Text: text}); err == nil && stored.Role != "" {
+			if stored, err := session.FromAgentMessage(user); err == nil && stored.Role != "" {
 				if err := h.store.Append(h.sess.ID, stored); err != nil {
 					fmt.Fprintf(os.Stderr, "ohgo: could not save turn: %v\n", err)
 				}
 			}
 		}
 
-		user := agent.UserMessage{Text: text}
 		request := append(append([]agent.Message(nil), history...), user)
 
 		if h.newBudget != nil {

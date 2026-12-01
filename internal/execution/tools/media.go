@@ -1,10 +1,28 @@
 package tools
 
 import (
+	"bytes"
 	"fmt"
 	"path/filepath"
 	"strings"
 )
+
+// sniffImageMediaType validates the bytes a reference names. A path extension
+// is a hint, not proof: a text file named .png must not be sent to a model as
+// an image. Supported transports are PNG, JPEG, GIF, and WebP.
+func sniffImageMediaType(data []byte) (mediaType, kind string, ok bool) {
+	switch {
+	case len(data) >= 8 && bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}):
+		return "image/png", "PNG", true
+	case len(data) >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff:
+		return "image/jpeg", "JPEG", true
+	case len(data) >= 6 && (bytes.Equal(data[:6], []byte("GIF87a")) || bytes.Equal(data[:6], []byte("GIF89a"))):
+		return "image/gif", "GIF", true
+	case len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
+		return "image/webp", "WebP", true
+	}
+	return "", "", false
+}
 
 // rasterImageKind reports the image format named by a path's extension.
 //
@@ -34,23 +52,21 @@ func rasterImageKind(path string) (string, bool) {
 	return "", false
 }
 
-// imageInputRefusal is the one message the runtime gives for a raster image the
-// model cannot see.
+// imageInputRefusal is the one message the read path gives for a raster image.
 //
-// A generic "binary file" or "over the context limit" error stated the
-// limitation but not the alternative, so a model spent a whole run on sips,
-// raw PNG decoding, and Vision OCR trying to read a screenshot. The image is
-// symptom evidence: the target and its behaviour come from source and the
-// browser geometry check, and the refusal must say so and name what not to do.
+// The read tool is text-only, but the turn pipeline can attach a user's "@"
+// reference as image input. The refusal must separate those capabilities: it
+// must not claim the model saw the image, and it must not send the model on an
+// OCR or conversion detour that cannot produce an observation.
 func imageInputRefusal(display, kind string, bytes int) string {
 	size := ""
 	if bytes > 0 {
 		size = fmt.Sprintf(", %d bytes", bytes)
 	}
 	return fmt.Sprintf(
-		"%s is a %s image%s. The runtime cannot decode images, so it is not attached as context. "+
-			"Do not attempt OCR, image conversion, or pixel inspection: those calls cannot establish the target and waste the run. "+
-			"Treat the image as a symptom report, identify the behaviour from the source, and prove the change with the verify tool's browser check and geometry assertions. "+
-			"State plainly that the image itself was not read.",
+		"%s is a %s image%s. The read tool returns text only, so it cannot return image pixels. "+
+			"If the user referenced this image with @, it is attached to the request as image input when the active model accepts images. "+
+			"Otherwise use the verify tool's browser and geometry checks for rendered evidence. "+
+			"Do not attempt OCR, image conversion, or pixel inspection through read.",
 		display, kind, size)
 }

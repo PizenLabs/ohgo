@@ -368,6 +368,26 @@ func TestOutputFirstIdleFrameHasNoTelemetryRow(t *testing.T) {
 	}
 }
 
+// A session boundary can arrive while a turn is still streaming. It must not
+// erase the provider wait, or a silent provider looks like workspace
+// preparation for as long as it stays silent.
+func TestSessionBoundaryDuringLiveTurnKeepsProviderWait(t *testing.T) {
+	at := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
+	s := New()
+	s.Apply(TerminalResized{Width: 100, Height: 30})
+	s.Apply(UserSubmitted{Text: "go", At: at, Seq: 1})
+	s.Apply(ProviderStatusEvent{
+		Phase: "streaming", Attempt: 1, Attempts: 3, Seq: 1, At: at.Add(time.Second),
+	})
+	s.Apply(HistoryReplaced{Entries: nil})
+	if s.ProviderWait == nil {
+		t.Fatal("session boundary cleared the live provider wait")
+	}
+	if got := projectLiveTelemetry(s).Label; got != "waiting for provider" {
+		t.Fatalf("label after session boundary = %q, want waiting for provider", got)
+	}
+}
+
 // A rate-limited provider is a transport state, not workspace preparation.
 // The bar must name the measured attempt, status, and backoff while the loop
 // waits, then release the label when the request opens.

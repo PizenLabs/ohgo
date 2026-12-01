@@ -106,6 +106,15 @@ type Result struct {
 	// child, for example), which satisfies a generic requirement but not a
 	// target-scoped one.
 	Verification *VerificationEvidence
+	// Candidates are the plausible targets an enumeration observed. They are
+	// evidence for binding, never a selection.
+	Candidates []TargetCandidate `json:"candidates,omitempty"`
+	// Diagnosis records a failed check that successfully observed a defect.
+	// It is separate from Verification because the call failed: it can prove
+	// that a target was broken before a change, but it can never satisfy the
+	// post-change verification obligation. The target and class are what bind
+	// a later recovery to the same object.
+	Diagnosis *VerificationEvidence
 	// Runtime reports a live project runtime the capability started, observed
 	// ready, checked, and confirmed stayed alive. It is nil for a command that
 	// merely finished: Verifies alone never proves a runtime objective.

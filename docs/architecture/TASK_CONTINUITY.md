@@ -234,13 +234,38 @@ without rewriting what was observed.
 A passing test proves that the recorded test passed under its recorded
 conditions. It does not prove the user's objective was achieved. Verification
 evidence also carries a class: `STATIC` for a build, static analysis, or source
-assertion, `TEST` for a test run, and `BEHAVIORAL` for a live HTTP/browser
-observation. Only the behavioral class can support an answer claim about
-runtime behavior; the answer gate and completion use the same class-aware
-audit. A live runtime record separately proves a runtime execution objective,
-but it does not turn a static assertion into a behavioral check. A
-rendered-text browser check proves the content the page rendered, not motion or
-performance; those claims remain unverified until an observation measures them.
+assertion, `TEST` for a test run, `BEHAVIORAL` for a live HTTP/browser
+observation, `MOTION` for a sampled animation timeline, `LOOP` for a measured
+motion cycle, `COVERAGE` for a measured cycle whose sampled phases also filled
+the viewport, and `PERFORMANCE` for timing or resource cost. The completion
+contract records the class the request's stated outcome requires, and the
+durable evidence record carries the class the check observed. Only a class at
+least that strong satisfies the requirement; `PERFORMANCE` is a separate
+property with no producing capability, so a contract that requires it ends in
+review rather than accepting motion or geometry evidence. The answer gate and
+completion use the same class-aware audit. Verification evidence also carries
+a target identity: browser selectors, a URL path, or a command, together with
+the claim's thresholds. A stated
+rendered or runtime defect must be observed failing on one target before the
+first change and observed recovering on that same target after it; a stronger
+check on a healthy sibling cannot substitute. A changed tolerance or geometry bound is a different
+proposition, not a recovery. A named component the request excludes cannot be
+the recovery either; its target identity is a negative constraint. A visual fix
+with a reference must enumerate animated candidates, scope the arbitration to
+the structural role of the first reference-bound candidate, observe every
+candidate in that scope on the defect check before the first change, and bind
+the unique failing candidate id to that reference. No failing candidate means no defect was
+reproduced; multiple failing candidates are ambiguous. A recovery that names
+no candidate, or a candidate that does not match the observed target and any
+named subject, is a review boundary. A
+test/command defect is bound
+the same way when the run actually observed a failing check; a green suite is
+not treated as a reproduction because it may mean the defect is untested. Multiple distinct targets failing before the change is
+reported as ambiguous. The durable projection records the target and whether
+the record is a diagnosis, so a resumed task cannot lose the causal link. A live runtime record separately
+proves a runtime execution objective, but it does not turn a static assertion
+into a behavioral check. A rendered-text browser check proves the content the
+page rendered, not motion or performance.
 
 A user report that observed behavior contradicts a recorded verification is
 recorded as a contradiction against the verification-backed fact. The
@@ -435,12 +460,26 @@ failure leaves the task state and working conversation unchanged.
 
 ## 6. Persistence and compatibility
 
-`ProgressVersion` is **4**. Version 2 added the persisted completion contract,
+`ProgressVersion` is **8**. Version 2 added the persisted completion contract,
 pre-run target snapshot, and review reason; version 3 is a **downgrade
 barrier**, not a shape change; version 4 adds `executionContract` (origin and
 human-authorized capabilities) and is also a downgrade barrier, because a
 version-3 reader would erase it on its next write and silently turn a
-BUILD-authorized task into an ASK-only one. Structured context is an additive,
+BUILD-authorized task into an ASK-only one; version 5 adds the contract's
+required observation class and the class each verification record observed, and
+is a downgrade barrier because a version-4 reader would ignore both and could
+certify a static build as proof that a page moves or loops; version 6 adds the
+`COVERAGE` class (a complete cycle whose sampled phases also filled the viewport)
+and is a downgrade barrier because a version-5 reader would treat the unknown
+observation as empty. Version 7 adds target identity to verification and
+diagnosis evidence and the contract's diagnosis requirement; a version-6 reader
+would ignore and erase them, so it is a downgrade barrier. A version-7 reader
+reconciles a version-4 through version-6 contract from its persisted objective
+on load, treats an unclassified verification as static, and treats a legacy
+record with no target as unable to prove a same-target recovery. Version 8
+adds the reference artifact and enumerated candidate id to the durable binding
+and completion proof; a version-7 reader would drop both on its next write, so
+it is a downgrade barrier. Structured context is an additive,
 self-versioned subdocument (`ContextVersion = 1`), and `activeRole`, `handoff`,
 `timeline`, and `completion` are additive optional fields.
 
@@ -450,6 +489,13 @@ running under, but it cannot recover an origin the file never stored; the
 derived origin is therefore legacy provenance, not a claim about the original
 grant.
 
+A version-6 reader also repairs a version-4 or version-5 contract: the stated
+outcome's required observation is re-derived from the persisted objective and
+appended without removing the recorded checks. That can strengthen a `LOOP`
+requirement to `COVERAGE` for a gap request; it never weakens one. A
+verification record with no class is read as the conservative static class, so
+it cannot satisfy a modality the older checkpoint never recorded.
+
 The exact read/write boundary:
 
 | Writer / reader | Result |
@@ -458,9 +504,14 @@ The exact read/write boundary:
 | New binary reads a version-2 checkpoint that carries timeline and proof | Supported; both are restored. |
 | Version-2 binary reads a version-3 checkpoint | Refused with `ErrCheckpointVersion`. It never reaches a rewrite. |
 | Version-3 binary reads a version-4 checkpoint | Refused with `ErrCheckpointVersion`; it cannot erase the execution contract. |
+| Version-4 binary reads a version-5 checkpoint | Refused with `ErrCheckpointVersion`; it cannot ignore the required observation and certify a weaker check as proof. |
+| Version-5 binary reads a version-6 checkpoint | Refused with `ErrCheckpointVersion`; it cannot treat the unknown `COVERAGE` observation as empty and certify any check. |
+| Version-6 binary reads a version-7 checkpoint | Refused with `ErrCheckpointVersion`; it cannot erase the target identity and diagnosis that bind a repair to the component observed failing. |
+| Version-7 binary reads a version-8 checkpoint | Refused with `ErrCheckpointVersion`; it cannot erase the reference artifact and enumerated candidate id that bind a repair to the user's reference. |
 | Version-2 binary writes a checkpoint | Only possible for a version-2 file; it cannot load a version-3 file, so it cannot erase the Phase 3 fields. |
 | New binary reads a checkpoint written by a version-2 binary | Supported. If that write happened before Phase 3, the timeline and proof are absent and the completion reports `COMPLETED_UNPROVEN`. |
 | New binary reads a version-1–3 checkpoint | Supported; the execution contract is derived conservatively from the restored role. |
+| New binary reads a version-4 through version-6 checkpoint | Supported; the observation requirement is repaired (and strengthened to `COVERAGE` when the objective names a gap in a moving row), the diagnosis requirement is derived from a stated defect, and an unclassified verification is treated as static. |
 
 Compatibility is therefore **read-old, refuse-newer**: an older reader may read
 older checkpoints, but it must refuse a newer checkpoint rather than silently
@@ -894,8 +945,15 @@ requirement:
 | `informational` | a non-empty finalized answer that passed the claim/evidence audit | an answer was produced and unsupported claims were removed or bounded; independent semantic correctness is not claimed |
 | `execution` (`ExecutionCommand`) | a current, attributable execution observation, or the contract's required verification | a process or check reached a successful terminal state |
 | `execution` (`ExecutionRuntime`) | a current live-runtime observation: the service reached readiness, a check passed while it was alive, and it did not exit | the project runtime was observed running, not merely a command that finished |
-| `mutation` | an observed definite change **and** a current verification that followed it and covers the contract's declared check kind and scope — or, when the workspace has no supported check, a recorded `Limitation` | the named change was made; it was checked afterwards, or `COMPLETED_LIMITED_VERIFICATION` states that the workspace could not check it |
+| `mutation` | an observed definite change **and** a current verification that followed it and covers the contract's declared check kind, scope, and observation class — or, when the workspace has no supported check and the contract requires no observation class, a recorded `Limitation` | the named change was made; it was checked afterwards with the required observation, or `COMPLETED_LIMITED_VERIFICATION` states that the workspace could not check a plain requirement |
 | unsupported | refused | no claim |
+
+A required observation class is not a plain check. When the contract names one
+and no check of that class followed the change, the workspace's lack of a
+supported check command is not a `Limitation`: the run stays in review, and
+sufficiency asks for the class the outcome requires. A `PERFORMANCE`
+requirement has no producing capability, so the control plane stages the answer
+immediately and completion records the limitation as review.
 
 The four evidence notions stay distinct: `Answered` is answer production,
 `Executed` is a successful terminal execution, `Observed` is a definite change,

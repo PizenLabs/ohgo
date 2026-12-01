@@ -3,6 +3,7 @@ package workspace
 import (
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/PizenLabs/ohgo/internal/control/contract"
@@ -21,6 +22,7 @@ type (
 	VerificationKind        = contract.VerificationKind
 	VerificationCheck       = contract.VerificationCheck
 	VerificationRequirement = contract.VerificationRequirement
+	Observation             = contract.Observation
 	IntentContract          = contract.IntentContract
 	RequiredFacet           = contract.RequiredFacet
 	Facet                   = contract.Facet
@@ -79,6 +81,13 @@ const (
 	CheckTest  = contract.CheckTest
 	CheckBuild = contract.CheckBuild
 	CheckVet   = contract.CheckVet
+
+	ObserveTest        = contract.ObserveTest
+	ObserveBehavioral  = contract.ObserveBehavioral
+	ObserveMotion      = contract.ObserveMotion
+	ObserveLoop        = contract.ObserveLoop
+	ObserveCoverage    = contract.ObserveCoverage
+	ObservePerformance = contract.ObservePerformance
 )
 
 const (
@@ -127,6 +136,7 @@ func BuildIntentContract(text string) IntentContract {
 	// semantics, targets, and verification survive for the branch, but records
 	// that the change is deferred until the investigation finds a reason for it.
 	contract.ConditionalMutation = mutation && ConditionalWorkflow(objective)
+	contract.DiagnosisRequired = mutation && defectRequestPattern.MatchString(objective)
 	switch {
 	case mutation:
 		contract.Kind = ObjectiveMutation
@@ -243,6 +253,7 @@ func BuildIntentContract(text string) IntentContract {
 		if conceptOracle || expectedOracle {
 			contract.BehavioralObjective = true
 		}
+
 		// A behavioural objective with no target has no package to scope the
 		// check to. Requiring a repo-wide check is the only way to establish
 		// that "the failing tests" are actually fixed; a narrow pass in an
@@ -267,7 +278,56 @@ func BuildIntentContract(text string) IntentContract {
 				"the request does not name a verifiable target or behavioural check")
 		}
 	}
+	// The stated outcome decides what the check must observe, not merely that
+	// one ran. This applies to an execution objective too: "run the site and
+	// confirm the carousel loops" needs a measured cycle, not just a live
+	// process. An informational request has no result to observe.
+	if contract.Kind != ObjectiveInformational && expectedOracle {
+		contract = addOutcomeObservations(contract, expectedOutcomeObservations(objective))
+	}
 	return contract
+}
+
+// ReconcileObservation attaches the observation requirements a checkpoint
+// written before the field existed is missing.
+//
+// It re-derives only the stated outcome's modalities from the persisted
+// objective. It never removes a requirement, changes the objective, narrows a
+// scope, or grants authority: the repaired contract can only demand a richer
+// observation than the recorded one.
+func ReconcileObservation(intent IntentContract) (IntentContract, bool) {
+	if intent.Kind == ObjectiveInformational {
+		return intent, false
+	}
+	required := expectedOutcomeObservations(intent.Objective)
+	for _, observation := range required {
+		covered := false
+		for _, requirement := range intent.Verification {
+			if requirementObservation(requirement).Covers(observation) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			return addOutcomeObservations(intent, required), true
+		}
+	}
+	return intent, false
+}
+
+// ReconcileDiagnosis marks a checkpoint written before the diagnosis field
+// existed when its objective states a defect. It only adds the obligation: a
+// contract that already recorded the flag keeps it, and a feature request is
+// not turned into a defect.
+func ReconcileDiagnosis(intent IntentContract) (IntentContract, bool) {
+	if intent.Kind != ObjectiveMutation || intent.DiagnosisRequired {
+		return intent, false
+	}
+	if !defectRequestPattern.MatchString(intent.Objective) {
+		return intent, false
+	}
+	intent.DiagnosisRequired = true
+	return intent, true
 }
 
 // PhaseContract returns the contract the active authority can actually satisfy
@@ -662,12 +722,43 @@ func mentionsCheck(text string) bool {
 // fixed", and the objective must stay reviewable.
 func expectedOutcomeObjective(text string) bool {
 	normalized := strings.TrimSpace(text)
-	for _, pattern := range expectedOutcomePatterns {
-		if pattern.MatchString(normalized) {
+	for _, entry := range expectedOutcomePatterns {
+		if entry.pattern.MatchString(normalized) {
 			return true
 		}
 	}
 	return false
+}
+
+// expectedOutcomeObservations returns every observation modality the stated
+// outcome requires, strongest first and without duplicates.
+//
+// The request's wording is the only source: "display continuously in a closed
+// loop" asks for a measured cycle, "without a gap" asks for a rendered layout
+// observation, and "so it equals 40.00" asks for code to have run. Multiple
+// properties need multiple observations; a timing requirement is not implied
+// by a cycle measurement.
+func expectedOutcomeObservations(text string) []contract.Observation {
+	normalized := strings.TrimSpace(text)
+	found := map[contract.Observation]bool{}
+	for _, entry := range expectedOutcomePatterns {
+		if entry.pattern.MatchString(normalized) {
+			found[entry.observation] = true
+		}
+	}
+	out := make([]contract.Observation, 0, len(found))
+	for observation := range found {
+		out = append(out, observation)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Rank() > out[j].Rank() })
+	return out
+}
+
+// expectedOutcomePattern is one stated-result shape and the observation class
+// that can establish it. The pattern names a result, never a file.
+type expectedOutcomePattern struct {
+	observation contract.Observation
+	pattern     *regexp.Regexp
 }
 
 // expectedOutcomePatterns name a result, never a file. The clause must carry a
@@ -675,22 +766,117 @@ func expectedOutcomeObjective(text string) bool {
 // price times quantity" and "so it no longer crashes" are oracles, while a
 // subjective "so it is cleaner" is not. The subject is a short noun phrase so
 // ordinary prose does not qualify.
-var expectedOutcomePatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)\bso\s+(?:that\s+)?(?:it|they|the\s+[a-z0-9_ -]{1,40})\s+(?:equals?|shows?|displays?|renders?|returns?)\b[^.]{0,80}?(?:\d|times|equal|same|more\s+than|less\s+than|instead\s+of)`),
-	regexp.MustCompile(`(?i)\b(?:should|must)\s+(?:be|equal|show|display|render|return)\b[^.]{0,60}?(?:\d|times|equal|same|instead\s+of)`),
-	regexp.MustCompile(`(?i)\b(?:no\s+longer|does\s+not|doesn't|must\s+not)\s+(?:crash(?:es)?|fail(?:s)?|error(?:s)?|hang(?:s)?|panic(?:s)?|leak(?:s)?|break(?:s)?|throw(?:s)?)\b`),
-	regexp.MustCompile(`(?i)\bexpected\s+(?:behaviou?r|result|output|value|outcome)\b`),
+var expectedOutcomePatterns = []expectedOutcomePattern{
+	// A stated value or comparison needs code to have run; a build cannot
+	// establish the reported number.
+	{contract.ObserveTest, regexp.MustCompile(`(?i)\bso\s+(?:that\s+)?(?:it|they|the\s+[a-z0-9_ -]{1,40})\s+(?:equals?|shows?|displays?|renders?|returns?)\b[^.]{0,80}?(?:\d|times|equal|same|more\s+than|less\s+than|instead\s+of)`)},
+	{contract.ObserveTest, regexp.MustCompile(`(?i)\b(?:should|must)\s+(?:be|equal|show|display|render|return)\b[^.]{0,60}?(?:\d|times|equal|same|instead\s+of)`)},
+	{contract.ObserveTest, regexp.MustCompile(`(?i)\b(?:no\s+longer|does\s+not|doesn't|must\s+not)\s+(?:crash(?:es)?|fail(?:s)?|error(?:s)?|hang(?:s)?|panic(?:s)?|leak(?:s)?|break(?:s)?|throw(?:s)?)\b`)},
+	{contract.ObserveTest, regexp.MustCompile(`(?i)\bexpected\s+(?:behaviou?r|result|output|value|outcome)\b`)},
 	// A continuous outcome is observable without naming a file: "display
-	// continuously in a closed loop", "always fills the row".
-	regexp.MustCompile(`(?i)\b(?:continuously|endlessly|non-?stop|seamless(?:ly)?|` +
-		`closed[\s-]+loop|repeat(?:s|ing)?\s+(?:forever|endlessly)|loop(?:s|ing)?\s+(?:forever|endlessly)|` +
-		`never\s+(?:stops|breaks|jumps|resets))\b`),
-	// A defect contrast is an outcome: the named defect must stop happening.
-	// "instead of creating a gap" and "no flicker" are as checkable as
-	// "does not crash"; the noun is the observable state, not an adjective.
-	regexp.MustCompile(`(?i)\b(?:no|without|instead\s+of|never|always)\b[^.]{0,80}\b(?:gap|overlap|` +
-		`flicker|jump|stutter|lag|jank|blank|clip(?:ped)?|cut\s+off|overflow|misalign(?:ed|ment)?|` +
-		`ghost(?:ing)?|tearing|dead\s+space|whitespace|double\s+scroll)\b`),
+	// continuously in a closed loop", "always fills the row". The seam is a
+	// property of a measured cycle, so only a loop observation establishes it.
+	{contract.ObserveLoop, regexp.MustCompile(`(?i)\b(?:continuously|endlessly|non-?stop|seamless(?:ly)?|` +
+		`closed[\s-]+loop|infinite[\s-]+loop|repeat(?:s|ing)?\s+(?:forever|endlessly)|loop(?:s|ing)?\s+(?:forever|endlessly)|` +
+		`never\s+(?:stops|breaks|jumps|resets))\b`)},
+	// A requested loop is a continuity outcome even without the word
+	// "continuous". The action-verb window and the desire frame keep an
+	// incidental mention ("I need to debug the render loop") from becoming a
+	// motion obligation.
+	{contract.ObserveLoop, regexp.MustCompile(`(?i)\b(?:make|add|create|implement|apply|keep|` +
+		`display|show|render)\b[^.]{0,50}\b(?:loop|loops|looping|marquee)\b`)},
+	{contract.ObserveLoop, regexp.MustCompile(`(?i)\b(?:want|need|like)\s+(?:it|them|this|that|the\s+[a-z0-9_-]+)\s+to\s+[^.]{0,40}\b(?:loop|loops|looping|marquee)\b`)},
+	// A requested animation or effect is a movement property even when the
+	// request does not use the word "continuously". The action-verb window and
+	// the desire frame keep "remove the animation" and "debug the animation"
+	// from becoming motion obligations.
+	{contract.ObserveMotion, regexp.MustCompile(`(?i)\b(?:make|add|create|implement|apply|keep|fix|` +
+		`display|show|render)\b[^.]{0,50}\b(?:animation|animated|animates?|animating|marquee|` +
+		`scroll(?:ing)?\s+(?:effect|animation)|slides?|sliding)\b`)},
+	{contract.ObserveMotion, regexp.MustCompile(`(?i)\b(?:want|need|like)\s+(?:it|them|this|that|the\s+[a-z0-9_-]+)\s+to\s+[^.]{0,40}\b(?:animation|animated|animate|animating|marquee|scroll|slide|sliding)\b`)},
+	// Responsiveness is a rendered-layout property: the same page must adapt
+	// across viewport widths. Geometry measured in a live browser establishes
+	// it, and it is not a timing measurement.
+	{contract.ObserveBehavioral, regexp.MustCompile(`(?i)\b(?:responsive|mobile[- ]friendly|` +
+		`adapts?\s+to\s+(?:the\s+)?(?:screen|viewport|mobile|desktop))\b`)},
+	// A temporal defect is only observable across time. A single rendered
+	// snapshot cannot establish that flicker or a stutter stopped.
+	{contract.ObserveMotion, regexp.MustCompile(`(?i)\b(?:no|without|instead\s+of|never|always|does\s+not|doesn't|must\s+not|should\s+not)\b[^.]{0,80}\b(?:flicker|` +
+		`stutter|tearing|ghost(?:ing)?|jump)\b`)},
+	// Timing and resource use are a different property from motion. No current
+	// capability measures them, so a motion or geometry sample must not make
+	// this class satisfiable.
+	{contract.ObservePerformance, regexp.MustCompile(`(?i)\b(?:no|without|instead\s+of|never|always|does\s+not|doesn't|must\s+not|should\s+not)\b[^.]{0,80}\b(?:lag(?:gy)?|` +
+		`jank(?:y)?|jankiness|fps|frame\s+rate|latency|smooth(?:ly)?|performance|fast(?:er)?|slow(?:er)?)\b`)},
+	// Smoothness named as the desired result is a timing property. It is not
+	// established by a rendered frame, so it stays with the unmeasurable class.
+	{contract.ObservePerformance, regexp.MustCompile(`(?i)\b(?:smooth(?:ly)?|fps|frame\s+rate|latency|` +
+		`jank(?:y|iness)?|lag[- ]free|fast(?:er)?|slow(?:er)?|performance)\b`)},
+	// A spatial defect is a rendered-layout property: the row must fill, the
+	// cards must not overlap, and the seam must not show. Geometry measured in
+	// a live browser is the observation that establishes it.
+	{contract.ObserveBehavioral, regexp.MustCompile(`(?i)\b(?:no|without|instead\s+of|never|always|does\s+not|doesn't|must\s+not|should\s+not)\b[^.]{0,80}\b(?:gap|overlap|` +
+		`blank|clip(?:ped)?|cut\s+off|overflow|misalign(?:ed|ment)?|dead\s+space|whitespace|double\s+scroll)\b`)},
+	// A gap in a moving row is a coverage property, not only a cycle property.
+	// The animation can advance by exactly one unit and still expose an empty
+	// region at some phase, so this class requires sampled coverage. The
+	// window needs continuity context: a static "no gap between cards"
+	// remains a rendered-layout observation, not a motion sample.
+	{contract.ObserveCoverage, regexp.MustCompile(`(?i)\b(?:gap|seam|dead\s+space|blank\s+space|empty\s+space)\b[^.]{0,120}\b(?:loop|scroll|marquee|carousel|animation|continuous(?:ly)?|moving)\b`)},
+	{contract.ObserveCoverage, regexp.MustCompile(`(?i)\b(?:loop|scroll|marquee|carousel|animation|continuous(?:ly)?|moving)\b[^.]{0,120}\b(?:gap|seam|dead\s+space|blank\s+space|empty\s+space)\b`)},
+}
+
+// requirementObservation returns the observation class a requirement already
+// implies. A named test check implies TEST; a build or vet check is static and
+// implies no behavioural modality.
+func requirementObservation(requirement VerificationRequirement) contract.Observation {
+	if requirement.Observation != "" {
+		return requirement.Observation
+	}
+	if requirement.EffectiveCheck() == CheckTest {
+		return contract.ObserveTest
+	}
+	return ""
+}
+
+// addOutcomeObservations attaches each stated outcome modality to the contract
+// without weakening an explicit check.
+//
+// A named check constrains what must run; the outcome constrains what must be
+// seen. "Fix the loop, then run go test ./..." needs both, so a class the
+// named check does not imply becomes its own requirement rather than being
+// silently satisfied by the check. Observations are processed strongest first
+// so the unscoped requirement carries the most demanding property.
+func addOutcomeObservations(intent IntentContract, required []contract.Observation) IntentContract {
+	for _, observation := range required {
+		best := contract.Observation("")
+		for _, requirement := range intent.Verification {
+			if observed := requirementObservation(requirement); observed.Covers(observation) {
+				best = observed
+				break
+			}
+		}
+		if best.Covers(observation) {
+			continue
+		}
+		attached := false
+		for i := range intent.Verification {
+			requirement := &intent.Verification[i]
+			if requirement.Observation == "" && requirement.Scope == "" &&
+				requirement.EffectiveCheck() == CheckAny {
+				requirement.Observation = observation
+				attached = true
+				break
+			}
+		}
+		if !attached {
+			intent.Verification = append(intent.Verification, VerificationRequirement{
+				Kind:        VerifyAny,
+				Observation: observation,
+			})
+		}
+	}
+	return intent
 }
 
 // behavioralMutationObjective reports that the request's success condition is
@@ -1790,3 +1976,13 @@ func facetSubject(text string, facet Facet) string {
 	}
 	return ""
 }
+
+// defectRequestPattern matches wording that asks to repair an existing
+// condition: "fix", "instead of", "no longer", "broken", "gap". It is
+// deliberately narrower than every mutation verb so a feature request ("add a
+// carousel that loops") does not require a pre-change failure. The wording is
+// the user's own; a model's later prose cannot add the obligation.
+var defectRequestPattern = regexp.MustCompile(`(?i)\b(?:fix(?:es|ed|ing)?|repair(?:s|ed|ing)?|resolve(?:s|d|ing)?|` +
+	`broken|bug(?:s|gy)?|defect(?:s|ive)?|regression|incorrect|wrong|instead\s+of|` +
+	`no\s+longer|not\s+(?:working|displaying|rendering|showing)|currently|remove(?:s|d|ing)?|` +
+	`stop(?:s|ped|ping)?|eliminate(?:s|d|ing)?|prevent(?:s|ed|ing)?)\b`)

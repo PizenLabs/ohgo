@@ -3,9 +3,11 @@ package task
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/cognition"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
@@ -97,6 +99,16 @@ type CompletionProof struct {
 	// Verified are bounded descriptions of the checks that followed the last
 	// change. They explain what was actually observed.
 	Verified []string `json:"verified,omitempty"`
+	// Diagnosed are the target identities observed failing before the change.
+	// A repair of a stated defect must carry at least one.
+	Diagnosed []string `json:"diagnosed,omitempty"`
+	// Targets are the target identities the post-change checks recovered. The
+	// proof is current only when one of them is also in Diagnosed.
+	Targets []string `json:"targets,omitempty"`
+	// CandidateID is the enumerated candidate the recovery bound.
+	CandidateID string `json:"candidateId,omitempty"`
+	// Reference is the reference artifact the binding used.
+	Reference string `json:"reference,omitempty"`
 	// Limitation is non-empty when the objective was completed with an
 	// unavailable observation. It currently records a verification limitation:
 	// the change was observed and the workspace has no supported check command.
@@ -111,6 +123,8 @@ func (p CompletionProof) Clone() CompletionProof {
 	out := p
 	out.EvidenceIDs = append([]string(nil), p.EvidenceIDs...)
 	out.Verified = append([]string(nil), p.Verified...)
+	out.Diagnosed = append([]string(nil), p.Diagnosed...)
+	out.Targets = append([]string(nil), p.Targets...)
 	return out
 }
 
@@ -258,6 +272,15 @@ func (t Task) proofCurrent() bool {
 			// change and the evidence that names it; it never stands in for
 			// the objective.
 			return len(proof.EvidenceIDs) > 0
+		}
+		if !t.diagnosisProofCurrent(proof) {
+			return false
+		}
+		if t.Contract != nil {
+			if reference := contract.ReferenceImage(t.Contract.Objective); reference != "" &&
+				!contract.SameReference(proof.Reference, reference) {
+				return false
+			}
 		}
 		return proof.Observed && len(proof.Verified) > 0 && len(proof.EvidenceIDs) > 0
 	default:
@@ -449,6 +472,10 @@ func (c *Controller) CompleteWithEvidence(in CompletionEvidence) (Task, error) {
 			return c.task.Clone(), fmt.Errorf("%w: no observed change supports the mutation objective", ErrUnprovenCompletion)
 		}
 		verified := c.verificationsAfterChange(change)
+		candidateID, reference, err := c.checkDiagnosisChain(change, verified)
+		if err != nil {
+			return c.task.Clone(), err
+		}
 		limitation := strings.TrimSpace(in.VerificationLimitation)
 		switch {
 		case len(verified) > 0:
@@ -456,10 +483,23 @@ func (c *Controller) CompleteWithEvidence(in CompletionEvidence) (Task, error) {
 				return c.task.Clone(), fmt.Errorf("%w: no current verification covers the contract's required scope", ErrUnprovenCompletion)
 			}
 			proof.Verified = verificationSummaries(verified)
+			proof.Diagnosed, proof.Targets = c.diagnosisProof(change, verified)
+			proof.CandidateID = candidateID
+			proof.Reference = reference
 			for _, record := range verified {
 				proof.EvidenceIDs = appendUniqueEvidenceIDs(proof.EvidenceIDs, record)
 			}
 		case limitation != "":
+			// A limitation is a statement about the workspace's check tooling,
+			// not about an outcome that needs a rendered or measured
+			// observation. It cannot stand in for a required modality: the
+			// change is not evidence that a page loops, and no later turn could
+			// make the missing observation have happened.
+			if required := requiredObservation(c.task.Contract); required != "" {
+				return c.task.Clone(), fmt.Errorf(
+					"%w: the contract requires a %s observation; a verification limitation cannot satisfy it",
+					ErrUnprovenCompletion, required)
+			}
 			// The workspace has no supported check. The change is still the
 			// objective's evidence; the proof records what could not be
 			// observed instead of pretending a check happened.
@@ -527,6 +567,278 @@ func (c *Controller) CompleteWithEvidence(in CompletionEvidence) (Task, error) {
 		return c.task.Clone(), err
 	}
 	return c.task.Clone(), nil
+}
+
+// diagnosisProofCurrent reports whether a completion of a stated defect still
+// carries a pre-change failure on the same target as the recovery.
+func (t Task) diagnosisProofCurrent(proof *CompletionProof) bool {
+	if !requiresDiagnosisChain(t.Contract) {
+		return true
+	}
+	if len(proof.Diagnosed) == 0 || len(proof.Targets) == 0 {
+		return false
+	}
+	for _, target := range proof.Targets {
+		for _, diagnosed := range proof.Diagnosed {
+			if target == diagnosed {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// requiresDiagnosisChain reports whether the contract's defect and observation
+// class make a pre-change failure mandatory.
+func requiresDiagnosisChain(intent *contract.IntentContract) bool {
+	if intent == nil || !intent.DiagnosisRequired {
+		return false
+	}
+	required := requiredObservation(intent)
+	return required != "" && required != contract.ObservePerformance &&
+		required.Rank() >= contract.ObserveBehavioral.Rank()
+}
+
+// checkDiagnosisChain refuses a durable completion whose recovery is not bound
+// to a failing observation of the same target before the change.
+func (c *Controller) checkDiagnosisChain(change EvidenceRecord, verified []EvidenceRecord) (string, string, error) {
+	if !requiresDiagnosisChain(c.task.Contract) {
+		return "", "", nil
+	}
+	required := requiredObservation(c.task.Contract)
+	if err := c.checkCandidateArbitration(change, verified, required); err != nil {
+		return "", "", err
+	}
+	diagnoses := c.diagnosesBefore(change)
+	if len(diagnoses) == 0 {
+		return "", "", fmt.Errorf("%w: the request states a defect but no failing %s observation of the target preceded the change",
+			ErrUnprovenCompletion, strings.ToLower(string(required)))
+	}
+	diagnosed := map[string]string{}
+	for _, record := range diagnoses {
+		if record.Target != "" {
+			diagnosed[record.Target] = record.Summary
+		}
+	}
+	if len(diagnosed) > 1 {
+		labels := make([]string, 0, len(diagnosed))
+		for target := range diagnosed {
+			labels = append(labels, target)
+		}
+		sort.Strings(labels)
+		return "", "", fmt.Errorf("%w: multiple distinct targets failed before the change (%s); the request does not identify which one to repair",
+			ErrUnprovenCompletion, strings.Join(labels, "; "))
+	}
+	reference := contract.ReferenceImage(c.task.Contract.Objective)
+	for _, record := range verified {
+		if record.Target == "" || !agent.VerificationClass(record.Class).SatisfiesObservation(required) {
+			continue
+		}
+		if _, ok := diagnosed[record.Target]; !ok {
+			continue
+		}
+		if reference != "" {
+			if record.CandidateID == "" {
+				return "", "", fmt.Errorf("%w: the reference-bound recovery did not bind an enumerated candidate",
+					ErrUnprovenCompletion)
+			}
+			if !contract.SameReference(record.Reference, reference) {
+				return "", "", fmt.Errorf("%w: the reference-bound recovery was not bound to %s",
+					ErrUnprovenCompletion, reference)
+			}
+		}
+		return record.CandidateID, record.Reference, nil
+	}
+	return "", "", fmt.Errorf("%w: the successful %s observation was not on the target that failed before the change",
+		ErrUnprovenCompletion, strings.ToLower(string(required)))
+}
+
+// checkCandidateArbitration mirrors the evaluator's candidate decision in the
+// durable boundary. Every enumerated candidate must have a pre-change
+// observation, and exactly one must have failed.
+func (c *Controller) checkCandidateArbitration(change EvidenceRecord, verified []EvidenceRecord, required contract.Observation) error {
+	if c.evidence == nil || len(c.evidence.Candidates) == 0 {
+		return nil
+	}
+	class := agent.ObservationClass(required)
+	candidates := scopedTaskCandidates(c.task.Contract, c.evidence.Candidates)
+	var failed, unobserved []string
+	for _, candidate := range candidates {
+		diagnosed := false
+		for _, record := range c.diagnosesBefore(change) {
+			if !agent.VerificationClass(record.Class).CoversClass(class) ||
+				!recordMatchesCandidate(record, candidate) {
+				continue
+			}
+			diagnosed = true
+			break
+		}
+		passed := false
+		if !diagnosed {
+			for _, record := range c.verificationsBefore(change) {
+				if !agent.VerificationClass(record.Class).CoversClass(class) ||
+					!recordMatchesCandidate(record, candidate) {
+					continue
+				}
+				passed = true
+				break
+			}
+		}
+		switch {
+		case diagnosed:
+			failed = append(failed, candidate.Selector)
+		case passed:
+		default:
+			unobserved = append(unobserved, candidate.ID+" "+candidate.Selector)
+		}
+	}
+	if len(unobserved) > 0 {
+		return fmt.Errorf("%w: every enumerated candidate must be observed before the change; unobserved: %s",
+			ErrUnprovenCompletion, strings.Join(unobserved, ", "))
+	}
+	if len(failed) == 0 {
+		return fmt.Errorf("%w: no enumerated candidate reproduced the defect", ErrUnprovenCompletion)
+	}
+	if len(failed) > 1 {
+		return fmt.Errorf("%w: multiple enumerated candidates reproduced the defect (%s); the request does not identify which one to repair",
+			ErrUnprovenCompletion, strings.Join(failed, ", "))
+	}
+	for _, record := range verified {
+		if recordMatchesCandidate(record, agent.TargetCandidate{Selector: failed[0]}) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: the recovery was not on the only failing candidate %s",
+		ErrUnprovenCompletion, failed[0])
+}
+
+// scopedTaskCandidates narrows a durable enumeration to the components the
+// request names, matching the evaluator's arbitration scope.
+func scopedTaskCandidates(intent *contract.IntentContract, candidates []agent.TargetCandidate) []agent.TargetCandidate {
+	if intent == nil || intent.Grounding == nil {
+		return candidates
+	}
+	excluded := map[string]bool{}
+	for _, name := range contract.ExcludedTargetNames(intent.Objective) {
+		excluded[strings.ToLower(name)] = true
+	}
+	var names []string
+	for _, entity := range intent.Grounding.Entities {
+		if entity.Optional || entity.Kind != contract.EntityTopic {
+			continue
+		}
+		name := strings.ToLower(strings.TrimSpace(entity.Value))
+		if name != "" && !excluded[name] {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return candidates
+	}
+	var matching []agent.TargetCandidate
+	for _, candidate := range candidates {
+		text := candidate.SearchText()
+		blocked := false
+		for name := range excluded {
+			if strings.Contains(text, name) {
+				blocked = true
+				break
+			}
+		}
+		if blocked {
+			continue
+		}
+		for _, name := range names {
+			if strings.Contains(text, name) {
+				matching = append(matching, candidate)
+				break
+			}
+		}
+	}
+	if len(matching) == 0 {
+		return candidates
+	}
+	return matching
+}
+
+func recordMatchesCandidate(record EvidenceRecord, candidate agent.TargetCandidate) bool {
+	if record.CandidateID != "" && candidate.ID != "" && record.CandidateID == candidate.ID {
+		return true
+	}
+	return candidate.Selector != "" &&
+		strings.Contains(strings.ToLower(record.Target), strings.ToLower(candidate.Selector))
+}
+
+// verificationsBefore returns current supporting checks recorded before the
+// change they are meant to compare with.
+func (c *Controller) verificationsBefore(change EvidenceRecord) []EvidenceRecord {
+	changeSeq, changeSeqOK := c.observationSeq(change)
+	var out []EvidenceRecord
+	for _, record := range c.task.Context.Evidence {
+		if record.ID == change.ID || record.Validity != EvidenceCurrent ||
+			!isVerificationEvidence(record) || record.Diagnosis || !isSupporting(record) {
+			continue
+		}
+		if changeSeqOK {
+			if seq, ok := c.observationSeq(record); ok && seq < changeSeq {
+				out = append(out, record)
+			}
+			continue
+		}
+		if record.At.Before(change.At) {
+			out = append(out, record)
+		}
+	}
+	return out
+}
+
+// diagnosesBefore returns current failed observations of the change's target
+// that were observed before the change.
+func (c *Controller) diagnosesBefore(change EvidenceRecord) []EvidenceRecord {
+	changeSeq, changeSeqOK := c.observationSeq(change)
+	var out []EvidenceRecord
+	for _, record := range c.task.Context.Evidence {
+		if !record.Diagnosis || record.Validity != EvidenceCurrent || record.Target == "" {
+			continue
+		}
+		if changeSeqOK {
+			if seq, ok := c.observationSeq(record); ok {
+				if seq < changeSeq {
+					out = append(out, record)
+				}
+				continue
+			}
+		}
+		if record.At.Before(change.At) {
+			out = append(out, record)
+		}
+	}
+	return out
+}
+
+// diagnosisProof records the diagnosed and recovered target identities for
+// audit and revalidation.
+func (c *Controller) diagnosisProof(change EvidenceRecord, verified []EvidenceRecord) ([]string, []string) {
+	diagnosed := []string{}
+	for _, record := range c.diagnosesBefore(change) {
+		diagnosed = appendUniqueString(diagnosed, record.Target)
+	}
+	targets := []string{}
+	for _, record := range verified {
+		if record.Target != "" {
+			targets = appendUniqueString(targets, record.Target)
+		}
+	}
+	return diagnosed, targets
+}
+
+func appendUniqueString(values []string, value string) []string {
+	for _, existing := range values {
+		if existing == value {
+			return values
+		}
+	}
+	return append(values, value)
 }
 
 // completionEventSummary states what the proof actually established. It never
@@ -690,6 +1002,21 @@ func isVerificationEvidence(record EvidenceRecord) bool {
 	return record.Kind == EvidenceTest || strings.Contains(record.Source, "check:")
 }
 
+// requiredObservation returns the strongest observation class the contract
+// requires, or "" when every requirement accepts any successful check.
+func requiredObservation(intent *contract.IntentContract) contract.Observation {
+	if intent == nil {
+		return ""
+	}
+	best := contract.Observation("")
+	for _, requirement := range intent.Verification {
+		if requirement.Observation.Rank() > best.Rank() {
+			best = requirement.Observation
+		}
+	}
+	return best
+}
+
 // verificationsCoverContract reports whether every verification requirement
 // the contract declares is met by at least one current check. It is a coarse
 // durable check, not a replacement for the evaluator's target and behavioural
@@ -720,6 +1047,13 @@ func (c *Controller) verificationsCoverContract(records []EvidenceRecord) bool {
 
 // verificationCovers reports whether one check meets one requirement.
 func verificationCovers(record EvidenceRecord, requirement contract.VerificationRequirement) bool {
+	if requirement.Observation != "" &&
+		!agent.VerificationClass(record.Class).SatisfiesObservation(requirement.Observation) {
+		// A recorded check must have observed the required modality. The
+		// evaluator already applies this rule; repeating it here keeps the
+		// durable proof from accepting evidence the evaluator refused.
+		return false
+	}
 	if check := requirement.EffectiveCheck(); check != contract.CheckAny && check != "" {
 		if !strings.Contains(record.Source, "check:"+string(check)) {
 			return false

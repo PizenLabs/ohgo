@@ -142,6 +142,14 @@ type Source struct {
 	// every package. It lets the durable completion boundary verify that a
 	// check covers what the contract asked for without re-deriving it.
 	Scope string `json:"scope,omitempty"`
+	// Target is the stable identity of the object a check observed. It binds a
+	// defect diagnosis to the later recovery so a passing check on a healthy
+	// sibling cannot stand in for the broken component.
+	Target string `json:"target,omitempty"`
+	// CandidateID is the enumerated candidate a check explicitly bound.
+	CandidateID string `json:"candidateId,omitempty"`
+	// Reference is the reference artifact the binding was made against.
+	Reference string `json:"reference,omitempty"`
 	// SnapshotID, GraphState, and Generation bind a structural observation to
 	// the published snapshot that produced it. They are additive: a legacy
 	// item without them is not treated as current.
@@ -547,6 +555,13 @@ type EvidenceState struct {
 	Version int `json:"version"`
 	// Items are the facts, in observation order.
 	Items []EvidenceItem `json:"items,omitempty"`
+	// Candidates are the plausible target components the last target
+	// enumeration observed. They are evidence, never a selection.
+	Candidates []agent.TargetCandidate `json:"candidates,omitempty"`
+	// CandidatesTruncated reports that the last target enumeration stopped at
+	// its bound before exhausting the workspace. A bounded enumeration cannot
+	// support a "no defect exists" conclusion on its own.
+	CandidatesTruncated bool `json:"candidatesTruncated,omitempty"`
 	// Requirements are the needs the task shape declared.
 	Requirements []Requirement `json:"requirements,omitempty"`
 	// Seq is the last observation sequence.
@@ -618,6 +633,7 @@ func (s *EvidenceState) Clone() *EvidenceState {
 	out := *s
 	out.Items = make([]EvidenceItem, len(s.Items))
 	copy(out.Items, s.Items)
+	out.Candidates = append([]agent.TargetCandidate(nil), s.Candidates...)
 	for i := range out.Items {
 		if len(out.Items[i].Counts) == 0 {
 			continue
@@ -649,11 +665,12 @@ func (s *EvidenceState) Clone() *EvidenceState {
 	return &out
 }
 
-// Empty reports whether the state has no observed facts and no explicit
-// verification conflict. A conflict is durable state even when its supporting
-// items were trimmed from the evidence ledger.
+// Empty reports whether the state has no observed facts, no enumerated
+// candidates, and no explicit verification conflict. A conflict is durable
+// state even when its supporting items were trimmed from the evidence ledger.
 func (s *EvidenceState) Empty() bool {
-	return s == nil || (len(s.Items) == 0 && s.VerificationConflict == nil)
+	return s == nil || (len(s.Items) == 0 && len(s.Candidates) == 0 &&
+		!s.CandidatesTruncated && s.VerificationConflict == nil)
 }
 
 // Find returns the item with the given id.
@@ -1239,6 +1256,29 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 	}
 	tool := outcome.ToolName
 
+	if tool == "targets" {
+		if truncated, ok := details["truncated"].(bool); ok {
+			s.CandidatesTruncated = truncated
+		}
+	}
+
+	if len(outcome.Result.Candidates) > 0 {
+		seen := map[string]bool{}
+		for _, candidate := range s.Candidates {
+			seen[candidate.ID] = true
+		}
+		for _, candidate := range outcome.Result.Candidates {
+			if candidate.ID != "" && !seen[candidate.ID] {
+				seen[candidate.ID] = true
+				s.Candidates = append(s.Candidates, candidate)
+			}
+		}
+	}
+	diagnosed := false
+	if outcome.Result.Diagnosis != nil {
+		diagnosed = s.addDiagnosis(outcome, seq)
+	}
+
 	if outcome.Result.IsError {
 		// A diagnostic is not a repository observation. The exceptions are a
 		// missing-file error, which establishes that the named path is absent,
@@ -1254,7 +1294,7 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 			s.recordFailure(outcome, seq)
 		}
 		changed := s.addError(outcome, path, seq)
-		return changed, changed
+		return changed || diagnosed, changed || diagnosed
 	}
 
 	// A successful observation of the same coordinate recovers an earlier
@@ -2461,6 +2501,41 @@ func (s *EvidenceState) ObserveJournal(provenance agent.MutationProvenance, posi
 	s.trim()
 }
 
+// addDiagnosis records a failed check that observed a target's defect. It is a
+// diagnostic observation, never a successful verification, but it is retained
+// exactly so a resumed task keeps the pre-change half of the causal chain.
+func (s *EvidenceState) addDiagnosis(outcome agent.ToolOutcome, seq int) bool {
+	diagnosis := outcome.Result.Diagnosis
+	details := detailsMap(outcome.Result.Details)
+	command := detailString(details, "command")
+	if command == "" {
+		command = argString(outcome.Args, "command")
+	}
+	if command == "" {
+		command = outcome.ToolName + " " + outcome.CallID
+	}
+	idKey := command
+	if outcome.ToolName != "bash" {
+		idKey = outcome.ToolName + ":" + command
+	}
+	class := string(diagnosis.Class.EffectiveClass())
+	target := diagnosis.Target.Key()
+	summary := bound("diagnosis "+class+" "+diagnosis.Target.Label()+": "+
+		bound(outcome.Result.Text, 160), MaxEvidenceSummaryBytes)
+	return s.upsert(EvidenceItem{
+		ID:         "diagnosis:" + digest(idKey+"|"+target+"|"+class),
+		Status:     StatusKnown,
+		Retention:  RetentionExact,
+		Provenance: ProvenanceDiagnostic,
+		Summary:    summary,
+		Value:      bound(outcome.Result.Text, MaxEvidenceValueBytes),
+		Digest:     digest(outcome.Result.Text),
+		Source: Source{Tool: outcome.ToolName, CallID: outcome.CallID, Class: class,
+			Target: target, CandidateID: diagnosis.CandidateID, Reference: diagnosis.Reference},
+		Seq: seq,
+	})
+}
+
 // addBash records command execution, verification, and mutation evidence.
 func (s *EvidenceState) addBash(outcome agent.ToolOutcome, details map[string]any, seq int) bool {
 	command := detailString(details, "command")
@@ -2536,9 +2611,15 @@ func (s *EvidenceState) addBash(outcome agent.ToolOutcome, details map[string]an
 		check := ""
 		class := ""
 		scope := ""
+		target := ""
+		candidate := ""
+		reference := ""
 		if outcome.Result.Verification != nil {
 			check = string(outcome.Result.Verification.EffectiveCheck())
 			class = string(outcome.Result.Verification.Class.EffectiveClass())
+			target = outcome.Result.Verification.Target.Key()
+			candidate = outcome.Result.Verification.CandidateID
+			reference = outcome.Result.Verification.Reference
 			for _, s := range outcome.Result.Verification.Scopes {
 				if s.All {
 					scope = "*"
@@ -2558,10 +2639,11 @@ func (s *EvidenceState) addBash(outcome agent.ToolOutcome, details map[string]an
 			Summary:    bound("verification "+check+" "+scope+": "+summary, MaxEvidenceSummaryBytes),
 			Value:      text,
 			Digest:     digest(text),
-			Source:     Source{Tool: outcome.ToolName, CallID: outcome.CallID, Check: check, Class: class, Scope: scope},
-			Seq:        seq,
-			Executed:   true,
-			Runtime:    runtime,
+			Source: Source{Tool: outcome.ToolName, CallID: outcome.CallID, Check: check,
+				Class: class, Scope: scope, Target: target, CandidateID: candidate, Reference: reference},
+			Seq:      seq,
+			Executed: true,
+			Runtime:  runtime,
 		}) {
 			changed = true
 		}

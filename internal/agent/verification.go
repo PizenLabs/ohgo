@@ -88,10 +88,18 @@ const (
 	// single rendered snapshot cannot establish.
 	VerificationMotion VerificationClass = "MOTION"
 	// VerificationLoop is a motion observation whose cycle boundary was
-	// measured: either the translation over one iteration equals the repeated
-	// unit, or the sampled state returns to where it started. It supports a
-	// claim that a motion repeats continuously.
+	// measured against a declared repeated unit: the translation over one
+	// iteration equals that unit's size. It supports a claim that a motion
+	// repeats continuously.
 	VerificationLoop VerificationClass = "LOOP"
+	// VerificationCoverage is a loop observation whose sampled phases also
+	// proved the repeated items cover the viewport without an excessive gap.
+	// A cycle alone cannot support a "no gap" claim.
+	VerificationCoverage VerificationClass = "COVERAGE"
+	// VerificationPerformance is a timing or resource measurement. No current
+	// capability produces it; the class exists so a performance requirement is
+	// representable and cannot be satisfied by motion or geometry evidence.
+	VerificationPerformance VerificationClass = "PERFORMANCE"
 )
 
 // EffectiveClass returns Class, or VerificationStatic when the field is unset.
@@ -101,8 +109,8 @@ const (
 // never a behavioral one.
 func (c VerificationClass) EffectiveClass() VerificationClass {
 	switch c {
-	case VerificationBehavioral, VerificationMotion, VerificationLoop,
-		VerificationTest, VerificationStatic:
+	case VerificationPerformance, VerificationCoverage, VerificationBehavioral,
+		VerificationMotion, VerificationLoop, VerificationTest, VerificationStatic:
 		return c
 	default:
 		return VerificationStatic
@@ -113,6 +121,10 @@ func (c VerificationClass) EffectiveClass() VerificationClass {
 // evidence a verification plan produced.
 func (c VerificationClass) Rank() int {
 	switch c.EffectiveClass() {
+	case VerificationPerformance:
+		return 7
+	case VerificationCoverage:
+		return 6
 	case VerificationLoop:
 		return 5
 	case VerificationMotion:
@@ -131,7 +143,7 @@ func (c VerificationClass) Rank() int {
 // satisfy every behavioral requirement.
 func (c VerificationClass) Behavioral() bool {
 	switch c.EffectiveClass() {
-	case VerificationBehavioral, VerificationMotion, VerificationLoop:
+	case VerificationBehavioral, VerificationMotion, VerificationLoop, VerificationCoverage:
 		return true
 	default:
 		return false
@@ -140,15 +152,120 @@ func (c VerificationClass) Behavioral() bool {
 
 // Loops reports whether the class measured a complete motion cycle.
 func (c VerificationClass) Loops() bool {
-	return c.EffectiveClass() == VerificationLoop
+	switch c.EffectiveClass() {
+	case VerificationLoop, VerificationCoverage:
+		return true
+	default:
+		return false
+	}
 }
 
-// VerificationEvidence records what a successful check actually checked.
+// ObservationClass maps the contract's required observation to the evidence
+// class that satisfies it.
+//
+// It is the one bridge between the completion contract's vocabulary and the
+// execution observation model. Callers compare ranks, never enum order.
+func ObservationClass(observation contract.Observation) VerificationClass {
+	switch observation {
+	case contract.ObservePerformance:
+		return VerificationPerformance
+	case contract.ObserveCoverage:
+		return VerificationCoverage
+	case contract.ObserveLoop:
+		return VerificationLoop
+	case contract.ObserveMotion:
+		return VerificationMotion
+	case contract.ObserveBehavioral:
+		return VerificationBehavioral
+	case contract.ObserveTest:
+		return VerificationTest
+	default:
+		return VerificationStatic
+	}
+}
+
+// CoversClass reports whether this observation can establish the required
+// class. Performance is a separate property, never a stronger motion sample.
+func (c VerificationClass) CoversClass(required VerificationClass) bool {
+	observed := c.EffectiveClass()
+	if observed == VerificationPerformance || required == VerificationPerformance {
+		return observed == required
+	}
+	return observed.Rank() >= required.Rank()
+}
+
+// SatisfiesObservation reports whether this observation can establish the
+// contract's required modality.
+func (c VerificationClass) SatisfiesObservation(observation contract.Observation) bool {
+	return c.CoversClass(ObservationClass(observation))
+}
+
+// TargetIdentity is the stable identity of the object a check observed.
+//
+// A completion claim is about an object, not about the strength of an
+// observation. A page can contain two carousels: a coverage check on the
+// healthy one is strong evidence for the wrong proposition. The target is
+// derived from the check's own arguments (selectors, URL, command), never from
+// model prose, and is carried on both a failing diagnosis and the later
+// passing check so the evaluator can require the same object.
+//
+// The identity is deliberately coarse: it identifies the observed component,
+// not the viewport, sample count, tolerance, or assertion threshold. Re-running
+// the same target at another width is still the same target; changing the
+// selector is a different one.
+type TargetIdentity struct {
+	// Kind is the observation family: browser, http, or command.
+	Kind string `json:"kind,omitempty"`
+	// Primary is the component's primary selector, URL path, or command. It is
+	// the identity that must match across the diagnosis and the recovery.
+	Primary string `json:"primary,omitempty"`
+	// Supporting names selectors that describe the same component (the cover
+	// viewport and repeated items for a motion check). It is informational
+	// identity, not a second primary key.
+	Supporting string `json:"supporting,omitempty"`
+}
+
+// Empty reports whether the check named no object.
+func (t TargetIdentity) Empty() bool {
+	return strings.TrimSpace(t.Kind) == "" && strings.TrimSpace(t.Primary) == ""
+}
+
+// Key returns the comparable identity. Two checks observed the same target
+// only when their keys are equal. Viewport, samples, and tolerances are
+// excluded because changing them does not change the object.
+func (t TargetIdentity) Key() string {
+	if t.Empty() {
+		return ""
+	}
+	return strings.Join([]string{
+		strings.TrimSpace(t.Kind),
+		strings.TrimSpace(t.Primary),
+		strings.TrimSpace(t.Supporting),
+	}, "\x00")
+}
+
+// Label renders the target for a review reason.
+func (t TargetIdentity) Label() string {
+	if t.Empty() {
+		return "an unnamed target"
+	}
+	primary := strings.TrimSpace(t.Primary)
+	if primary == "" {
+		primary = "unnamed"
+	}
+	return strings.TrimSpace(t.Kind) + " " + primary
+}
+
+// VerificationEvidence records what a check actually checked.
 //
 // Scopes may be empty for a recognised check whose package arguments the
 // runtime cannot interpret. Empty scope is not proof of coverage: the
 // completion evaluator treats it as an unscoped check, which can satisfy a
 // generic requirement but not a specific target scope.
+//
+// Target is the object identity. It is empty only for legacy or command checks
+// whose producer could not name one; a fix that requires a diagnosis must carry
+// it on both sides of the change.
 type VerificationEvidence struct {
 	// Command is the exact command that ran.
 	Command string
@@ -160,6 +277,13 @@ type VerificationEvidence struct {
 	Class VerificationClass
 	// Scopes are the package directories the command named.
 	Scopes []VerificationScope
+	// Target is the object the check observed.
+	Target TargetIdentity `json:"target,omitempty"`
+	// CandidateID is the enumerated candidate the check explicitly bound, or
+	// empty when the check named only a selector.
+	CandidateID string `json:"candidateId,omitempty"`
+	// Reference is the reference artifact the binding was made against.
+	Reference string `json:"reference,omitempty"`
 }
 
 // EffectiveClass returns Class, or VerificationStatic when the field is unset.

@@ -496,12 +496,15 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 			"property":  motion.Property,
 			"samples":   motion.Samples,
 			"tolerance": motion.Tolerance,
+			"cover":     motion.Cover,
+			"items":     motion.Items,
+			"maxGap":    motion.MaxGap,
 		})
 		motionScript = `(function(spec){` +
 			// The timeline is sampled through the Web Animations API, so the
 			// result does not depend on wall-clock timing or a resize.
 			`var el=document.querySelector(spec.selector);` +
-			`var m={found:false,infinite:false,duration:0,samples:[]};` +
+			`var m={found:false,infinite:false,duration:0,samples:[],coverage:[]};` +
 			`if(!el||!el.getAnimations){return m;}` +
 			`var prop=spec.property||'transform';` +
 			`var camel=prop.replace(/-([a-z])/g,function(_,c){return c.toUpperCase();});` +
@@ -531,6 +534,29 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 			`var eps=Math.min(1,Math.max(1e-6,duration*1e-6));` +
 			`m.found=true;m.infinite=(chosen.t.iterations===Infinity);m.duration=duration;` +
 			`chosen.a.pause();` +
+			`var covered=function(progress){` +
+			`var vp=document.querySelector(spec.cover);` +
+			`if(!vp){return {progress:progress,covered:false,gap:-1};}` +
+			`var vr=vp.getBoundingClientRect();` +
+			`var nodes=document.querySelectorAll(spec.items);` +
+			`var spans=[];` +
+			`for(var q=0;q<nodes.length;q++){` +
+			`var r=nodes[q].getBoundingClientRect();` +
+			`if(!(r.width>0)||r.right<=vr.left+0.5||r.left>=vr.right-0.5){continue;}` +
+			`var l=Math.max(r.left,vr.left),rr=Math.min(r.right,vr.right);` +
+			`if(rr>l){spans.push([l,rr]);}` +
+			`}` +
+			`spans.sort(function(a,b){return a[0]-b[0];});` +
+			`if(!spans.length){return {progress:progress,covered:false,gap:vr.width};}` +
+			`var gap=Math.max(0,spans[0][0]-vr.left);` +
+			`var end=spans[0][1];` +
+			`for(var q=1;q<spans.length;q++){` +
+			`if(spans[q][0]>end){gap=Math.max(gap,spans[q][0]-end);}` +
+			`if(spans[q][1]>end){end=spans[q][1];}` +
+			`}` +
+			`gap=Math.max(gap,vr.right-end);` +
+			`return {progress:progress,covered:gap<=spec.maxGap,gap:gap};` +
+			`};` +
 			`for(var i=0;i<n;i++){` +
 			`var at=delay+duration*(i/(n-1));` +
 			`if(i===n-1){at=delay+duration-eps;}` +
@@ -538,13 +564,14 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 			`var cs=getComputedStyle(el);` +
 			`var value=(cs.getPropertyValue(prop)||cs.transform||'none').trim();` +
 			`m.samples.push({progress:i/(n-1),value:value});` +
+			`if(spec.cover&&spec.items){m.coverage.push(covered(i/(n-1)));}` +
 			`}` +
 			`chosen.a.currentTime=delay;` +
 			`return m;` +
 			`})(` + string(spec) + `)`
 	}
 	return `(async function(){` +
-		`if(document.fonts&&document.fonts.ready){try{await Promise.race([document.fonts.ready,new Promise(function(r){setTimeout(r,1500);})]);}catch(e){}}` +
+		`if(document.fonts&&document.fonts.ready){try{await Promise.race([document.fonts.ready,new Promise(function(r){setTimeout(r,5000);})]);}catch(e){}}` +
 		`await new Promise(function(r){requestAnimationFrame(function(){requestAnimationFrame(r);});});` +
 		// Boxes are measured at a fixed phase. Without this, a moving track
 		// reports whatever x its animation happened to reach, and the same
@@ -559,7 +586,9 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 		`}` +
 		`var text=document.body?document.body.innerText:'';` +
 		`if(text.length>200000){text=text.slice(0,200000);}` +
+		`var fonts={family:'',loaded:true,status:'',faces:[]};` +
+		`try{var ff=getComputedStyle(document.body).fontFamily||'';var first=(ff.split(',')[0]||'').replace(/["']/g,'').trim();fonts.family=first;if(first&&document.fonts){var faces=[];document.fonts.forEach(function(f){if((f.family||'').replace(/["']/g,'')===first){faces.push(f.family+':'+f.status);}});fonts.faces=faces;fonts.loaded=faces.length===0||faces.some(function(x){return x.slice(-7)===':loaded';});fonts.status=document.fonts.status;}}catch(e){}` +
 		`var motion=` + motionScript + `;` +
-		`return {rects:rects,text:text,motion:motion};` +
+		`return {rects:rects,text:text,motion:motion,fonts:fonts};` +
 		`})()`
 }

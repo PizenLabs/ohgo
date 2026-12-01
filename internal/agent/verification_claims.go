@@ -30,7 +30,7 @@ var runtimeRenderingPattern = regexp.MustCompile(
 // stay unverified no matter how many motion or geometry samples passed.
 var performanceClaimPattern = regexp.MustCompile(
 	`(?i)\b(?:jank(?:y|iness)?|no\s+lag|without\s+(?:any\s+)?lag|smooth(?:ly)?|` +
-		`fps|frame\s+rate|latency|responsive|fast(?:er)?|slow(?:er)?|performance)\b`)
+		`fps|frame\s+rate|latency|fast(?:er)?|slow(?:er)?|performance)\b`)
 
 // motionClaimPattern names movement over time. A rendered snapshot cannot
 // establish it; a sampled animation timeline (VerificationMotion) can.
@@ -43,7 +43,22 @@ var motionClaimPattern = regexp.MustCompile(
 var loopClaimPattern = regexp.MustCompile(
 	`(?i)\b(?:loops?|looping|repeats?|repeating|cycles?|cycling|` +
 		`continuously|endlessly|non-?stop|seamless(?:ly)?|closed[\s-]+loop|` +
-		`wraps?\s+around|without\s+(?:a\s+)?(?:gap|jump|break|reset))\b`)
+		`wraps?\s+around)\b`)
+
+// seamClaimPattern names the boundary defect a continuity claim promises to
+// avoid. It is only a loop claim when the same sentence also claims motion: a
+// static layout can sit flush with no gap without any cycle being measured.
+// gapClaimPattern is the spatial half of a continuity claim: the row has no
+// hole at any phase. A measured cycle does not establish it; only sampled
+// coverage does.
+var gapClaimPattern = regexp.MustCompile(
+	`(?i)(?:\b(?:loop|scroll|marquee|carousel|animation|continuous(?:ly)?|moving)\b[^.]{0,120}` +
+		`\b(?:no|without|zero|free\s+of)\s+(?:visible\s+)?(?:gap|seam|hole|blank|empty\s+space)\b)|` +
+		`(?:\b(?:no|without|zero|free\s+of)\s+(?:visible\s+)?(?:gap|seam|hole|blank|empty\s+space)\b` +
+		`[^.]{0,120}\b(?:loop|scroll|marquee|carousel|animation|continuous(?:ly)?|moving)\b)`)
+
+var seamClaimPattern = regexp.MustCompile(
+	`(?i)\b(?:without\s+(?:a\s+)?(?:gap|jump|break|reset)|no\s+(?:visible\s+)?(?:gap|jump|break|reset))\b`)
 
 // runtimePagePattern catches a present-tense observation whose subject is the
 // running artifact. "The page shows the cards" is runtime behavior; "the card
@@ -89,14 +104,16 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 		}
 		rendering := runtimeRenderingPattern.MatchString(sentence)
 		motion := motionClaimPattern.MatchString(sentence)
-		loop := loopClaimPattern.MatchString(sentence)
+		coverage := gapClaimPattern.MatchString(sentence)
+		loop := loopClaimPattern.MatchString(sentence) ||
+			(motion && seamClaimPattern.MatchString(sentence))
 		performance := performanceClaimPattern.MatchString(sentence)
 		page := runtimePagePattern.MatchString(sentence)
-		if !rendering && !motion && !loop && !performance && !page {
+		if !rendering && !motion && !loop && !coverage && !performance && !page {
 			continue
 		}
 		if runtimeObserved && runtimeStatePattern.MatchString(sentence) &&
-			!rendering && !motion && !loop && !performance {
+			!rendering && !motion && !loop && !coverage && !performance {
 			// "The service is running" is exactly what a live runtime
 			// observation proves, even without an HTTP/browser assertion.
 			continue
@@ -113,6 +130,16 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 			action = "remove the timing or performance claim, or state it as unverified"
 			detail = "the answer claims timing or performance (%q) that no verification class measures; " +
 				"a geometry sample and a rendered snapshot cannot establish it"
+		case coverage:
+			if !classedVerificationAfter(evidence, evidence.lastPotentialMutation, VerificationCoverage) {
+				requirement = "sampled coverage of the moving row"
+				action = "add cover and items to a browser verify motion check and sample the whole cycle, " +
+					"or state the claim as unverified"
+				detail = "the answer claims the row has no gap (%q) but no check sampled the viewport at each phase; " +
+					"a closed cycle alone can leave a visible hole"
+			} else {
+				continue
+			}
 		case loop:
 			if !classedVerificationAfter(evidence, evidence.lastPotentialMutation, VerificationLoop) {
 				requirement = "a full motion cycle measured at its seam"
@@ -184,7 +211,7 @@ func classedVerificationAfter(evidence completionEvidence, after int, required V
 		if record.evidence == nil {
 			continue
 		}
-		if record.evidence.Class.Rank() >= required.Rank() {
+		if record.evidence.Class.CoversClass(required) {
 			return true
 		}
 	}

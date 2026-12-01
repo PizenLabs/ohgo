@@ -42,8 +42,9 @@ func TestReadToolNumbersLinesAndPagesWithOffset(t *testing.T) {
 // A raster image cannot be read as text, and the refusal must name the
 // alternative instead of only the limitation. A generic binary error sent a
 // real run through sips, raw PNG decoding, and Vision OCR trying to see the
-// screenshot, so the observable contract is: say the image was not read, and
-// name the browser check that can prove the behaviour instead.
+// screenshot. The observable contract is now capability-accurate: read cannot
+// return pixels, a user's @ reference carries the image, and anything else
+// needs a browser observation.
 func TestReadToolRefusesImageWithVerificationAlternative(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "Screenshot.png")
@@ -54,7 +55,7 @@ func TestReadToolRefusesImageWithVerificationAlternative(t *testing.T) {
 	if !result.IsError {
 		t.Fatalf("text = %q, want an image-input error", result.Text)
 	}
-	for _, want := range []string{"PNG image", "cannot decode images", "verify tool", "not read"} {
+	for _, want := range []string{"PNG image", "read tool returns text only", "with @", "verify tool", "Do not attempt OCR"} {
 		if !strings.Contains(result.Text, want) {
 			t.Fatalf("error = %q, want it to contain %q", result.Text, want)
 		}

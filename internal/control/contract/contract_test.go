@@ -1,6 +1,9 @@
 package contract
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // OperationFor is the only bridge between the target scope list and the
 // per-target direction. A missing mapping must be ChangeAny, never a guessed
@@ -60,5 +63,81 @@ func TestNoMutationRequestedRecognizesWholeChangeLimits(t *testing.T) {
 		if NoMutationRequested(text) {
 			t.Errorf("NoMutationRequested(%q) = true, want a scoped instruction", text)
 		}
+	}
+}
+
+// Observation strength is not a single ladder with timing at the top. A loop
+// measurement implies movement and a live observation, and coverage implies a
+// loop; timing is a separate property. Neither a cycle, a covered cycle, nor a
+// snapshot says anything about frame cost, and a performance sample says
+// nothing about whether the page loops or stays covered.
+func TestObservationCoversOnlyCompatibleProperties(t *testing.T) {
+	covers := []struct{ observed, required Observation }{
+		{ObserveLoop, ObserveMotion}, {ObserveLoop, ObserveBehavioral},
+		{ObserveLoop, ObserveTest}, {ObserveMotion, ObserveBehavioral},
+		{ObserveBehavioral, ObserveTest}, {ObservePerformance, ObservePerformance},
+		{ObserveCoverage, ObserveLoop}, {ObserveCoverage, ObserveMotion},
+		{ObserveCoverage, ObserveBehavioral}, {ObserveCoverage, ObserveTest},
+	}
+	for _, tc := range covers {
+		if !tc.observed.Covers(tc.required) {
+			t.Errorf("%s should cover %s", tc.observed, tc.required)
+		}
+	}
+	denied := []struct{ observed, required Observation }{
+		{ObserveTest, ObserveBehavioral}, {ObserveBehavioral, ObserveMotion},
+		{ObserveMotion, ObserveLoop}, {ObserveLoop, ObserveCoverage},
+		{ObserveMotion, ObserveCoverage}, {ObserveLoop, ObservePerformance},
+		{ObserveCoverage, ObservePerformance}, {ObservePerformance, ObserveLoop},
+		{ObservePerformance, ObserveCoverage}, {ObservePerformance, ObserveBehavioral},
+	}
+	for _, tc := range denied {
+		if tc.observed.Covers(tc.required) {
+			t.Errorf("%s must not cover %s", tc.observed, tc.required)
+		}
+	}
+}
+
+func TestExcludedTargetNamesReadsNegativeTargetConstraints(t *testing.T) {
+	cases := []struct {
+		text string
+		want []string
+	}{
+		{"Fix the projects row; the ticker is already correct; do not change it.", []string{"ticker"}},
+		{"Update the header, do not change the footer.", []string{"footer"}},
+		{"Change the carousel without touching the ticker.", []string{"ticker"}},
+		{"Ensure the tests pass.", nil},
+	}
+	for _, tc := range cases {
+		got := ExcludedTargetNames(tc.text)
+		if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+			t.Fatalf("ExcludedTargetNames(%q) = %v, want %v", tc.text, got, tc.want)
+		}
+	}
+}
+
+// The macOS screenshot name uses a narrow no-break space before PM. A model
+// commonly normalizes it to an ordinary space; the binding must still match.
+func TestSameReferenceNormalizesUnicodeWhitespace(t *testing.T) {
+	artifact := "Screenshot 2026-11-28 at 5.06.31\u202fPM.png"
+	arg := "Screenshot 2026-11-28 at 5.06.31 PM.png"
+	if !SameReference(artifact, arg) {
+		t.Fatalf("SameReference(%q, %q) = false, want true", artifact, arg)
+	}
+	if !SameReference(`@"`+artifact+`"`, arg) {
+		t.Fatal("quoted and @-prefixed artifact did not match")
+	}
+}
+
+func TestReferenceArtifactsExtractsQuotedAndBareImages(t *testing.T) {
+	got := ReferenceArtifacts(`Fix the row. @"Screenshot 2026-11-28 at 5.06.31 PM.png" @notes.md`)
+	if len(got) != 2 || got[0] != "Screenshot 2026-11-28 at 5.06.31 PM.png" || got[1] != "notes.md" {
+		t.Fatalf("references = %v", got)
+	}
+	if ReferenceImage("no reference") != "" {
+		t.Fatal("a plain request acquired an image reference")
+	}
+	if !SameReference("./reference.png", "reference.png") || SameReference("a.png", "b.png") {
+		t.Fatal("reference comparison is unstable")
 	}
 }

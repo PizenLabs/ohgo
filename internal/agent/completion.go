@@ -213,13 +213,31 @@ type completionEvidence struct {
 	// obligation by itself: the journal's tree identity must prove the run
 	// ended in the checked state.
 	lastAmbiguousExecution int
-	lastVerification       int
-	pendingFailures        map[string]int
-	pendingFailureClasses  map[string]string
+	// firstMutation is the first definite change, or a change the host's
+	// journal attributed to the run. A defect diagnosis must precede it, not
+	// merely the last edit, or a run could observe the defect after it had
+	// already changed the target. A read-only probe is not a mutation; the
+	// conservative verification debt uses lastPotentialMutation instead.
+	firstMutation         int
+	lastVerification      int
+	pendingFailures       map[string]int
+	pendingFailureClasses map[string]string
 	// verifications records every successful check and the scope it covered.
 	// The position is the outcome's index in the run, so a check that happened
 	// before the last change can be excluded.
 	verifications []verificationRecord
+	// diagnoses records failed checks that observed a defect, with the same
+	// target identity a later recovery must match.
+	diagnoses []diagnosisRecord
+	// candidates records the enumerated components a reference-bound task can
+	// select. The list is an observation, never a selection.
+	candidates []TargetCandidate
+}
+
+// diagnosisRecord is one failed observation of a target at a run position.
+type diagnosisRecord struct {
+	position int
+	evidence *VerificationEvidence
 }
 
 // verificationRecord is one successful check at a run position.
@@ -245,6 +263,7 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 	evidence := completionEvidence{
 		lastPotentialMutation:  -1,
 		lastAmbiguousExecution: -1,
+		firstMutation:          -1,
 		lastVerification:       -1,
 		lastRuntime:            -1,
 		pendingFailures:        map[string]int{},
@@ -253,6 +272,26 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 	position := 0
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
+			if len(outcome.Result.Candidates) > 0 {
+				for _, candidate := range outcome.Result.Candidates {
+					duplicate := false
+					for _, existing := range evidence.candidates {
+						if existing.ID == candidate.ID {
+							duplicate = true
+							break
+						}
+					}
+					if !duplicate {
+						evidence.candidates = append(evidence.candidates, candidate)
+					}
+				}
+			}
+			if outcome.Result.Diagnosis != nil && !outcome.Refused() {
+				evidence.diagnoses = append(evidence.diagnoses, diagnosisRecord{
+					position: position,
+					evidence: outcome.Result.Diagnosis,
+				})
+			}
 			if outcome.Result.IsError {
 				// A malformed call never executed, so it is not an observation
 				// that can contradict the objective. Counting it would let a
@@ -273,6 +312,9 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 			if definite {
 				evidence.mutated = true
 				evidence.lastPotentialMutation = position
+				if evidence.firstMutation < 0 {
+					evidence.firstMutation = position
+				}
 			} else if mutationIntent && outcome.Result.Executes && !outcome.ReadOnly() {
 				// Without a captured journal the runtime cannot prove this
 				// process did not change the repository, so a mutation
@@ -347,6 +389,9 @@ func applyMutationProvenance(evidence *completionEvidence, turns []Turn, provena
 	position := MutationTurnPosition(turns, provenance.Turn)
 	if position > evidence.lastPotentialMutation {
 		evidence.lastPotentialMutation = position
+	}
+	if evidence.firstMutation < 0 {
+		evidence.firstMutation = position
 	}
 }
 
@@ -566,6 +611,17 @@ type BehavioralEvidence struct {
 	BehavioralVerifications int
 	// Satisfied reports whether every behavioural requirement was met.
 	Satisfied bool
+	// DiagnosisRequired reports that the contract states a defect and must
+	// therefore bind the recovery to a pre-change failing observation.
+	DiagnosisRequired bool
+	// DiagnosisSatisfied reports whether a failing observation of the same
+	// target preceded the change.
+	DiagnosisSatisfied bool
+	// DiagnosedTargets are the distinct targets observed failing before the
+	// change, for audit and review.
+	DiagnosedTargets []string
+	// DiagnosisDetail explains a missing or mismatched causal link.
+	DiagnosisDetail string
 	// Detail explains a failure.
 	Detail string
 }
@@ -675,6 +731,13 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 		}
 		return needsReview("%s", reason)
 	}
+	if unmeasurable := unmeasurableObservation(effective.Verification); unmeasurable != "" {
+		// Performance is a required property with no producing capability.
+		// Reporting it as an ordinary missing check would invite a motion or
+		// geometry sample to stand in for a timing measurement, which is
+		// exactly the cross-modality inference the contract forbids.
+		return needsReview("the request requires a %s observation, and no capability in this runtime measures it", string(unmeasurable))
+	}
 	if effective.Kind == contract.ObjectiveInformational && answerIsDeferredPlan(answer) {
 		// A plan is not a result. The model says "let me check…" because it
 		// intends to keep acting; on a closed surface that action is refused,
@@ -702,6 +765,13 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 		}
 		if limited == "" {
 			return needsReview("the repository change or execution was not followed by a successful verification")
+		}
+		// "No supported check command" is a property of the workspace's test
+		// tooling, not of a rendered or animated outcome. It cannot stand in
+		// for an observation the outcome requires: a workspace with no build
+		// command is not evidence that a page loops.
+		if required := requiredObservationClass(effective.Verification); required != "" {
+			return needsReview("the request's outcome requires a %s observation, and no supported verification command cannot establish it", string(required))
 		}
 	} else {
 		limited = ""
@@ -1024,10 +1094,40 @@ func dropUnresolvedSemanticTargets(evidence StructuralEvidence, unresolved map[s
 }
 
 // verificationNeed is one check the contract requires: a scope (empty for a
-// generic check) and the kind of check that can satisfy it.
+// generic check), the kind of check that can satisfy it, and the observation
+// class the check must provide.
+//
+// The class is deliberately separate from the check kind. A test command and a
+// browser measurement can both be "any" checks, but only the latter observes a
+// rendered loop. Completion matching on kind alone let a build certify a
+// behavioural outcome.
 type verificationNeed struct {
 	scope string
 	check contract.VerificationCheck
+	class VerificationClass
+}
+
+// unmeasurableObservation returns a required observation no capability in
+// this runtime can produce, or "".
+func unmeasurableObservation(requirements []contract.VerificationRequirement) contract.Observation {
+	for _, requirement := range requirements {
+		if requirement.Observation == contract.ObservePerformance {
+			return requirement.Observation
+		}
+	}
+	return ""
+}
+
+// requiredObservationClass returns the strongest observation class the
+// contract's requirements demand, or "" when none names a modality.
+func requiredObservationClass(requirements []contract.VerificationRequirement) contract.Observation {
+	best := contract.Observation("")
+	for _, requirement := range requirements {
+		if requirement.Observation.Rank() > best.Rank() {
+			best = requirement.Observation
+		}
+	}
+	return best
 }
 
 // AssessBehavior matches successful checks to the contract's scopes and check
@@ -1053,7 +1153,7 @@ func AssessBehavior(intent contract.IntentContract, snapshot *TargetSnapshot, ev
 			class = record.evidence.EffectiveClass()
 		}
 		switch class {
-		case VerificationBehavioral, VerificationMotion, VerificationLoop:
+		case VerificationBehavioral, VerificationMotion, VerificationLoop, VerificationCoverage:
 			result.BehavioralVerifications++
 		case VerificationTest:
 			result.TestVerifications++
@@ -1064,7 +1164,10 @@ func AssessBehavior(intent contract.IntentContract, snapshot *TargetSnapshot, ev
 
 	var needs []verificationNeed
 	for _, requirement := range intent.Verification {
-		need := verificationNeed{check: requirement.EffectiveCheck()}
+		need := verificationNeed{
+			check: requirement.EffectiveCheck(),
+			class: ObservationClass(requirement.Observation),
+		}
 		if requirement.Kind == contract.VerifyScope {
 			need.scope = requirement.Scope
 		}
@@ -1103,12 +1206,20 @@ func AssessBehavior(intent contract.IntentContract, snapshot *TargetSnapshot, ev
 				if !checkCovers(record.evidence.EffectiveCheck(), need.check) {
 					continue
 				}
+				// The check must have observed the property the contract
+				// requires. A passing build says nothing about a rendered loop,
+				// and a movement sample cannot prove the seam closes. An empty
+				// requirement accepts any successful check.
+				if need.class != VerificationStatic &&
+					!record.evidence.EffectiveClass().CoversClass(need.class) {
+					continue
+				}
 				if scope == "" || record.evidence.Covers(scope) {
 					covered = true
 					break
 				}
 			}
-			label := verificationLabel(scope, need.check)
+			label := verificationNeedLabel(scope, need)
 			if scope != "" {
 				result.RequiredScopes = append(result.RequiredScopes, label)
 			}
@@ -1129,7 +1240,213 @@ func AssessBehavior(intent contract.IntentContract, snapshot *TargetSnapshot, ev
 		result.Detail = "the successful verification did not cover " +
 			strings.Join(result.MissingScopes, ", ")
 	}
+	if intent.DiagnosisRequired {
+		diagnosis := assessDiagnosis(intent, evidence, after, needs)
+		result.DiagnosisRequired = true
+		result.DiagnosisSatisfied = diagnosis.ok
+		result.DiagnosedTargets = diagnosis.targets
+		result.DiagnosisDetail = diagnosis.detail
+		if !diagnosis.ok {
+			result.Satisfied = false
+			if result.Detail != "" {
+				result.Detail += "; "
+			}
+			result.Detail += diagnosis.detail
+		}
+	}
 	return result
+}
+
+// diagnosisAssessment is the outcome of matching a pre-change failure to the
+// post-change recovery.
+type diagnosisAssessment struct {
+	ok      bool
+	targets []string
+	detail  string
+}
+
+// assessDiagnosis enforces the causal link between a stated defect and the
+// change that claims to repair it.
+//
+// The contract's own observation class is the minimum. A static build cannot
+// diagnose a rendered gap, and a coverage success on a healthy sibling cannot
+// recover a different target. The required chain is:
+//
+//	failing observation of target T before the first change
+//	→ change
+//	→ successful observation of the same target T
+//
+// Multiple distinct targets failing before the change is ambiguous: the
+// request did not identify which one to repair, so selecting one is not
+// evidence for the user's proposition.
+func assessDiagnosis(intent contract.IntentContract, evidence completionEvidence, after []verificationRecord, needs []verificationNeed) diagnosisAssessment {
+	required := ObservationClass(requiredObservationClass(intent.Verification))
+	if required == "" || required.Rank() <= VerificationStatic.Rank() {
+		// A test check with no explicit observation still has a failing test as
+		// its natural diagnosis. A build/static repair is not observable as a
+		// pre-change failure by the current capabilities.
+		for _, need := range needs {
+			if need.check == contract.CheckTest {
+				required = VerificationTest
+				break
+			}
+		}
+	}
+	if required == "" || required.Rank() <= VerificationStatic.Rank() {
+		return diagnosisAssessment{ok: true}
+	}
+	// A rendered or runtime defect must be reproduced before the change. A
+	// test/command defect is enforced only when the run actually observed a
+	// failing check: a green suite may mean the defect is untested, and the
+	// runtime cannot invent a failing test as if the repository had one.
+	hard := required.CoversClass(VerificationBehavioral)
+	// Only checks that satisfy one of the contract's needs can be the
+	// recovery boundary. A stronger incidental check elsewhere is not the
+	// objective's proof.
+	successTargets := map[string]string{}
+	successEvidence := map[string]*VerificationEvidence{}
+	successClass := false
+	for _, record := range after {
+		if record.evidence == nil || !record.evidence.EffectiveClass().CoversClass(required) {
+			continue
+		}
+		for _, need := range needs {
+			if !checkCovers(record.evidence.EffectiveCheck(), need.check) {
+				continue
+			}
+			if need.class != VerificationStatic && !record.evidence.EffectiveClass().CoversClass(need.class) {
+				continue
+			}
+			successClass = true
+			if !record.evidence.Target.Empty() {
+				key := record.evidence.Target.Key()
+				successTargets[key] = record.evidence.Target.Label()
+				successEvidence[key] = record.evidence
+			}
+			break
+		}
+	}
+	if issue := candidateArbitrationIssue(intent, hard, evidence, after, successTargets); issue != "" {
+		return diagnosisAssessment{ok: false, detail: issue}
+	}
+	// A negative target constraint is part of the request. A recovery on a
+	// component the user explicitly excluded is not the requested repair, even
+	// when the same-target chain is otherwise valid.
+	for key := range successTargets {
+		for _, excluded := range contract.ExcludedTargetNames(intent.Objective) {
+			if strings.Contains(strings.ToLower(key), excluded) {
+				return diagnosisAssessment{
+					ok:     false,
+					detail: "the request explicitly excluded " + excluded + "; the successful observation was on that target",
+				}
+			}
+		}
+	}
+	if len(successTargets) == 0 {
+		if successClass && hard {
+			// The successful observation cannot bind the recovery to a target,
+			// so it cannot prove which object was repaired.
+			return diagnosisAssessment{
+				ok:     false,
+				detail: "the successful " + strings.ToLower(string(required)) + " observation did not identify a target; use a selector or command target",
+			}
+		}
+		// The behavioural requirement already fails; do not replace its
+		// concrete reason with a diagnosis message.
+		return diagnosisAssessment{ok: true}
+	}
+	if evidence.firstMutation < 0 {
+		// A resumed verification-only turn has no change of its own. The
+		// durable task boundary owns the prior diagnosis and recovery; this
+		// run-level evaluator cannot inspect evidence from a previous run and
+		// must not invent a failure for a turn that only re-checked it.
+		return diagnosisAssessment{ok: true}
+	}
+	if reason := referenceBindingIssue(intent, hard, evidence, successTargets, successEvidence); reason != "" {
+		return diagnosisAssessment{ok: false, detail: reason}
+	}
+	failedBefore := map[string]string{}
+	failedAfter := map[string]string{}
+	scopedForDiagnosis := scopedCandidates(intent, evidence.candidates)
+	if referenceScopeApplies(intent, scopedForDiagnosis, evidence.candidates) {
+		scopedForDiagnosis = referenceScopedCandidates(evidence, scopedForDiagnosis)
+	}
+	for _, diagnosis := range evidence.diagnoses {
+		if diagnosis.evidence == nil || diagnosis.evidence.Target.Empty() ||
+			!diagnosis.evidence.EffectiveClass().CoversClass(required) ||
+			!diagnosisInScope(diagnosis.evidence, scopedForDiagnosis) {
+			continue
+		}
+		target := diagnosis.evidence.Target
+		if diagnosis.position < evidence.firstMutation {
+			failedBefore[target.Key()] = target.Label()
+		} else {
+			failedAfter[target.Key()] = target.Label()
+		}
+	}
+	targets := make([]string, 0, len(failedBefore))
+	for _, label := range failedBefore {
+		targets = append(targets, label)
+	}
+	sort.Strings(targets)
+	if len(failedBefore) == 0 {
+		if referenceReviewPass(intent, evidence, required) {
+			// The reference image is the defect evidence; a pass on the
+			// narrowed check is the review trigger, not a missing diagnosis.
+			return diagnosisAssessment{ok: true}
+		}
+		if !hard {
+			// No failing test/command was observed before or after. A green
+			// suite is not a reproduced defect, so this is not a causal failure;
+			// the post-change check remains the contract's requirement.
+			return diagnosisAssessment{ok: true}
+		}
+		// A defect observed only after the change is not a reproduction; it is
+		// a symptom the change created or left behind.
+		for key, label := range failedAfter {
+			if _, ok := successTargets[key]; ok {
+				return diagnosisAssessment{
+					ok:      false,
+					targets: []string{label},
+					detail:  "the defect on " + label + " was observed only after the change; reproduce it before editing",
+				}
+			}
+		}
+		success := sortedLabels(successTargets)
+		return diagnosisAssessment{
+			ok:     false,
+			detail: "the request states a defect, but no failing " + strings.ToLower(string(required)) + " observation preceded the change; reproduce the defect on " + strings.Join(success, ", ") + " before fixing it",
+		}
+	}
+	if len(failedBefore) > 1 {
+		return diagnosisAssessment{
+			ok:      false,
+			targets: targets,
+			detail:  "multiple distinct targets failed before the change (" + strings.Join(targets, "; ") + "); the request does not identify which one to repair",
+		}
+	}
+	for key := range successTargets {
+		if _, ok := failedBefore[key]; ok {
+			return diagnosisAssessment{ok: true, targets: targets}
+		}
+	}
+	return diagnosisAssessment{
+		ok:      false,
+		targets: targets,
+		detail: "the failing observation was on " + strings.Join(targets, ", ") +
+			"; the successful observation was on " + strings.Join(sortedLabels(successTargets), ", ") +
+			"; completion requires the same target",
+	}
+}
+
+// sortedLabels returns the distinct labels in a stable order.
+func sortedLabels(values map[string]string) []string {
+	out := make([]string, 0, len(values))
+	for _, label := range values {
+		out = append(out, label)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // targetVerificationScopes derives the directories a successful check must
@@ -1203,6 +1520,21 @@ func verificationLabel(scope string, check contract.VerificationCheck) string {
 		return scope
 	}
 	return scope + " (" + string(check) + ")"
+}
+
+// verificationNeedLabel names the check and the observation class it must
+// provide, so a review says what was missing rather than only that something
+// was.
+func verificationNeedLabel(scope string, need verificationNeed) string {
+	label := verificationLabel(scope, need.check)
+	if need.class == "" || need.class == VerificationStatic {
+		return label
+	}
+	observation := strings.ToLower(string(need.class))
+	if scope == "" {
+		return "a " + observation + " observation"
+	}
+	return label + " with " + observation + " evidence"
 }
 
 // AssessAlignment is the bounded semantic layer. It runs after deterministic
@@ -1425,4 +1757,512 @@ func CompactReviewReason(reason string) string {
 		}
 	}
 	return strings.Join(clauses, "; ")
+}
+
+// referenceBindingIssue validates a reference-bound target selection. It
+// returns "" only when the recovery names an enumerated candidate and the
+// reference artifact the request attached.
+//
+// A reference image is not machine-interpreted here. The runtime proves the
+// binding is among the enumerated candidates, uses the reference the user
+// supplied, and is consistent with any component the request names. It does
+// not pretend to see the image itself.
+func referenceBindingIssue(intent contract.IntentContract, hard bool, evidence completionEvidence, targets map[string]string, records map[string]*VerificationEvidence) string {
+	if !hard {
+		return ""
+	}
+	reference := contract.ReferenceImage(intent.Objective)
+	if reference == "" {
+		return ""
+	}
+	if len(evidence.candidates) == 0 {
+		return "the request attaches a reference but no target candidates were enumerated; run targets and bind the component before completing"
+	}
+	var issue string
+	for key, record := range records {
+		if record == nil {
+			continue
+		}
+		candidate, matchIssue := matchingCandidate(evidence.candidates, record.Target)
+		if matchIssue != "" {
+			issue = matchIssue
+			continue
+		}
+		if record.CandidateID == "" {
+			issue = "the successful observation did not bind a candidate id; pass candidate=<id> and reference=<artifact> to verify"
+			continue
+		}
+		if record.CandidateID != candidate.ID {
+			issue = "the successful observation bound candidate " + record.CandidateID +
+				" but its target matches " + candidate.ID
+			continue
+		}
+		if !contract.SameReference(record.Reference, reference) {
+			issue = "the successful observation is not bound to the request's reference " + reference
+			continue
+		}
+		if namedIssue := namedCandidateIssue(intent, evidence.candidates, candidate); namedIssue != "" {
+			issue = namedIssue
+			continue
+		}
+		_ = targets[key]
+		return ""
+	}
+	if issue != "" {
+		return issue
+	}
+	return "the successful observation did not match an enumerated target candidate"
+}
+
+// matchingCandidate returns the one enumerated candidate whose selector is the
+// observed target. Exact selector identity wins; a unique substring match is
+// accepted because a check may use a more specific selector than the source
+// rule.
+func matchingCandidate(candidates []TargetCandidate, target TargetIdentity) (TargetCandidate, string) {
+	if target.Empty() {
+		return TargetCandidate{}, "the successful observation did not name a target"
+	}
+	primary := strings.TrimSpace(target.Primary)
+	var exact []TargetCandidate
+	var contained []TargetCandidate
+	for _, candidate := range candidates {
+		selector := strings.TrimSpace(candidate.Selector)
+		if selector == "" {
+			continue
+		}
+		if strings.EqualFold(selector, primary) {
+			exact = append(exact, candidate)
+			continue
+		}
+		if strings.Contains(strings.ToLower(target.Key()), strings.ToLower(selector)) {
+			contained = append(contained, candidate)
+		}
+	}
+	switch {
+	case len(exact) == 1:
+		return exact[0], ""
+	case len(exact) > 1:
+		return TargetCandidate{}, "multiple enumerated candidates share the observed selector " + primary
+	case len(contained) == 1:
+		return contained[0], ""
+	case len(contained) > 1:
+		return TargetCandidate{}, "the observed target matches multiple enumerated candidates; select one candidate id"
+	default:
+		return TargetCandidate{}, "the observed target " + target.Label() + " does not match any enumerated candidate"
+	}
+}
+
+// namedCandidateIssue rejects a binding that contradicts a component the
+// request names. Named constraints are lexical: the subject must appear in the
+// candidate's selector or label, and two matching candidates are ambiguous.
+func namedCandidateIssue(intent contract.IntentContract, candidates []TargetCandidate, selected TargetCandidate) string {
+	if intent.Grounding == nil {
+		return ""
+	}
+	excluded := map[string]bool{}
+	for _, name := range contract.ExcludedTargetNames(intent.Objective) {
+		excluded[strings.ToLower(name)] = true
+	}
+	var named []string
+	for _, value := range namedTopicValues(intent) {
+		if excluded[value] {
+			continue
+		}
+		named = append(named, value)
+	}
+	if len(named) == 0 {
+		return ""
+	}
+	// A name that matches no enumerated candidate describes the artifact, not
+	// a selector. The reference image selects the target; only a name that
+	// matches a candidate is an authoritative constraint.
+	var candidateNames []string
+	for _, value := range named {
+		for _, candidate := range candidates {
+			if strings.Contains(candidateSearchText(candidate), value) {
+				candidateNames = append(candidateNames, value)
+				break
+			}
+		}
+	}
+	if len(candidateNames) == 0 {
+		return ""
+	}
+	selectedText := candidateSearchText(selected)
+	selectedNamed := false
+	for _, value := range candidateNames {
+		if strings.Contains(selectedText, value) {
+			selectedNamed = true
+			break
+		}
+	}
+	if !selectedNamed {
+		return "the bound candidate " + selected.Selector + " does not match the request's named subject " + strings.Join(candidateNames, ", ")
+	}
+	var matching []TargetCandidate
+	for _, candidate := range candidates {
+		text := candidateSearchText(candidate)
+		blocked := false
+		for name := range excluded {
+			if strings.Contains(text, name) {
+				blocked = true
+				break
+			}
+		}
+		if blocked {
+			continue
+		}
+		for _, value := range candidateNames {
+			if strings.Contains(text, value) {
+				matching = append(matching, candidate)
+				break
+			}
+		}
+	}
+	if len(matching) > 1 {
+		labels := make([]string, 0, len(matching))
+		for _, candidate := range matching {
+			labels = append(labels, candidate.Selector)
+		}
+		sort.Strings(labels)
+		return "multiple enumerated candidates match the request's named subject (" +
+			strings.Join(labels, ", ") + "); the reference must identify one"
+	}
+	return ""
+}
+
+func candidateSearchText(candidate TargetCandidate) string {
+	return candidate.SearchText()
+}
+
+// scopedCandidates narrows the enumeration to the components the request
+// names. An unrelated animated component is not part of this objective; a
+// named component is. When no enumerated candidate matches a named entity, the
+// enumeration remains the relevant set (the name may describe the artifact,
+// not a selector).
+func scopedCandidates(intent contract.IntentContract, candidates []TargetCandidate) []TargetCandidate {
+	names := namedTopicValues(intent)
+	if len(names) == 0 {
+		return candidates
+	}
+	excluded := map[string]bool{}
+	for _, name := range contract.ExcludedTargetNames(intent.Objective) {
+		excluded[strings.ToLower(name)] = true
+	}
+	var matching []TargetCandidate
+	for _, candidate := range candidates {
+		text := candidateSearchText(candidate)
+		blocked := false
+		for name := range excluded {
+			if strings.Contains(text, name) {
+				blocked = true
+				break
+			}
+		}
+		if blocked {
+			continue
+		}
+		for _, name := range names {
+			if strings.Contains(text, name) {
+				matching = append(matching, candidate)
+				break
+			}
+		}
+	}
+	if len(matching) == 0 {
+		return candidates
+	}
+	return matching
+}
+
+// referenceScopedCandidates narrows a broad enumeration to the structural role
+// of the component the model bound to the reference. A page can have twenty
+// animated elements; a closed-loop row request is about the row, not the
+// ambient orbs and carets. The first reference-bound observation is the model's
+// selection; the runtime does not invent a role it never observed.
+func referenceScopedCandidates(evidence completionEvidence, candidates []TargetCandidate) []TargetCandidate {
+	role := ""
+	position := int(^uint(0) >> 1)
+	consider := func(record verificationRecord) {
+		if record.evidence == nil || record.evidence.Reference == "" ||
+			record.evidence.CandidateID == "" || record.position >= position {
+			return
+		}
+		for _, candidate := range candidates {
+			if candidate.ID != record.evidence.CandidateID {
+				continue
+			}
+			if candidate.Role != "" {
+				role = candidate.Role
+				position = record.position
+			}
+			return
+		}
+	}
+	for _, diagnosis := range evidence.diagnoses {
+		consider(verificationRecord(diagnosis))
+	}
+	for _, record := range evidence.verifications {
+		consider(record)
+	}
+	if role == "" {
+		return candidates
+	}
+	var scoped []TargetCandidate
+	for _, candidate := range candidates {
+		if candidate.Role == role {
+			scoped = append(scoped, candidate)
+		}
+	}
+	if len(scoped) == 0 {
+		return candidates
+	}
+	return scoped
+}
+
+// referenceBoundCandidate returns the candidate the model bound to the
+// reference first. A same-role sibling may be worth reporting as a second
+// failing target, but it is not an observation obligation: the first binding
+// is the model's selection.
+func referenceBoundCandidate(evidence completionEvidence, candidates []TargetCandidate) string {
+	bound := ""
+	position := int(^uint(0) >> 1)
+	consider := func(record verificationRecord) {
+		if record.evidence == nil || record.evidence.Reference == "" ||
+			record.evidence.CandidateID == "" || record.position >= position {
+			return
+		}
+		for _, candidate := range candidates {
+			if candidate.ID == record.evidence.CandidateID {
+				bound = candidate.ID
+				position = record.position
+				return
+			}
+		}
+	}
+	for _, diagnosis := range evidence.diagnoses {
+		consider(verificationRecord(diagnosis))
+	}
+	for _, record := range evidence.verifications {
+		consider(record)
+	}
+	return bound
+}
+
+// referenceReviewPass reports a reference-bound pre-change pass on the first
+// candidate the model bound. The reference image is the defect evidence; a
+// pass on the narrowed check is the review trigger, not a no-defect verdict.
+func referenceReviewPass(intent contract.IntentContract, evidence completionEvidence, required VerificationClass) bool {
+	scoped := scopedCandidates(intent, evidence.candidates)
+	if !referenceScopeApplies(intent, scoped, evidence.candidates) {
+		return false
+	}
+	reference := contract.ReferenceImage(intent.Objective)
+	if reference == "" {
+		return false
+	}
+	bound := referenceBoundCandidate(evidence, evidence.candidates)
+	if bound == "" {
+		bound = firstObservedCandidate(evidence, evidence.candidates)
+	}
+	if bound == "" {
+		return false
+	}
+	for _, record := range evidence.verifications {
+		if record.position >= evidence.firstMutation || record.evidence == nil {
+			continue
+		}
+		if record.evidence.CandidateID != bound ||
+			record.evidence.Reference == "" ||
+			!contract.SameReference(record.evidence.Reference, reference) ||
+			!record.evidence.EffectiveClass().CoversClass(required) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// referenceScopeApplies reports whether the reference image may select the
+// target. A named topic that matches an enumerated candidate is authoritative;
+// a name that matches none leaves the full enumeration, and the reference must
+// scope it rather than demand a sweep of every animation.
+func referenceScopeApplies(intent contract.IntentContract, scoped, all []TargetCandidate) bool {
+	return contract.ReferenceImage(intent.Objective) != "" && len(scoped) == len(all)
+}
+
+// firstObservedCandidate returns the first candidate any check observed. It is
+// the fallback selection when the successful observation omitted the explicit
+// candidate/reference binding.
+func firstObservedCandidate(evidence completionEvidence, candidates []TargetCandidate) string {
+	best := ""
+	position := int(^uint(0) >> 1)
+	consider := func(record verificationRecord) {
+		if record.evidence == nil || record.position >= position {
+			return
+		}
+		for _, candidate := range candidates {
+			if record.evidence.CandidateID != "" && candidate.ID != record.evidence.CandidateID {
+				continue
+			}
+			if record.evidence.CandidateID == "" && !evidenceMatchesCandidate(record.evidence, candidate) {
+				continue
+			}
+			best = candidate.ID
+			position = record.position
+			return
+		}
+	}
+	for _, diagnosis := range evidence.diagnoses {
+		consider(verificationRecord(diagnosis))
+	}
+	for _, record := range evidence.verifications {
+		consider(record)
+	}
+	return best
+}
+
+// namedTopicValues returns the non-optional topic entities in the request.
+func namedTopicValues(intent contract.IntentContract) []string {
+	if intent.Grounding == nil {
+		return nil
+	}
+	var out []string
+	for _, entity := range intent.Grounding.Entities {
+		if entity.Optional || entity.Kind != contract.EntityTopic {
+			continue
+		}
+		if value := strings.ToLower(strings.TrimSpace(entity.Value)); value != "" {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
+func diagnosisInScope(evidence *VerificationEvidence, candidates []TargetCandidate) bool {
+	if len(candidates) == 0 {
+		return true
+	}
+	for _, candidate := range candidates {
+		if evidenceMatchesCandidate(evidence, candidate) {
+			return true
+		}
+	}
+	return false
+}
+
+// candidateArbitrationIssue enforces the pre-mutation candidate decision.
+//
+// Every enumerated candidate must have been observed on the contract's defect
+// class before the first change. Exactly one may fail. A healthy candidate or
+// an ambiguity is not a target the model may pick; the runtime reports it.
+func candidateArbitrationIssue(intent contract.IntentContract, hard bool, evidence completionEvidence, after []verificationRecord, successTargets map[string]string) string {
+	if !hard || len(evidence.candidates) == 0 {
+		return ""
+	}
+	candidates := scopedCandidates(intent, evidence.candidates)
+	obligation := ""
+	if referenceScopeApplies(intent, candidates, evidence.candidates) {
+		candidates = referenceScopedCandidates(evidence, candidates)
+		obligation = referenceBoundCandidate(evidence, candidates)
+		if obligation == "" {
+			obligation = firstObservedCandidate(evidence, candidates)
+		}
+	}
+	required := ObservationClass(requiredObservationClass(intent.Verification))
+	if required == "" || !required.CoversClass(VerificationBehavioral) {
+		return ""
+	}
+	if evidence.firstMutation < 0 {
+		return ""
+	}
+	var failed, unobserved []string
+	for _, candidate := range candidates {
+		failedCandidate := false
+		healthyCandidate := false
+		for _, diagnosis := range evidence.diagnoses {
+			if diagnosis.position >= evidence.firstMutation ||
+				!diagnosis.evidence.EffectiveClass().CoversClass(required) ||
+				!evidenceMatchesCandidate(diagnosis.evidence, candidate) {
+				continue
+			}
+			failedCandidate = true
+			break
+		}
+		if !failedCandidate {
+			for _, record := range evidence.verifications {
+				if record.position >= evidence.firstMutation ||
+					!record.evidence.EffectiveClass().CoversClass(required) ||
+					!evidenceMatchesCandidate(record.evidence, candidate) {
+					continue
+				}
+				healthyCandidate = true
+				break
+			}
+		}
+		switch {
+		case failedCandidate:
+			failed = append(failed, candidate.Selector)
+		case healthyCandidate:
+		default:
+			// A same-role sibling is a candidate for arbitration, not an
+			// observation obligation. Only the candidate the model bound to
+			// the reference first must be observed before the change.
+			if obligation == "" || candidate.ID == obligation {
+				unobserved = append(unobserved, candidate.ID+" "+candidate.Selector)
+			}
+		}
+	}
+	if len(unobserved) > 0 {
+		if obligation != "" {
+			return "the reference-bound candidate must be observed before the change; still unobserved: " +
+				strings.Join(unobserved, ", ")
+		}
+		return "every enumerated candidate must be observed before the change; still unobserved: " +
+			strings.Join(unobserved, ", ")
+	}
+	if len(failed) == 0 {
+		if referenceReviewPass(intent, evidence, required) {
+			// The reference image is the defect evidence; a pass on the
+			// narrowed check is the review trigger, not a no-defect verdict.
+			return ""
+		}
+		return "no enumerated candidate reproduced the defect; a change is not justified"
+	}
+	if len(failed) > 1 {
+		return "multiple enumerated candidates reproduced the defect (" +
+			strings.Join(failed, ", ") + "); the request does not identify which one to repair"
+	}
+	unique := ""
+	for _, candidate := range candidates {
+		if candidate.Selector == failed[0] {
+			unique = candidate.Selector
+			break
+		}
+	}
+	// The recovery must be the same proposition, not merely the same selector.
+	// A strict diagnosis (maxGap=0) and a looser success (maxGap=32) are
+	// different targets; widening the tolerance did not repair the defect.
+	for _, diagnosis := range evidence.diagnoses {
+		if diagnosis.position >= evidence.firstMutation ||
+			!diagnosis.evidence.EffectiveClass().CoversClass(required) ||
+			!strings.EqualFold(strings.TrimSpace(diagnosis.evidence.Target.Primary), unique) {
+			continue
+		}
+		key := diagnosis.evidence.Target.Key()
+		if _, ok := successTargets[key]; ok {
+			return ""
+		}
+	}
+	return "the only failing candidate was " + unique + ", but the recovery was observed on a different target or claim"
+}
+
+func evidenceMatchesCandidate(evidence *VerificationEvidence, candidate TargetCandidate) bool {
+	if evidence == nil {
+		return false
+	}
+	if evidence.CandidateID != "" && evidence.CandidateID == candidate.ID {
+		return true
+	}
+	return strings.Contains(strings.ToLower(evidence.Target.Key()), strings.ToLower(candidate.Selector))
 }

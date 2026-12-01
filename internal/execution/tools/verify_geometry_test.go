@@ -216,3 +216,94 @@ func TestVerifyToolBrowserGeometryReportsUnsupported(t *testing.T) {
 		t.Fatal("an unrun geometry check was recorded as verification")
 	}
 }
+
+// The browser check must name the component it observed so a later diagnosis
+// and recovery can be compared. A failed coverage attempt is a diagnosis of the
+// same target, not a successful verification.
+func TestVerifyBrowserEvidenceCarriesTheObservedTarget(t *testing.T) {
+	plan := map[string]any{
+		"checks": []any{map[string]any{
+			"kind": "browser",
+			"url":  "http://127.0.0.1:1/",
+			"motion": map[string]any{
+				"selector": ".track",
+				"repeat":   ".unit",
+				"cover":    ".viewport",
+				"items":    ".card",
+			},
+		}},
+	}
+	baseProbe := func(covered bool) func(context.Context, string, verifyViewport, []string, *verifyMotionSpec, time.Duration) (verifyGeometryProbeResult, error) {
+		return func(_ context.Context, _ string, _ verifyViewport, _ []string, _ *verifyMotionSpec, _ time.Duration) (verifyGeometryProbeResult, error) {
+			return verifyGeometryProbeResult{
+				Rects: map[string]*verifyRect{
+					".track":    {Width: 200},
+					".unit":     {Width: 100},
+					".viewport": {Width: 1000},
+					".card":     {Width: 100},
+				},
+				Motion: &verifyMotionObservation{
+					Found:    true,
+					Infinite: true,
+					Duration: 1000,
+					Samples: []verifyMotionSample{
+						{Progress: 0, Value: "matrix(1, 0, 0, 1, 0, 0)"},
+						{Progress: 1, Value: "matrix(1, 0, 0, 1, -100, 0)"},
+					},
+					Coverage: []verifyCoverageSample{
+						{Progress: 0, Covered: covered, Gap: coverageGap(covered)},
+						{Progress: 1, Covered: covered, Gap: coverageGap(covered)},
+					},
+				},
+			}, nil
+		}
+	}
+
+	passed := NewVerifyTool(t.TempDir())
+	passed.GeometryProbe = baseProbe(true)
+	ok := passed.Execute(agent.Context{Ctx: context.Background()}, plan)
+	if ok.IsError || !ok.Verifies {
+		t.Fatalf("covered cycle failed: %s", ok.Text)
+	}
+	if ok.Verification == nil || ok.Verification.Target.Primary != ".track" ||
+		ok.Verification.Target.Key() == "" {
+		t.Fatalf("passing evidence target = %+v, want .track", ok.Verification)
+	}
+	if ok.Diagnosis != nil {
+		t.Fatalf("passing check carried a diagnosis: %+v", ok.Diagnosis)
+	}
+
+	failed := NewVerifyTool(t.TempDir())
+	failed.GeometryProbe = baseProbe(false)
+	bad := failed.Execute(agent.Context{Ctx: context.Background()}, plan)
+	if !bad.IsError || bad.Diagnosis == nil {
+		t.Fatalf("gap did not produce a diagnosis: error=%t text=%s", bad.IsError, bad.Text)
+	}
+	if bad.Diagnosis.Target.Key() != ok.Verification.Target.Key() {
+		t.Fatalf("diagnosis target = %+v, recovery target = %+v", bad.Diagnosis.Target, ok.Verification.Target)
+	}
+	if bad.Diagnosis.Class != agent.VerificationCoverage {
+		t.Fatalf("diagnosis class = %s, want COVERAGE", bad.Diagnosis.Class)
+	}
+}
+
+func coverageGap(covered bool) float64 {
+	if covered {
+		return 0
+	}
+	return 657
+}
+
+// A measure-only observation must name an absent selector. Returning an empty
+// detail made a PASS read as if the element had been observed; a transient
+// element that is not in the initial DOM is a "not found" observation.
+func TestMeasuredTextReportsAbsentSelector(t *testing.T) {
+	viewports := []verifyViewport{{Width: 1440, Height: 900}}
+	text := measuredText([]string{".click-ripple"}, viewports, nil)
+	if !strings.Contains(text, ".click-ripple not found") {
+		t.Fatalf("measuredText = %q, want the absent selector named", text)
+	}
+	if !strings.Contains(text, "1440x900") {
+		t.Fatalf("measuredText = %q, want the viewport named", text)
+	}
+}

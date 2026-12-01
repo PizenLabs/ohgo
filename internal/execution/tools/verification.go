@@ -120,6 +120,7 @@ func verificationFor(root, command string) *agent.VerificationEvidence {
 				Command: command,
 				Check:   check,
 				Class:   verificationClass(check),
+				Target:  verifyCommandTarget(command),
 			}
 			lastIsCheck = true
 			continue
@@ -130,6 +131,7 @@ func verificationFor(root, command string) *agent.VerificationEvidence {
 			Command: command,
 			Check:   check,
 			Class:   verificationClass(check),
+			Target:  verifyCommandTarget(command),
 		}
 		if base == "go" {
 			scopes, ok := goVerificationScopes(args)

@@ -436,6 +436,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 		program.SetSupportInfo(held.SupportInfo)
 		program.SetMentionLister(mentionLister(opts.root))
 		program.SetMentionReader(mentionReader(opts.root))
+		program.SetMentionImageReader(mentionImageReader(opts.root))
 
 		// The header effort badge follows the session role's effective level.
 		// The reporter reads the configuration authority (role effort, then

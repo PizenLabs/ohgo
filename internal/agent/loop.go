@@ -2673,6 +2673,11 @@ func turnBudgetError(err error) error {
 	return err
 }
 
+// Model returns the model that will serve the next request. A configured
+// ModelFn wins over the static Config.Model, so a host that gates capabilities
+// on the active model must read this at the turn boundary.
+func (l *Loop) Model() ai.Model { return l.model() }
+
 // model resolves the model for the next request.
 func (l *Loop) model() ai.Model {
 	if l.cfg.ModelFn != nil {
@@ -2725,6 +2730,13 @@ func (l *Loop) system() []ai.SystemPromptBlock {
 // It must be called before Run, never during one.
 func (l *Loop) SetRuntimeContext(blocks []string) {
 	l.cfg.RuntimeContext = blocks
+}
+
+// RuntimeContext returns a copy of the runtime suffix blocks the next request
+// will carry. A host that adds a per-turn block reads this first so an earlier
+// block (for example opt-in graph evidence) is appended to, not replaced.
+func (l *Loop) RuntimeContext() []string {
+	return append([]string(nil), l.cfg.RuntimeContext...)
 }
 
 // SetModel switches the model for subsequent requests.
@@ -3815,6 +3827,15 @@ func (l *Loop) compactIfNeeded(ctx context.Context, live *[]Message) (bool, erro
 		Trigger:              measure.Pressure,
 	})
 	if err != nil {
+		// A threshold trigger can fire before the conversation has a valid
+		// cut point: the system and tool prefix plus the new user turn already
+		// crosses the compaction threshold, but there is no earlier turn to
+		// summarize. The request still fits the model window, so proceeding is
+		// truthful; a later turn with tool results can compact. Only an actual
+		// window overflow is fatal here.
+		if errors.Is(err, ErrNothingToCompact) && measure.Projected <= window {
+			return false, nil
+		}
 		// A failed compaction must not abort the run while the context still
 		// fits. Deterministic trimming is the safe fallback; if it cannot make
 		// the request safe either, report a truthful overflow instead of

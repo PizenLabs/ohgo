@@ -1720,7 +1720,14 @@ func (s *State) Apply(event Event) {
 		// boundary, so the progressive-disclosure telemetry restarts clean:
 		// the prior session's token counts and clock do not belong to it.
 		s.replaceEntries(e.Entries)
-		s.ProviderWait = nil
+		// A session boundary during a live turn must not erase the transport
+		// state that turn is in: the provider is still streaming, and clearing
+		// it makes the bar fall back to "preparing workspace" for as long as
+		// the provider stays silent. An idle boundary still clears the prior
+		// session's wait.
+		if !s.Status.Busy {
+			s.ProviderWait = nil
+		}
 		s.task = nil
 		s.taskKnown = false
 		s.task = latestTaskProjection(s)

@@ -75,10 +75,18 @@ type verifyGeometryMeasurement struct {
 
 // verifyGeometryProbeResult is one viewport's observable layout and, when
 // requested, one animation's sampled timeline.
+type verifyFontObservation struct {
+	Family string   `json:"family"`
+	Loaded bool     `json:"loaded"`
+	Status string   `json:"status"`
+	Faces  []string `json:"faces"`
+}
+
 type verifyGeometryProbeResult struct {
 	Rects  map[string]*verifyRect   `json:"rects"`
 	Text   string                   `json:"text"`
 	Motion *verifyMotionObservation `json:"motion"`
+	Fonts  verifyFontObservation    `json:"fonts"`
 }
 
 // verifyViewportsSchema is the model-facing viewport list schema.
@@ -528,11 +536,24 @@ func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, 
 		}
 	}
 	result.Target = check.URL
+	failed := len(failures) > 0
 	class := agent.VerificationBehavioral
 	if check.Motion != nil {
 		class = agent.VerificationMotion
 		if loopVerified {
 			class = agent.VerificationLoop
+			if check.Motion.Cover != "" {
+				class = agent.VerificationCoverage
+			}
+		} else if check.Motion.Cover != "" && failed {
+			// A failed coverage attempt still observed the requested target
+			// and modality. The cycle may be the very property that failed;
+			// classing the diagnosis as the weaker motion sample would make
+			// the defect unreproducible with the observation the contract
+			// requires. A passing check only reaches VerificationCoverage
+			// above, after the cycle is proven; a passing coverage sample with
+			// no declared repeat measured no cycle and stays MOTION.
+			class = agent.VerificationCoverage
 		}
 	}
 	if result.Asserts {
@@ -540,6 +561,7 @@ func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, 
 			Command: check.URL,
 			Check:   contract.CheckAny,
 			Class:   class,
+			Target:  verifyBrowserTarget(check),
 		}
 	}
 	result.Geometry = measurements
@@ -568,8 +590,11 @@ func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, 
 	}
 	if check.Motion != nil {
 		verb := "motion sampled"
-		if class == agent.VerificationLoop {
+		if class == agent.VerificationLoop || class == agent.VerificationCoverage {
 			verb = "motion cycle measured"
+		}
+		if class == agent.VerificationCoverage {
+			verb = "motion cycle measured, viewport covered"
 		}
 		parts = append(parts, verb)
 	}
@@ -580,7 +605,7 @@ func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, 
 	if line := motionText(check.Motion, result.Motion, result.Geometry); line != "" {
 		result.Detail += "; " + line
 	}
-	if measured := measuredText(check.Measure, result.Geometry); measured != "" {
+	if measured := measuredText(check.Measure, viewports, result.Geometry); measured != "" {
 		result.Detail += "; " + measured
 		if len(result.Detail) > 1600 {
 			result.Detail = result.Detail[:1580] + " …"

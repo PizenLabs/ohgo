@@ -197,6 +197,7 @@ func TestSemanticIntegrationAcceptsSymbolTarget(t *testing.T) {
 	_, resolver := phase4Loop(t, root, scriptedCompletionStream(stopMessage()))
 	request := "Fix GrepTool in tools/grep.go so `go test ./tools` passes."
 	verdict := runPhase4(t, root, resolver, request, scriptedCompletionStream(
+		completionBashCall("go test ./tools"),
 		completionEditCall("tools/grep.go", "bug", "fixed"),
 		completionBashCall("go test ./tools"),
 		stopMessage(),
