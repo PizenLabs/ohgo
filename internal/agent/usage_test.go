@@ -31,7 +31,7 @@ func TestUsageLogSkipsUnmeasuredTurns(t *testing.T) {
 
 func TestUsageLogValuesAtRecordedSchedule(t *testing.T) {
 	log := &UsageLog{}
-	log.SetCost(ai.Cost{Input: 3, Output: 15})
+	log.SetPricing(ai.Cost{Input: 3, Output: 15}, true)
 	log.Add([]Turn{{Assistant: ai.AssistantMessage{Usage: ai.Usage{Input: 1_000_000, Output: 1_000_000, Total: 2_000_000}}}})
 	if got := log.Cost(); got != 18 {
 		t.Errorf("cost = %v, want 18", got)
@@ -43,7 +43,7 @@ func TestUsageLogValuesAtRecordedSchedule(t *testing.T) {
 
 func TestUsageLogLabelsEstimates(t *testing.T) {
 	log := &UsageLog{}
-	log.SetCost(ai.Cost{})
+	log.SetPricing(ai.Cost{}, false)
 	log.Add([]Turn{{Assistant: ai.AssistantMessage{Usage: ai.Usage{Input: 4, Output: 2, Total: 6}}}})
 	if report := log.Report(true); !strings.Contains(report, "estimated") {
 		t.Errorf("report = %q, want the estimate labeled", report)
@@ -89,7 +89,7 @@ func TestUsageLogSkipsUnmeasuredLastRequest(t *testing.T) {
 // live session's cost share the ledger's price authority.
 func TestUsageLogCostOf(t *testing.T) {
 	log := &UsageLog{}
-	log.SetCost(ai.Cost{Input: 3, Output: 15, CacheRead: 0.3, CacheWrite: 3.75})
+	log.SetPricing(ai.Cost{Input: 3, Output: 15, CacheRead: 0.3, CacheWrite: 3.75}, true)
 	if !log.CostKnown() {
 		t.Error("a recorded schedule reported unknown")
 	}

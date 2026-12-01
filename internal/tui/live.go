@@ -1025,6 +1025,12 @@ func liveStatusLine(s State, pal *Palette, layout Layout) string {
 	if pct := livePercent(s); pct >= 0 {
 		parts = append(parts, "ctx "+strconv.Itoa(pct)+"%")
 	}
+	// The measured spend sits beside the context percentage: both are runtime
+	// facts from the same accounting, and a free model says so rather than
+	// printing a zero price.
+	if cost := sanitizeInline(strings.TrimSpace(s.Status.UsageText)); cost != "" {
+		parts = append(parts, cost)
+	}
 	// Path carries branch plus the compact worktree state ("proj:main !6
 	// ?1") so live mode orients exactly like the full-screen hint bar;
 	// unknown or clean stays quiet rather than inventing zeros.

@@ -422,7 +422,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 		// seams the full-screen surface does.
 		held := newHarness(registry, loop, store, sess, usage, &opts.settings, opts.root, opts.model)
 		held.mcp = opts.mcpRuntime
-		held.usage.SetCost(opts.model.Cost)
+		held.usage.SetPricing(opts.model.Cost, opts.model.Priced)
 		held.workspace = opts.authority().Label()
 		held.reasoningFlag = opts.reasoningFlag
 		held.effortFlag = opts.effortFlag
@@ -684,7 +684,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 	plain.mcp = opts.mcpRuntime
 	plain.rec = openRecoveryService(opts.root)
 	defer func() { _ = plain.rec.Close() }()
-	plain.usage.SetCost(opts.model.Cost)
+	plain.usage.SetPricing(opts.model.Cost, opts.model.Priced)
 	plain.workspace = opts.authority().Label()
 	plain.reasoningFlag = opts.reasoningFlag
 	plain.effortFlag = opts.effortFlag

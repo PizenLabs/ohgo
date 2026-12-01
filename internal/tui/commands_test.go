@@ -301,7 +301,7 @@ func TestUsageOpensInspector(t *testing.T) {
 		}
 	})
 	log := &agent.UsageLog{}
-	log.SetCost(ai.Cost{Input: 3, Output: 15, CacheRead: 0.3, CacheWrite: 3.75})
+	log.SetPricing(ai.Cost{Input: 3, Output: 15, CacheRead: 0.3, CacheWrite: 3.75}, true)
 	log.Add([]agent.Turn{{Assistant: ai.AssistantMessage{Usage: ai.Usage{
 		Input: 1_000_000, Output: 1_000_000, CacheRead: 1_000_000, CacheWrite: 1_000_000, Total: 3_000_000,
 	}}}})

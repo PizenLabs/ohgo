@@ -166,6 +166,16 @@ func TestUsageCostRepresentation(t *testing.T) {
 	if !strings.Contains(out, "  Total Cost  · —") {
 		t.Errorf("unknown price did not render as an em dash:\n%s", out)
 	}
+
+	view = usageViewFixture()
+	view.CostKnown = true
+	view.CostFree = true
+	view.TotalCost = 0
+	view.SessionCost = 0
+	out = usageCard(view, 84, 0)
+	if !strings.Contains(out, "  Total Cost  · free") || !strings.Contains(out, "  Session Cost · free") {
+		t.Errorf("free price did not render as free:\n%s", out)
+	}
 }
 
 // The provider roster marks configuration and the active provider in text as
@@ -298,7 +308,7 @@ func TestUsageViewMapsLedger(t *testing.T) {
 	p.state.SessionIn = 1_000
 	p.state.SessionOut = 500
 	log := &agent.UsageLog{}
-	log.SetCost(ai.Cost{Input: 1, Output: 2, CacheRead: 0.1, CacheWrite: 0.2})
+	log.SetPricing(ai.Cost{Input: 1, Output: 2, CacheRead: 0.1, CacheWrite: 0.2}, true)
 	log.Add([]agent.Turn{{Assistant: ai.AssistantMessage{Usage: ai.Usage{
 		Input: 2_000, Output: 1_000, CacheRead: 100, CacheWrite: 50, Total: 3_100,
 	}}}})

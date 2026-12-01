@@ -32,6 +32,9 @@ type UsageLog struct {
 	last    ai.Usage
 	hasLast bool
 	cost    ai.Cost
+	// priced reports explicit pricing metadata backs cost, so a zero
+	// schedule is a verified free model rather than an unknown price.
+	priced bool
 	// turns counts completed turns, so /usage can say "no turns yet" rather
 	// than showing zeros that read as measured.
 	turns int
@@ -67,13 +70,16 @@ func (l *UsageLog) Add(turns []Turn) {
 	}
 }
 
-// SetCost records the price schedule totals are valued at. The harness calls
-// it whenever the model switches, so a mid-session switch does not value new
-// tokens at old prices without anyone noticing — the log notes the switch.
-func (l *UsageLog) SetCost(cost ai.Cost) {
+// SetPricing records the price schedule totals are valued at and whether
+// explicit metadata backs it. The harness calls it whenever the model switches,
+// so a mid-session switch does not value new tokens at old prices without
+// anyone noticing — the log notes the switch. priced=false with a zero schedule
+// is "price unknown", never "free".
+func (l *UsageLog) SetPricing(cost ai.Cost, priced bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.cost = cost
+	l.priced = priced
 }
 
 // Snapshot copies the cumulative totals: completed turns and input/output
@@ -108,12 +114,21 @@ func (l *UsageLog) Cost() float64 {
 	return l.cost.Total(l.usageLocked())
 }
 
-// CostKnown reports a price schedule resolved, so a zero cost is a real zero
-// rather than an unknown price.
+// CostKnown reports explicit pricing metadata resolved, so a zero cost is a
+// real zero rather than an unknown price.
 func (l *UsageLog) CostKnown() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.cost != (ai.Cost{})
+	return l.priced
+}
+
+// Free reports a resolved price schedule that bills nothing: a model whose
+// every price leg is zero because the provider publishes it as free, not
+// because the price is unknown.
+func (l *UsageLog) Free() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.priced && l.cost == (ai.Cost{})
 }
 
 // CostOf values an arbitrary measured usage at the recorded schedule. It lets a

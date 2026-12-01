@@ -818,6 +818,10 @@ func (p *Program) SetUsageLog(log *agent.UsageLog) {
 	if p.loop != nil {
 		p.loop.SetUsageLog(log)
 	}
+	// The schedule is already installed by the harness, so a free model can
+	// name itself before the first turn; a paid model waits for a measured
+	// count rather than rendering a fabricated zero.
+	p.publishSessionUsage()
 }
 
 // SetCompactor installs the production compaction backend behind /compact.
@@ -2139,6 +2143,7 @@ func (p *Program) runCommand(command Command) tea.Cmd {
 		// returns to shortcuts and the next turn's counts begin at zero.
 		p.resetSessionTelemetryLocked()
 		p.mu.Unlock()
+		p.publishSessionUsage()
 		return nil
 
 	case "cancel":
@@ -2932,6 +2937,9 @@ func (p *Program) applyModelSwitch(id string) {
 	// set: a bare id switch carries no level, so the existing badge (or a
 	// variant suffix in the new id) stands.
 	p.state.Status.Model = p.currentModel()
+	// The new model carries a new price schedule; the existing session counts
+	// must be revalued or the footer keeps the old model's spend.
+	p.publishSessionUsage()
 }
 
 // effortCommand reports or changes the active workspace role's thinking
@@ -4085,6 +4093,7 @@ func (p *Program) assignPlane(update RoleAssignment) {
 		if p.modelControl.EffectiveWindow != nil {
 			p.state.Status.ContextWindow = p.modelControl.EffectiveWindow()
 		}
+		p.publishSessionUsage()
 	}
 }
 
@@ -4328,6 +4337,7 @@ func (p *Program) adoptSession(sess *session.Session, opened OpenedSession) {
 		p.state.Apply(CommitChanged{Phase: CommitIdle})
 	}
 	p.state.Apply(HistoryReplaced{Entries: opened.Entries})
+	p.publishSessionUsage()
 	if len(opened.History) > 0 {
 		p.state.Apply(UsageUnknown{})
 	} else {
@@ -6493,6 +6503,9 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	turnSessionStart = p.sessionStart
 	p.mu.Unlock()
 	if estimatedInput > 0 {
+		// The token counters seed a provisional estimate, but the spend stays
+		// on the last measured total: a dollar figure derived from a heuristic
+		// would carry decimal places it did not earn.
 		p.publish(SessionMetricsUpdated{
 			Input:   turnBaselineIn + estimatedInput,
 			Output:  turnBaselineOut,
@@ -6537,11 +6550,7 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 		if seenIn == 0 && seenOut == 0 && turn.Assistant.Usage.Total == 0 {
 			return
 		}
-		p.publish(SessionMetricsUpdated{
-			Input:   turnBaselineIn + seenIn,
-			Output:  turnBaselineOut + seenOut,
-			Elapsed: time.Since(turnSessionStart),
-		})
+		p.publishSessionMetrics(turnBaselineIn+seenIn, turnBaselineOut+seenOut, time.Since(turnSessionStart))
 		if turn.Assistant.Usage.Total > 0 {
 			p.publish(ContextUpdated{Used: turn.Assistant.Usage.Total, Window: p.window})
 		}
@@ -6587,11 +6596,7 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 		finalIn, finalOut := p.sessionIn, p.sessionOut
 		p.mu.Unlock()
 		if finalIn == turnBaselineIn && finalOut == turnBaselineOut {
-			p.publish(SessionMetricsUpdated{
-				Input:   turnBaselineIn,
-				Output:  turnBaselineOut,
-				Elapsed: time.Since(turnSessionStart),
-			})
+			p.publishSessionMetrics(turnBaselineIn, turnBaselineOut, time.Since(turnSessionStart))
 		}
 	}
 
@@ -7129,7 +7134,50 @@ func (p *Program) accumulateSessionMetrics(turns []agent.Turn) {
 	if in == 0 && out == 0 {
 		return
 	}
-	p.publish(SessionMetricsUpdated{Input: in, Output: out, Elapsed: elapsed})
+	p.publishSessionMetrics(in, out, elapsed)
+}
+
+// publishSessionMetrics updates the footer's token counters and the measured
+// spend derived from them in one call. The two facts share an accounting
+// source, so publishing them together keeps the cost from lagging the counts
+// it prices.
+func (p *Program) publishSessionMetrics(input, output int, elapsed time.Duration) {
+	p.publish(SessionMetricsUpdated{Input: input, Output: output, Elapsed: elapsed})
+	p.publishSessionUsageFor(input, output)
+}
+
+// publishSessionUsage republishes the measured spend from the live counters.
+// A model switch changes the price schedule without moving a token, so the
+// footer must be told again or it would keep valuing the same counts at the
+// previous model's prices.
+func (p *Program) publishSessionUsage() {
+	p.mu.Lock()
+	input, output := p.sessionIn, p.sessionOut
+	p.mu.Unlock()
+	p.publishSessionUsageFor(input, output)
+}
+
+// publishSessionUsageFor publishes the preformatted spend for the given session
+// totals. An unpriced model clears the text rather than rendering a fabricated
+// zero; a verified free model names itself free even before the first token.
+func (p *Program) publishSessionUsageFor(input, output int) {
+	p.publish(WorkspaceUpdated{UsageText: sessionUsageText(p.usage, input, output), HasUsage: true})
+}
+
+// sessionUsageText renders the footer's spend for the shared ledger. It is
+// presentation only: the ledger owns the price schedule and the arithmetic,
+// and an unknown price stays absent rather than becoming a zero.
+func sessionUsageText(log *agent.UsageLog, input, output int) string {
+	if log == nil {
+		return ""
+	}
+	if log.Free() {
+		return "(free)"
+	}
+	if !log.CostKnown() || (input == 0 && output == 0) {
+		return ""
+	}
+	return formatSessionCost(log.CostOf(input, output, 0, 0))
 }
 
 // persist appends one message to the transcript, if a session is attached.

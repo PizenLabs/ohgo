@@ -5,9 +5,42 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/provider/ai"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
+
+// The footer's spend must distinguish three states the ledger knows apart: a
+// verified free model, a priced model, and an unknown price. A zero price is
+// only free when the schedule says so.
+func TestSessionUsageTextRepresentsPricingStates(t *testing.T) {
+	free := &agent.UsageLog{}
+	free.SetPricing(ai.Cost{}, true)
+	if got := sessionUsageText(free, 0, 0); got != "(free)" {
+		t.Errorf("free model = %q, want free even before a measured token", got)
+	}
+
+	unknown := &agent.UsageLog{}
+	if got := sessionUsageText(unknown, 1_000, 500); got != "" {
+		t.Errorf("unknown price = %q, want absent, not a fabricated zero", got)
+	}
+
+	paid := &agent.UsageLog{}
+	paid.SetPricing(ai.Cost{Input: 3, Output: 15}, true)
+	if got := sessionUsageText(paid, 1_000_000, 0); got != "(3.00$)" {
+		t.Errorf("paid model = %q, want the measured spend", got)
+	}
+	if got := sessionUsageText(paid, 0, 0); got != "" {
+		t.Errorf("paid model without measured tokens = %q, want absent", got)
+	}
+
+	cheap := &agent.UsageLog{}
+	cheap.SetPricing(ai.Cost{Input: 0.3}, true)
+	if got := sessionUsageText(cheap, 1_000, 0); got != "(0.0003$)" {
+		t.Errorf("sub-cent spend = %q, want four decimals rather than a rounded zero", got)
+	}
+}
 
 // unboundedFooter is the full projection row with no width budget: it asserts
 // which facts and hints exist, independent of what a given width fits.

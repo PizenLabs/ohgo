@@ -64,6 +64,10 @@ type Model struct {
 	MaxOutputAutomatic bool
 	// Cost is the price schedule.
 	Cost Cost
+	// Priced reports explicit pricing metadata backs Cost. A zero Cost with
+	// Priced false is "price unknown", never "free"; a zero Cost with Priced
+	// true is a verified free model.
+	Priced bool
 	// Reasoning reports whether the model accepts a thinking budget.
 	Reasoning bool
 	// ReasoningEfforts is the model's effort ladder, lowest first. Empty means

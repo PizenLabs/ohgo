@@ -111,7 +111,7 @@ func runSessionWizard(cmd *cobra.Command, opts options, registry *ai.Registry, o
 	held := newHarness(registry, loop, store, nil, &agent.UsageLog{}, &opts.settings, opts.root, opts.model)
 	held.mcp = opts.mcpRuntime
 	held.rec = recoverer
-	held.usage.SetCost(opts.model.Cost)
+	held.usage.SetPricing(opts.model.Cost, opts.model.Priced)
 	held.workspace = opts.authority().Label()
 	held.reasoningFlag = opts.reasoningFlag
 	held.effortFlag = opts.effortFlag
