@@ -510,6 +510,15 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 			details: map[string]any{"state": string(verifyFailed), "command": plan.Command},
 		}
 	}
+	// A declared service owns its readiness endpoint. Record whether
+	// something already accepts connections there before the service starts.
+	// If it does, readiness and every check would observe that process instead
+	// of the one this plan starts: a stale server or another project's port
+	// would become a false pass for this workspace. The decision waits until
+	// readiness because a service may legitimately advertise an endpoint that
+	// a harness already serves for it.
+	endpoint := readinessEndpoint(plan.Readiness)
+	endpointPreexisting := endpoint != "" && probeTCP(ctx.Ctx, endpoint) == nil
 	cmd, err := sandbox.Command(ctx.Ctx, sandbox.Spec{
 		Argv:     []string{"sh", "-c", plan.Command},
 		Dir:      dir,
@@ -576,7 +585,57 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 	service.state = verifyReady
 	service.readyAt = t.now()
 	service.mu.Unlock()
+	if endpointPreexisting && !waitServiceEndpoint(service, endpoint, verifyAdvertiseGrace) {
+		service.stop(verifyFailed)
+		return nil, &verifyStartError{
+			text: fmt.Sprintf("service refused: readiness endpoint %s was already accepting connections before the service started "+
+				"and the service did not advertise it; refusing to observe a process this plan does not own", endpoint),
+			details: map[string]any{
+				"state":    string(verifyFailed),
+				"command":  plan.Command,
+				"endpoint": endpoint,
+			},
+			executed: true,
+		}
+	}
 	return service, nil
+}
+
+// verifyAdvertiseGrace bounds how long a service gets to name the endpoint it
+// owns after readiness. It is paid only when the endpoint was already
+// accepting connections before the service started, so the common case adds no
+// latency.
+const verifyAdvertiseGrace = time.Second
+
+// waitServiceEndpoint reports whether the service advertises endpoint within
+// timeout. A service that advertises the endpoint is asserting ownership; one
+// that does not may be failing to bind while readiness observed a stale
+// process.
+func waitServiceEndpoint(service *verifyService, endpoint string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if serviceAdvertisesEndpoint(service.output.String(), endpoint) {
+			return true
+		}
+		if service.exited() || time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(verifyPollInterval)
+	}
+}
+
+// serviceAdvertisesEndpoint matches every advertised URL against the
+// normalized endpoint, so a service that names localhost, 0.0.0.0, or an IPv6
+// loopback still matches the endpoint readiness will probe. A bare port
+// mention is deliberately not ownership: an error such as "port 8080 is
+// already in use" names the same port without the service having bound it.
+func serviceAdvertisesEndpoint(output, endpoint string) bool {
+	for _, match := range advertisedURL.FindAllString(output, -1) {
+		if parsed, err := loopbackURL(match); err == nil && parsed.Host == endpoint {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *VerifyTool) resolveDir(raw string) (string, error) {
@@ -926,6 +985,46 @@ func requireLoopbackHost(host string) error {
 	return nil
 }
 
+// readinessEndpoint returns the explicit loopback TCP endpoint a plan expects
+// the service to own. It is empty when the plan cannot name one before the
+// process starts: a discovered URL, a placeholder, or output/process
+// readiness. Only an explicit host and non-zero port can be preflighted.
+func readinessEndpoint(readiness verifyReadiness) string {
+	kind := strings.ToLower(strings.TrimSpace(readiness.Kind))
+	if kind == "" {
+		kind = "http"
+	}
+	raw := strings.TrimSpace(readiness.URL)
+	if raw == "" || strings.Contains(raw, "{") {
+		return ""
+	}
+	var host, port string
+	switch kind {
+	case "http":
+		parsed, err := loopbackURL(raw)
+		if err != nil {
+			return ""
+		}
+		host, port = parsed.Hostname(), parsed.Port()
+	case "tcp":
+		if parsed, err := url.Parse(raw); err == nil && parsed.Host != "" {
+			host, port, _ = net.SplitHostPort(parsed.Host)
+		}
+		if host == "" {
+			host, port, _ = net.SplitHostPort(raw)
+		}
+	default:
+		return ""
+	}
+	if host == "" || port == "" || port == "0" {
+		return ""
+	}
+	if err := requireLoopbackHost(host); err != nil {
+		return ""
+	}
+	return net.JoinHostPort(host, port)
+}
+
 func probeTCP(ctx context.Context, address string) error {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
@@ -1248,6 +1347,10 @@ func (t *VerifyTool) runBrowserDocument(ctx context.Context, binary, rawURL stri
 		"--no-default-browser-check",
 		"--disable-extensions",
 		"--disable-background-networking",
+		// A fresh profile plus zero-sized caches means a text check cannot
+		// read a previous run's stale asset.
+		"--disk-cache-size=0",
+		"--media-cache-size=0",
 		"--user-data-dir=" + dir,
 		"--virtual-time-budget=5000",
 		"--dump-dom",

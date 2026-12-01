@@ -55,6 +55,12 @@ func runHeadlessGeometry(ctx context.Context, binary, rawURL string, viewport ve
 		"--no-default-browser-check",
 		"--disable-extensions",
 		"--disable-background-networking",
+		// Each probe already gets a fresh --user-data-dir, so it starts with
+		// no HTTP cache. Zero-sized caches make that boundary explicit and
+		// stop a browser build that reuses a profile path from serving stale
+		// assets to a verification check.
+		"--disk-cache-size=0",
+		"--media-cache-size=0",
 		"--hide-scrollbars",
 		"--force-device-scale-factor=1",
 		"--remote-debugging-port=0",
@@ -538,23 +544,65 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 			`var vp=document.querySelector(spec.cover);` +
 			`if(!vp){return {progress:progress,covered:false,gap:-1};}` +
 			`var vr=vp.getBoundingClientRect();` +
+			// A cover's CSS mask can fade its edges or cut a hole in the
+			// middle. The DOM box still spans the full viewport, so clipping
+			// items to the box counts a card under a transparent region as
+			// coverage. Measure the painted regions instead: consecutive mask
+			// stops that are both fully opaque bound a painted interval, and
+			// the blank between the box edge and an interval, or between two
+			// intervals, is a real gap.
+			`var fullLeft=vr.left,fullRight=vr.right;` +
+			`var regions=[[fullLeft,fullRight]];` +
+			`var vcs=getComputedStyle(vp);` +
+			`var vmask=((vcs.maskImage&&vcs.maskImage!=='none')?vcs.maskImage:((vcs.webkitMaskImage&&vcs.webkitMaskImage!=='none')?vcs.webkitMaskImage:''));` +
+			`if(vmask.indexOf('linear-gradient')===0){` +
+			// A vertical gradient does not create a horizontal blank, and a
+			// radial or image mask has no stop list this measurement can read.
+			// Only a horizontal linear gradient contributes painted intervals.
+			`var dir=((vmask.split('(')[1]||'').split(',')[0]||'').trim().toLowerCase();` +
+			`if(/^(?:to\s+(?:right|left)|90deg|270deg|-90deg)$/.test(dir)){` +
+			`var reverse=/^(?:to\s+left|270deg|-90deg)$/.test(dir);` +
+			`var stops=[];var mre=/(rgba?\([^)]*\)|#[0-9a-fA-F]{3,8}|transparent)\s+([\d.]+)%/g;var mm;` +
+			`while((mm=mre.exec(vmask))){` +
+			`var col=mm[1].toLowerCase();var at=parseFloat(mm[2])/100;var alpha=1;` +
+			`var am=col.match(/rgba?\(([^)]*)\)/);` +
+			`if(am){var parts=am[1].split(',');` +
+			`if(parts.length===4){alpha=parseFloat(parts[3]);}` +
+			`else if(parts.length===1){var slash=am[1].split('/');if(slash.length===2){alpha=parseFloat(slash[1]);}}}` +
+			`else if(col==='transparent'){alpha=0;}` +
+			`else if(col.length===9){alpha=parseInt(col.slice(7,9),16)/255;}` +
+			`if(reverse){at=1-at;}` +
+			`stops.push({at:at,alpha:alpha});` +
+			`}` +
+			`stops.sort(function(a,b){return a.at-b.at;});` +
+			`var painted=[];` +
+			`for(var q=1;q<stops.length;q++){` +
+			`if(stops[q-1].alpha>0.99&&stops[q].alpha>0.99&&stops[q].at>stops[q-1].at){` +
+			`painted.push([fullLeft+vr.width*stops[q-1].at,fullLeft+vr.width*stops[q].at]);` +
+			`}` +
+			`}` +
+			`if(painted.length){regions=painted;}` +
+			`}` +
+			`}` +
 			`var nodes=document.querySelectorAll(spec.items);` +
 			`var spans=[];` +
 			`for(var q=0;q<nodes.length;q++){` +
 			`var r=nodes[q].getBoundingClientRect();` +
-			`if(!(r.width>0)||r.right<=vr.left+0.5||r.left>=vr.right-0.5){continue;}` +
-			`var l=Math.max(r.left,vr.left),rr=Math.min(r.right,vr.right);` +
+			`if(!(r.width>0)){continue;}` +
+			`for(var z=0;z<regions.length;z++){` +
+			`var l=Math.max(r.left,regions[z][0]),rr=Math.min(r.right,regions[z][1]);` +
 			`if(rr>l){spans.push([l,rr]);}` +
+			`}` +
 			`}` +
 			`spans.sort(function(a,b){return a[0]-b[0];});` +
 			`if(!spans.length){return {progress:progress,covered:false,gap:vr.width};}` +
-			`var gap=Math.max(0,spans[0][0]-vr.left);` +
+			`var gap=Math.max(0,spans[0][0]-fullLeft);` +
 			`var end=spans[0][1];` +
 			`for(var q=1;q<spans.length;q++){` +
 			`if(spans[q][0]>end){gap=Math.max(gap,spans[q][0]-end);}` +
 			`if(spans[q][1]>end){end=spans[q][1];}` +
 			`}` +
-			`gap=Math.max(gap,vr.right-end);` +
+			`gap=Math.max(gap,fullRight-end);` +
 			`return {progress:progress,covered:gap<=spec.maxGap,gap:gap};` +
 			`};` +
 			`for(var i=0;i<n;i++){` +

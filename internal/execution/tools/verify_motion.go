@@ -128,7 +128,7 @@ func verifyMotionSchema() map[string]any {
 				"type":        "number",
 				"minimum":     0.0,
 				"maximum":     MaxVerifyGapTolerance,
-				"description": "Widest allowed blank span between visible items or at a viewport edge, in CSS pixels. Defaults to 32.",
+				"description": "Widest allowed blank span between painted items or at a painted viewport edge, in CSS pixels. A CSS mask's faded edge or transparent hole counts as a blank span. Defaults to 32.",
 			},
 		},
 	}
