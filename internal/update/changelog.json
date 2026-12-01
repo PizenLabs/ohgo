@@ -1184,6 +1184,1007 @@
           "description": "not a runtime failure. A completed task no longer ends `NEEDS_REVIEW` because a trailing probe confirmed a string was gone."
         }
       ]
+    },
+    "v0.1.4": {
+      "title": "What's new in v0.1.4",
+      "changes": [
+        {
+          "id": "image-references-now-reach-the-model-as-real-ima",
+          "type": "added",
+          "title": "`@` image references now reach the model as real image input",
+          "description": "The turn resolver validates the bytes, supports PNG/JPEG/GIF/WebP, keeps gitignored screenshots selectable, and withholds the attachment with an explicit warning when the active model does not advertise image support. The full-screen turn, one-shot `run`, and plain REPL share the resolver."
+        },
+        {
+          "id": "headless-and-plain-repl-turns-now-resolve-file-c",
+          "type": "added",
+          "title": "Headless and plain-REPL turns now resolve `@` file context the same way the full-screen UI does,",
+          "description": "instead of sending the bare token."
+        },
+        {
+          "id": "a-gap-in-a-moving-row-now-requires-sampled-cover",
+          "type": "added",
+          "title": "A gap in a moving row now requires sampled **coverage**, not only a measured cycle",
+          "description": "Browser motion checks accept `cover` and `items` selectors and fail when any sampled phase leaves a viewport-spanning hole; the completion contract, answer audit, durable proof, and schema all use the new `COVERAGE` class. A closed cycle with a visible gap no longer completes a \"no gap\" request. `progress.json` was version 6; version 7 adds target identity and the causal diagnosis proof described below."
+        },
+        {
+          "id": "a-stated-defect-now-requires-causal-completion",
+          "type": "added",
+          "title": "A stated defect now requires **causal completion**",
+          "description": "A mutation that repairs an existing condition must carry a failing observation of a concrete target before the first change and a successful observation of that same target after it. A passing check on a healthy sibling cannot complete the repair, and two distinct targets failing before the change is an ambiguity that requires review rather than a licence to pick one. A check's thresholds (motion tolerance, coverage gap, geometry bounds) are part of the target identity, so widening a tolerance between the diagnosis and the recovery changes the proposition and cannot complete it. A request that explicitly excludes a component (\"the ticker is already correct; do not change it\") cannot be completed by a recovery whose target identity names that component, even when the failing and passing checks agree with each other."
+        },
+        {
+          "id": "a-targets-capability-enumerates-animated-compone",
+          "type": "added",
+          "title": "A `targets` capability enumerates animated components with stable candidate ids, selectors, labels,",
+          "description": "the animation that made them candidates, and source coordinates. A reference-bound visual fix must enumerate, then pass the chosen candidate id and the `@` reference to `verify`; completion checks the candidate against the enumeration, the target selector, the attached reference, and any component the request names. A broad enumeration is scoped to the structural role of the first reference-bound candidate: a closed-loop row request is not blocked by unrelated ambient elements. Every candidate in that scope must be diagnosed before the first change, and exactly one must fail; no failure means no defect was reproduced, and multiple failures are ambiguous. A recovery must match the diagnosis's full target identity, so widening a tolerance is a different proposition rather than a repaired target. `progress.json` is version 8 for the durable binding: a version-7 reader would drop the reference and candidate id on its next write."
+        },
+        {
+          "id": "an-early-compaction-threshold-no-longer-aborts-a",
+          "type": "added",
+          "title": "An early compaction threshold no longer aborts a run before the conversation has a valid cut point",
+          "description": "The request proceeds while it still fits the window, and compaction runs once a later turn has history to compact."
+        },
+        {
+          "id": "the-system-prompt-no-longer-states-that-the-runt",
+          "type": "fixed",
+          "title": "The system prompt no longer states that the runtime cannot decode images",
+          "description": "It describes the actual contract: use an attached image as symptom evidence, and do not claim to have seen one that is absent."
+        },
+        {
+          "id": "the-completion-contract-carries-the-observation",
+          "type": "added",
+          "title": "The completion contract carries the observation the user's stated outcome requires, not only the",
+          "description": "check kind and scope, for mutation and execution objectives alike. A continuity request needs a measured cycle; a rendered-layout or temporal-defect request needs a live observation; a stated value or failure-free outcome needs code to have run. Sufficiency keeps the run in verification until that observation follows the last change, so the model cannot answer early and leave completion to reject the run. A checkpoint written before the field existed is repaired from its persisted objective on load."
+        },
+        {
+          "id": "verify-browser-checks-can-measure-dom-bounding-b",
+          "type": "added",
+          "title": "`verify` browser checks can measure DOM bounding boxes, not only rendered text",
+          "description": "A check may name up to six viewport widths and up to sixteen geometry assertions: same-edge alignment with another selector, whole-rect containment (`within`), and inclusive `min`/`max` bounds, each with a pixel tolerance. Every assertion runs at every viewport, the failing viewport and measured rects appear in the verdict, and all measurements are retained as structured evidence. Viewport emulation uses the DevTools protocol because the headless CLI refuses widths below 500 CSS pixels."
+        },
+        {
+          "id": "the-structure-overview-prints-a-top-level-summar",
+          "type": "added",
+          "title": "The `structure` overview prints a `top_level:` summary",
+          "description": "every allowlisted root manifest with its configuration role and every root directory with its whole-subtree file count. The file list is bounded, so a multi-crate or monorepo layout previously reached the model only as `files 10 of 127` and forced a separate listing. The summary is derived from the whole snapshot in the same call; `top_level_truncated` marks a root with more entries than it names."
+        },
+        {
+          "id": "broad-project-investigations-now-treat-discovere",
+          "type": "added",
+          "title": "Broad project investigations now treat discovered tests as evidence to read, not only inventory to",
+          "description": "count. Once the semantic test inventory names tests (or the overview reports test files), the evidence frontier prioritizes the test-behavior gap and names the discovered test symbols and a concrete file. A semantic test inventory with test symbols keeps the survey open until at least one test file's assertions are observed; a complete inventory that observed zero test symbols stays closed. The overview's `test_files` count now reaches the claim summary without pretending the filtered test inventory is complete."
+        },
+        {
+          "id": "evidence-classes-survive-the-answer-lifecycle",
+          "type": "added",
+          "title": "Evidence classes survive the answer lifecycle",
+          "description": "CamelCase source identifiers such as `NewPostgresConnection` and `NewRedisClient` corroborate the documented dependency name, so an observed source operation is not recast as a documentation-only claim. Documentation/manifest version conflicts are now detected deterministically from observed prose and manifests: the detector compares parseable majors, strips the read tool's line gutter, excludes `@types` packages and migration prose, and puts each finding first in the evidence frontier with both paths and versions. Findings are persisted so later source reads cannot evict the README or manifest that produced them, and they flow into provenance. The plan and final-answer audits require both observed sides whenever the answer names the dependency; an answer that repeats only the stale documented version is refused for correction. The answer-plan ledger and the state block require explicit observed-source, documented, structural, runtime, and inferred labels."
+        },
+        {
+          "id": "pre-prose-answer-plan-prepare-answer",
+          "type": "added",
+          "title": "Pre-prose answer plan (`prepare_answer`)",
+          "description": "At the informational answer boundary the runtime can require the model to declare the claims the final answer will make, plus the scope limitations it will state. The plan runs the same deterministic claim audit as publication. A refused plan names the missing observation and reopens the evidence surface without the plan tool; the model must record an observation before it can plan again, and the re-audit is not suppressed as a stale capability failure. An accepted plan unlocks the answer request. The accepted claims and limitations travel into that request as the composition ledger, and the final prose is checked against the ledger again, so a documented claim cannot silently become an unattributed world claim after the plan passes. The gate is bounded (`agent.MaxAnswerPlanAttempts`) and cannot publish or complete anything."
+        },
+        {
+          "id": "the-tui-buffers-streamed-candidate-prose-instead",
+          "type": "added",
+          "title": "The TUI buffers streamed candidate prose instead of painting it into the main transcript",
+          "description": "While the publication decision is pending the telemetry line says `verifying evidence…`; a committed answer and the one labelled rejected draft reveal progressively at a bounded reading pace, while the full text remains the copy and answer contract from the first frame. The retained layout and the output-first row budget follow the reveal until it completes, so it cannot freeze after the entrance fade or overflow the repainted region. A narration or superseded candidate is discarded without a visible wipe."
+        },
+        {
+          "id": "manifest-backed-stack-adoption-is-grounded-by-th",
+          "type": "added",
+          "title": "Manifest-backed stack adoption is grounded by the declaration itself",
+          "description": "\"The backend uses Redis\" now needs a manifest or import, while \"uses Redis for caching\" still requires an observed source operation. An absence the answer itself reports as unproven is a limitation, not a repository-wide absence; the same holds for an absence explicitly attributed to documentation (\"the README states there is no hosted service\"), while the unattributed world claim remains subject to the inventory gate. PostgreSQL/Postgres spelling variants share one provenance term."
+        },
+        {
+          "id": "honest-scope-limits-that-name-this-run-s-inspect",
+          "type": "added",
+          "title": "Honest scope limits that name this run's inspected scope or evidence window are not reported as",
+          "description": "`unverified_negative_result`. A limitation such as \"the internal source was not read in this pass\" is a truthful boundary, not a claim that the evidence does not exist."
+        },
+        {
+          "id": "ohgo-doctor-tools-renders-a-grouped-breakdown-of",
+          "type": "added",
+          "title": "`ohgo doctor --tools` renders a grouped breakdown of every registered tool, sourced from the live",
+          "description": "registry: functional group, approval safety (`read-only`, `mutating`, `shell`), active binding (`grep` → `rg (path)` or `native`; external/MCP capability), and a one-line purpose condensed from the tool's own description. `ohgo doctor --intelligence` (alias `--lsp`) shows compiled structural adapters, workspace language-to-LSP mappings with resolved binary paths and readiness, and unsupported source extensions. Both drill-downs compose with `--json` and are available through `/doctor --tools` and `/doctor --intelligence`. The compact default view prints a footer pointing at the targeted flags."
+        },
+        {
+          "id": "effort-level-off-auto-shows-and-changes-the-thin",
+          "type": "added",
+          "title": "`/effort [level|off|auto]` shows and changes the thinking effort for the workspace role the session",
+          "description": "is running under. Bare `/effort` opens a fixed choice card naming that role's live model and authoritative ladder; the current mode is pre-highlighted. An explicit level is validated against the live model and persists only that role's effort. `off` disables thinking for the role. `auto` persists a role mode and selects effort from the work before every provider request; an invocation flag yields to that later human choice for the rest of the session. The full-screen UI and the plain REPL share the same seam."
+        },
+        {
+          "id": "verification-evidence-classes-and-conflicts",
+          "type": "added",
+          "title": "Verification evidence classes and conflicts",
+          "description": "A successful check now records `STATIC`, `TEST`, or `BEHAVIORAL`; a static build or source assertion can no longer certify a behavioral answer claim. A user report that contradicts a recorded verification becomes an explicit `VerificationConflict` that routes the next turn to behavioral investigation and withholds duplicate BUILD mutation until a behavioral observation answers it. A rendered-text browser check proves the content the page rendered, not motion or performance; those claims stay unverified unless an observation measures them. The answer gate and completion use the same claim audit, and provider failure after a mutation preserves the completed turns and evidence for resume."
+        },
+        {
+          "id": "claim-preserving-answer-lifecycle",
+          "type": "added",
+          "title": "Claim-preserving answer lifecycle",
+          "description": "A candidate is now an internal `agent.AnswerDraft` with sentence-sized claims, provenance, a version, and a `SUPERSEDES` link. Review marks only the refused claims `REPAIR_REQUIRED`; independently supported claims keep their state. A revision that drops them is reported as preservation loss, and the committed answer is composed from the strongest draft with only the refused claims removed. `ResponseAudit` records the draft lineage, preserved-claim count, and removed-claim count."
+        },
+        {
+          "id": "the-correction-request-names-what-must-survive",
+          "type": "added",
+          "title": "The correction request names what must survive",
+          "description": "the failed claims, their required evidence, the already supported claims, and the permitted actions (`VERIFY`, `ATTRIBUTE`, `WEAKEN`, `REMOVE`). It carries no remaining-call counter."
+        },
+        {
+          "id": "python-structural-coverage",
+          "type": "added",
+          "title": "Python structural coverage",
+          "description": "The multi-language build registers `tree-sitter-python` over `.py`/`.pyi`: classes (including base classes), functions/methods, module variables, `import`/`from` resolution, `self.method()` call qualifiers, annotations, `test_*` declarations, and the `if __name__ == \"__main__\"` entrypoint guard. The portable build reports Python as unsupported, never as an empty file."
+        },
+        {
+          "id": "cross-language-semantic-discovery",
+          "type": "added",
+          "title": "Cross-language semantic discovery",
+          "description": "`doctor` reports the language servers found on `PATH` (gopls, typescript-language-server, pyright/pylsp, rust-analyzer, jdtls, clangd, ruby-lsp, csharp-ls, kotlin-language-server). `investigate` selects the server for the request's language, or the workspace's dominant supported language, starts only that server, and reports a missing server as `UNAVAILABLE` with AST evidence still available. Each server loads its own project root (Go module, TypeScript workspace, Python project) instead of an unrelated monorepo root."
+        },
+        {
+          "id": "missing-unnamed-syntax-tokens-now-mark-a-parse-p",
+          "type": "added",
+          "title": "Missing unnamed syntax tokens now mark a parse partial",
+          "description": "Tree-sitter reports missing punctuation as an unnamed `MISSING` node; the previous named-only walk could report a malformed Python file as a clean parse."
+        },
+        {
+          "id": "test-associations-now-include-non-go-calls-and-r",
+          "type": "added",
+          "title": "Test associations now include non-Go calls and references",
+          "description": "A Python `test_*` function calling a helper is a static association, not an empty result caused by the Go-only association scan."
+        },
+        {
+          "id": "claim-level-answer-repair",
+          "type": "added",
+          "title": "Claim-level answer repair",
+          "description": "`GroundingIssue` now carries the rejected claim, its sentence location, category, required evidence class, reference, and permitted action; the grounding, provenance, citation, entity, line-count, absence, and facet audits populate them. `ReviewInformationalRepairs` is a projection of the same audit, `ClaimRepairRequest` names at most five claims, and the loop renders only those instead of a full-answer correction reason."
+        },
+        {
+          "id": "a-per-answer-lifecycle-tool-budget-correctiontoo",
+          "type": "added",
+          "title": "A per-answer-lifecycle tool budget (`CorrectionToolCalls`, default 4)",
+          "description": "The loop enforces it before tool execution across concurrent batches and fails closed with `ToolFailureCorrectionBudget`; reused observations do not consume it. A second repair pass does not reset the allowance. The runtime does not narrate a remaining-call counter: it states only that the repair window is open or closed, so the model reasons about the evidence instead of the control-plane budget."
+        },
+        {
+          "id": "the-pre-answer-review-now-runs-the-documentation",
+          "type": "added",
+          "title": "The pre-answer review now runs the documentation-only provenance audit when the host supplies the",
+          "description": "last projection summary, so a documented claim is attributed or verified before completion rather than after it."
+        },
+        {
+          "id": "a-repository-wide-grep-is-implementation-evidenc",
+          "type": "added",
+          "title": "A repository-wide grep is implementation evidence for the files it matched",
+          "description": "The evidence model classifies a grep by its matched file sections, not by the search root: an unscoped source hit now corroborates the term it matched, while a README-only section in the same result does not. This is what lets an evidence-first repair actually clear a documentation-only term instead of demanding the same search forever."
+        },
+        {
+          "id": "the-corrected-answer-is-reviewed-again-before-pu",
+          "type": "added",
+          "title": "The corrected answer is reviewed again before publication",
+          "description": "A second repair pass is admitted only when the review names a different claim set; repeating the same claims terminates at `NEEDS_REVIEW`. The passes are bounded by `MaxAnswerCorrections`, so this is a convergence rule, not a retry loop."
+        },
+        {
+          "id": "an-answer-the-publication-audit-refuses-is-not-c",
+          "type": "added",
+          "title": "An answer the publication audit refuses is not committed",
+          "description": "The response transaction records `REVIEW`, the turn is suppressed, and the host withdraws the provisional stream; completion still carries the exact claims into `NEEDS_REVIEW`. A committed answer and the displayed answer must be the same text."
+        },
+        {
+          "id": "a-conclusion-verdict-is-labelled-conclusion-neve",
+          "type": "added",
+          "title": "A conclusion verdict is labelled `conclusion:`, never `answer:`",
+          "description": "ANSWERED is a judgement about the evidence, not the user's answer, and the result now names `status` and says that answer synthesis is a separate step."
+        },
+        {
+          "id": "a-conclusion-target-that-names-a-basename-the-ru",
+          "type": "added",
+          "title": "A conclusion target that names a basename the run already read completely (\"main.go\" after reading",
+          "description": "`backend/cmd/web/main.go`) is resolved against that observation instead of forcing an impossible reread. Path targets are canonicalised before they become obligations."
+        },
+        {
+          "id": "a-bounded-negative-report-is-not-widened-by-the",
+          "type": "added",
+          "title": "A bounded negative report is not widened by the intensifier \"at all\"",
+          "description": "\"No tests were found in the inspected scope\" stays a report about the inspected evidence even when another clause says \"at all\"."
+        },
+        {
+          "id": "conclude-is-a-terminal-control-observation-not-r",
+          "type": "added",
+          "title": "`conclude` is a terminal control observation, not repair evidence",
+          "description": "It does not consume the correction tool allowance, so a model that repairs its claims and then concludes is not forced into another answer by a budget error."
+        },
+        {
+          "id": "the-tui-streams-real-provider-deltas-again",
+          "type": "added",
+          "title": "The TUI streams real provider deltas again",
+          "description": "Assistant text is published as it arrives into a provisional transcript block, and a new `AssistantReconcile` event settles that block with the exact committed text. A dropped delta, a finalized rewrite, or a non-streaming transport therefore converges on one authoritative answer instead of a partial or duplicated block. Output-first mode keeps provisional text in the live viewport (a markdown-safe suffix when it is long) and never seals it to scrollback, so a withdrawn draft cannot persist as a competing answer."
+        },
+        {
+          "id": "assistant-prose-that-is-followed-by-a-tool-call",
+          "type": "added",
+          "title": "Assistant prose that is followed by a tool call is withdrawn at stream end, before the tool card",
+          "description": "opens. The call and its result remain; the prose was investigation the model replaced."
+        },
+        {
+          "id": "a-rejected-answer-candidate-is-suppressed-not-pu",
+          "type": "added",
+          "title": "A rejected answer candidate is suppressed, not published",
+          "description": "The loop keeps it in the provider context so the correction request can see the claim, withholds its text from the transcript (`Suppressed`, or `SuppressText` when the same turn also produced real tool results), and the plain output, persistence, and next request project it away. A plan-only message (\"let me inspect…\") is withheld from the transcript and spends a correction pass on the answer."
+        },
+        {
+          "id": "answer-finalization-no-longer-deletes-sentences",
+          "type": "added",
+          "title": "Answer finalization no longer deletes sentences or appends a runtime-authored \"Evidence",
+          "description": "limitations\" section. The model's one answer is preserved exactly; uncertified claims are carried as review issues, and completion still refuses to certify them. A sentence-level editor could mangle tables, lists, and fenced examples, and the appended limitation report was a second conclusion."
+        },
+        {
+          "id": "claim-repair-is-evidence-first",
+          "type": "added",
+          "title": "Claim repair is evidence-first",
+          "description": "The correction prompt tells the model to obtain the missing observation with the reopened tool surface before qualifying a claim, and rejects a generic coverage disclaimer as a repair."
+        },
+        {
+          "id": "coverage-disclosure-is-presentation-not-a-comple",
+          "type": "added",
+          "title": "Coverage disclosure is presentation, not a completion veto",
+          "description": "The turn footer may report measured structural coverage; a project-wide answer is no longer rejected merely for omitting a disclaimer."
+        },
+        {
+          "id": "a-broad-account-of-a-measured-multi-file-source",
+          "type": "added",
+          "title": "A broad account of a measured multi-file source project needs the entry point plus one",
+          "description": "implementation file it leads to; a structural inventory is not a substitute for the second read. A single-file project is exempt, and an unknown source total never invents a numeric floor."
+        },
+        {
+          "id": "a-control-refusal-that-never-ran-authorization-i",
+          "type": "added",
+          "title": "A control refusal that never ran (authorization, invalid selector, correction budget, capability",
+          "description": "unavailable, outside-workspace) is a rejection, not a pending capability failure. It no longer vetoes completion as an unrecovered tool error; the capability remains available and the evidence frontier still owns certification."
+        },
+        {
+          "id": "markdown-headings-have-a-visible-hierarchy-again",
+          "type": "added",
+          "title": "Markdown headings have a visible hierarchy again (h1 underlined, h2 accent, h3 lightweight, h4-h6",
+          "description": "receding), `~~~` fences render as code, and the output-first commit cut never splits a fenced block."
+        },
+        {
+          "id": "transcriptturn-no-longer-mutates-the-loop-s-assi",
+          "type": "added",
+          "title": "`TranscriptTurn` no longer mutates the loop's assistant content when it strips tool-round prose;",
+          "description": "the completion authority reads the original turn."
+        },
+        {
+          "id": "assistant-turns-persist-their-measured-provider",
+          "type": "added",
+          "title": "Assistant turns persist their measured provider usage in the session transcript",
+          "description": "A benchmark can separate the initial investigation from the answer correction instead of reading only an aggregate session total; usage is audit data and does not change replay."
+        },
+        {
+          "id": "a-paged-read-of-one-file-keeps-its-opening-windo",
+          "type": "added",
+          "title": "A paged read of one file keeps its opening window instead of overwriting it",
+          "description": "The merged value is bounded and not completeness evidence, but it preserves the document's identity definition."
+        },
+        {
+          "id": "ast-parsestate-gives-every-inventory-row-one-exp",
+          "type": "added",
+          "title": "`ast.ParseState` gives every inventory row one explicit structural state",
+          "description": "`PARSED`, `PARTIAL`, `PENDING`, `FAILED`, `UNSUPPORTED`, `STALE`, or `INVENTORY`. `SnapshotInfo.stale_files`, per-language `stale`, and structural `coverage.stale_files` make unobservable declarations visible instead of folding them into \"parsed\"."
+        },
+        {
+          "id": "ast-index-ensureparsedscope-parses-only-the-pend",
+          "type": "added",
+          "title": "`ast.Index.EnsureParsedScope` parses only the pending source beneath a file or directory",
+          "description": "A targeted `structure` `files` view with `path` uses it, so a scoped inventory no longer pays for a whole-repository parse; everything outside the scope stays `PENDING` and is reported as such."
+        },
+        {
+          "id": "investigate-focus-reports-now-include-a-bounded",
+          "type": "added",
+          "title": "`investigate` focus reports now include a bounded call-edge projection (direction, symbol,",
+          "description": "call-site path and line) and importer paths. A flow answer can trace observed calls instead of reporting only counts."
+        },
+        {
+          "id": "source-grounding-now-credits-shell-content-reads",
+          "type": "added",
+          "title": "Source grounding now credits shell content reads (`cat`, `sed`, `head`, `tail`, `nl`, `bat`) as the",
+          "description": "same observation as the `read` tool. A model that pages a file through `sed` no longer gets \"the run never read it\", and the requirement ledger counts the content it actually saw. A phrase such as \"first ~90 lines\" is treated as a read window, not an unsupported file total."
+        },
+        {
+          "id": "trust-propagation-across-the-pipeline",
+          "type": "added",
+          "title": "Trust propagation across the pipeline",
+          "description": "`investigate` facts and records now carry the structural snapshot identity and project stale/incomplete coverage onto `STALE`/`UNVERIFIED`/`CURRENT` freshness. Survey evidence is demoted by a truncated inventory or stale records, and stale/failed files are never chosen as survey samples."
+        },
+        {
+          "id": "execution-safety-for-check",
+          "type": "added",
+          "title": "Execution safety for `check`",
+          "description": "working directories are contained to the workspace, credential-shaped environment variables are removed before a check starts, `package.json` script bodies are disclosed and refused on destructive or privileged shapes, and a refused command reports no `Executes`/`Finished` evidence."
+        },
+        {
+          "id": "a-cross-phase-pipeline-test-cmd-ohgo-runs-struct",
+          "type": "added",
+          "title": "A cross-phase pipeline test (`cmd/ohgo`) runs structure → survey → drift → investigate →",
+          "description": "check against one source state, then makes a subtree unreadable and verifies that stale state, survey gaps, and evidence freshness all change together and recover together."
+        },
+        {
+          "id": "check-now-reports-the-exact-argv-execution-direc",
+          "type": "added",
+          "title": "`check` now reports the exact argv, execution directory, scope, exit code, execution state, parsed",
+          "description": "counts, and strongest verification evidence, so a passing check cannot be widened into a claim it did not cover."
+        },
+        {
+          "id": "module-survey-makes-a-repository-survey-explicit",
+          "type": "added",
+          "title": "`module-survey` makes a repository survey explicit",
+          "description": "project and architecture analyses name every materialised module, select a representative production coordinate for modules degree-ranked sampling missed, and list modules with no production source as `Unexplored` instead of silently omitting them."
+        },
+        {
+          "id": "documentation-drift",
+          "type": "added",
+          "title": "Documentation drift",
+          "description": "`structure` `analysis` intent `drift` (and the matching investigate/planner intent) reads bounded current documentation, extracts repository path claims outside fenced code, and compares them with the same inventory. Each finding carries the document line, the target, severity, and both evidence sides; an incomplete or truncated inventory produces `documented_path_unverified` instead of a missing-path claim."
+        },
+        {
+          "id": "check-discovers-the-repository-s-own-test-static",
+          "type": "added",
+          "title": "`check` discovers the repository's own test, static-analysis, and build commands from `go.mod`,",
+          "description": "`package.json`, `Cargo.toml`, Python config, Maven/Gradle, Bundler, .NET, Mix, or CMake. `mode=discover` executes nothing; `mode=run` executes only the requested kinds and returns status, exit code, parsed counts (passed/failed/skipped/not run), bounded output, and verification evidence. Go commands are path-scoped; commands are argv, never a shell."
+        },
+        {
+          "id": "a-deterministic-terminal-visualization-engine",
+          "type": "added",
+          "title": "A deterministic terminal visualization engine",
+          "description": "`internal/presentation/chart` owns a strongly typed dataset/spec, a rule-based planner, adaptive layout, an exact table, horizontal bars, single-series Braille and multi-series marker lines, independent-scale small multiples, and before/after change grids. Units, aggregations, missing values, capped points, provenance, and scale decisions survive to the renderer. The engine emits semantic spans, never ANSI or terminal geometry; the TUI maps them onto the existing palette."
+        },
+        {
+          "id": "chart-renders-measured-session-telemetry-token-t",
+          "type": "added",
+          "title": "`/chart` renders measured session telemetry (token totals and transcript tool calls) as an ordinary",
+          "description": "transcript block without a model call or a token cost. `/chart \u003cdataset.json\u003e` presents a user-selected structured dataset through the same deterministic planner and renderer, with strict bounded parsing and explicit file provenance."
+        },
+        {
+          "id": "render-chart-lets-the-model-select-a-registered",
+          "type": "added",
+          "title": "`render_chart` lets the model select a registered source and form only",
+          "description": "The host validates the source, plans the presentation, renders it in the TUI, and returns a one-line summary instead of the chart, so visualization cannot amplify context or become an authority bypass."
+        },
+        {
+          "id": "bench-structural-now-renders-its-measured-analys",
+          "type": "added",
+          "title": "`bench/structural` now renders its measured analysis timings through the same engine, with the",
+          "description": "exact table before the derived bar."
+        },
+        {
+          "id": "nvidia-nim-as-a-provider",
+          "type": "added",
+          "title": "NVIDIA NIM as a provider",
+          "description": "`NVIDIA_API_KEY` against `https://integrate.api.nvidia.com/v1` through the shared Chat Completions transport. Eight bundled models (Nemotron 3 Ultra, Nemotron 3.5 Super VL, Kimi K3.1 Pro, MiniMax M3.1 Flash, Mistral Large 4, Muse Glimmer, Step 5 Preview, Laguna XS 2.1) carry vendor-published context windows and output ceilings; NIM ids keep their `vendor/model` namespace, so a reference has two separators (`nvidia/meta/muse-glimmer-30b`). Trial access is credit-metered and NVIDIA publishes no per-token price, so these rows report pricing as unknown instead of verified-free."
+        },
+        {
+          "id": "progress-json-is-version-5",
+          "type": "changed",
+          "title": "`progress.json` is version 5",
+          "description": "The contract's required observation class and each verification record's observed class are persisted, and the version is a downgrade barrier: a version-4 reader would ignore both and could certify a static build as proof that a page moves."
+        },
+        {
+          "id": "ohgo-doctor-now-classifies-each-check-as-ok-fall",
+          "type": "changed",
+          "title": "`ohgo doctor` now classifies each check as `OK`, `FALLBACK`, `OPTIONAL`, `WARN`, or `ERROR`, groups",
+          "description": "the report by operational domain, and exits non-zero only for `ERROR`. Default lines are compact; `--verbose` expands adapter, server, and tool lists, and `--json` emits the same ordered diagnosis for machines. Workspace-aware recommendations name the install command for the host OS and available package manager, and only for accelerators the workspace would use: `ripgrep` when content search is on the native scanner, or a language server for a language detected in `workdir`. Binary resolution checks `PATH` first, then standard Homebrew, user-prefix, cargo, Go, and Windows install directories so a GUI or IDE-spawned process sees the same tools as an interactive shell."
+        },
+        {
+          "id": "lexical-discovery-and-structural-overview-now-sh",
+          "type": "changed",
+          "title": "Lexical discovery and structural overview now share one repository-scope evaluator, including the",
+          "description": "nested-repository boundary. `grep`, `glob`, and a recursive `ls` report an exact pruned-path count plus a bounded sample with the decisive `.gitignore` rule and the `gitignore: false` override; a targeted ignored path is skipped with that explanation instead of returning a silent empty result. `grep` uses `ripgrep` as an optional fast path over the already-filtered candidate list: exit code 1 is a no-match observation, exit code 2 surfaces stderr, binary files are skipped, the existing output bounds still apply, and an absent or unstartable binary falls back to the native scanner."
+        },
+        {
+          "id": "auto-effort-is-now-evaluated-per-provider-reques",
+          "type": "changed",
+          "title": "AUTO effort is now evaluated per provider request instead of once per user turn",
+          "description": "The loop passes live remaining turns, model calls, context window, and measured context to the policy, so the last request in a run can lower effort and newly recorded task state can raise it. A role handoff changes the model under the same policy, and the next request remaps the demand onto the new model's ladder instead of carrying a raw level the model may reject."
+        },
+        {
+          "id": "reasoning-demand-now-rises-for-unresolved-scope",
+          "type": "changed",
+          "title": "Reasoning demand now rises for unresolved-scope mutation requests, multiple required facets,",
+          "description": "runtime execution, multiple verification requirements, and broad objectives of eight or more words. The old forty-word objective threshold was almost unreachable from real request extraction."
+        },
+        {
+          "id": "header-effort-display-accepts-native-endpoint-le",
+          "type": "changed",
+          "title": "Header effort display accepts native endpoint level names rather than only the bundled vocabulary,",
+          "description": "so an AUTO selection such as `standard` is visible."
+        },
+        {
+          "id": "answer-prose-now-carries-one-explicit-runtime-di",
+          "type": "changed",
+          "title": "Answer prose now carries one explicit runtime disposition (`agent.AnswerDisposition`) instead of",
+          "description": "three independent booleans. The publication gate classifies a turn as narration, superseded, terminal rejection, or committed before any host sees it; the TUI, plain output, and persistence project that decision instead of re-deriving it from empty text, event order, or stream completion. A terminal rejection names the control-plane reason verbatim, a non-streaming refusal still leaves one labelled artifact, and an unclassified or interrupted preview is withdrawn rather than promoted to an answer."
+        },
+        {
+          "id": "make-build-now-uses-the-host-toolchain",
+          "type": "changed",
+          "title": "`make build` now uses the host toolchain",
+          "description": "With a C compiler it compiles the pinned tree-sitter grammars, so TypeScript, TSX, JavaScript, Java, C#, Rust, Kotlin, Ruby, Python, C, and C++ are structurally observable. `make build-portable` is the explicit `CGO_ENABLED=0` variant; `make build-multilang` is the explicit cgo variant."
+        },
+        {
+          "id": "file-discovery-and-the-structural-index-now-shar",
+          "type": "changed",
+          "title": "File discovery and the structural index now share one built-in exclusion list (`vendor`, `.venv`,",
+          "description": "`__pycache__`, `target`, `dist`, `.next`, caches, and other dependency/build output), so a path pruned by `glob`/`grep`/`ls` cannot be parsed into the graph and reported as repository structure."
+        },
+        {
+          "id": "relationship-questions-now-acquire-control-plane",
+          "type": "changed",
+          "title": "Relationship questions now acquire control-plane evidence facets before an answer boundary: target,",
+          "description": "structural relationship, interface boundary, implementation, and flow. The facets are derived from the task shape, force structural activation, reject lexical co-occurrence as relationship proof, and are reported as satisfied/total coverage in the runtime state block and projection audit. Broad architecture overviews remain overviews."
+        },
+        {
+          "id": "investigate-reports-its-provider-local-confidenc",
+          "type": "changed",
+          "title": "`investigate` reports its provider-local confidence target as `provider_sufficient`; the control",
+          "description": "plane's evidence facets still decide task completion."
+        },
+        {
+          "id": "the-structure-header-s-adapters-line-now-lists-a",
+          "type": "changed",
+          "title": "The `structure` header's `adapters:` line now lists adapter identities (`tree-sitter-javascript`)",
+          "description": "instead of language aliases (`javascript`, `jsx`), matching `ohgo doctor`."
+        },
+        {
+          "id": "the-release-publishes-a-multi-language-artifact",
+          "type": "changed",
+          "title": "The release publishes a multi-language artifact beside the portable one; `install.sh` prefers it,",
+          "description": "and `ohgo update` selects the artifact matching the running binary. A missing matching artifact fails the update instead of silently downgrading to the portable build."
+        },
+        {
+          "id": "a-carefully-worded-answer-can-no-longer-complete",
+          "type": "fixed",
+          "title": "A carefully worded answer can no longer complete a behavioural objective on a weaker check",
+          "description": "A static build could satisfy a \"loop continuously\" or \"does not crash\" contract when the prose avoided motion or performance wording; the contract's required observation class is now enforced by completion, the durable proof, and the execution frontier. Timing and performance are a separate unmeasurable class: the run ends in review with the limitation named instead of letting a motion or geometry sample imply it."
+        },
+        {
+          "id": "a-mutation-or-execution-completion-records-wheth",
+          "type": "fixed",
+          "title": "A mutation or execution completion records whether the final turn delivered a committed answer",
+          "description": "(`CompletionProof.answered`). The field was informational- only, so a host or benchmark reading the durable task saw no answer even when the transcript carried one. It is still never evidence that the change happened; it only distinguishes a reported completion from a silent one."
+        },
+        {
+          "id": "a-shell-command-that-discards-uncommitted-work-i",
+          "type": "fixed",
+          "title": "A shell command that discards uncommitted work is refused before it runs",
+          "description": "`git checkout \u003ctree\u003e -- \u003cpath\u003e`, `git checkout .`, `git checkout -f`, `git restore` (worktree), `git reset --hard`, `git clean -f`, and `git switch --discard-changes`. A real run ran `git checkout HEAD -- index.html styles.css` for a \"clean baseline\" and deleted the uncommitted fix it had been asked to complete. Branch creation and ordinary branch switches are unaffected."
+        },
+        {
+          "id": "a-passing-motion-check-reports-the-measured-cycl",
+          "type": "fixed",
+          "title": "A passing motion check reports the measured cycle, not only a verdict",
+          "description": "`1280x800 cycle 1147.2px = .projects__group width 1147.2px (5 samples, infinite)`. The answer can cite the advance and the repeated unit instead of asserting that something looped."
+        },
+        {
+          "id": "browser-verification-reports-measured-boxes",
+          "type": "fixed",
+          "title": "Browser verification reports measured boxes",
+          "description": "A `measure` selector list returns each element's width, height, and position in the check text without asserting anything, and a measure-only check is not verification evidence. Animations are paused at their start for the measurement, so a moving track reports the same box on every run. A real run guessed `min: 99999` three times, failing whole checks, just to read a width."
+        },
+        {
+          "id": "url-in-a-verify-check-is-the-service-origin-not",
+          "type": "fixed",
+          "title": "`{url}` in a verify check is the service origin, not the readiness page",
+          "description": "Appending a path is the common form, and the old expansion produced `/index.html/index.html` or `:8765index.html` before the model found a form that worked."
+        },
+        {
+          "id": "browser-verification-emulates-prefers-reduced-mo",
+          "type": "fixed",
+          "title": "Browser verification emulates `prefers-reduced-motion",
+          "description": "no-preference`. Headless Chromium reports `reduce`, so a site that collapses animations under that preference looked motionless; a real run then edited product CSS to make the harness see an animation it already had."
+        },
+        {
+          "id": "an-animation-change-can-be-verified-as-motion-an",
+          "type": "fixed",
+          "title": "An animation change can be verified as motion and as a loop",
+          "description": "A browser check accepts `motion: {selector, repeat}`: it samples the element's animation across one iteration through the Web Animations API and requires the cycle advance to equal the repeated unit's size. Passing checks are classified `MOTION` and `LOOP`, so a continuity claim rests on the measured seam rather than on a single rendered snapshot. The previous answer gate refused every motion or performance sentence because no class measured it, and therefore withdrew a correct, geometry-verified fix."
+        },
+        {
+          "id": "a-request-that-states-an-observable-continuity-o",
+          "type": "fixed",
+          "title": "A request that states an observable continuity outcome (\"display continuously in a closed loop",
+          "description": "instead of creating a gap\") is no longer ambiguous. The defect contrast and continuity clause are an oracle, so the contract asks for behavioural evidence instead of reporting that the request names no verifiable target."
+        },
+        {
+          "id": "a-screenshot-or-other-raster-image-is-refused-wi",
+          "type": "fixed",
+          "title": "A screenshot or other raster image is refused with a directive that names the alternative, not a",
+          "description": "generic \"binary file\" or \"over the context limit\" error. The refusal states that the image was not read, forbids OCR, image conversion, and pixel inspection, and points at the `verify` browser geometry check. A real run spent five minutes on `sips`, raw PNG decoding, and Vision OCR trying to read a 2.1 MB screenshot, then never attempted the change."
+        },
+        {
+          "id": "a-provider-tool-call-normalization-failure-no-lo",
+          "type": "fixed",
+          "title": "A provider tool-call normalization failure no longer consumes a semantic window (verification,",
+          "description": "pre-action observation, or investigation conclusion). The loop already spends its one recovery on that protocol error; charging it to the model shortened a budget the model never saw and could not avoid."
+        },
+        {
+          "id": "update-gitignore-now-names-gitignore-as-a-concre",
+          "type": "fixed",
+          "title": "\"update gitignore\" now names `.gitignore` as a concrete mutation target",
+          "description": "Without the leading dot the extractor found no path, so the contract was ambiguous and a real edit plus a passing check still ended `NEEDS_REVIEW`."
+        },
+        {
+          "id": "a-targetless-change-to-a-configuration-file-no-l",
+          "type": "fixed",
+          "title": "A targetless change to a configuration file no longer loops waiting for an",
+          "description": "`implementation_observation` that no read can satisfy. Once the change is observed, its pre-action requirement is spent and verification is the remaining gate; `.gitignore` reads are not source content, so the prior rule could only repeat the same read."
+        },
+        {
+          "id": "prepare-answer-is-offered-only-when-the-host-ins",
+          "type": "fixed",
+          "title": "`prepare_answer` is offered only when the host installed a plan audit",
+          "description": "A mutation run used to see the tool, spend a turn on it, receive \"no preflight audit is installed\", and keep probing because the evidence surface never closed."
+        },
+        {
+          "id": "a-follow-up-phrased-as-a-desired-behaviour-i-wan",
+          "type": "fixed",
+          "title": "A follow-up phrased as a desired behaviour (\"I want it to display continuously in a closed loop\")",
+          "description": "is now a mutation. The request has no imperative head, so the classifier fell back to READ, the contract became informational, and BUILD reported `mutation=forbidden`; the run could only answer instead of implementing the change. A first-person desire frame that names the object and its infinitive is a change request, while a question or a read-headed explanation about the same behaviour stays informational."
+        },
+        {
+          "id": "a-visual-layout-request-such-as-limit-the-scroll",
+          "type": "fixed",
+          "title": "A visual layout request such as \"limit the scrolling row to align with the website layout\" is now a",
+          "description": "mutation. The phrase vocabulary lacked the layout verbs, so the contract was informational, BUILD reported `mutation=forbidden`, and a change the user explicitly asked for could only be answered."
+        },
+        {
+          "id": "a-local-layout-request-that-mentions-a-website-n",
+          "type": "fixed",
+          "title": "A local layout request that mentions a \"website\" no longer requires external knowledge",
+          "description": "The keyword turned a stylesheet change into an expectation of an external observation the runtime could not satisfy, which stalled the answer at `external_observation`."
+        },
+        {
+          "id": "an-reference-to-a-path-with-spaces-is-quoted-on",
+          "type": "fixed",
+          "title": "An `@` reference to a path with spaces is quoted on insert and parsed as one token",
+          "description": "The unquoted form resolved only the first word (`@Screenshot`), warned about a missing file, and left the real attachment unattached. A quoted reference is attached context, not a mutation target, so an attached screenshot name cannot become a symbol the runtime must locate. Binary attachments are refused with a text-only limitation instead of being sent to the model as line-numbered noise."
+        },
+        {
+          "id": "a-launch-follow-up-such-as-open-it-or-please-ope",
+          "type": "fixed",
+          "title": "A launch follow-up such as \"open it\" or \"please open it\" now attaches to the open execution task",
+          "description": "The bare `open` verb carried no execution signal, so the runtime detached the task, built an informational contract, and withdrew `bash` from the surface that had been asked to open a browser tab."
+        },
+        {
+          "id": "a-model-that-keeps-proposing-tools-the-projectio",
+          "type": "fixed",
+          "title": "A model that keeps proposing tools the projection withheld no longer ends at `needs_review` with no",
+          "description": "answer. After the bounded refusal count the runtime closes the surface and makes one answer-only request, so the observed evidence reaches the user; only a model that ignores that request is terminal."
+        },
+        {
+          "id": "a-bash-probe-of-a-host-path-now-explains-the-wor",
+          "type": "fixed",
+          "title": "A bash probe of a host path now explains the workspace boundary and the supported alternative",
+          "description": "(`open \u003cfile\u003e` / `xdg-open \u003cfile\u003e`) instead of a bare `outside_workspace` denial, which previously led to repeated searches of `/`, `/usr/bin`, and `/Applications`."
+        },
+        {
+          "id": "an-existence-claim-is-no-longer-reviewed-as-an-u",
+          "type": "fixed",
+          "title": "An existence claim is no longer reviewed as an unopened content citation",
+          "description": "A sentence whose claim stops at presence (`contains`, `includes`, `lists`) is supported by a listing that named the cited path, which is the one fact a listing establishes. A role noun (`wrapper`, `module`) or a behavior verb in the same sentence keeps the citation a content claim that still requires the file to have been opened, and an existence claim about a path no listing named is still refused. The path tokens are removed before the wording is classified, so `install.sh` does not read as the verb \"install\"."
+        },
+        {
+          "id": "a-relational-coordinate-such-as-nodes-project-or",
+          "type": "fixed",
+          "title": "A relational coordinate such as `nodes.project` or `edges.source_id` is no longer reviewed as an",
+          "description": "invented identifier when the read schema declares the table and the column as separate tokens. The entity audit accepts a member named inside the container that opens immediately after its qualifier, so SQL DDL embedded in source supports the notation the answer uses. A column the same table does not declare is still refused."
+        },
+        {
+          "id": "a-correction-that-spends-its-tool-allowance-no-l",
+          "type": "fixed",
+          "title": "A correction that spends its tool allowance no longer publishes a completion confirmation in place",
+          "description": "of the answer. The model still sees its superseded draft so it can preserve supported claims, but the final request now states that the draft was withheld and requires the complete answer. The answer review also refuses a short answer that refers to an unpublished analysis, and the runtime state frames completion as a requirement rather than an accomplished fact. Previously a model could read `Completion: a non-empty answer was produced`, treat its withdrawn draft as delivered, and end with \"the analysis above\"; when the ledger could not deterministically salvage the richer draft, that confirmation became the committed answer."
+        },
+        {
+          "id": "the-answer-correction-allowance-now-admits-calls",
+          "type": "fixed",
+          "title": "The answer-correction allowance now admits calls in the model's order",
+          "description": "A correction batch previously dispatched concurrently, so whichever call reached the atomic counter last could consume the final slot while an earlier call in the same batch was refused; the executed evidence depended on scheduling. Correction batches run serially, preserving authority-first admission and making the admitted set and the refusals deterministic. Investigation batches keep their concurrency."
+        },
+        {
+          "id": "an-informational-task-can-no-longer-be-completed",
+          "type": "fixed",
+          "title": "An informational task can no longer be completed by a withheld answer",
+          "description": "Completion, the durable task's `Answered` evidence, and a delegated child's result read the turn's `AnswerDisposition` through `Turn.AnswerText`; a narrated, superseded, or rejected candidate is not an answer even though its raw prose remains on the turn for audit and repair. Before this rule a run could be reported `COMPLETED` / `PROVEN` while the transcript showed only a withdrawn draft, and a refused answer's bounded claim issues were lost at the completion boundary."
+        },
+        {
+          "id": "a-slash-separated-capability-label-in-a-comma-se",
+          "type": "fixed",
+          "title": "A slash-separated capability label in a comma-separated list (`test-impact selection/publishing`)",
+          "description": "is no longer treated as a runtime predicate about an earlier component in the list. It still needs a source observation carrying the capability, so an unverified label remains a review; a supported one no longer withdraws an otherwise grounded survey."
+        },
+        {
+          "id": "effort-auto-now-actually-re-enables-demand",
+          "type": "fixed",
+          "title": "`/effort auto` now actually re-enables demand",
+          "description": "The previous runtime tracked a session-global \"auto allowed\" flag computed at launch; clearing a role level could therefore fall back to the global policy and disable thinking entirely, and a starting BUILD profile suppressed demand for ASK. Auto is now a persisted per-role mode with explicit precedence, and a runtime Auto choice wins over an invocation flag for that role."
+        },
+        {
+          "id": "the-effort-card-now-reads-the-active-role-s-live",
+          "type": "fixed",
+          "title": "The `/effort` card now reads the active role's live model and ladder",
+          "description": "A `--model` or resumed session override could previously show the configured role model's levels and offer choices the runtime would reject."
+        },
+        {
+          "id": "a-demand-selected-level-is-cleared-when-the-mode",
+          "type": "fixed",
+          "title": "A demand-selected level is cleared when the model or role changes, so the header cannot report a",
+          "description": "level the live model does not publish."
+        },
+        {
+          "id": "a-heuristic-symbol-target-no-longer-blocks-compl",
+          "type": "fixed",
+          "title": "A heuristic symbol target no longer blocks completion when the running build has no structural",
+          "description": "adapter for the repository's source languages. The portable (`CGO_ENABLED=0`) build compiles only the Go adapter, so in a web-only repository the withheld structural tool left `target_coordinates:*` as a permanent gap and a completed change ended as `NEEDS_REVIEW`. The projection now records the requirement as not applicable with the capability limitation, and completion accepts the projection's requirement-shaped entry; a multi-language build still resolves the target from an actual `not_found` lookup."
+        },
+        {
+          "id": "assistant-text-on-chat-completions-is-serialized",
+          "type": "fixed",
+          "title": "Assistant text on Chat Completions is serialized as a string, not a content-parts array",
+          "description": "The gateway fronting `opencode-go` rejected the array on a text-bearing assistant turn with `HTTP 422 messages[i].content`, so the first answer draft after a tool-only history failed its correction request and the task fell to `NEEDS_REVIEW`. Tool-call turns still omit content, and user turns keep their parts array."
+        },
+        {
+          "id": "a-verification-window-that-closes-now-records-a",
+          "type": "fixed",
+          "title": "A verification window that closes now records a terminal `UNRESOLVED` conclusion",
+          "description": "(`verification_not_established`) on the `NEEDS_REVIEW` task, and the TUI publishes one runtime-authored final explanation before the footer when the model produced no answer. `NEEDS_REVIEW` no longer ends a turn with only a status line: the task keeps its resumable lifecycle while carrying the semantic outcome, and the conclusion is cleared on resume, completion, failure, cancellation, or a new review boundary."
+        },
+        {
+          "id": "a-serialized-tool-call-whose-tags-carry-a-fabric",
+          "type": "fixed",
+          "title": "A serialized tool call whose tags carry a fabricated id after a colon",
+          "description": "(`\u003ctool_calls:ID\u003e\u003ctool_call:ID\u003ename\u003carg_key:ID\u003ekey\u003c/arg_key:ID\u003e \u003carg_value:ID\u003evalue\u003c/arg_value:ID\u003e\u003c/tool_call:ID\u003e\u003c/tool_calls:ID\u003e`) is decoded into canonical calls instead of ending the run as `TOOL_NORMALIZATION_FAILED` with an XML error. The plural wrapper is matched before the bare family, so the inner `\u003c/tool_call:ID\u003e` can no longer close the envelope early. The id is transport decoration and grants no authority; the call still crosses authorization, schema validation, and execution, and a malformed body remains one contained diagnostic."
+        },
+        {
+          "id": "a-run-that-is-still-implementing-a-change-is-no",
+          "type": "fixed",
+          "title": "A run that is still implementing a change is no longer closed as `no meaningful task progress`",
+          "description": "after four observation turns at the verification boundary. `MaxVerifyObservationTurns` is now the sole bound there and restarts on each new change, so the recorded front-end run can read the files it is about to patch and apply the final edit instead of receiving `No tool is available in the current task stage`. The stop reason also reports that verification was not established, which is true for both repeated reads and repeated failing checks."
+        },
+        {
+          "id": "a-serialized-tool-call-whose-tag-carries-a-provi",
+          "type": "fixed",
+          "title": "A serialized tool call whose tag carries a provider decoration, such as `\u003ctool_call_24b82c79\u003e`, is",
+          "description": "recognized as the `\u003ctool_call\u003e` family. The envelope is consumed as one unsupported-envelope diagnostic instead of being persisted as assistant prose; no call is fabricated. The decoration cannot survive into a committed answer or a `verified` footer: completion reports protocol residue as `NEEDS_REVIEW`, and at a closed answer boundary the one bounded recovery asks for the prose answer from observed evidence instead of a canonical call the runtime no longer offers."
+        },
+        {
+          "id": "an-open-task-plan-can-no-longer-outlive-the-answ",
+          "type": "fixed",
+          "title": "An open task plan can no longer outlive the answer that ended the run",
+          "description": "The answer boundary used to withdraw every tool, including `todo`, then tell the model to answer; the durable task then refused completion for the plan the model could no longer update, while the transcript still showed a clean verification. Plan tools now remain offered at the answer boundary, the runtime state names the open items and the reconciliation step, and a completion refused for outstanding work renders a review footer instead of a verified one."
+        },
+        {
+          "id": "a-line-count-claim-that-names-a-brace-expanded-c",
+          "type": "fixed",
+          "title": "A line-count claim that names a brace-expanded component set now accepts a whole-file read under",
+          "description": "one of those components when its measured total matches. A repository analysis that says `internal/parser/{golang,...}` and annotates the Go extractor with the parser file's line count no longer enters `NEEDS_REVIEW` merely because the component set is not itself a file path. A bare count with no coordinate still requires its own observed measurement."
+        },
+        {
+          "id": "a-candidate-superseded-by-the-answer-audit-no-lo",
+          "type": "fixed",
+          "title": "A candidate superseded by the answer audit no longer survives as a visible transcript block",
+          "description": "The runtime already classified it as internal repair context, but the live TUI path published its text as a lifecycle entry and the reducer converted the streamed preview into a committed-looking block. Supersession now withdraws the preview into a non-renderable audit tombstone, so only the authoritative committed answer reaches the transcript while the candidate's lineage remains in `SupersededBy` and `ResponseAudit`."
+        },
+        {
+          "id": "deterministic-claim-salvage-now-consumes-the-cla",
+          "type": "fixed",
+          "title": "Deterministic claim salvage now consumes the clause connector when the rejected claim was joined by",
+          "description": "a semicolon or comma. Removing `no tests or package configuration were found` after `; ` previously left the semicolon and glued the next heading into the committed answer (`…; ## Purpose`). The surviving clause now ends with the removed clause's terminal punctuation and paragraph break."
+        },
+        {
+          "id": "browser-verification-now-checks-extracted-page-t",
+          "type": "fixed",
+          "title": "Browser verification now checks extracted page text instead of serialized HTML",
+          "description": "Styled text split across adjacent elements and whitespace/layout boundaries no longer produce false failures, while markup-only content such as scripts and document metadata cannot produce false passes."
+        },
+        {
+          "id": "a-shell-command-that-ran-to-completion-and-retur",
+          "type": "fixed",
+          "title": "A shell command that ran to completion and returned a non-zero status is now a negative observation",
+          "description": "(`command_failed`), not `tool_runtime_failed`. The process started, produced output, and reported a result; treating a benign probe such as `git log` on an unborn branch as a failed capability entered the durable failure ledger, told the model \"do not repeat bash\", refused an identical retry, and vetoed completion. A recognised check that exits non-zero remains `verification_failed`. A proven empty namespace is an absence observation even when git exits 128."
+        },
+        {
+          "id": "a-mid-run-turn-that-contains-only-hidden-reasoni",
+          "type": "fixed",
+          "title": "A mid-run turn that contains only hidden reasoning is no longer a silent end",
+          "description": "It produced neither a tool call nor an answer, so it cannot advance the run or give the user a result. The loop spends one bounded `OutputRecoveryRequest` asking for a concrete call or answer, and a second reasoning-only turn becomes a recoverable `NO_MODEL_OUTPUT` review. The reasoning-only turn still never enters provider conversation history."
+        },
+        {
+          "id": "a-turn-the-provider-cut-off-at-the-completion-ou",
+          "type": "fixed",
+          "title": "A turn the provider cut off at the completion output ceiling is now `OUTPUT_TRUNCATED`, distinct",
+          "description": "from a model that produced nothing. The loop no longer substitutes a flat 8192-token budget when the caller resolved \"use the model ceiling\" (zero): a reasoning model could spend that entire budget on hidden reasoning and stop before emitting any action. When a turn truncates with no call and no visible text, the loop raises the per-run completion budget to the model's own ceiling for the one recovery, because repeating the identical request at the exhausted budget truncates identically. A second truncation is a non-terminal review that names the ceiling instead of blaming the model."
+        },
+        {
+          "id": "every-stream-consumer-now-drains-events-with-a-c",
+          "type": "fixed",
+          "title": "Every stream consumer now drains `Events` with a context-aware, inactivity- bounded loop",
+          "description": "The context summarizer previously called `Stream.Result()` without draining, so a summary longer than the event buffer deadlocked the run; a large tool result that made compaction necessary could leave the TUI busy indefinitely. `ai.DrainStreamHooks` selects on the context and a five-minute idle bound, so a silent provider ends in `PROVIDER_STALLED` rather than an unbounded wait. The summarizer cancels its request context on return, so a stalled response is aborted rather than leaked."
+        },
+        {
+          "id": "a-streamed-tool-call-whose-argument-json-ends-mi",
+          "type": "fixed",
+          "title": "A streamed tool call whose argument JSON ends mid-value is classified as `TOOL_CALL_INCOMPLETE`,",
+          "description": "not a generic stream failure. The call never executes, the run spends one bounded recovery request (large payloads are asked to be split), and if recovery is unavailable the task stays resumable instead of becoming FAILED. Earlier mutations remain authoritative. All providers share the same typed `ai.ToolCallArgumentError`; a length-terminated response is additionally marked as the output limit."
+        },
+        {
+          "id": "the-default-completion-budget-is-the-resolved-mo",
+          "type": "fixed",
+          "title": "The default completion budget is the resolved model's output ceiling again",
+          "description": "`config.Default().MaxTokens` was 8192, so `resolveMaxTokens` never reached its documented model-ceiling path and large writes were truncated mid-call. Zero now means \"use the model ceiling\"; an explicit user value still wins and is clamped to the ceiling."
+        },
+        {
+          "id": "todo-no-longer-requires-the-model-to-restate-a-p",
+          "type": "fixed",
+          "title": "`todo` no longer requires the model to restate a phase name",
+          "description": "A phase is an optional planning group, not the runtime's ASK/FUZZ/BUILD mode: `init` creates `Tasks` when omitted, later operations infer a single existing group or the unique group containing the named task, and multiple groups still require an explicit choice. The schema names the distinction."
+        },
+        {
+          "id": "a-withheld-tool-refusal-now-tells-the-model-the",
+          "type": "fixed",
+          "title": "A withheld tool refusal now tells the model the current evidence stage, the control-plane reason",
+          "description": "the tool was withheld, that no state changed, and which actions remain offered. The structured `Details` carry the same facts for audit. A capability transition no longer has to be rediscovered by probing."
+        },
+        {
+          "id": "subagents-inherit-the-serialized-syntax-executio",
+          "type": "fixed",
+          "title": "Subagents inherit the serialized-syntax, execution-intent, and incomplete- argument recovery",
+          "description": "directives plus the stream idle bound. A child that emitted a recoverable protocol failure previously had no recovery path even when its parent did."
+        },
+        {
+          "id": "a-provider-request-or-stream-failure-after-at-le",
+          "type": "fixed",
+          "title": "A provider request or stream failure after at least one completed turn is a review, not a terminal",
+          "description": "task failure. Earlier evidence and mutations stay resumable; a failure before any turn keeps the existing FAILED verdict."
+        },
+        {
+          "id": "a-thought-activity-now-reconciles-at-the-answer",
+          "type": "fixed",
+          "title": "A Thought activity now reconciles at the answer boundary and at every run terminal path",
+          "description": "The committed answer could previously become visible while its reasoning trace stayed open, so the TUI kept showing a growing `Thought · 6m 2s` spinner beside the final answer. Applying the answer disposition closes every open trace before the answer appears; completion and cancellation reconcile any remaining trace and terminalize a call that never reported an outcome. No timeout, text match, spinner reset, or renderer heuristic is involved, and a terminal run now owns zero live activities."
+        },
+        {
+          "id": "answer-review-no-longer-turns-its-internal-candi",
+          "type": "fixed",
+          "title": "Answer review no longer turns its internal candidate revisions into conversation",
+          "description": "A streamed candidate is labelled `draft · answer review pending`; a candidate superseded by a bounded correction is withdrawn when the correction starts and never becomes a transcript artifact. Only the candidate that ends the review loop — accepted, or refused by the terminal review or publication audit — can appear. A terminal refusal keeps its text under `draft withdrawn · \u003creason\u003e` as display-only history; withdrawn text is excluded from the answer projection, copy, and persistence, and committed answers are never retracted."
+        },
+        {
+          "id": "the-verified-footer-counts-successful-check-and",
+          "type": "fixed",
+          "title": "The verified footer counts successful `check` and `verify` outcomes as checks",
+          "description": "A passing `check` run no longer sits beside \"no checks run\", which made a verified turn contradict its own evidence."
+        },
+        {
+          "id": "a-package-qualified-code-reference-is-matched-to",
+          "type": "fixed",
+          "title": "A package-qualified code reference is matched to the import path the source actually read",
+          "description": "An answer naming `cart.domain.Product` is supported by a file that imports `.../cart/domain` and uses `domain.Product`; the literal dotted spelling is no longer required, so a source-verified declaration does not keep the correction loop alive. An invented package prefix is still rejected."
+        },
+        {
+          "id": "an-explicit-disclaimer-no-claim-is-made-about-x",
+          "type": "fixed",
+          "title": "An explicit disclaimer (\"No claim is made about `X`\") is no longer reviewed as an assertion of `X`",
+          "description": "A model that withdraws an unsupported identifier could not previously terminate: the retraction itself kept the entity audit alive."
+        },
+        {
+          "id": "a-wc-l-path-measurement-is-accepted-as-the-line",
+          "type": "fixed",
+          "title": "A `wc -l \u003cpath\u003e` measurement is accepted as the line count for that path, including when the",
+          "description": "command measured several files. A listing's byte size is still not a line count, and another file's measurement does not satisfy the claim."
+        },
+        {
+          "id": "a-negative-claim-now-carries-the-offsets-of-the",
+          "type": "fixed",
+          "title": "A negative claim now carries the offsets of the sentence it was read from",
+          "description": "The review points the repair at the unsupported sentence, not the first occurrence of the subject word. A manifest declaration (\"no test scripts declared\") is a statement about the observed declaration list, not a repository absence, and a static test inventory reports \"0 test files\" rather than proving that tests do not exist."
+        },
+        {
+          "id": "the-claim-level-repair-directive-now-follows-eve",
+          "type": "fixed",
+          "title": "The claim-level repair directive now follows every request in the correction window, not only the",
+          "description": "first. A window can span several model turns; a later turn without the named claims followed an unrelated evidence frontier and spent the remaining allowance on the wrong coordinate."
+        },
+        {
+          "id": "a-spent-answer-correction-window-now-closes-the",
+          "type": "fixed",
+          "title": "A spent answer-correction window now closes the tool surface and says the allowance is exhausted,",
+          "description": "instead of offering tools the loop will refuse. A correction also withholds the generic component frontier from the runtime state block: the review's named claims are the actionable list, and an unrelated inventory gap was spending the remaining repair on the wrong coordinate."
+        },
+        {
+          "id": "a-non-go-reference-is-resolved-through-the-refer",
+          "type": "fixed",
+          "title": "A non-Go reference is resolved through the referring file's imports before the global-name rule",
+          "description": "Two modules exporting the same name no longer make every consumer reference `AMBIGUOUS`; the import path proves the target, and a local declaration still wins. Qualified references (`console.log`, `\u003cui.Button /\u003e`) no longer fall back to an unrelated global declaration."
+        },
+        {
+          "id": "typescript-tsx-typeof-x-type-queries-are-referen",
+          "type": "fixed",
+          "title": "TypeScript/TSX `typeof X` type queries are references, so a wrapper that derives its props from a",
+          "description": "component is visible to `refs` and `impact`."
+        },
+        {
+          "id": "filtering-a-call-target-in-place-no-longer-corru",
+          "type": "fixed",
+          "title": "Filtering a call target in place no longer corrupts the shared name index for later queries",
+          "description": "`refs` also stops reporting `complete: true` for a zero-result non-Go symbol when the static projection has unresolved sites."
+        },
+        {
+          "id": "the-packages-view-s-directory-shaped-package-nam",
+          "type": "fixed",
+          "title": "The `packages` view's directory-shaped package name for non-Go languages is accepted by `files",
+          "description": "package=`, `symbols package=`, and `tests package=`. The selector no longer returns not-found for the name the same view reports."
+        },
+        {
+          "id": "next-js-entrypoint-discovery-covers-app-router-r",
+          "type": "fixed",
+          "title": "Next.js entrypoint discovery covers App Router `route`, `template`, `default`, `loading`, `error`,",
+          "description": "`global-error`, and `not-found` modules, the whole Pages Router (including `pages/api`), and root/`src` middleware. The metadata inventory and parsed adapter share one convention list."
+        },
+        {
+          "id": "documentation-drift-no-longer-treats-home-relati",
+          "type": "fixed",
+          "title": "Documentation drift no longer treats home-relative paths (`~/.tmux.conf`) or unknown machine-shaped",
+          "description": "directories (`home/hypr/...`) as repository path claims. Conventional repository roots, explicit relative paths, single file-like names, and Markdown links remain claims."
+        },
+        {
+          "id": "a-targeted-structural-analysis-is-not-complete-w",
+          "type": "fixed",
+          "title": "A targeted structural analysis is not `complete` when its focus report carries a disclosed static",
+          "description": "gap, and an ambiguous focus names the candidate coordinates instead of repeating the qualified name."
+        },
+        {
+          "id": "a-concrete-line-count-inside-a-parenthetical-ann",
+          "type": "fixed",
+          "title": "A concrete line count inside a parenthetical annotation is bound to the path that introduces the",
+          "description": "parenthesis. \"`order_factory.go` (read in full, 97 lines) and `order.go` (read, 413 lines)\" had the 97 count assigned to order.go by distance, vetoing a corrected answer that already named the right file."
+        },
+        {
+          "id": "a-behavior-condition-redirects-to-cart-when-the",
+          "type": "fixed",
+          "title": "A behavior condition (\"redirects to `/cart` when the cart is missing\") is not a repository absence;",
+          "description": "a package directory does not refute a claim about a check inside it (\"no productcatalog existence check\" is not refuted by `backend/productcatalog/`); and an explicit open question (\"stays open pending a read of …\") is a limitation, not an unsupported claim."
+        },
+        {
+          "id": "a-path-named-to-say-it-was-not-opened-is-a-limit",
+          "type": "fixed",
+          "title": "A path named to say it was not opened is a limitation, not a source citation",
+          "description": "A paged source read keeps the document's opening window, so a chunked README no longer loses the definition that names the project."
+        },
+        {
+          "id": "common-domain-and-architecture-nouns-customer-co",
+          "type": "fixed",
+          "title": "Common domain and architecture nouns (`customer`, `color`, `documents`, `ui`, `adapters`, `ports`,",
+          "description": "`domain`) are not documentation-only claims. The provenance audit is for a specific documented term, not the product's ordinary subject vocabulary."
+        },
+        {
+          "id": "a-type-qualified-member-stockreserver-reserve-ht",
+          "type": "fixed",
+          "title": "A type-qualified member (`StockReserver.Reserve`, `httpHandler.Checkout`) is supported by its",
+          "description": "interface block or receiver declaration in the observed source; runtime status tokens (`NOT_OBSERVED`, `PARTIAL`) are not code entities; and a directive list item (\"files and lines you inspected\") is not a required project entity."
+        },
+        {
+          "id": "the-documentation-only-provenance-audit-compares",
+          "type": "fixed",
+          "title": "The documentation-only provenance audit compares against the full retained observation, not the",
+          "description": "capped answer vocabulary. A large source file has more than the 192-token output cap before the line that names its database driver, so `postgres` in `main.go` was reported as documentation-only and vetoed a source-verified answer. The runtime state block now also names the documentation-only terms before the answer, so the model can attribute them or read the source that carries them instead of learning the boundary from a rejected answer."
+        },
+        {
+          "id": "a-source-citation-backed-by-a-grep-shaped-observ",
+          "type": "fixed",
+          "title": "A source citation backed by a grep-shaped observation (`path:line",
+          "description": "content`) is credited when the cited line window contains an observed match. The model traced `OrderPaid` through `grep -rn`, cited the reported lines, and was told the file was never opened. A listing, a bare path, or a match outside the cited window still does not support the citation."
+        },
+        {
+          "id": "a-package-qualified-identifier-is-supported-by-i",
+          "type": "fixed",
+          "title": "A package-qualified identifier is supported by its declaration in the named package",
+          "description": "The run read `backend/checkout/bounded_context.go` (`func New`) and the answer's `checkout.New` was reviewed as an unobserved identifier. An undeclared member of the same package is still reviewed."
+        },
+        {
+          "id": "a-run-bounded-limitation-is-not-an-unavailable-c",
+          "type": "fixed",
+          "title": "A run-bounded limitation is not an unavailable capability",
+          "description": "\"The Readme could not be read before the evidence window closed\" reports the turn/evidence budget, not an inaccessible file. `I make no claim about test coverage`, `there is no static-vs-runtime comparison to report`, and `no runtime behavior to describe` are epistemic limits, not repository-absence conclusions. Path stems in the declined-read check now match whole tokens, so `authentication` is no longer attributed to an observed `auth` path."
+        },
+        {
+          "id": "a-negator-that-introduces-a-coordinated-subject",
+          "type": "fixed",
+          "title": "A negator that introduces a coordinated subject list now governs every item",
+          "description": "\"No tests, server, or binary were executed\" was reviewed twice — as an external-state claim that the server ran, and as the repository conclusion \"no tests\", even when the inventory had already reported 110 test files. One negator now distributes over the list; a clause with its own predicate (\"no tests were run, but the deployment was executed\") and a discourse marker (\"No, the server was executed\") keep their claim. The unexecuted-test report is a run fact, not an absence conclusion."
+        },
+        {
+          "id": "an-answer-correction-request-now-reports-the-sam",
+          "type": "fixed",
+          "title": "An answer-correction request now reports the same action surface it offers",
+          "description": "The answer review reopened the loop's tool set but the projection still published the previous answer-only verdict (\"no tool is available\"), so the model spent the correction turn reconciling contradictory runtime state. The correction request carries `Correcting`, removes only the answer-boundary closure, keeps authority/scope/language/budget exclusions, and is not answer-eligible."
+        },
+        {
+          "id": "a-directory-that-becomes-unreadable-no-longer-ke",
+          "type": "fixed",
+          "title": "A directory that becomes unreadable no longer keeps serving its last parsed declarations as current",
+          "description": "The retained record is marked `STALE`, excluded from lookups, references, calls, entrypoints, tests, and every graph, and makes `structural_complete` false. Recovering the entry clears the state and re-parses it."
+        },
+        {
+          "id": "a-medium-width-exact-chart-table-no-longer-trunc",
+          "type": "fixed",
+          "title": "A medium-width exact chart table no longer truncates numeric row labels",
+          "description": "`20,000` was shortened to `20,00`, which still looked like a number but changed the datum; numeric labels now force the stacked exact-value form instead of shrinking."
+        },
+        {
+          "id": "an-answer-that-retracts-an-identifier-is-no-long",
+          "type": "fixed",
+          "title": "An answer that retracts an identifier is no longer audited as a claim that the withdrawn name exists",
+          "description": "A rejected answer could not be repaired: the correction had to quote the wrong qualified name to retract it, so intent grounding rejected the fix for repeating the error it corrected. A sentence that withdraws a name is now outside the claim audit; an ordinary assertion of the same name is still reviewed."
+        },
+        {
+          "id": "a-documentation-reference-no-longer-narrows-a-pr",
+          "type": "fixed",
+          "title": "A documentation reference no longer narrows a project-wide account",
+          "description": "\"Facts documented by the README\" names the README as the source of one claim, but the extracted path target made the request look targeted, so the runtime could answer a source-verified architecture question from the README, a directory listing, and a structural overview. The documentation-axis request keeps its `repository_survey` requirement, which needs an implementation observation before the answer boundary opens."
+        },
+        {
+          "id": "a-negated-external-event-is-no-longer-audited-as",
+          "type": "fixed",
+          "title": "A negated external event is no longer audited as an assertion that it happened",
+          "description": "\"No tests were run and no server/database was executed\" was reviewed as \"external state the run never observed\"; the event check now requires the negator to attach to the event's own subject phrase, so \"no tests were run, but the deployment was executed\" is still a claim."
+        },
+        {
+          "id": "a-run-observation-is-no-longer-audited-as-a-repo",
+          "type": "fixed",
+          "title": "A run observation is no longer audited as a repository absence",
+          "description": "\"No source files were read beyond the README\" reports what this run inspected, not that the repository contains no source; the negated-quantity check now recognizes inspection predicates as run facts. \"No tests exist in this repository\" still needs coverage that can establish absence."
+        },
+        {
+          "id": "a-read-observation-stores-the-read-tool-s-line-n",
+          "type": "fixed",
+          "title": "A read observation stores the read tool's line-numbered display text",
+          "description": "The provenance check now strips that gutter before reading a document's opening definition, so a README's own project name (\"GoCommerce is an e-commerce application\") is treated as identity instead of an unobserved implementation claim, and a gutter line number is no longer audited as a documented metric."
+        },
+        {
+          "id": "a-bare-document-target-target-content-readme-tar",
+          "type": "fixed",
+          "title": "A bare document target (`target_content:README`, `target_state:README`) now resolves to the",
+          "description": "observed documentation file with the same name (README.md, LICENSE.txt, CHANGELOG.rst). A root document wins over a nested one, and an ambiguous set stays unresolved. Previously the requirement could never be satisfied, so an investigation re-read the README until the run stalled."
+        },
+        {
+          "id": "a-dotfile-request-update-gitignore-file-read-bac",
+          "type": "fixed",
+          "title": "A dotfile request (`update .gitignore file`, `read backend/.env`) now names a literal path target",
+          "description": "The path tokenizer dropped the leading dot, so the contract was ambiguous and the task could never prove the named file changed."
+        },
+        {
+          "id": "a-read-only-probe-after-a-successful-check-git-s",
+          "type": "fixed",
+          "title": "A read-only probe after a successful check (`git status`, a network fetch) no longer reopens the",
+          "description": "verification obligation when the host edit journal observed the run. The journal pins the workspace identity at the check and at run end; equal identities prove nothing changed, and a different identity reopens the obligation even when the changed path was expected. Without a captured journal, a write-capable execution still owes a later check."
+        },
+        {
+          "id": "editing-gitignore-no-longer-attributes-every-new",
+          "type": "fixed",
+          "title": "Editing `.gitignore` no longer attributes every newly ignored path to the edit",
+          "description": "The checkpoint diff compares the before and after captures under their own ignore rules, so a path that only became invisible is not reported as a file change, and a path-scoped `.gitignore` task is not a scope violation."
+        },
+        {
+          "id": "non-go-structural-intelligence-on-a-typescript-t",
+          "type": "fixed",
+          "title": "Non-Go structural intelligence on a TypeScript/TSX project",
+          "description": "A default `make build` produced the Go-only adapter set, so `structure` reported `adapters: go`, `parsed_files: 0/77`, and `structural: UNSUPPORTED` even though the tree-sitter adapters existed. The capability was never missing; the default build did not compile it. The portable build still reports those sources as `UNSUPPORTED`, and `ohgo doctor` now names the rebuild command."
+        }
+      ]
     }
   }
 }
