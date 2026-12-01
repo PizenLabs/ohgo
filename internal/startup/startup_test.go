@@ -1513,3 +1513,35 @@ func TestEnsureVerifiesTheIgnoreRuleItReports(t *testing.T) {
 		t.Errorf("output claims coverage without it: %q", out.String())
 	}
 }
+
+// The initialization fast path must repair a copied project.yml whose root
+// still names the original checkout. Leaving it stale lets a later serve or
+// state lookup drift to the similarly named tree.
+func TestEnsureRepairsStaleProjectRoot(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, project.DirName)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := "id: stable-id\nname: site\nroot: /some/other/checkout\nuser:\n  name: alice\n"
+	if err := os.WriteFile(project.Path(root), []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Ensure(root, Deps{
+		LoadSettings:  func() (config.Settings, error) { return config.Default(), nil },
+		CommitProject: project.EnsureWith,
+	})
+	if err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+	if res.Project.ID != "stable-id" || !project.SameRoot(res.Project.Root, project.Root(root)) {
+		t.Fatalf("identity = %+v, want the stable id with the current root", res.Project)
+	}
+	reloaded, found, err := project.Load(root)
+	if err != nil || !found {
+		t.Fatalf("Load = %v found=%v", err, found)
+	}
+	if !project.SameRoot(reloaded.Root, project.Root(root)) {
+		t.Fatalf("persisted root = %q, want the current checkout", reloaded.Root)
+	}
+}
