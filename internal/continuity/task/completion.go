@@ -610,6 +610,14 @@ func (c *Controller) checkDiagnosisChain(change EvidenceRecord, verified []Evide
 		return "", "", err
 	}
 	diagnoses := c.diagnosesBefore(change)
+	// A reference-bound run selects its target; a failing observation of a
+	// sibling component is not a second defect the request asked to settle.
+	if c.evidence != nil {
+		scoped := scopedTaskCandidates(c.task.Contract, c.evidence.Candidates)
+		if selected, ok := c.referenceScopedCandidate(change, scoped); ok {
+			diagnoses = recordsForCandidate(diagnoses, selected)
+		}
+	}
 	if len(diagnoses) == 0 {
 		return "", "", fmt.Errorf("%w: the request states a defect but no failing %s observation of the target preceded the change",
 			ErrUnprovenCompletion, strings.ToLower(string(required)))
@@ -662,6 +670,12 @@ func (c *Controller) checkCandidateArbitration(change EvidenceRecord, verified [
 	}
 	class := agent.ObservationClass(required)
 	candidates := scopedTaskCandidates(c.task.Contract, c.evidence.Candidates)
+	// The reference image is the request's own disambiguation. The first
+	// candidate bound to it is the target; every other enumerated animation
+	// is an unrelated observation, not an obligation.
+	if selected, ok := c.referenceScopedCandidate(change, candidates); ok {
+		candidates = []agent.TargetCandidate{selected}
+	}
 	var failed, unobserved []string
 	for _, candidate := range candidates {
 		diagnosed := false
@@ -759,6 +773,82 @@ func scopedTaskCandidates(intent *contract.IntentContract, candidates []agent.Ta
 		return candidates
 	}
 	return matching
+}
+
+// referenceScopedCandidate returns the candidate the first reference-bound
+// observation selected before the change. It mirrors the evaluator's
+// referenceScope: a reference image is the request's own disambiguation, so a
+// later observation of a sibling component is additional evidence, not a
+// second obligation.
+func (c *Controller) referenceScopedCandidate(change EvidenceRecord, candidates []agent.TargetCandidate) (agent.TargetCandidate, bool) {
+	var zero agent.TargetCandidate
+	if c.task.Contract == nil || len(candidates) == 0 {
+		return zero, false
+	}
+	reference := contract.ReferenceImage(c.task.Contract.Objective)
+	if reference == "" {
+		return zero, false
+	}
+	changeSeq, changeSeqOK := c.observationSeq(change)
+	var selected agent.TargetCandidate
+	found := false
+	bestSeq := 0
+	var bestAt time.Time
+	for _, record := range c.task.Context.Evidence {
+		if record.Validity != EvidenceCurrent || record.Reference == "" ||
+			!contract.SameReference(record.Reference, reference) {
+			continue
+		}
+		if record.ID == change.ID {
+			continue
+		}
+		seq := 0
+		if changeSeqOK {
+			resolved, ok := c.observationSeq(record)
+			if !ok || resolved >= changeSeq {
+				continue
+			}
+			seq = resolved
+		} else if !record.At.Before(change.At) {
+			continue
+		}
+		candidate, matched := candidateForRecord(candidates, record)
+		if !matched {
+			continue
+		}
+		switch {
+		case !found:
+			selected, found, bestSeq, bestAt = candidate, true, seq, record.At
+		case changeSeqOK && seq < bestSeq:
+			selected, bestSeq = candidate, seq
+		case !changeSeqOK && record.At.Before(bestAt):
+			selected, bestAt = candidate, record.At
+		}
+	}
+	return selected, found
+}
+
+// candidateForRecord returns the candidate an observation bound. The explicit
+// candidate id is authoritative; a selector match is the fallback for a check
+// that named only the rendered target.
+func candidateForRecord(candidates []agent.TargetCandidate, record EvidenceRecord) (agent.TargetCandidate, bool) {
+	for _, candidate := range candidates {
+		if recordMatchesCandidate(record, candidate) {
+			return candidate, true
+		}
+	}
+	return agent.TargetCandidate{}, false
+}
+
+// recordsForCandidate keeps the observations bound to one candidate.
+func recordsForCandidate(records []EvidenceRecord, candidate agent.TargetCandidate) []EvidenceRecord {
+	out := make([]EvidenceRecord, 0, len(records))
+	for _, record := range records {
+		if recordMatchesCandidate(record, candidate) {
+			out = append(out, record)
+		}
+	}
+	return out
 }
 
 func recordMatchesCandidate(record EvidenceRecord, candidate agent.TargetCandidate) bool {

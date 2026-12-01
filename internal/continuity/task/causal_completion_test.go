@@ -2,6 +2,7 @@ package task
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
@@ -193,5 +194,121 @@ func TestDurableReferenceBindingRejectsMissingBinding(t *testing.T) {
 	})
 	if _, err := controller.CompleteWithEvidence(CompletionEvidence{Complete: true}); !errors.Is(err, ErrUnprovenCompletion) {
 		t.Fatalf("completion error = %v, want ErrUnprovenCompletion", err)
+	}
+}
+
+// A reference image is the request's own disambiguation. It must scope the
+// durable candidate arbitration to the candidate the first reference-bound
+// observation selected; requiring every enumerated animation would leave a
+// settled row repair in NEEDS_REVIEW.
+func TestDurableReferenceScopesCandidateArbitration(t *testing.T) {
+	controller := NewController(NewStore(t.TempDir()), nil)
+	intent := workspace.BuildIntentContract(`Fix the projects row so it loops continuously without a gap. @"reference.png"`)
+	if intent.Kind != workspace.ObjectiveMutation || !intent.DiagnosisRequired {
+		t.Fatalf("intent = %+v, want a diagnosed mutation", intent)
+	}
+	if _, err := controller.Begin(intent, nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	target := agent.TargetIdentity{Kind: "browser", Primary: ".projects__track"}
+	reference := "reference.png"
+	candidates := []agent.TargetCandidate{{ID: "target-projects", Selector: ".projects__track", Role: "animated row"}}
+	for _, selector := range []string{
+		".ambient__orb--one", ".ambient__orb--two", ".caret", ".marquee__track",
+		".orbital__core", ".orbital__ring--outer", ".status-dot",
+	} {
+		candidates = append(candidates, agent.TargetCandidate{ID: "target-" + strings.TrimPrefix(selector, "."), Selector: selector})
+	}
+	controller.ObserveTurns([]agent.Turn{
+		{Results: []agent.ToolOutcome{{
+			CallID: "targets-1", ToolName: "targets",
+			Result: agent.Result{Text: "targets", Finished: true, Candidates: candidates},
+		}}},
+		{Results: []agent.ToolOutcome{{
+			CallID: "diagnose-1", ToolName: "verify",
+			Result: agent.Result{
+				Text: "verification: FAIL", IsError: true, Executes: true, Finished: true,
+				FailureClass: agent.ToolFailureVerification,
+				Diagnosis: &agent.VerificationEvidence{
+					Command: "verify", Class: agent.VerificationCoverage, Target: target,
+					CandidateID: "target-projects", Reference: reference,
+				},
+			},
+		}}},
+		{Results: []agent.ToolOutcome{{
+			CallID: "write-1", ToolName: "write", Args: map[string]any{"path": "styles.css"},
+			Result: agent.Result{Text: "wrote", Mutates: true, Details: map[string]any{
+				"path": "styles.css", "bytes": 10, "diff": "changed",
+			}},
+		}}},
+		{Results: []agent.ToolOutcome{{
+			CallID: "verify-1", ToolName: "verify",
+			Result: agent.Result{
+				Text: "verification: PASS", Executes: true, Finished: true, Verifies: true,
+				Verification: &agent.VerificationEvidence{
+					Command: "verify", Class: agent.VerificationCoverage, Target: target,
+					CandidateID: "target-projects", Reference: reference,
+				},
+			},
+		}}},
+	})
+	completed, err := controller.CompleteWithEvidence(CompletionEvidence{Complete: true})
+	if err != nil {
+		t.Fatalf("CompleteWithEvidence: %v", err)
+	}
+	proof, ok := completed.CompletionProof()
+	if !ok || proof.CandidateID != "target-projects" || proof.Reference != reference {
+		t.Fatalf("proof = %+v, want the reference-bound candidate", proof)
+	}
+}
+
+// Without a reference, the durable boundary still requires every enumerated
+// candidate to be observed. Reference scoping must not weaken the sweep.
+func TestDurableUnreferencedCandidateStillRequiresObservation(t *testing.T) {
+	controller := NewController(NewStore(t.TempDir()), nil)
+	intent := workspace.BuildIntentContract("Fix the projects row so it loops continuously without a gap.")
+	if _, err := controller.Begin(intent, nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	target := agent.TargetIdentity{Kind: "browser", Primary: ".projects__track"}
+	controller.ObserveTurns([]agent.Turn{
+		{Results: []agent.ToolOutcome{{
+			CallID: "targets-1", ToolName: "targets",
+			Result: agent.Result{Text: "targets", Finished: true, Candidates: []agent.TargetCandidate{
+				{ID: "target-projects", Selector: ".projects__track"},
+				{ID: "target-marquee", Selector: ".marquee__track"},
+			}},
+		}}},
+		{Results: []agent.ToolOutcome{{
+			CallID: "diagnose-1", ToolName: "verify",
+			Result: agent.Result{
+				Text: "verification: FAIL", IsError: true, Executes: true, Finished: true,
+				FailureClass: agent.ToolFailureVerification,
+				Diagnosis: &agent.VerificationEvidence{
+					Command: "verify", Class: agent.VerificationCoverage, Target: target,
+					CandidateID: "target-projects",
+				},
+			},
+		}}},
+		{Results: []agent.ToolOutcome{{
+			CallID: "write-1", ToolName: "write", Args: map[string]any{"path": "styles.css"},
+			Result: agent.Result{Text: "wrote", Mutates: true, Details: map[string]any{
+				"path": "styles.css", "bytes": 10, "diff": "changed",
+			}},
+		}}},
+		{Results: []agent.ToolOutcome{{
+			CallID: "verify-1", ToolName: "verify",
+			Result: agent.Result{
+				Text: "verification: PASS", Executes: true, Finished: true, Verifies: true,
+				Verification: &agent.VerificationEvidence{
+					Command: "verify", Class: agent.VerificationCoverage, Target: target,
+					CandidateID: "target-projects",
+				},
+			},
+		}}},
+	})
+	_, err := controller.CompleteWithEvidence(CompletionEvidence{Complete: true})
+	if !errors.Is(err, ErrUnprovenCompletion) || !strings.Contains(err.Error(), "unobserved") {
+		t.Fatalf("completion error = %v, want the unobserved-candidate refusal", err)
 	}
 }
