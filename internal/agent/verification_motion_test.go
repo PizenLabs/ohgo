@@ -16,25 +16,25 @@ func motionClaimIntent() contract.IntentContract {
 	}
 }
 
-// A continuity claim needs a measured seam. A behavioral snapshot and a
-// movement sample each establish something real, but neither can show that the
-// loop closes; only the loop class can.
-func TestLoopClaimRequiresMeasuredCycle(t *testing.T) {
+// A "no gap" continuity claim needs sampled coverage, not merely a measured
+// cycle. A closed cycle can leave a visible hole, so only COVERAGE supports
+// the spatial half of the sentence.
+func TestCoverageClaimRequiresSampledCoverage(t *testing.T) {
 	intent := motionClaimIntent()
 	answer := "The projects row now loops continuously with no gap."
-	for _, class := range []VerificationClass{VerificationBehavioral, VerificationMotion} {
+	for _, class := range []VerificationClass{VerificationBehavioral, VerificationMotion, VerificationLoop} {
 		turns := []Turn{mutationTurn(), classedVerification(class, contract.CheckAny)}
 		if assessment := AssessVerificationClaims(intent, turns, answer); assessment.Pass() {
-			t.Fatalf("%s evidence published a continuity claim: %+v", class, assessment)
+			t.Fatalf("%s evidence published a coverage claim: %+v", class, assessment)
 		}
 	}
 	turns := []Turn{
 		mutationTurn(),
-		classedVerification(VerificationBehavioral, contract.CheckAny),
 		classedVerification(VerificationLoop, contract.CheckAny),
+		classedVerification(VerificationCoverage, contract.CheckAny),
 	}
 	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
-		t.Fatalf("a measured cycle did not support the claim: %+v", assessment.Reasons)
+		t.Fatalf("sampled coverage did not support the claim: %+v", assessment.Reasons)
 	}
 }
 
@@ -69,17 +69,18 @@ func TestPerformanceClaimNeedsItsOwnMeasurement(t *testing.T) {
 
 // The reported failure mode: a correct loop fix and a passing measurement of
 // the cycle must publish. Before the loop class existed, this exact answer was
-// withdrawn and the task ended as review.
-func TestVerifiedLoopAnswerCompletes(t *testing.T) {
+// withdrawn and the task ended as review. The benchmark later showed that a
+// cycle alone still permits a gap, so the answer now needs sampled coverage.
+func TestVerifiedCoverageAnswerCompletes(t *testing.T) {
 	intent := motionClaimIntent()
 	turns := []Turn{
 		mutationTurn(),
-		classedVerification(VerificationLoop, contract.CheckAny),
+		classedVerification(VerificationCoverage, contract.CheckAny),
 		answerTurn("The projects row now loops continuously with no gap."),
 	}
 	verdict := EvaluateTaskCompletion(CompletionInput{Turns: turns, Contract: intent})
 	if !verdict.Complete() {
-		t.Fatalf("a measured loop did not complete: state=%s reason=%s", verdict.State, verdict.Reason)
+		t.Fatalf("sampled coverage did not complete: state=%s reason=%s", verdict.State, verdict.Reason)
 	}
 }
 
@@ -102,5 +103,20 @@ func TestRuntimeStateExceptionDoesNotCoverPerformance(t *testing.T) {
 	assessment := AssessVerificationClaims(intent, turns, "The page is running smoothly.")
 	if assessment.Pass() {
 		t.Fatalf("a live process published a performance claim: %+v", assessment)
+	}
+}
+
+// A static layout can sit flush with no gap without any cycle being measured.
+// The seam wording is a continuity claim only when the same sentence claims
+// motion; otherwise geometry is the evidence the claim actually needs.
+func TestSpatialGapSentenceIsNotAContinuityClaim(t *testing.T) {
+	intent := motionClaimIntent()
+	layout := []Turn{mutationTurn(), classedVerification(VerificationBehavioral, contract.CheckAny)}
+	if assessment := AssessVerificationClaims(intent, layout, "The cards now sit flush with no gap."); !assessment.Pass() {
+		t.Fatalf("a static layout claim demanded a measured cycle: %+v", assessment.Reasons)
+	}
+	seam := []Turn{mutationTurn(), classedVerification(VerificationMotion, contract.CheckAny)}
+	if assessment := AssessVerificationClaims(intent, seam, "The carousel scrolls without a gap."); assessment.Pass() {
+		t.Fatalf("a motion seam claim passed without a measured cycle: %+v", assessment)
 	}
 }

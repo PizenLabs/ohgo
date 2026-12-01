@@ -300,7 +300,13 @@ func runHeadlessTurnAs(ctx context.Context, loop *agent.Loop, root string, out i
 	defer loop.SetProjectionHook(nil)
 	defer loop.SetProjectionReportHook(nil)
 
-	request := append(append([]agent.Message(nil), history...), agent.UserMessage{Text: text})
+	user, mentionContext := resolveTurnMentions(root, text, loop.Model(), func(warning string) {
+		_, _ = fmt.Fprintln(os.Stderr, "ohgo: "+warning)
+	})
+	if strings.TrimSpace(mentionContext) != "" {
+		loop.SetRuntimeContext(append(loop.RuntimeContext(), mentionContext))
+	}
+	request := append(append([]agent.Message(nil), history...), user)
 	turns, err := loop.Run(ctx, request)
 	// The loop returns the context error when it observes it; make the
 	// cancellation authoritative even if the final provider call happened to

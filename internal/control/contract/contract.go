@@ -217,6 +217,98 @@ const (
 	CheckVet VerificationCheck = "vet"
 )
 
+// Observation is the weakest observation modality that can establish a
+// requirement.
+//
+// A check kind (test, build, vet) says what command ran; an observation says
+// what the command could actually see. A static build cannot establish that a
+// rendered page loops, and a single rendered snapshot cannot establish motion.
+// The contract records the modality the user's stated outcome requires, so
+// completion cannot accept a check that proves a different property merely
+// because it exited zero.
+type Observation string
+
+// Observation classes, ordered from weakest to strongest.
+const (
+	// ObserveTest requires code to have run: a test run or a live
+	// observation. It is the minimum for a stated value, a crash that must
+	// stop, or any other outcome a static build cannot establish.
+	ObserveTest Observation = "test"
+	// ObserveBehavioral requires a live service or browser observation of the
+	// rendered result. A build or an isolated unit test does not observe it.
+	ObserveBehavioral Observation = "behavioral"
+	// ObserveVisual requires an observation of the rendered appearance: the
+	// resolved compositing a visitor sees (an edge fade, opacity, border, or
+	// color). A behavioural observation proves the page rendered and ran; it
+	// does not prove how a surface looked. Appearance is an independent
+	// property, so only a visual observation establishes it.
+	ObserveVisual Observation = "visual"
+	// ObserveMotion requires a property sampled across an animation timeline.
+	// A single rendered snapshot cannot establish movement.
+	ObserveMotion Observation = "motion"
+	// ObserveLoop requires a complete motion cycle: the advance over one
+	// iteration was measured against the repeated unit, or the sampled state
+	// returned to its start. Only this class can support a continuity claim.
+	ObserveLoop Observation = "loop"
+	// ObserveCoverage requires a complete motion cycle plus spatial coverage:
+	// at every sampled phase the repeated items cover the viewport and no gap
+	// exceeds the declared tolerance. A mathematically closed cycle can still
+	// leave a visible hole, so a loop measurement alone is not enough for a
+	// gap/empty-space outcome.
+	ObserveCoverage Observation = "coverage"
+	// ObservePerformance requires a timing or resource measurement: frame
+	// timing, latency, or load cost. No current capability produces it, so a
+	// requirement that names it is unmeasurable rather than merely unmet. A
+	// motion sample or a rendered snapshot must never imply it.
+	ObservePerformance Observation = "performance"
+)
+
+// Rank orders observations by strength. The empty observation requires no
+// modality and ranks zero.
+func (o Observation) Rank() int {
+	switch o {
+	case ObservePerformance:
+		return 7
+	case ObserveCoverage:
+		return 6
+	case ObserveLoop:
+		return 5
+	case ObserveMotion:
+		return 4
+	case ObserveVisual:
+		return 3
+	case ObserveBehavioral:
+		return 2
+	case ObserveTest:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// Covers reports whether this observation can establish the required one.
+//
+// Timing is a different property, not a stronger motion observation: a
+// measured cycle says nothing about frame cost, and a performance measurement
+// says nothing about whether the rendered result loops. Every other class
+// implies the weaker ones (a measured cycle is also a movement sample and a
+// live observation; a covered cycle is also a loop).
+func (o Observation) Covers(required Observation) bool {
+	if required == Observation("") {
+		return true
+	}
+	if required == ObserveVisual {
+		// Appearance is a distinct property: a motion sample, a loop
+		// measurement, or a rendered behavioral check says the page ran, not
+		// how its surface looked. Only a visual observation covers it.
+		return o == ObserveVisual
+	}
+	if o == ObservePerformance || required == ObservePerformance {
+		return o == required
+	}
+	return o.Rank() >= required.Rank()
+}
+
 // VerificationRequirement is one behavioural check the request asks for.
 type VerificationRequirement struct {
 	// Kind is any-check or scope-check.
@@ -228,6 +320,10 @@ type VerificationRequirement struct {
 	// Check is the kind of check that satisfies the requirement. The zero
 	// value means CheckAny.
 	Check VerificationCheck
+	// Observation is the weakest observation class that satisfies the
+	// requirement. Empty accepts any successful check. It is additive and
+	// serialized so a resumed task keeps the modality its objective required.
+	Observation Observation `json:"observation,omitempty"`
 }
 
 // EffectiveCheck returns Check, or CheckAny when the field is unset.
@@ -274,6 +370,12 @@ type IntentContract struct {
 	// no behavioural success condition. It is the only field that downgrades a
 	// run before any execution happens; it never grants anything.
 	Ambiguous bool
+	// DiagnosisRequired reports that the request states a defect to repair, so
+	// a successful result is not enough: the runtime must have observed the
+	// target failing before the change and the same target recovering after it.
+	// It is set from the request's own defect wording and never grants
+	// authority. A feature request ("add a carousel") is not a diagnosis.
+	DiagnosisRequired bool `json:"diagnosisRequired,omitempty"`
 	// ConditionalMutation reports that the request stages an investigation or
 	// understanding phase before a conditional future change ("investigate
 	// first; if the issue is confirmed, fix it"). Kind remains Mutation so the
@@ -368,6 +470,7 @@ func (c IntentContract) InformationalPhase() IntentContract {
 	phase.Verification = nil
 	phase.BehavioralObjective = false
 	phase.Ambiguous = false
+	phase.DiagnosisRequired = false
 	phase.Issues = nil
 	return phase
 }

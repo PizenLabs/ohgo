@@ -15,6 +15,14 @@ const (
 	MaxVerifyMotionSamples     = 12
 	DefaultVerifyMotionToler   = 2.0
 	MaxVerifyMotionSelector    = 512
+	// DefaultVerifyGapTolerance is the widest blank span a covered row may
+	// show, in CSS pixels. It is larger than a normal flex gap so subpixel
+	// rounding does not fail a correct page, and far smaller than the empty
+	// region a broken carousel leaves behind.
+	DefaultVerifyGapTolerance = 32.0
+	// MaxVerifyGapTolerance caps a caller's tolerance so a check cannot be
+	// widened until any visible hole passes.
+	MaxVerifyGapTolerance = 64.0
 )
 
 // verifyMotionSpec asks a browser check to sample one element's animation
@@ -31,6 +39,12 @@ type verifyMotionSpec struct {
 	Property  string
 	Samples   int
 	Tolerance float64
+	// Cover names the viewport the moving items must fill. Items names the
+	// repeated children; both are set together. When set, every sampled phase
+	// must cover Cover with no gap wider than MaxGap.
+	Cover  string
+	Items  string
+	MaxGap float64
 }
 
 // verifyMotionSample is one phase of the animation timeline.
@@ -46,12 +60,24 @@ type verifyMotionMeasurement struct {
 	Observation verifyMotionObservation
 }
 
+// verifyCoverageSample is the spatial state at one phase of the timeline.
+type verifyCoverageSample struct {
+	Progress float64 `json:"progress"`
+	Covered  bool    `json:"covered"`
+	Gap      float64 `json:"gap"`
+	// MaskGap is the widest fully transparent edge or hole in the cover's
+	// mask. It is a blank region the gap tolerance must not absorb: a mask
+	// fade hides content even when the same distance between cards is normal.
+	MaskGap float64 `json:"maskGap,omitempty"`
+}
+
 // verifyMotionObservation is what the page reported for one viewport.
 type verifyMotionObservation struct {
-	Found    bool                 `json:"found"`
-	Infinite bool                 `json:"infinite"`
-	Duration float64              `json:"duration"`
-	Samples  []verifyMotionSample `json:"samples"`
+	Found    bool                   `json:"found"`
+	Infinite bool                   `json:"infinite"`
+	Duration float64                `json:"duration"`
+	Samples  []verifyMotionSample   `json:"samples"`
+	Coverage []verifyCoverageSample `json:"coverage,omitempty"`
 }
 
 // verifyMotionSchema is the model-facing animation sampling schema.
@@ -62,8 +88,11 @@ func verifyMotionSchema() map[string]any {
 		"required":             []string{"selector"},
 		"description": "Sample one element's animation across its own timeline after load. " +
 			"A moving element needs this: a static snapshot cannot establish that anything moves. " +
+			"Without repeat, the check observes movement only and does not assert a loop seam. " +
 			"Set repeat to the selector of the repeated unit when the animation is a strip or carousel; " +
-			"the cycle advance must then equal that element's size, which is what makes the loop seamless.",
+			"the cycle advance must then equal that element's size, which is what makes the loop seamless. " +
+			"For a gap or empty-space outcome, also set cover and items: every sampled phase must fill the " +
+			"viewport, so a closed cycle with a visible hole fails.",
 		"properties": map[string]any{
 			"selector": map[string]any{
 				"type":        "string",
@@ -91,6 +120,20 @@ func verifyMotionSchema() map[string]any {
 				"maximum":     MaxVerifyTolerance,
 				"description": "Allowed difference in CSS pixels for the cycle advance. Defaults to 2.",
 			},
+			"cover": map[string]any{
+				"type":        "string",
+				"description": "Selector of the viewport the moving items must fill. Set with items.",
+			},
+			"items": map[string]any{
+				"type":        "string",
+				"description": "Selector of the repeated children that fill cover (for example, .project-card).",
+			},
+			"maxGap": map[string]any{
+				"type":        "number",
+				"minimum":     0.0,
+				"maximum":     MaxVerifyGapTolerance,
+				"description": "Widest allowed blank span between painted items or at a painted viewport edge, in CSS pixels. A CSS mask's faded edge or transparent hole counts as a blank span. Defaults to 32.",
+			},
 		},
 	}
 }
@@ -108,6 +151,7 @@ func parseMotion(raw any) (*verifyMotionSpec, error) {
 		Property:  "transform",
 		Samples:   DefaultVerifyMotionSamples,
 		Tolerance: DefaultVerifyMotionToler,
+		MaxGap:    DefaultVerifyGapTolerance,
 	}
 	selector, _ := entry["selector"].(string)
 	spec.Selector = strings.TrimSpace(selector)
@@ -135,6 +179,31 @@ func parseMotion(raw any) (*verifyMotionSpec, error) {
 			return nil, fmt.Errorf("motion samples must be between %d and %d", MinVerifyMotionSamples, MaxVerifyMotionSamples)
 		}
 		spec.Samples = value
+	}
+	if cover, ok := entry["cover"].(string); ok {
+		spec.Cover = strings.TrimSpace(cover)
+	}
+	if items, ok := entry["items"].(string); ok {
+		spec.Items = strings.TrimSpace(items)
+	}
+	if (spec.Cover == "") != (spec.Items == "") {
+		return nil, fmt.Errorf("motion cover and items must be set together")
+	}
+	if len(spec.Cover) > MaxVerifyMotionSelector || len(spec.Items) > MaxVerifyMotionSelector {
+		return nil, fmt.Errorf("motion cover/items exceed %d characters", MaxVerifyMotionSelector)
+	}
+	if maxGap, ok := entry["maxGap"]; ok {
+		if spec.Cover == "" {
+			return nil, fmt.Errorf("motion maxGap requires cover and items")
+		}
+		value, err := number(maxGap)
+		if err != nil {
+			return nil, fmt.Errorf("motion maxGap: %w", err)
+		}
+		if value < 0 || value > MaxVerifyGapTolerance {
+			return nil, fmt.Errorf("motion maxGap must be between 0 and %g", MaxVerifyGapTolerance)
+		}
+		spec.MaxGap = value
 	}
 	if tolerance, ok := entry["tolerance"]; ok {
 		value, err := number(tolerance)
@@ -189,44 +258,64 @@ func evaluateMotion(spec *verifyMotionSpec, observed *verifyMotionObservation, r
 	if !moves {
 		return []string{fmt.Sprintf("%s does not move across its timeline (every sample is %q)", spec.Selector, first)}, false
 	}
-	if spec.Repeat == "" && !observed.Infinite {
-		// A finite, non-repeating animation has no seam to measure. The
-		// movement observation alone is the truthful result.
-		return nil, false
+	if spec.Repeat == "" {
+		// Without a declared repeated unit there is no seam to measure. The
+		// movement observation is the truthful result; asserting closure here
+		// falsely failed alternate and stepped animations whose one-iteration
+		// endpoints differ by design. A caller that needs a loop names the
+		// repeated unit, and the branch below measures the seam.
+		failures, _ := evaluateCoverage(spec, observed)
+		return failures, false
 	}
-	if spec.Repeat != "" {
-		unit, ok := rects[spec.Repeat]
-		if !ok || unit == nil {
-			return []string{fmt.Sprintf("%s repeated unit was not found", spec.Repeat)}, false
-		}
-		dx, dy, ok := motionDelta(first, last)
-		if !ok {
-			return []string{fmt.Sprintf("%s samples %q and %q are not a measurable transform", spec.Selector, first, last)}, false
-		}
-		size := unit.Width
-		axis := "width"
-		if math.Abs(dy) > math.Abs(dx) {
-			size = unit.Height
-			axis = "height"
-		}
-		advance := math.Hypot(dx, dy)
-		if advance == 0 {
-			return []string{fmt.Sprintf("%s does not advance over one cycle", spec.Selector)}, false
-		}
-		if math.Abs(advance-size) > spec.Tolerance {
-			return []string{fmt.Sprintf(
-				"%s advances %gpx over one cycle but %s %s is %gpx (tolerance %g)",
-				spec.Selector, advance, spec.Repeat, axis, size, spec.Tolerance)}, false
-		}
+	unit, ok := rects[spec.Repeat]
+	if !ok || unit == nil {
+		return []string{fmt.Sprintf("%s repeated unit was not found", spec.Repeat)}, false
+	}
+	dx, dy, ok := motionDelta(first, last)
+	if !ok {
+		return []string{fmt.Sprintf("%s samples %q and %q are not a measurable transform", spec.Selector, first, last)}, false
+	}
+	size := unit.Width
+	axis := "width"
+	if math.Abs(dy) > math.Abs(dx) {
+		size = unit.Height
+		axis = "height"
+	}
+	advance := math.Hypot(dx, dy)
+	if advance == 0 {
+		return []string{fmt.Sprintf("%s does not advance over one cycle", spec.Selector)}, false
+	}
+	if math.Abs(advance-size) > spec.Tolerance {
+		return []string{fmt.Sprintf(
+			"%s advances %gpx over one cycle but %s %s is %gpx (tolerance %g)",
+			spec.Selector, advance, spec.Repeat, axis, size, spec.Tolerance)}, false
+	}
+	return evaluateCoverage(spec, observed)
+}
+
+// evaluateCoverage applies the spatial half of a covered-cycle check. A cycle
+// that advances by exactly one unit can still leave a hole at some phase; the
+// requested "no gap" outcome is only established when every sampled phase
+// covers the viewport within the declared tolerance.
+func evaluateCoverage(spec *verifyMotionSpec, observed *verifyMotionObservation) ([]string, bool) {
+	if spec.Cover == "" && spec.Items == "" {
 		return nil, true
 	}
-	// An infinite animation without a named repeat must return to its start:
-	// that is the only seam the runtime can measure without assuming content
-	// periodicity. A strip that advances needs repeat set.
-	if !motionValueEqual(first, last, movementTolerance) {
+	if len(observed.Coverage) == 0 {
+		return []string{fmt.Sprintf("%s coverage was not sampled", spec.Cover)}, false
+	}
+	for _, sample := range observed.Coverage {
+		if sample.Covered {
+			continue
+		}
+		if sample.MaskGap > 0.5 {
+			return []string{fmt.Sprintf(
+				"%s leaves a %.1fpx transparent mask gap at %.0f%% of the cycle; a mask fade or hole is not coverage",
+				spec.Cover, sample.Gap, sample.Progress*100)}, false
+		}
 		return []string{fmt.Sprintf(
-			"%s animation is infinite but does not return to its start (%q → %q); set repeat to the repeated unit",
-			spec.Selector, first, last)}, false
+			"%s leaves a %.1fpx gap at %.0f%% of the cycle (max %.1fpx)",
+			spec.Cover, sample.Gap, sample.Progress*100, spec.MaxGap)}, false
 	}
 	return nil, true
 }
@@ -248,6 +337,16 @@ func motionText(spec *verifyMotionSpec, motion []verifyMotionMeasurement, boxes 
 	}
 	var parts []string
 	for _, measurement := range motion {
+		if len(measurement.Observation.Coverage) > 0 {
+			maxGap := 0.0
+			for _, sample := range measurement.Observation.Coverage {
+				if sample.Gap > maxGap {
+					maxGap = sample.Gap
+				}
+			}
+			parts = append(parts, fmt.Sprintf("%s coverage %d phases, max gap %.1fpx",
+				measurement.Viewport, len(measurement.Observation.Coverage), maxGap))
+		}
 		observed := measurement.Observation
 		viewport := measurement.Viewport.String()
 		samples := len(observed.Samples)
@@ -272,7 +371,7 @@ func motionText(spec *verifyMotionSpec, motion []verifyMotionMeasurement, boxes 
 				continue
 			}
 			if observed.Infinite {
-				parts = append(parts, fmt.Sprintf("%s returns to start over %d samples", viewport, samples))
+				parts = append(parts, fmt.Sprintf("%s moved over %d samples; no repeated unit declared", viewport, samples))
 				continue
 			}
 		}

@@ -16,7 +16,8 @@ func verifyMeasureSchema() map[string]any {
 		"maxItems": float64(MaxVerifyMeasure),
 		"description": "Selectors whose bounding boxes are reported in the result without asserting anything. " +
 			"Use this to read widths, heights, and positions before choosing an assertion; never invent a " +
-			"failing min/max to discover a value. Requires the browser check kind.",
+			"failing min/max to discover a value. A selector that is not in the rendered page is reported " +
+			"as not found. Requires the browser check kind.",
 		"items": map[string]any{
 			"type":      "string",
 			"minLength": 1,
@@ -69,27 +70,40 @@ func parseMeasure(raw any) ([]string, error) {
 // A failure-only report made the model invent min/max bounds (99999) to read a
 // width, which failed whole checks and spent three more service starts. The
 // values are a legitimate observation, so they belong in the result text.
-func measuredText(selectors []string, measurements []verifyGeometryMeasurement) string {
-	if len(selectors) == 0 || len(measurements) == 0 {
+//
+// Every requested selector is named for every viewport, including an absent
+// one. Returning an empty string when nothing was found made a measure-only
+// PASS read as if the element had been observed; a transient element that is
+// not in the initial DOM is a "not found" observation, not a silent success.
+func measuredText(selectors []string, viewports []verifyViewport, measurements []verifyGeometryMeasurement) string {
+	if len(selectors) == 0 {
 		return ""
 	}
-	var viewportOrder []string
+	if len(viewports) == 0 {
+		seen := map[string]bool{}
+		for _, measurement := range measurements {
+			name := measurement.Viewport.String()
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			viewports = append(viewports, measurement.Viewport)
+		}
+	}
 	byViewport := map[string]map[string]verifyRect{}
-	seenViewport := map[string]bool{}
 	for _, measurement := range measurements {
 		name := measurement.Viewport.String()
-		if !seenViewport[name] {
-			seenViewport[name] = true
-			viewportOrder = append(viewportOrder, name)
+		if byViewport[name] == nil {
 			byViewport[name] = map[string]verifyRect{}
 		}
 		byViewport[name][measurement.Selector] = measurement.Rect
 	}
 	var lines []string
-	for _, viewport := range viewportOrder {
+	for _, viewport := range viewports {
+		name := viewport.String()
 		var items []string
 		for _, selector := range selectors {
-			rect, ok := byViewport[viewport][selector]
+			rect, ok := byViewport[name][selector]
 			if !ok {
 				items = append(items, selector+" not found")
 				continue
@@ -97,7 +111,7 @@ func measuredText(selectors []string, measurements []verifyGeometryMeasurement) 
 			items = append(items, fmt.Sprintf("%s %.1fx%.1f @ %.1f,%.1f",
 				selector, rect.Width, rect.Height, rect.Left, rect.Top))
 		}
-		lines = append(lines, viewport+": "+strings.Join(items, "; "))
+		lines = append(lines, name+": "+strings.Join(items, "; "))
 	}
 	return strings.Join(lines, " | ")
 }

@@ -1,14 +1,18 @@
 package tools
 
 import (
+	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 // TestWorkspaceMentionsPrunesAndSorts pins the roster contract: the walk
-// offers directories and files, honours the built-in, hidden, and .gitignore
-// pruning the search tools use, and returns a deterministic sorted list.
+// offers directories and files, honours the built-in and hidden pruning, keeps
+// ignored images selectable because a screenshot may be the user's evidence,
+// prunes other ignored files, and returns a deterministic sorted list.
 func TestWorkspaceMentionsPrunesAndSorts(t *testing.T) {
 	root := t.TempDir()
 	writeTree(t, root, map[string]string{
@@ -18,7 +22,9 @@ func TestWorkspaceMentionsPrunesAndSorts(t *testing.T) {
 		"node_modules/dep.go": "ignored",
 		".hidden.go":          "hidden",
 		"skipped.log":         "ignored by rule",
-		".gitignore":          "*.log\n",
+		"secret.txt":          "ignored, not an image",
+		"Screenshot.png":      "\x89PNG\r\n\x1a\n",
+		".gitignore":          "*.log\n*.txt\n*.png\n",
 	})
 
 	got := WorkspaceMentions(context.Background(), root, 0)
@@ -30,7 +36,7 @@ func TestWorkspaceMentionsPrunesAndSorts(t *testing.T) {
 			dirs[p.Path] = true
 		}
 	}
-	want := []string{"b.go", "main.go", "pkg", "pkg/util.go"}
+	want := []string{"Screenshot.png", "b.go", "main.go", "pkg", "pkg/util.go"}
 	if len(paths) != len(want) {
 		t.Fatalf("paths = %v, want %v", paths, want)
 	}
@@ -109,11 +115,9 @@ func TestReadWorkspaceFileRefusesBinary(t *testing.T) {
 	}
 }
 
-// An image is refused by kind, above the size limit, and the error names the
-// alternative. A 2.1 MB screenshot used to report only "over the 262144-byte
-// context limit", which invites a resize or OCR attempt the runtime still
-// cannot use. The observable contract is the directive, not the byte count.
-func TestReadWorkspaceFileRefusesImageWithVerificationAlternative(t *testing.T) {
+// An image is not text context, even when a text reader is installed. The
+// refusal must route it to the image seam instead of proposing OCR.
+func TestReadWorkspaceFileRoutesImageToImageInput(t *testing.T) {
 	root := t.TempDir()
 	writeTree(t, root, map[string]string{
 		"Screenshot.png": "\x89PNG\r\n\x1a\n" + strings.Repeat("\x00", MentionFileMaxBytes),
@@ -123,12 +127,45 @@ func TestReadWorkspaceFileRefusesImageWithVerificationAlternative(t *testing.T) 
 		t.Fatal("an image was attached as text context, want an error")
 	}
 	message := err.Error()
-	for _, want := range []string{"PNG image", "cannot decode images", "verify tool", "not read"} {
+	for _, want := range []string{"PNG image", "cannot be attached as text", "sent as image input"} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("error = %q, want it to contain %q", message, want)
 		}
 	}
-	if strings.Contains(message, "context limit") {
-		t.Fatalf("error = %q, want the image directive instead of a size complaint", message)
+}
+
+// A referenced image is validated by its bytes, not its extension, and becomes
+// the provider image block the model can actually observe.
+func TestReadWorkspaceImageReturnsSupportedImage(t *testing.T) {
+	root := t.TempDir()
+	png := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0}
+	if err := os.WriteFile(filepath.Join(root, "Screenshot.png"), png, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	image, err := ReadWorkspaceImage(root, "Screenshot.png")
+	if err != nil {
+		t.Fatalf("ReadWorkspaceImage: %v", err)
+	}
+	if image.MediaType != "image/png" || !bytes.Equal(image.Data, png) {
+		t.Fatalf("image = %s with %d bytes, want image/png and the file bytes", image.MediaType, len(image.Data))
+	}
+}
+
+// A file with an image extension but text bytes is not an image block. Sending
+// it would make the model interpret garbage as pixels.
+func TestReadWorkspaceImageRejectsSpoofedBytes(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{"fake.png": "not an image"})
+	if _, err := ReadWorkspaceImage(root, "fake.png"); err == nil {
+		t.Fatal("a spoofed image was accepted")
+	}
+}
+
+// A user reference cannot read outside the workspace through the image seam.
+func TestReadWorkspaceImageRefusesTraversal(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{"huge.png": "x"})
+	if _, err := ReadWorkspaceImage(root, "../escape.png"); err == nil {
+		t.Fatal("a traversal outside the workspace was read, want an error")
 	}
 }

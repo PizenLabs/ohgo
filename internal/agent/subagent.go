@@ -143,8 +143,12 @@ type SubagentResult struct {
 	Verified bool
 	// Verification records the scopes the child's successful checks covered,
 	// so the parent's scoped verification requirement can be satisfied by the
-	// child's real command rather than by an unscoped boolean.
+	// child's real command rather than by an unscoped boolean. Its target is
+	// the target the child actually recovered.
 	Verification *VerificationEvidence
+	// Diagnosis records the child's strongest pre-change failing observation,
+	// so a parent that delegates a defect repair does not lose the causal link.
+	Diagnosis *VerificationEvidence
 	// Runtime is the live runtime the child observed, when it launched one.
 	// A parent's runtime objective can inherit the child's observation, but
 	// the child's answer alone still proves nothing.
@@ -341,6 +345,7 @@ func RunSubagent(ctx context.Context, parent Config, spec SubagentSpec) (Subagen
 	verified := evidence.mutated && evidence.lastVerification >= evidence.lastPotentialMutation
 	executed := evidence.executed
 	verification := verificationFromTurns(turns)
+	diagnosis := diagnosisFromTurns(turns)
 	runtime := runtimeFromTurns(turns)
 	if text == "" {
 		return SubagentResult{
@@ -351,6 +356,7 @@ func RunSubagent(ctx context.Context, parent Config, spec SubagentSpec) (Subagen
 			Executed:     executed,
 			Verified:     verified,
 			Verification: verification,
+			Diagnosis:    diagnosis,
 			Runtime:      runtime,
 			Budget:       parent.Budget.Snapshot(),
 		}, ErrNoSubagentResult
@@ -366,6 +372,7 @@ func RunSubagent(ctx context.Context, parent Config, spec SubagentSpec) (Subagen
 		Executed:     executed,
 		Verified:     verified,
 		Verification: verification,
+		Diagnosis:    diagnosis,
 		Runtime:      runtime,
 		Budget:       parent.Budget.Snapshot(),
 	}, nil
@@ -393,6 +400,8 @@ func verificationFromTurns(turns []Turn) *VerificationEvidence {
 	var (
 		command string
 		check   contract.VerificationCheck
+		class   VerificationClass
+		target  TargetIdentity
 		mixed   bool
 		scopes  []VerificationScope
 		seen    = map[VerificationScope]bool{}
@@ -404,6 +413,10 @@ func verificationFromTurns(turns []Turn) *VerificationEvidence {
 			}
 			if command == "" {
 				command = outcome.Result.Verification.Command
+			}
+			if observed := outcome.Result.Verification.EffectiveClass(); observed.Rank() > class.Rank() {
+				class = observed
+				target = outcome.Result.Verification.Target
 			}
 			recordCheck := outcome.Result.Verification.EffectiveCheck()
 			if recordCheck != contract.CheckAny {
@@ -422,7 +435,7 @@ func verificationFromTurns(turns []Turn) *VerificationEvidence {
 			}
 		}
 	}
-	if command == "" && len(scopes) == 0 {
+	if command == "" && len(scopes) == 0 && class == "" {
 		return nil
 	}
 	if mixed {
@@ -434,7 +447,25 @@ func verificationFromTurns(turns []Turn) *VerificationEvidence {
 	if check == "" {
 		check = contract.CheckAny
 	}
-	return &VerificationEvidence{Command: command, Check: check, Scopes: scopes}
+	return &VerificationEvidence{Command: command, Check: check, Class: class, Scopes: scopes, Target: target}
+}
+
+// diagnosisFromTurns returns the strongest failing observation the child made.
+// It is the child's diagnosis evidence, not a successful verification.
+func diagnosisFromTurns(turns []Turn) *VerificationEvidence {
+	var best *VerificationEvidence
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			diagnosis := outcome.Result.Diagnosis
+			if diagnosis == nil {
+				continue
+			}
+			if best == nil || diagnosis.EffectiveClass().Rank() > best.EffectiveClass().Rank() {
+				best = diagnosis
+			}
+		}
+	}
+	return best
 }
 
 func firstNonEmpty(values ...string) string {

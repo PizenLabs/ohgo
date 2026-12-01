@@ -49,7 +49,7 @@ function.
 | Path | Meaning | Owner | Lifecycle |
 | --- | --- | --- | --- |
 | `project.yml` | `{id, name, root, user.name}` — stable project identity, human-readable project name, and the project worker identity | `project` | project; authoritative; machine-local, gitignored |
-| `progress.json` | authoritative durable task checkpoint (schema version 4, read-old/refuse-newer): identity, lifecycle, contract, snapshot, budget, evidence state, active role, handoff record (continuity metadata, never authority), persistent execution contract (origin + human-authorized capabilities, evidence for the transition policy, never the gate), the bounded timeline and completion proof, and structured shared/role context whose evidence entries reference the same file's evidence state | `task` | project; authoritative; rewritten atomically at lifecycle boundaries, checkpoint write is the commit point |
+| `progress.json` | authoritative durable task checkpoint (schema version 9, read-old/refuse-newer): identity, lifecycle, contract, snapshot, budget, evidence state, active role, handoff record (continuity metadata, never authority), persistent execution contract (origin + human-authorized capabilities, evidence for the transition policy, never the gate), the bounded timeline and completion proof, and structured shared/role context whose evidence entries reference the same file's evidence state | `task` | project; authoritative; rewritten atomically at lifecycle boundaries, checkpoint write is the commit point |
 | `task.md` | human- and model-readable task projection | `task` | project; projection only; never authoritative over `progress.json` |
 | `tasks/<id>.json` | detached task archive, including its context | `task` | project; durable until resumed, cancelled, or deleted by the human |
 | `experience.json` | bounded, versioned execution experience: incidents, lessons, candidates, validation, promotion, contradiction, retirement | `experience` | project; advisory; deleting it is a safe cold start |
@@ -737,11 +737,22 @@ isolated `HOME` and temporary Git projects (never the user's real `~/.ohgo`):
 20. A task identity is independent of the active session and execution role.
     Changing role never mints a new task.
 21. `progress.json` is the single authoritative task checkpoint; `task.md` is a
-    lossy projection and never outranks it. The checkpoint schema is version 4:
+    lossy projection and never outranks it. The checkpoint schema is version 9:
     a newer reader accepts older versions, and an older reader refuses a newer
     version rather than rewriting it without the fields it does not know.
-    Version 4 adds the task's persistent execution contract. A version-1–3
-    checkpoint has no origin to recover, so its contract is derived
+    Version 4 adds the task's persistent execution contract. Version 5 adds the
+    completion contract's required observation class and each verification
+    record's observed class. Version 6 adds `COVERAGE` (a measured cycle whose
+    sampled phases filled the viewport). Version 7 adds target identity to
+    verification and diagnosis evidence and the contract's diagnosis
+    requirement. Version 8 adds the reference artifact and enumerated candidate
+    id to the durable binding and proof; a version-8 reader repairs and can
+    strengthen a version-4/5/6 contract from its persisted objective. Version 9
+    adds the `VISUAL` observation and class; an older reader would treat the
+    unknown class as static, so an appearance requirement could be satisfied
+    by a build. A version-9 reader reconciles an older contract from its
+    persisted objective and leaves a result-only appearance request advisory. A
+    version-1–3 checkpoint has no origin to recover, so its contract is derived
     conservatively from the restored role and reported as legacy provenance.
 22. Verified facts require current, usable evidence. A hypothesis, a repeated
     assertion, an inconclusive result, or a model claim never becomes a fact by

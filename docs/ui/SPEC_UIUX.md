@@ -709,7 +709,7 @@ During a turn, the bar names the live action:
 The bottom status line leads with the measured turn timer:
 
 ```text
-⏱ 4.5s  ↑9.7k · ↓219 · 0% · $0.02 · #85 · …/Golang/go-template:master
+⏱ 4.5s  ↑9.7k · ↓219 · 0% · (0.02$) · #85 · …/Golang/go-template:master
 ```
 
 - The timer starts at `0s` when a prompt is submitted, advances from frame
@@ -728,6 +728,10 @@ terminal clip the row.
   consumption percentage, and the measured cost from the same accounting.
   These slots are atomic — a clipped token count would read as a smaller
   measurement.
+- The measured cost comes from the model's own price schedule: a priced model
+  reads `(0.02$)`, a verified zero-price model reads `(free)`, and an unknown
+  price stays absent. A zero schedule is only free when the catalog marks it
+  priced; otherwise it means the price is unknown.
 - Repository identity (`path:branch` plus compact worktree marks) is P1, the
   turn/session marker is P2, and contextual key hints are P3. Lower priority
   yields before higher priority.

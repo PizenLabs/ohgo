@@ -100,6 +100,26 @@ func (i Identity) WorkerName() string {
 // ErrNotFound means no project identity file exists yet.
 var ErrNotFound = errors.New("project: no identity")
 
+// SameRoot reports whether two root spellings name the same checkout.
+//
+// The identity root is metadata, not identity, so a moved or copied checkout
+// may carry a stale spelling. Comparing canonical paths lets EnsureWith repair
+// that metadata without ever changing the stable id.
+func SameRoot(a, b string) bool {
+	if strings.TrimSpace(a) == "" || strings.TrimSpace(b) == "" {
+		return false
+	}
+	aa, err := filepath.Abs(a)
+	if err != nil {
+		return false
+	}
+	bb, err := filepath.Abs(b)
+	if err != nil {
+		return false
+	}
+	return filepath.Clean(aa) == filepath.Clean(bb)
+}
+
 // Root returns the project root for a working directory.
 //
 // Inside a repository the checkout root is the project: a nested directory and
@@ -194,6 +214,12 @@ func EnsureWith(dir string, meta Metadata) (Identity, error) {
 	}
 
 	original := identity
+	// The root is checkout metadata, not identity. A copied or moved tree can
+	// carry another checkout's spelling; repairing it here keeps every later
+	// reader anchored to the workspace this identity file actually lives in.
+	if found && !SameRoot(identity.Root, root) {
+		identity.Root = root
+	}
 	if name := strings.TrimSpace(meta.Name); name != "" {
 		identity.Name = name
 	}

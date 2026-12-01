@@ -325,6 +325,22 @@ func (c *Controller) reconcileStaleState() bool {
 			})
 			changed = true
 		}
+		// A completion contract written before the observation requirement
+		// existed accepted any successful check for an outcome that needs a
+		// rendered or measured observation. Re-deriving the modality from the
+		// same objective can only add a requirement; the existing targets and
+		// checks stay as recorded.
+		if repaired, upgraded := workspace.ReconcileObservation(*c.task.Contract); upgraded {
+			c.task.Contract = &repaired
+			c.task.AppendEvent(TimelineEvent{
+				At:      c.now().UTC(),
+				Kind:    TimelineCheckpoint,
+				Role:    c.role,
+				Status:  string(c.task.Status),
+				Summary: "completion contract re-derived from the objective because the checkpoint predated its observation requirement",
+			})
+			changed = true
+		}
 		// An execution contract written before the runtime requirement existed
 		// classified "run this project" as any other execution, so a finished
 		// environment probe could support a completion proof. Re-deriving the
@@ -385,6 +401,17 @@ func (c *Controller) reconcileStaleState() bool {
 // the task explicitly. The incoming snapshot is used only when the task is new:
 // a resume keeps the original pre-run baseline, because recapturing an already
 // changed file would erase the evidence the contract was built on.
+// sameIntentContract compares the persisted contract with the request's
+// contract while ignoring a derived diagnosis obligation. The flag is a
+// function of the objective, not a human grant; a checkpoint that recorded it
+// and a request built by an older runner must describe the same task instead of
+// being reported as a conflicting objective. The persisted flag still applies.
+func sameIntentContract(a, b contract.IntentContract) bool {
+	a.DiagnosisRequired = false
+	b.DiagnosisRequired = false
+	return reflect.DeepEqual(a, b)
+}
+
 func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.TargetSnapshot) (Task, error) {
 	if err := c.ensureLoaded(); err != nil {
 		return Task{}, err
@@ -480,7 +507,7 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 			return Task{}, fmt.Errorf("%w: %q has no persisted completion contract; cancel or replace it explicitly",
 				ErrObjectiveConflict, c.task.Objective)
 		}
-		if !reflect.DeepEqual(*c.task.Contract, intent) {
+		if !sameIntentContract(*c.task.Contract, intent) {
 			if !adopted {
 				return Task{}, fmt.Errorf("%w: persisted %q, requested %q",
 					ErrObjectiveConflict, c.task.Contract.Objective, objective)
@@ -1015,6 +1042,16 @@ func (c *Controller) ensureLoaded() error {
 		return nil
 	}
 	c.task = NormalizeRecovered(snap.Task)
+	if c.task.Contract != nil && snap.Progress.Version < 7 {
+		// A checkpoint written before target identity existed could complete a
+		// stated defect from a passing check on a healthy sibling. Re-derive
+		// the obligation from the same objective; the version guard keeps a
+		// current in-memory contract from acquiring a migration event on every
+		// load.
+		if repaired, upgraded := workspace.ReconcileDiagnosis(*c.task.Contract); upgraded {
+			c.task.Contract = &repaired
+		}
+	}
 	c.recovery = snap.Recovery
 	c.task.Recovery = snap.Recovery
 	// Restore the role the task last executed under. The live authority is

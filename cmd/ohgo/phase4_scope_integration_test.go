@@ -18,6 +18,7 @@ func TestSemanticIntegrationAcceptsInsideDirectoryVerification(t *testing.T) {
 	_, resolver := phase4Loop(t, root, scriptedCompletionStream(stopMessage()))
 	request := "Fix GrepTool in tools/grep.go so `go test ./tools` passes."
 	verdict := runPhase4(t, root, resolver, request, scriptedCompletionStream(
+		completionBashCall("cd tools && go test ./..."),
 		completionEditCall("tools/grep.go", "bug", "fixed"),
 		completionBashCall("cd tools && go test ./..."),
 		stopMessage(),

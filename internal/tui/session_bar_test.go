@@ -5,9 +5,42 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/provider/ai"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
+
+// The footer's spend must distinguish three states the ledger knows apart: a
+// verified free model, a priced model, and an unknown price. A zero price is
+// only free when the schedule says so.
+func TestSessionUsageTextRepresentsPricingStates(t *testing.T) {
+	free := &agent.UsageLog{}
+	free.SetPricing(ai.Cost{}, true)
+	if got := sessionUsageText(free, 0, 0); got != "(free)" {
+		t.Errorf("free model = %q, want free even before a measured token", got)
+	}
+
+	unknown := &agent.UsageLog{}
+	if got := sessionUsageText(unknown, 1_000, 500); got != "" {
+		t.Errorf("unknown price = %q, want absent, not a fabricated zero", got)
+	}
+
+	paid := &agent.UsageLog{}
+	paid.SetPricing(ai.Cost{Input: 3, Output: 15}, true)
+	if got := sessionUsageText(paid, 1_000_000, 0); got != "(3.00$)" {
+		t.Errorf("paid model = %q, want the measured spend", got)
+	}
+	if got := sessionUsageText(paid, 0, 0); got != "" {
+		t.Errorf("paid model without measured tokens = %q, want absent", got)
+	}
+
+	cheap := &agent.UsageLog{}
+	cheap.SetPricing(ai.Cost{Input: 0.3}, true)
+	if got := sessionUsageText(cheap, 1_000, 0); got != "(0.0003$)" {
+		t.Errorf("sub-cent spend = %q, want four decimals rather than a rounded zero", got)
+	}
+}
 
 // unboundedFooter is the full projection row with no width budget: it asserts
 // which facts and hints exist, independent of what a given width fits.
@@ -329,10 +362,10 @@ func TestBusyFooterPinsActionKeysToTheFarEdge(t *testing.T) {
 	}
 }
 
-// The zones render one focus tier apart: measured telemetry keeps the readable
-// muted role it must be acted on in, while the action keys drop to faint so the
-// footer stops competing with the timeline. A single style for the whole row
-// erased that distinction.
+// The zones render one focus tier apart: measured telemetry uses the secondary
+// role so it stays legible, while the action keys drop to faint so the footer
+// stops competing with the timeline. A single style for the whole row erased
+// that distinction.
 func TestHintZoneRendersOneFocusTierBelowTelemetry(t *testing.T) {
 	s := New()
 	s.Status.Model = "p/m"
@@ -346,18 +379,18 @@ func TestHintZoneRendersOneFocusTierBelowTelemetry(t *testing.T) {
 		t.Fatalf("busy zones = (%q, %q), want both populated", left, right)
 	}
 	row := composerHintRow(s, pal, 120)
-	mutedAt := strings.Index(row, pal.Muted.Render(left))
+	secondaryAt := strings.Index(row, pal.Secondary.Render(left))
 	faintAt := strings.Index(row, pal.Faint.Render(right))
-	if mutedAt < 0 {
-		t.Fatalf("telemetry is not in the muted tier: %q", row)
+	if secondaryAt < 0 {
+		t.Fatalf("telemetry is not in the secondary tier: %q", row)
 	}
 	if faintAt < 0 {
 		t.Fatalf("action keys are not in the faint tier: %q", row)
 	}
-	if faintAt < mutedAt {
+	if faintAt < secondaryAt {
 		t.Fatalf("footer = %q, want the metrics ahead of the faint keys", row)
 	}
-	if strings.Contains(row, pal.Muted.Render(right)) {
+	if strings.Contains(row, pal.Secondary.Render(right)) {
 		t.Fatalf("footer = %q, want the keys held back from the readable tier", row)
 	}
 }

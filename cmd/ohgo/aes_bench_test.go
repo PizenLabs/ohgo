@@ -183,7 +183,7 @@ func TestAESBenchLive(t *testing.T) {
 		observed *tui.ExperienceObservation
 		usageLog = &agent.UsageLog{}
 	)
-	usageLog.SetCost(model.Cost)
+	usageLog.SetPricing(model.Cost, model.Priced)
 
 	loop, err := buildLoop(opts, registry, io.Discard, nil, nil, nil)
 	if err != nil {

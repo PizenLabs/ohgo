@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -76,7 +78,9 @@ func NewVerifyTool(root string) *VerifyTool {
 			"check can also measure DOM bounding boxes across viewport widths, so a "+
 			"layout alignment or containment requirement is verified as pixels, not prose; "+
 			"motion sampling measures an animation across one cycle, so movement and loop "+
-			"continuity are observed instead of asserted; measure reports box values "+
+			"continuity are observed instead of asserted; appearance measures the resolved "+
+			"edge fade or solid surface a visitor sees, so a soft edge is visual evidence "+
+			"rather than prose; measure reports box values "+
 			"without asserting, so reading a width never requires a deliberately "+
 			"failing bound. Browser checks emulate the default motion preference.",
 		map[string]any{
@@ -108,7 +112,7 @@ func NewVerifyTool(root string) *VerifyTool {
 								},
 								"url": map[string]any{
 									"type":        "string",
-									"description": "Explicit loopback readiness URL. Omit to discover the advertised URL.",
+									"description": "Explicit loopback readiness URL. {url} and {port} expand from the service's advertised address; omit to discover the advertised URL.",
 								},
 								"expect": map[string]any{
 									"type":        "string",
@@ -160,10 +164,11 @@ func NewVerifyTool(root string) *VerifyTool {
 									},
 								},
 							},
-							"viewports": verifyViewportsSchema(),
-							"geometry":  verifyGeometrySchema(),
-							"motion":    verifyMotionSchema(),
-							"measure":   verifyMeasureSchema(),
+							"viewports":  verifyViewportsSchema(),
+							"geometry":   verifyGeometrySchema(),
+							"motion":     verifyMotionSchema(),
+							"measure":    verifyMeasureSchema(),
+							"appearance": verifyAppearanceSchema(),
 							"command": map[string]any{
 								"type":        "string",
 								"description": "Command for a command check.",
@@ -179,6 +184,14 @@ func NewVerifyTool(root string) *VerifyTool {
 				"parallel": map[string]any{
 					"type":        "boolean",
 					"description": "Run independent checks concurrently after readiness (default true, capped).",
+				},
+				"candidate": map[string]any{
+					"type":        "string",
+					"description": "Target candidate id from the targets tool. Binds this observation to the enumerated component.",
+				},
+				"reference": map[string]any{
+					"type":        "string",
+					"description": "Reference artifact the candidate was matched against, for example the @image name.",
 				},
 			},
 		},
@@ -240,9 +253,11 @@ func (t *VerifyTool) now() time.Time {
 
 // verifyPlan is the validated internal form of one plan.
 type verifyPlan struct {
-	Service  *verifyServicePlan
-	Checks   []verifyCheckPlan
-	Parallel bool
+	Service   *verifyServicePlan
+	Checks    []verifyCheckPlan
+	Parallel  bool
+	Candidate string
+	Reference string
 }
 
 type verifyServicePlan struct {
@@ -259,17 +274,18 @@ type verifyReadiness struct {
 }
 
 type verifyCheckPlan struct {
-	Kind      string
-	Name      string
-	URL       string
-	Status    int
-	Contains  []string
-	Viewports []verifyViewport
-	Geometry  []verifyGeometryAssertion
-	Motion    *verifyMotionSpec
-	Measure   []string
-	Command   string
-	Timeout   time.Duration
+	Kind       string
+	Name       string
+	URL        string
+	Status     int
+	Contains   []string
+	Viewports  []verifyViewport
+	Geometry   []verifyGeometryAssertion
+	Motion     *verifyMotionSpec
+	Measure    []string
+	Appearance []verifyAppearanceAssertion
+	Command    string
+	Timeout    time.Duration
 }
 
 type verifyServiceState string
@@ -423,6 +439,10 @@ func (t *VerifyTool) execute(ctx agent.Context, args map[string]any) agent.Resul
 	elapsed := t.now().Sub(started)
 	text := renderVerification(plan, service, results, verdict, cleanup, elapsed)
 	verification := verificationEvidence(plan, results)
+	if verification != nil {
+		verification.CandidateID = plan.Candidate
+		verification.Reference = plan.Reference
+	}
 
 	base := agent.Result{
 		Text:         text,
@@ -454,6 +474,13 @@ func (t *VerifyTool) execute(ctx agent.Context, args map[string]any) agent.Resul
 	}
 	base.IsError = true
 	base.FailureClass = verdict.FailureClass
+	if verdict.Status == "FAIL" && verdict.FailureClass == agent.ToolFailureVerification {
+		// A failed assertion is a successful diagnosis of the target's
+		// condition. Keeping it separate from Verification makes the
+		// pre-change observation usable without letting it satisfy the
+		// post-change obligation.
+		base.Diagnosis = verification
+	}
 	details["verification"] = verificationDetails(plan, service, results, verdict, cleanup, elapsed)
 	return base
 }
@@ -487,6 +514,15 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 			details: map[string]any{"state": string(verifyFailed), "command": plan.Command},
 		}
 	}
+	// A declared service owns its readiness endpoint. Record whether
+	// something already accepts connections there before the service starts.
+	// If it does, readiness and every check would observe that process instead
+	// of the one this plan starts: a stale server or another project's port
+	// would become a false pass for this workspace. The decision waits until
+	// readiness because a service may legitimately advertise an endpoint that
+	// a harness already serves for it.
+	endpoint := readinessEndpoint(plan.Readiness)
+	endpointPreexisting := endpoint != "" && probeTCP(ctx.Ctx, endpoint) == nil
 	cmd, err := sandbox.Command(ctx.Ctx, sandbox.Spec{
 		Argv:     []string{"sh", "-c", plan.Command},
 		Dir:      dir,
@@ -553,7 +589,57 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 	service.state = verifyReady
 	service.readyAt = t.now()
 	service.mu.Unlock()
+	if endpointPreexisting && !waitServiceEndpoint(service, endpoint, verifyAdvertiseGrace) {
+		service.stop(verifyFailed)
+		return nil, &verifyStartError{
+			text: fmt.Sprintf("service refused: readiness endpoint %s was already accepting connections before the service started "+
+				"and the service did not advertise it; refusing to observe a process this plan does not own", endpoint),
+			details: map[string]any{
+				"state":    string(verifyFailed),
+				"command":  plan.Command,
+				"endpoint": endpoint,
+			},
+			executed: true,
+		}
+	}
 	return service, nil
+}
+
+// verifyAdvertiseGrace bounds how long a service gets to name the endpoint it
+// owns after readiness. It is paid only when the endpoint was already
+// accepting connections before the service started, so the common case adds no
+// latency.
+const verifyAdvertiseGrace = time.Second
+
+// waitServiceEndpoint reports whether the service advertises endpoint within
+// timeout. A service that advertises the endpoint is asserting ownership; one
+// that does not may be failing to bind while readiness observed a stale
+// process.
+func waitServiceEndpoint(service *verifyService, endpoint string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if serviceAdvertisesEndpoint(service.output.String(), endpoint) {
+			return true
+		}
+		if service.exited() || time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(verifyPollInterval)
+	}
+}
+
+// serviceAdvertisesEndpoint matches every advertised URL against the
+// normalized endpoint, so a service that names localhost, 0.0.0.0, or an IPv6
+// loopback still matches the endpoint readiness will probe. A bare port
+// mention is deliberately not ownership: an error such as "port 8080 is
+// already in use" names the same port without the service having bound it.
+func serviceAdvertisesEndpoint(output, endpoint string) bool {
+	for _, match := range advertisedURL.FindAllString(output, -1) {
+		if parsed, err := loopbackURL(match); err == nil && parsed.Host == endpoint {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *VerifyTool) resolveDir(raw string) (string, error) {
@@ -699,10 +785,32 @@ func (t *VerifyTool) waitReady(ctx agent.Context, service *verifyService, readin
 			}
 		case "tcp", "http":
 			target := strings.TrimSpace(readiness.URL)
-			if target == "" {
-				if discovered, ok := discoverServiceURL(service.output.String()); ok {
-					target = discovered
+			discovered, advertised := discoverServiceURL(service.output.String())
+			if target != "" && (strings.Contains(target, "{url}") || strings.Contains(target, "{port}")) {
+				// The readiness URL may use the same service placeholders as a
+				// check URL. Without expansion, a model that follows
+				// {port}/index.html gets "invalid port :{port}" and never
+				// observes the page it was about to test.
+				if advertised {
+					port := ""
+					if parsed, err := url.Parse(discovered); err == nil {
+						port = parsed.Port()
+					}
+					target = expandVerifyURL(target, discovered, port)
+				} else {
+					target = ""
 				}
+			}
+			if target == "" && advertised {
+				target = discovered
+			}
+			if target == "" {
+				// A server can buffer its startup line (Python does when its
+				// stdout is not a TTY), so discovery depends on output that
+				// never arrives. A port named by the command itself is a
+				// deterministic fallback: probe the loopback address the
+				// process was asked to bind.
+				target = readinessURLFromCommand(service.command)
 			}
 			if target != "" {
 				if kind == "tcp" {
@@ -735,7 +843,10 @@ func (t *VerifyTool) waitReady(ctx agent.Context, service *verifyService, readin
 			if lastErr != nil {
 				detail += ": " + lastErr.Error()
 			}
-			if kind == "http" || kind == "tcp" {
+			if (kind == "http" || kind == "tcp") && strings.TrimSpace(readiness.URL) == "" {
+				// The hint is only true when the plan had no explicit target.
+				// Appending it after an explicit URL failed sent the model to
+				// change a URL that was already set.
 				detail += " (no loopback service URL was advertised; set readiness.url explicitly)"
 			}
 			t.setServiceState(service, verifyTimedOut)
@@ -753,7 +864,7 @@ func (t *VerifyTool) waitReady(ctx agent.Context, service *verifyService, readin
 
 // discoverServiceURL finds the first loopback URL a service advertised.
 var advertisedURL = regexp.MustCompile(`(?i)https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):[0-9]{2,5}(?:/[^\s"']*)?`)
-var advertisedPort = regexp.MustCompile(`(?i)(?:port|listening(?:\s+on)?|serving(?:\s+at)?)\D{0,24}([0-9]{2,5})`)
+var advertisedPort = regexp.MustCompile(`(?i)(?:\bport\s+|\blistening(?:\s+(?:on|at))?\s+|\bserving(?:\s+(?:at|on))?\s+)(?:[a-z]+://)?(?:[^\s:/]+:)?([0-9]{2,5})`)
 
 func discoverServiceURL(output string) (string, bool) {
 	if match := advertisedURL.FindString(output); match != "" {
@@ -763,6 +874,38 @@ func discoverServiceURL(output string) (string, bool) {
 		return "http://127.0.0.1:" + match[1], true
 	}
 	return "", false
+}
+
+// commandPortPatterns read a port the service command itself names. They are
+// the deterministic fallback for a process that buffers its startup output:
+// the command line already says where it was asked to listen.
+//
+// There is deliberately no generic ":PORT" form. A command that merely prints
+// a URL ("... printf 'serving at http://host:1234' ...") must still wait for
+// its own advertisement; treating that URL as readiness would run dependent
+// checks before the service finished starting.
+var commandPortPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\bhttp\.server\s+([0-9]{2,5})\b`),
+	regexp.MustCompile(`(?i)\bPORT=([0-9]{2,5})\b`),
+	regexp.MustCompile(`(?i)(?:--port(?:=|\s+)|-p(?:=|\s+)|--listen(?:=|\s+)|-l(?:=|\s+))([0-9]{2,5})\b`),
+}
+
+// readinessURLFromCommand returns a loopback URL for a port named by the
+// command, or "" when the command names no usable port. Port 0 is ephemeral,
+// so the actual address is only knowable from the process output.
+func readinessURLFromCommand(command string) string {
+	for _, pattern := range commandPortPatterns {
+		match := pattern.FindStringSubmatch(command)
+		if len(match) != 2 {
+			continue
+		}
+		port, err := strconv.Atoi(match[1])
+		if err != nil || port <= 0 || port > 65535 {
+			continue
+		}
+		return "http://127.0.0.1:" + match[1]
+	}
+	return ""
 }
 
 // probeHTTP performs one bounded loopback request.
@@ -889,6 +1032,46 @@ func requireLoopbackHost(host string) error {
 	return nil
 }
 
+// readinessEndpoint returns the explicit loopback TCP endpoint a plan expects
+// the service to own. It is empty when the plan cannot name one before the
+// process starts: a discovered URL, a placeholder, or output/process
+// readiness. Only an explicit host and non-zero port can be preflighted.
+func readinessEndpoint(readiness verifyReadiness) string {
+	kind := strings.ToLower(strings.TrimSpace(readiness.Kind))
+	if kind == "" {
+		kind = "http"
+	}
+	raw := strings.TrimSpace(readiness.URL)
+	if raw == "" || strings.Contains(raw, "{") {
+		return ""
+	}
+	var host, port string
+	switch kind {
+	case "http":
+		parsed, err := loopbackURL(raw)
+		if err != nil {
+			return ""
+		}
+		host, port = parsed.Hostname(), parsed.Port()
+	case "tcp":
+		if parsed, err := url.Parse(raw); err == nil && parsed.Host != "" {
+			host, port, _ = net.SplitHostPort(parsed.Host)
+		}
+		if host == "" {
+			host, port, _ = net.SplitHostPort(raw)
+		}
+	default:
+		return ""
+	}
+	if host == "" || port == "" || port == "0" {
+		return ""
+	}
+	if err := requireLoopbackHost(host); err != nil {
+		return ""
+	}
+	return net.JoinHostPort(host, port)
+}
+
 func probeTCP(ctx context.Context, address string) error {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
@@ -1003,6 +1186,7 @@ type verifyCheckResult struct {
 	Output       string
 	Geometry     []verifyGeometryMeasurement
 	Motion       []verifyMotionMeasurement
+	Appearance   []verifyAppearanceMeasurement
 	// Asserts reports whether the check made a claim that can pass or fail.
 	// A measure-only browser check observes values but proves nothing.
 	Asserts      bool
@@ -1029,6 +1213,7 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 			Command: check.URL,
 			Check:   contract.CheckAny,
 			Class:   agent.VerificationBehavioral,
+			Target:  verifyURLTarget(check.URL),
 		}
 		observation, err := probeHTTP(ctx.Ctx, check.URL, DefaultVerifyBodyBytes, timeout)
 		result.Duration = time.Since(started)
@@ -1073,7 +1258,7 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 			result.Detail = "browser check requires a URL or a service with a discovered URL"
 			return result
 		}
-		if len(check.Geometry) > 0 || check.Motion != nil || len(check.Measure) > 0 {
+		if len(check.Geometry) > 0 || check.Motion != nil || len(check.Measure) > 0 || len(check.Appearance) > 0 {
 			geometry := t.runGeometryCheck(ctx, check, timeout)
 			geometry.Duration = time.Since(started)
 			return geometry
@@ -1091,6 +1276,7 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 			Command: check.URL,
 			Check:   contract.CheckAny,
 			Class:   agent.VerificationBehavioral,
+			Target:  verifyURLTarget(check.URL),
 		}
 		result.Bytes = len(dom)
 		pageText := browserCheckText(dom)
@@ -1135,6 +1321,9 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 				Check:   contract.CheckAny,
 				Class:   agent.VerificationStatic,
 			}
+		}
+		if result.Verification.Target.Empty() {
+			result.Verification.Target = verifyCommandTarget(check.Command)
 		}
 		if outcome.IsError {
 			result.Status = "FAIL"
@@ -1206,6 +1395,10 @@ func (t *VerifyTool) runBrowserDocument(ctx context.Context, binary, rawURL stri
 		"--no-default-browser-check",
 		"--disable-extensions",
 		"--disable-background-networking",
+		// A fresh profile plus zero-sized caches means a text check cannot
+		// read a previous run's stale asset.
+		"--disk-cache-size=0",
+		"--media-cache-size=0",
 		"--user-data-dir=" + dir,
 		"--virtual-time-budget=5000",
 		"--dump-dom",
@@ -1584,6 +1777,20 @@ func verificationDetails(plan verifyPlan, service *verifyService, results []veri
 			}
 			item["motion"] = samples
 		}
+		if len(result.Appearance) > 0 {
+			measurements := make([]map[string]any, 0, len(result.Appearance))
+			for _, measurement := range result.Appearance {
+				measurements = append(measurements, map[string]any{
+					"viewport":        measurement.Viewport.String(),
+					"selector":        measurement.Selector,
+					"effect":          measurement.Effect,
+					"leftTransition":  measurement.LeftTransition,
+					"rightTransition": measurement.RightTransition,
+					"centerAlpha":     measurement.CenterAlpha,
+				})
+			}
+			item["appearance"] = measurements
+		}
 		checkDetails = append(checkDetails, item)
 	}
 	out["evidence"] = checkDetails
@@ -1606,6 +1813,20 @@ func verifyFailure(class, text string, executed, finished bool, details map[stri
 func parseVerifyPlan(args map[string]any) (verifyPlan, error) {
 	var plan verifyPlan
 	plan.Parallel = true
+	if raw, ok := args["candidate"]; ok {
+		value, ok := raw.(string)
+		if !ok {
+			return plan, fmt.Errorf("candidate must be a string")
+		}
+		plan.Candidate = strings.TrimSpace(value)
+	}
+	if raw, ok := args["reference"]; ok {
+		value, ok := raw.(string)
+		if !ok {
+			return plan, fmt.Errorf("reference must be a string")
+		}
+		plan.Reference = strings.TrimSpace(value)
+	}
 	if raw, ok := args["parallel"]; ok {
 		value, ok := raw.(bool)
 		if !ok {
@@ -1780,11 +2001,17 @@ func parseCheckPlan(raw map[string]any) (verifyCheckPlan, error) {
 		return plan, err
 	}
 	plan.Measure = measure
-	if len(plan.Viewports) > 0 && len(plan.Geometry) == 0 && plan.Motion == nil && len(plan.Measure) == 0 {
-		return plan, fmt.Errorf("viewports requires at least one geometry assertion, motion sample, or measured selector")
+	appearance, err := parseAppearance(raw["appearance"])
+	if err != nil {
+		return plan, err
 	}
-	if (len(plan.Geometry) > 0 || plan.Motion != nil || len(plan.Measure) > 0) && plan.Kind != "browser" {
-		return plan, fmt.Errorf("geometry, motion, and measure require the browser check kind")
+	plan.Appearance = appearance
+	if len(plan.Viewports) > 0 && len(plan.Geometry) == 0 && plan.Motion == nil &&
+		len(plan.Measure) == 0 && len(plan.Appearance) == 0 {
+		return plan, fmt.Errorf("viewports requires at least one geometry assertion, motion sample, measured selector, or appearance assertion")
+	}
+	if (len(plan.Geometry) > 0 || plan.Motion != nil || len(plan.Measure) > 0 || len(plan.Appearance) > 0) && plan.Kind != "browser" {
+		return plan, fmt.Errorf("geometry, motion, measure, and appearance require the browser check kind")
 	}
 	if timeout, ok := raw["timeout_ms"]; ok {
 		parsed, err := milliseconds(timeout)
@@ -1867,4 +2094,119 @@ func firstNonEmptyLine(text string, max int) string {
 		return line
 	}
 	return ""
+}
+
+// verifyURLTarget identifies an HTTP or rendered-page target by its URL path.
+// The origin is excluded because a verification run may restart the service on
+// a different port; the path is the stable object the user asked about.
+func verifyURLTarget(raw string) agent.TargetIdentity {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return agent.TargetIdentity{}
+	}
+	if parsed, err := url.Parse(raw); err == nil && parsed.Path != "" {
+		return agent.TargetIdentity{Kind: "http", Primary: parsed.Path}
+	}
+	return agent.TargetIdentity{Kind: "http", Primary: raw}
+}
+
+// verifyCommandTarget identifies a command check by its command line. A
+// failing test and the passing rerun are the same target only when the command
+// is the same.
+func verifyCommandTarget(command string) agent.TargetIdentity {
+	command = strings.Join(strings.Fields(command), " ")
+	if command == "" {
+		return agent.TargetIdentity{}
+	}
+	return agent.TargetIdentity{Kind: "command", Primary: command}
+}
+
+// verifyBrowserTarget identifies the component a browser check asserts. A
+// motion check names one animated element; geometry names the measured
+// elements. Viewports, samples, and thresholds are not part of the identity:
+// changing them observes the same object more or less precisely.
+func verifyBrowserTarget(check verifyCheckPlan) agent.TargetIdentity {
+	if check.Motion != nil {
+		supporting := make([]string, 0, 8)
+		for _, value := range []string{check.Motion.Repeat, check.Motion.Cover, check.Motion.Items} {
+			if value = strings.TrimSpace(value); value != "" {
+				supporting = append(supporting, value)
+			}
+		}
+		// The claim's thresholds are part of the identity. A check that fails a
+		// healthy target only because it demanded maxGap=0, then passes after
+		// widening the tolerance, did not repair the target; it weakened the
+		// proposition. Including the threshold in the key makes the diagnosis
+		// and recovery incomparable.
+		supporting = append(supporting,
+			"property="+strings.TrimSpace(check.Motion.Property),
+			"tolerance="+formatTargetFloat(check.Motion.Tolerance),
+			"maxGap="+formatTargetFloat(check.Motion.MaxGap),
+		)
+		return agent.TargetIdentity{
+			Kind:       "browser",
+			Primary:    strings.TrimSpace(check.Motion.Selector),
+			Supporting: strings.Join(supporting, ","),
+		}
+	}
+	if len(check.Appearance) > 0 {
+		offsets := make([]string, 0, len(check.Appearance)*4)
+		for _, assertion := range check.Appearance {
+			offsets = append(offsets,
+				"effect="+assertion.Effect,
+				"min="+formatTargetFloat(assertion.MinTransition),
+				"max="+formatTargetFloat(assertion.MaxTransition),
+				"tolerance="+formatTargetFloat(assertion.Tolerance),
+			)
+		}
+		selectors := appearanceSelectors(check.Appearance)
+		sort.Strings(selectors)
+		return agent.TargetIdentity{
+			Kind:       "browser",
+			Primary:    strings.Join(selectors, ","),
+			Supporting: strings.Join(offsets, ","),
+		}
+	}
+	selectors := geometrySelectors(check.Geometry)
+	if len(selectors) == 0 {
+		selectors = append(selectors, check.Measure...)
+	}
+	if len(selectors) == 0 {
+		return verifyURLTarget(check.URL)
+	}
+	sort.Strings(selectors)
+	out := selectors[:0]
+	for _, selector := range selectors {
+		if selector = strings.TrimSpace(selector); selector != "" && (len(out) == 0 || out[len(out)-1] != selector) {
+			out = append(out, selector)
+		}
+	}
+	assertions := make([]string, 0, len(check.Geometry))
+	for _, assertion := range check.Geometry {
+		part := strings.Join([]string{
+			assertion.Selector, assertion.Edge, assertion.RelativeTo,
+			assertion.RelativeEdge, assertion.Within,
+			formatTargetFloat(assertion.Tolerance),
+		}, ":")
+		if assertion.Min != nil {
+			part += ":min=" + formatTargetFloat(*assertion.Min)
+		}
+		if assertion.Max != nil {
+			part += ":max=" + formatTargetFloat(*assertion.Max)
+		}
+		assertions = append(assertions, part)
+	}
+	sort.Strings(assertions)
+	return agent.TargetIdentity{
+		Kind:       "browser",
+		Primary:    strings.Join(out, ","),
+		Supporting: strings.Join(assertions, "|"),
+	}
+}
+
+// formatTargetFloat renders a threshold into a stable identity. Numbers are
+// formatted rather than compared as floats because the identity is a string
+// carried across processes and persisted evidence.
+func formatTargetFloat(value float64) string {
+	return strconv.FormatFloat(value, 'g', -1, 64)
 }

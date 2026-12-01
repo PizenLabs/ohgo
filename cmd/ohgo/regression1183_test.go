@@ -84,6 +84,8 @@ func TestRegression1183FirstPassIsNotBlockedBeforeTheChange(t *testing.T) {
 		callTurn("read-7", "read", map[string]any{"path": "styles.css", "offset": 481, "limit": 120}),
 		callTurn("write-1", "write", map[string]any{"path": "styles.css", "content": regression1183Styles}),
 		callTurn("check-1", "check", map[string]any{"mode": "run"}),
+		callTurn("verify-1", "verify", map[string]any{"checks": []any{map[string]any{"kind": "browser"}}}),
+		finalAnswer("The projects row now loops continuously. Frame timing was not measured, so the no-lag requirement is not verified."),
 	}
 	runaway := callTurn("read-runaway", "read", map[string]any{"path": "styles.css", "offset": 601, "limit": 120})
 	stream, requests := countingStream(script, runaway)
@@ -93,7 +95,7 @@ func TestRegression1183FirstPassIsNotBlockedBeforeTheChange(t *testing.T) {
 	loop, err := agent.New(agent.Config{
 		Model:     catalog.MustResolve("anthropic/claude-sonnet-4-5"),
 		Stream:    stream,
-		Tools:     []agent.Tool{read, write, grep, check, tools.NewBashTool(root)},
+		Tools:     []agent.Tool{read, write, grep, check, newLoopVerifyStub(), tools.NewBashTool(root)},
 		Authorize: opts.newSecurityGate(nil),
 		MaxTurns:  60,
 	})
@@ -151,19 +153,19 @@ func TestRegression1183FirstPassIsNotBlockedBeforeTheChange(t *testing.T) {
 		}
 	}
 
-	if lastReport.Stage != string(cognition.StageComplete) {
-		t.Fatalf("final stage = %q, want complete (missing=%v): %+v",
+	// The recorded request also asked for "without any lag". The loop is
+	// measured, but no capability measures frame timing, so the truthful
+	// verdict is review with the performance limitation — never COMPLETED.
+	if lastReport.Stage != string(cognition.StageAnswer) {
+		t.Fatalf("final stage = %q, want answer (missing=%v): %+v",
 			lastReport.Stage, lastReport.Missing, lastReport)
-	}
-	if lastReport.VerificationLimited == "" {
-		t.Fatalf("no verification limitation was recorded: %+v", lastReport)
 	}
 	outcome := projectRun(nil, turns, intent, nil, nil, false, lastReport.EvidenceReview(),
 		lastReport.Provenance, loop.LastMutation(), lastReport.Unresolved, lastReport.VerificationLimited)
-	if outcome.State != runCompleted {
-		t.Fatalf("outcome = %s (%s), want completed", outcome.State, outcome.Reason)
+	if outcome.State != runNeedsReview {
+		t.Fatalf("outcome = %s (%s), want review for the unmeasured performance requirement", outcome.State, outcome.Reason)
 	}
-	if !strings.Contains(outcome.line(), "COMPLETED") {
-		t.Fatalf("terminal line = %q", outcome.line())
+	if !strings.Contains(strings.ToLower(outcome.Reason), "performance") {
+		t.Fatalf("outcome reason = %q, want the performance limitation", outcome.Reason)
 	}
 }

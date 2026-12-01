@@ -200,6 +200,7 @@ func (t *TaskTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		Finished:     result.Executed,
 		Verifies:     result.Verified,
 		Verification: result.Verification,
+		Diagnosis:    result.Diagnosis,
 		Runtime:      result.Runtime,
 	}
 	// A child that stopped without completion evidence is not a successful

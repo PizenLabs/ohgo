@@ -97,7 +97,10 @@ func TestMentionContextReadsFilesAndWarnsOnFailures(t *testing.T) {
 		}
 		return "", errors.New("no such file")
 	}
-	text, warnings := mentionContext("see @tui/app.go and @missing.go", read)
+	text, images, warnings := ResolveMentions("see @tui/app.go and @missing.go", read, nil)
+	if len(images) != 0 {
+		t.Errorf("images = %d, want none", len(images))
+	}
 	if !strings.Contains(text, "tui/app.go") || !strings.Contains(text, "package tui") {
 		t.Fatalf("context = %q, want the path and its content", text)
 	}
@@ -112,14 +115,17 @@ func TestMentionContextReadsFilesAndWarnsOnFailures(t *testing.T) {
 // A quoted reference resolves the whole path, including its spaces, so an
 // attached filename is not truncated at the first word.
 func TestMentionContextReadsQuotedPathWithSpaces(t *testing.T) {
-	const path = "Screenshot 2026-11-28 at 4.15.58 PM.png"
+	const path = "Notes 2026-11-28 at 4.15.58 PM.txt"
 	read := func(got string) (string, error) {
 		if got != path {
 			return "", errors.New("no such file")
 		}
 		return "PNG", nil
 	}
-	text, warnings := mentionContext(`see @"`+path+`" now`, read)
+	text, images, warnings := ResolveMentions(`see @"`+path+`" now`, read, nil)
+	if len(images) != 0 {
+		t.Fatalf("images = %d, want none", len(images))
+	}
 	if len(warnings) != 0 {
 		t.Fatalf("warnings = %v, want none", warnings)
 	}
@@ -132,9 +138,51 @@ func TestMentionContextReadsQuotedPathWithSpaces(t *testing.T) {
 // owner installs no reader: "@" stays a completion affordance and no context is
 // invented.
 func TestMentionContextNilReaderResolvesNothing(t *testing.T) {
-	text, warnings := mentionContext("see @a.go", nil)
-	if text != "" || len(warnings) != 0 {
-		t.Fatalf("got (%q, %v), want nothing resolved with a nil reader", text, warnings)
+	text, images, warnings := ResolveMentions("see @a.go", nil, nil)
+	if text != "" || len(images) != 0 || len(warnings) != 0 {
+		t.Fatalf("got (%q, %d images, %v), want nothing resolved with a nil reader", text, len(images), warnings)
+	}
+}
+
+// An image reference is not text context. It is validated by the image seam and
+// carried as the block the model can observe, even when a text reader exists.
+func TestMentionContextAttachesImageAsImageInput(t *testing.T) {
+	const path = "Screenshot 2026-11-28 at 5.06.31 PM.png"
+	image := ai.ImageContent{MediaType: "image/png", Data: []byte{0x89, 'P', 'N', 'G'}}
+	text, images, warnings := ResolveMentions(
+		`look at @"`+path+`"`,
+		func(string) (string, error) { t.Fatal("an image was read as text"); return "", nil },
+		func(got string) (ai.ImageContent, error) {
+			if got != path {
+				return ai.ImageContent{}, errors.New("no such file")
+			}
+			return image, nil
+		},
+	)
+	if text != "" {
+		t.Fatalf("text context = %q, want no text block for an image", text)
+	}
+	if len(images) != 1 || images[0].Path != path || images[0].Content.MediaType != image.MediaType {
+		t.Fatalf("images = %+v, want the referenced image", images)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("warnings = %v, want none", warnings)
+	}
+}
+
+// A runtime without an image seam must not read the image as text or pretend it
+// was attached. The warning names the artifact.
+func TestMentionContextWithoutImageReaderWarns(t *testing.T) {
+	const path = "Screenshot.png"
+	text, images, warnings := ResolveMentions("see @"+path, func(string) (string, error) {
+		t.Fatal("an image was read as text")
+		return "", nil
+	}, nil)
+	if text != "" || len(images) != 0 {
+		t.Fatalf("got (%q, %d images), want no attachment", text, len(images))
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], path) {
+		t.Fatalf("warnings = %v, want one naming the image", warnings)
 	}
 }
 
@@ -257,4 +305,100 @@ func systemContains(blocks []ai.SystemPromptBlock, needle string) bool {
 		}
 	}
 	return false
+}
+
+// A referenced image reaches the model as an image block, not as text and not
+// only as a path the model would have to rediscover with a tool.
+func TestRunTurnAttachesImageToTheUserMessage(t *testing.T) {
+	var captured ai.Request
+	loop, err := agent.New(agent.Config{
+		Model: ai.Model{ID: "vision", Provider: "p", InputModalities: []string{"text", "image"}},
+		Stream: func(_ context.Context, req ai.Request) (*ai.Stream, error) {
+			captured = req
+			return ai.NewCompletedStream(ai.AssistantMessage{
+				Content: []ai.ContentBlock{ai.TextContent{Text: "ok"}},
+			}), nil
+		},
+		Tools: []agent.Tool{&idleTool{}},
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	p := NewProgram(loop, "test", 0)
+	p.SetMentionImageReader(func(path string) (ai.ImageContent, error) {
+		if path != "Screenshot.png" {
+			return ai.ImageContent{}, errors.New("no such file")
+		}
+		return ai.ImageContent{MediaType: "image/png", Data: []byte{0x89, 'P', 'N', 'G'}}, nil
+	})
+	p.runTurn("see @Screenshot.png")
+
+	images := requestImages(captured.Messages)
+	if len(images) != 1 || images[0].MediaType != "image/png" {
+		t.Fatalf("request images = %+v, want the referenced image block", images)
+	}
+}
+
+// A model that does not advertise image input must not be handed pixels. The
+// runtime says the reference was withheld instead of letting the transcript
+// imply an observation that never happened.
+func TestRunTurnWithholdsImageFromTextOnlyModel(t *testing.T) {
+	var captured ai.Request
+	loop, err := agent.New(agent.Config{
+		Model: ai.Model{ID: "text-only", Provider: "p", InputModalities: []string{"text"}},
+		Stream: func(_ context.Context, req ai.Request) (*ai.Stream, error) {
+			captured = req
+			return ai.NewCompletedStream(ai.AssistantMessage{
+				Content: []ai.ContentBlock{ai.TextContent{Text: "ok"}},
+			}), nil
+		},
+		Tools: []agent.Tool{&idleTool{}},
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	p := NewProgram(loop, "test", 0)
+	p.SetMentionImageReader(func(string) (ai.ImageContent, error) {
+		return ai.ImageContent{MediaType: "image/png", Data: []byte{0x89, 'P', 'N', 'G'}}, nil
+	})
+	p.runTurn("see @Screenshot.png")
+
+	if images := requestImages(captured.Messages); len(images) != 0 {
+		t.Fatalf("request images = %+v, want none for a text-only model", images)
+	}
+	var notices []string
+drain:
+	for {
+		select {
+		case event := <-p.events:
+			if notice, ok := event.(Notice); ok {
+				notices = append(notices, notice.Text)
+			}
+		default:
+			break drain
+		}
+	}
+	joined := strings.Join(notices, "\n")
+	for _, want := range []string{"Screenshot.png", "does not accept image input"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("notices = %v, want %q", notices, want)
+		}
+	}
+}
+
+// requestImages returns every image block in a request's user messages.
+func requestImages(messages []ai.Message) []ai.ImageContent {
+	var out []ai.ImageContent
+	for _, message := range messages {
+		user, ok := message.(ai.UserMessage)
+		if !ok {
+			continue
+		}
+		for _, block := range user.Content {
+			if image, ok := block.(ai.ImageContent); ok {
+				out = append(out, image)
+			}
+		}
+	}
+	return out
 }

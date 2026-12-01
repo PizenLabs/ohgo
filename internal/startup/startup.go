@@ -431,6 +431,17 @@ func Ensure(dir string, deps Deps) (Result, error) {
 	}
 
 	if !NeedsInit(d) {
+		// A copied or moved checkout can carry another tree's root spelling in
+		// project.yml. The stable id stays; the root metadata is repaired to
+		// the checkout this file actually belongs to, so later state and
+		// tooling cannot silently anchor to the similarly named original.
+		if !project.SameRoot(d.Project.Root, d.Root) {
+			repaired, err := commit(d.Root, project.Metadata{})
+			if err != nil {
+				return Result{State: d.State, Root: d.Root}, err
+			}
+			d.Project = repaired
+		}
 		return Result{
 			Settings:    settings,
 			Project:     d.Project,

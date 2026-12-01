@@ -39,6 +39,21 @@ const regressionDesiredStateStyles = `body{margin:0}
 // editing, and the task was marked PROVEN with the gap still in the page.
 func TestRegressionDesiredStateExecutesTheChange(t *testing.T) {
 	root := siteFixture(t)
+	// The initial page has one animated projects track, so target enumeration
+	// can bind the component before the change.
+	initial := `.projects__viewport{overflow:hidden}
+.projects__track{display:flex;width:max-content;animation:project-scroll 28s linear infinite}
+.projects__group{display:flex;flex:none;gap:.9rem;padding-right:.9rem}
+`
+	if err := os.WriteFile(filepath.Join(root, "styles.css"), []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	enumeration := tools.NewTargetsTool(root).Execute(agent.Context{Ctx: context.Background()}, nil)
+	if len(enumeration.Candidates) == 0 {
+		t.Fatalf("no candidates enumerated: %s", enumeration.Text)
+	}
+	candidate := enumeration.Candidates[0]
+	reference := "Screenshot 2026-11-28 at 5.06.31 PM.png"
 	intent := workspace.BuildIntentContract(regressionDesiredStateRequest)
 	if intent.Kind != workspace.ObjectiveMutation {
 		t.Fatalf("fixture intent = %s, want mutation", intent.Kind)
@@ -56,10 +71,20 @@ func TestRegressionDesiredStateExecutesTheChange(t *testing.T) {
 		callTurn("read-1", "read", map[string]any{"path": "styles.css"}),
 		callTurn("read-2", "read", map[string]any{"path": "index.html"}),
 		callTurn("read-3", "read", map[string]any{"path": "script.js"}),
+		callTurn("targets-1", "targets", map[string]any{}),
+		callTurn("verify-before", "verify", map[string]any{
+			"candidate": candidate.ID, "reference": reference,
+			"checks": []any{map[string]any{"kind": "browser"}},
+		}),
 		callTurn("write-1", "write", map[string]any{
 			"path": "styles.css", "content": regressionDesiredStateStyles,
 		}),
 		callTurn("check-1", "check", map[string]any{"mode": "run"}),
+		callTurn("verify-1", "verify", map[string]any{
+			"candidate": candidate.ID, "reference": reference,
+			"checks": []any{map[string]any{"kind": "browser"}},
+		}),
+		finalAnswer("The projects row now loops continuously with no gap."),
 	}
 	runaway := callTurn("read-runaway", "read", map[string]any{"path": "styles.css"})
 	stream, requests := countingStream(script, runaway)
@@ -69,7 +94,7 @@ func TestRegressionDesiredStateExecutesTheChange(t *testing.T) {
 	loop, err := agent.New(agent.Config{
 		Model:     catalog.MustResolve("anthropic/claude-sonnet-4-5"),
 		Stream:    stream,
-		Tools:     []agent.Tool{read, write, check, tools.NewBashTool(root)},
+		Tools:     []agent.Tool{read, write, check, tools.NewTargetsTool(root), newLoopVerifyBoundDiagnosisStub(candidate.ID, reference), tools.NewBashTool(root)},
 		Authorize: opts.newSecurityGate(nil),
 		MaxTurns:  40,
 	})

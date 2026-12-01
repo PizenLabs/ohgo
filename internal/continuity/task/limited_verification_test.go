@@ -53,6 +53,55 @@ func TestCompleteWithEvidenceRecordsVerificationLimitation(t *testing.T) {
 	}
 }
 
+// A visual request can be behaviorally verified and still have a partial
+// proof: the appearance itself was never observed. The durable state records
+// the limitation while keeping the successful check and the observed change.
+func TestCompleteWithEvidenceRecordsVisualAppearanceLimitation(t *testing.T) {
+	controller := NewController(NewStore(t.TempDir()), nil)
+	intent := workspace.BuildIntentContract("Make the project cards have a subtle, soft-edged appearance near the borders.")
+	if intent.Kind != workspace.ObjectiveMutation {
+		t.Fatalf("intent = %s, want mutation", intent.Kind)
+	}
+	if _, err := controller.Begin(intent, nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	controller.ObserveTurns([]agent.Turn{
+		{Results: []agent.ToolOutcome{{
+			CallID: "write-1", ToolName: "write", Args: map[string]any{"path": "styles.css"},
+			Result: agent.Result{Text: "wrote", Mutates: true, Details: map[string]any{
+				"path": "styles.css", "bytes": 10, "diff": "changed",
+			}},
+		}}},
+		{Results: []agent.ToolOutcome{{
+			CallID: "verify-1", ToolName: "verify", Args: map[string]any{"checks": []any{}},
+			Result: agent.Result{
+				Text: "verification: PASS", Executes: true, Finished: true, Verifies: true,
+				Verification: &agent.VerificationEvidence{Command: "verify", Class: agent.VerificationBehavioral},
+			},
+		}}},
+	})
+	completed, err := controller.CompleteWithEvidence(CompletionEvidence{
+		Complete:               true,
+		VerificationLimitation: "visual appearance was not directly observed; implementation and behavior passed",
+	})
+	if err != nil {
+		t.Fatalf("CompleteWithEvidence: %v", err)
+	}
+	if state := completed.ObjectiveState(); state != ObjectiveCompletedLimited {
+		t.Fatalf("objective state = %s, want %s", state, ObjectiveCompletedLimited)
+	}
+	proof, ok := completed.CompletionProof()
+	if !ok {
+		t.Fatal("no completion proof")
+	}
+	if proof.Limitation == "" {
+		t.Fatal("the visual limitation was not recorded")
+	}
+	if len(proof.Verified) == 0 {
+		t.Fatal("the successful behavior check was not recorded")
+	}
+}
+
 // The limitation is not a bypass for a missing change: a host that reports it
 // without an observed change still fails the durable completion boundary.
 func TestVerificationLimitationDoesNotCompleteWithoutChange(t *testing.T) {
@@ -132,5 +181,38 @@ func TestCompleteWithEvidenceRecordsAnswerForMutation(t *testing.T) {
 	proof, ok := completed.CompletionProof()
 	if !ok || !proof.Answered {
 		t.Fatalf("proof = %+v (present=%v), want the delivered answer recorded", proof, ok)
+	}
+}
+
+// A limitation is not a substitute for the observation class the request
+// requires. The durable boundary must refuse it even when a host hands it a
+// complete verdict, so a second completion authority cannot publish a weaker
+// proof.
+func TestVerificationLimitationDoesNotStandInForAnObservationClass(t *testing.T) {
+	controller := NewController(NewStore(t.TempDir()), nil)
+	intent := workspace.BuildIntentContract("I want it to display continuously in a closed loop.")
+	if required := requiredObservation(&intent); required == "" {
+		t.Fatalf("fixture contract carries no observation requirement: %+v", intent)
+	}
+	if _, err := controller.Begin(intent, nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	controller.ObserveTurns([]agent.Turn{{Results: []agent.ToolOutcome{{
+		CallID: "write-1", ToolName: "write", Args: map[string]any{"path": "index.html"},
+		Result: agent.Result{Text: "wrote", Mutates: true, Details: map[string]any{
+			"path": "index.html", "bytes": 10, "diff": "changed",
+		}},
+	}}}})
+	_, err := controller.CompleteWithEvidence(CompletionEvidence{
+		Complete:               true,
+		VerificationLimitation: "no supported verification command was discovered for this workspace",
+	})
+	if !errors.Is(err, ErrUnprovenCompletion) {
+		t.Fatalf("completion error = %v, want ErrUnprovenCompletion", err)
+	}
+	current, _ := controller.Current()
+	if current.ObjectiveState() == ObjectiveCompletedLimited || current.Status.IsTerminal() {
+		t.Fatalf("a limitation completed a modality objective: status=%s objective=%s",
+			current.Status, current.ObjectiveState())
 	}
 }

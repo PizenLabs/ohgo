@@ -112,16 +112,21 @@ func (c *Controller) projectObservation(item cognition.EvidenceItem, role worksp
 		return existing, false
 	}
 	record, err := c.task.RecordEvidence(EvidenceInput{
-		Kind:     observationKind(item),
-		Role:     role,
-		Source:   observationSource(item),
-		Scope:    item.Source.Scope,
-		Artifact: "cognition:" + item.ID,
-		Summary:  item.Summary,
-		Outcome:  observationOutcome(item),
-		DedupKey: dedup,
-		Digest:   item.Digest,
-		At:       c.now().UTC(),
+		Kind:        observationKind(item),
+		Role:        role,
+		Source:      observationSource(item),
+		Scope:       item.Source.Scope,
+		Class:       item.Source.Class,
+		Target:      item.Source.Target,
+		CandidateID: item.Source.CandidateID,
+		Reference:   item.Source.Reference,
+		Diagnosis:   isDiagnosisObservation(item),
+		Artifact:    "cognition:" + item.ID,
+		Summary:     item.Summary,
+		Outcome:     observationOutcome(item),
+		DedupKey:    dedup,
+		Digest:      item.Digest,
+		At:          c.now().UTC(),
 	})
 	if err != nil {
 		if errors.Is(err, ErrContextLimit) {
@@ -304,6 +309,8 @@ func observationKind(item cognition.EvidenceItem) EvidenceKind {
 		return EvidenceRuntime
 	case isVerificationObservation(item):
 		return EvidenceTest
+	case isDiagnosisObservation(item):
+		return EvidenceReproduction
 	case item.Source.Tool == "bash":
 		return EvidenceCommand
 	case isMutationObservation(item):
@@ -363,6 +370,10 @@ func cognitionArtifact(item cognition.EvidenceItem) string { return "cognition:"
 
 func isVerificationObservation(item cognition.EvidenceItem) bool {
 	return item.Source.Check != "" || strings.HasPrefix(item.ID, "verification:")
+}
+
+func isDiagnosisObservation(item cognition.EvidenceItem) bool {
+	return strings.HasPrefix(item.ID, "diagnosis:")
 }
 
 func isMutationObservation(item cognition.EvidenceItem) bool {

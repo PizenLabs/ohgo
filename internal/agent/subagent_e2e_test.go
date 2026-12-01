@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
 
@@ -155,5 +156,28 @@ func aiTextStream(text string) ai.StreamFn {
 		return ai.NewCompletedStream(ai.AssistantMessage{
 			Content: []ai.ContentBlock{ai.TextContent{Text: text}},
 		}), nil
+	}
+}
+
+// A delegated verification is the child's observation, not a claim the parent
+// re-derives. Dropping its class would let a measured loop arrive as a static
+// check and make the parent's modality requirement impossible to satisfy.
+func TestDelegatedVerificationKeepsObservedClass(t *testing.T) {
+	turns := []Turn{
+		{Results: []ToolOutcome{{Result: Result{
+			Executes: true, Finished: true, Verifies: true,
+			Verification: &VerificationEvidence{Check: contract.CheckTest, Class: VerificationTest},
+		}}}},
+		{Results: []ToolOutcome{{Result: Result{
+			Executes: true, Finished: true, Verifies: true,
+			Verification: &VerificationEvidence{Check: contract.CheckAny, Class: VerificationLoop},
+		}}}},
+	}
+	got := verificationFromTurns(turns)
+	if got == nil {
+		t.Fatal("no delegated verification was collected")
+	}
+	if got.EffectiveClass() != VerificationLoop {
+		t.Fatalf("class = %s, want the strongest observed class LOOP", got.EffectiveClass())
 	}
 }

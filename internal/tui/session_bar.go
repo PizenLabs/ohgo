@@ -247,6 +247,16 @@ func formatTokens(n int) string {
 	}
 }
 
+// formatSessionCost renders a measured spend for the footer. Sub-cent amounts
+// keep four decimals so a real charge never reads as a rounded zero, while
+// ordinary amounts stay at two.
+func formatSessionCost(cost float64) string {
+	if cost < 0.01 {
+		return fmt.Sprintf("(%.4f$)", cost)
+	}
+	return fmt.Sprintf("(%.2f$)", cost)
+}
+
 // trimZeroFraction drops a trailing ".0" so "1.0" reads "1" without changing a
 // non-zero fraction.
 func trimZeroFraction(s string) string {

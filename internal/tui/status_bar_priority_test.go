@@ -340,6 +340,28 @@ func TestContextPressureTakesSemanticTone(t *testing.T) {
 	}
 }
 
+// Runtime facts use the secondary text tier for legibility while contextual
+// shortcuts remain faint, so important measurements do not recede into chrome.
+func TestStatusTelemetryHasMoreContrastThanActionHints(t *testing.T) {
+	state := measuredFooterState(t)
+	pal := forcedPalette()
+	projection := projectStatusBar(state)
+	layout := layoutStatusBar(projection, 160)
+
+	got := renderStatusBar(state, pal, 160)
+	wantTelemetry := pal.Secondary.Render(joinStatusItems(layout.left))
+	if !strings.Contains(got, wantTelemetry) {
+		t.Errorf("status row = %q, want telemetry in the secondary text role %q", got, wantTelemetry)
+	}
+	if len(layout.right) == 0 {
+		t.Fatal("measured footer has no contextual action hint")
+	}
+	wantAction := pal.Faint.Render(joinStatusItems(layout.right))
+	if !strings.Contains(got, wantAction) {
+		t.Errorf("status row = %q, want action hints to remain faint %q", got, wantAction)
+	}
+}
+
 // The projection, not string concatenation, carries the priority contract:
 // P0 telemetry is atomic, and only workspace identity may be truncated.
 func TestStatusProjectionCarriesPriorityAndTruncatability(t *testing.T) {

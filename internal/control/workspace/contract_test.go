@@ -469,4 +469,225 @@ func TestContinuousOutcomeIsAssessableWithoutAPath(t *testing.T) {
 	if contract.Ambiguous || !contract.BehavioralObjective {
 		t.Fatalf("contract = %+v, want a behavioural objective with an observable outcome", contract)
 	}
+	if got := strongestObservation(contract.Verification); got != ObserveCoverage {
+		t.Fatalf("observation = %q, want coverage: %+v", got, contract.Verification)
+	}
+}
+
+// The stated result decides the observation modality. A build cannot prove a
+// reported value, a rendered layout cannot prove a measured cycle, and only a
+// temporal sample can establish that a flicker stopped.
+func TestOutcomeObservationMatchesTheStatedResult(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want Observation
+	}{
+		{
+			name: "continuity with gap",
+			text: "I want it to loop continuously with no gap.",
+			want: ObserveCoverage,
+		},
+		{
+			name: "requested loop with gap",
+			text: "I want it to loop without a visible gap.",
+			want: ObserveCoverage,
+		},
+		{
+			name: "infinite marquee",
+			text: "Add an infinite loop scrolling effect to the projects row.",
+			want: ObserveLoop,
+		},
+		{
+			name: "spatial defect",
+			text: "Fix the project row so the cards no longer overlap.",
+			want: ObserveBehavioral,
+		},
+		{
+			name: "responsive layout",
+			text: "Fix the page so it is responsive across mobile and desktop widths.",
+			want: ObserveBehavioral,
+		},
+		{
+			name: "temporal defect",
+			text: "Fix the hover so it does not flicker.",
+			want: ObserveMotion,
+		},
+		{
+			name: "performance defect",
+			text: "Fix the scroll so it does not lag.",
+			want: ObservePerformance,
+		},
+		{
+			name: "smoothness",
+			text: "I want it to scroll smoothly.",
+			want: ObservePerformance,
+		},
+		{
+			name: "stated value",
+			text: "Fix the per-line total so it equals unit price times quantity.",
+			want: ObserveTest,
+		},
+		{
+			name: "failure-free outcome",
+			text: "Fix the login so it no longer crashes.",
+			want: ObserveTest,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			contract := BuildIntentContract(tc.text)
+			if contract.Kind != ObjectiveMutation {
+				t.Fatalf("kind = %s, want mutation", contract.Kind)
+			}
+			if got := strongestObservation(contract.Verification); got != tc.want {
+				t.Fatalf("observation = %q, want %q: %+v", got, tc.want, contract.Verification)
+			}
+		})
+	}
+}
+
+// A named check constrains what must run; the outcome constrains what must be
+// observed. Requiring both must not silently drop the modality just because a
+// test command was named.
+func TestNamedCheckDoesNotReplaceOutcomeModality(t *testing.T) {
+	contract := BuildIntentContract("I want it to loop continuously, then run go test ./...")
+	if got := strongestObservation(contract.Verification); got != ObserveLoop {
+		t.Fatalf("observation = %q, want loop: %+v", got, contract.Verification)
+	}
+	foundTest := false
+	for _, requirement := range contract.Verification {
+		if requirement.EffectiveCheck() == CheckTest && requirement.Scope == "*" {
+			foundTest = true
+		}
+	}
+	if !foundTest {
+		t.Fatalf("the named repository-wide test requirement was lost: %+v", contract.Verification)
+	}
+}
+
+// strongestObservation returns the strongest modality a requirement list
+// demands, or "" when none names one.
+func strongestObservation(requirements []VerificationRequirement) Observation {
+	best := Observation("")
+	for _, requirement := range requirements {
+		if requirement.Observation.Rank() > best.Rank() {
+			best = requirement.Observation
+		}
+	}
+	return best
+}
+
+// A checkpoint written before the observation field existed accepted any
+// successful check for a rendered outcome. Loading it must repair the missing
+// modality from the persisted objective without dropping the recorded check.
+func TestCheckpointContractGainsTheOutcomeObservation(t *testing.T) {
+	prompt := "I want it to display continuously in a closed loop instead of creating a gap."
+	legacy := IntentContract{
+		Objective:           prompt,
+		Kind:                ObjectiveMutation,
+		BehavioralObjective: true,
+		Verification:        []VerificationRequirement{{Kind: VerifyAny}},
+	}
+	repaired, upgraded := ReconcileObservation(legacy)
+	if !upgraded {
+		t.Fatal("a pre-observation contract was not repaired")
+	}
+	if got := strongestObservation(repaired.Verification); got != ObserveCoverage {
+		t.Fatalf("observation = %q, want coverage: %+v", got, repaired.Verification)
+	}
+
+	named := IntentContract{
+		Objective:    prompt + " Then run go test ./...",
+		Kind:         ObjectiveMutation,
+		Verification: []VerificationRequirement{{Kind: VerifyScope, Scope: "*", Check: CheckTest}},
+	}
+	repaired, upgraded = ReconcileObservation(named)
+	if !upgraded {
+		t.Fatal("a named check hid the missing outcome modality")
+	}
+	if got := strongestObservation(repaired.Verification); got != ObserveCoverage {
+		t.Fatalf("observation = %q, want coverage: %+v", got, repaired.Verification)
+	}
+	foundTest := false
+	for _, requirement := range repaired.Verification {
+		if requirement.EffectiveCheck() == CheckTest && requirement.Scope == "*" {
+			foundTest = true
+		}
+	}
+	if !foundTest {
+		t.Fatalf("repair dropped the named test requirement: %+v", repaired.Verification)
+	}
+
+	unrelated := IntentContract{
+		Objective:    "Rename the internal counter.",
+		Kind:         ObjectiveMutation,
+		Verification: []VerificationRequirement{{Kind: VerifyAny}},
+	}
+	if _, upgraded := ReconcileObservation(unrelated); upgraded {
+		t.Fatal("an unrelated mutation was given an outcome modality")
+	}
+
+	execution := IntentContract{
+		Objective:    "Run the site and confirm the carousel loops continuously.",
+		Kind:         ObjectiveExecution,
+		Verification: []VerificationRequirement{{Kind: VerifyAny}},
+	}
+	repaired, upgraded = ReconcileObservation(execution)
+	if !upgraded {
+		t.Fatal("an execution checkpoint lost its stated continuity outcome")
+	}
+	if got := strongestObservation(repaired.Verification); got != ObserveLoop {
+		t.Fatalf("observation = %q, want loop: %+v", got, repaired.Verification)
+	}
+}
+
+// An incidental code-loop mention is not an animation objective. The action
+// and desire windows keep "debug the render loop" from requiring a motion
+// measurement it could never produce.
+func TestIncidentalLoopMentionDoesNotBecomeAMotionObligation(t *testing.T) {
+	for _, text := range []string{
+		"I need to debug the render loop.",
+		"Refactor the event loop in the parser.",
+		"I need to debug the animation timing.",
+		"Remove the animation from the header.",
+	} {
+		contract := BuildIntentContract(text)
+		if got := strongestObservation(contract.Verification); got != "" {
+			t.Errorf("%q acquired observation %q: %+v", text, got, contract.Verification)
+		}
+	}
+}
+
+// A request that states a defect must be reproduced before the change; a
+// feature request has no prior failure to reproduce.
+func TestDefectRequestRequiresDiagnosisAndFeatureDoesNot(t *testing.T) {
+	defect := BuildIntentContract("I want it to display continuously in a closed loop instead of creating a gap like in the illustration.")
+	if defect.Kind != ObjectiveMutation {
+		t.Fatalf("defect intent = %+v, want mutation", defect)
+	}
+	if !defect.DiagnosisRequired {
+		t.Fatalf("defect request did not require a diagnosis: %+v", defect)
+	}
+	feature := BuildIntentContract("Add an infinite loop scrolling effect to the projects row.")
+	if feature.Kind != ObjectiveMutation {
+		t.Fatalf("feature intent = %+v, want mutation", feature)
+	}
+	if feature.DiagnosisRequired {
+		t.Fatalf("feature request acquired a defect obligation: %+v", feature)
+	}
+}
+
+// A checkpoint written before the diagnosis field existed is upgraded only for
+// a stated defect, and only in the adding direction.
+func TestReconcileDiagnosisAddsOnlyForAStatedDefect(t *testing.T) {
+	old := IntentContract{Objective: "Fix the gap in the carousel.", Kind: ObjectiveMutation}
+	repaired, upgraded := ReconcileDiagnosis(old)
+	if !upgraded || !repaired.DiagnosisRequired {
+		t.Fatalf("old defect contract not upgraded: upgraded=%t contract=%+v", upgraded, repaired)
+	}
+	feature := IntentContract{Objective: "Add a carousel.", Kind: ObjectiveMutation}
+	if _, upgraded := ReconcileDiagnosis(feature); upgraded {
+		t.Fatalf("feature contract was upgraded to a diagnosis obligation")
+	}
 }

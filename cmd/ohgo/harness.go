@@ -869,7 +869,7 @@ func (h *harness) applyModel(model ai.Model) {
 	}
 	h.model = model
 	if h.usage != nil {
-		h.usage.SetCost(model.Cost)
+		h.usage.SetPricing(model.Cost, model.Priced)
 	}
 	// A level selected for the previous model or work is not a claim about the
 	// next request, even when the new model happens to publish the same name.

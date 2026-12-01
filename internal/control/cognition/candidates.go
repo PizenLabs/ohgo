@@ -247,6 +247,27 @@ func candidateExclusion(shape TaskShape, execution ExecutionState, tool agent.To
 			return "the objective's evidence is complete; answer without further tools", true
 		}
 	}
+	if shape.Kind == contract.ObjectiveMutation && shape.DiagnosisRequired &&
+		contract.ReferenceImage(shape.Objective) == "" {
+		required := requiredObservation(shape)
+		class := agent.ObservationClass(required)
+		if (!execution.DiagnosedClass(class) || len(execution.DiagnosisTargetsFor(class)) > 1) &&
+			required != contract.ObservePerformance &&
+			required.Rank() >= contract.ObserveBehavioral.Rank() &&
+			(agent.HasActionClass(tool, agent.ActionMutate) || agent.HasActionClass(tool, agent.ActionDelegate)) {
+			return "the request states a defect; reproduce it with a failing " + string(required) +
+				" observation on the target before changing the repository", true
+		}
+	}
+	if suff.Stage == StageBlocked && (suff.Kind == BlockCandidateAmbiguity || suff.Kind == BlockNoDefectReproduced) {
+		return "candidate evidence is terminal; report the ambiguity or the absent defect and require review", true
+	}
+	if shape.Kind == contract.ObjectiveMutation && shape.DiagnosisRequired &&
+		(agent.HasActionClass(tool, agent.ActionMutate) || agent.HasActionClass(tool, agent.ActionDelegate)) {
+		if arbitration := assessCandidateArbitration(shape, execution); arbitration.Issue != "" && !arbitration.ReferenceReview {
+			return arbitration.Issue, true
+		}
+	}
 	if suff.Stage == StageBlocked && suff.Kind == BlockCapabilityFailure {
 		// The failed capability cannot make progress, and the remaining tools
 		// cannot acquire the evidence the task requires. Keeping any tool here

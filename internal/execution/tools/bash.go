@@ -398,8 +398,11 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		case VerificationForIn(t.Root, command) != nil:
 			// A recognised check that exits non-zero contradicts the final
 			// state it was meant to prove, so it stays a hard failure that
-			// requires a fix and a later successful check.
+			// requires a fix and a later successful check. The same evidence
+			// is a diagnosis: it names the command target that failed, so a
+			// later pass on that command is a recovery of the same object.
 			result.FailureClass = agent.ToolFailureVerification
+			result.Diagnosis = VerificationForIn(t.Root, command)
 		default:
 			// The command ran to completion and returned a non-zero status.
 			// That is the command's own result, not a broken capability: the

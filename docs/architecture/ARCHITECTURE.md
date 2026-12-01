@@ -166,8 +166,39 @@ unsupported runtime claim, an unobserved test count, an unbound structural
 relationship, an absence claim without complete coverage, a concept absence
 without a scoped proof, a documentation/configuration claim presented as
 implementation, or a dependency declaration presented as use is
-`NEEDS_REVIEW`. A behavioral claim also needs the matching verification class;
-a static build or source assertion cannot certify it. A behavior claim that names a port must find that port in a
+`NEEDS_REVIEW`. A behavioral claim also needs the matching verification class.
+The completion contract records the class the user's stated outcome requires
+(`TEST`, `BEHAVIORAL`, `VISUAL`, `MOTION`, `LOOP`, `COVERAGE`, or
+`PERFORMANCE`); evidence
+of a weaker class cannot satisfy it, and a carefully worded answer cannot bypass
+a missing modality. `VISUAL` is independent of the motion ladder: a behavioral
+or motion check proves the page ran, not how a surface looked, so only a
+resolved-appearance observation satisfies it. A plain appearance request is
+advisory and records a limited proof when the surface was not observed; an
+explicit "verify visually" makes it required. A "no gap" outcome in a moving row
+requires `COVERAGE`, not
+only a closed cycle: the verifier samples the repeated cards at each phase and
+fails when a viewport-spanning hole exceeds its tolerance. Completion is also
+causal, not merely existential: a request that repairs a stated rendered or
+runtime defect must carry a failing observation of one target before the change
+and a successful observation of that same target after it. Check evidence carries a target
+identity derived from its selectors, URL path, or command, and from the claim's
+thresholds; a passing check on a healthy sibling, or the same check with a
+widened tolerance, is evidence for a different proposition. A negative target
+constraint ("do not change the ticker") rejects a recovery on that component
+even when its causal chain is internally consistent. A visual fix with an
+attached reference must enumerate plausible animated components with `targets`,
+then bind the chosen candidate id and reference in `verify`. The
+reference-bound candidate selects the scope for a broad enumeration,
+so unrelated animated elements do not become obligations. Every candidate in
+that scope must be observed on the defect check before the first change;
+exactly one must fail. No failure means no reproduced defect; multiple failures
+are ambiguous. The recovery must match the full target identity, including its
+thresholds. Completion validates the unique candidate against the enumeration,
+the observed selector, the reference artifact, and the component the request
+names. Multiple distinct
+targets failing before the change is an ambiguity and ends in `NEEDS_REVIEW`,
+not a choice. A behavior claim that names a port must find that port in a
 source observation for the named component, or in the command/address of a live
 runtime observation; reading one service's listener does not prove another
 service's port.
@@ -375,6 +406,14 @@ runtime suffix       ONE ai.RuntimeStateMessage: the per-turn briefing
   blocks: a volatile system block sits ahead of the whole conversation on every
   wire protocol, so it would make the provider re-read the history on every
   turn.
+- **An `@` reference is resolved once, at the turn boundary.** The full-screen
+  turn, one-shot run, and plain REPL share `tui.ResolveMentions`, so the
+  composer's syntax and the request's attachments cannot drift. A text file
+  becomes runtime context; a supported image is validated by its bytes and
+  becomes an `ai.ImageContent` block on the user message. Image input is gated
+  by `ai.Model.SupportsImages`: a text-only model receives the reference text
+  and an explicit warning, never pixels it cannot observe. A reference that
+  cannot be read or attached warns instead of contributing empty context.
 - **The conversation is append-only.** `Loop.freezePrefix` restores the bytes an
   already-sent message was first sent with and reports any projector rewrite it
   suppressed. A projection still bounds each result, but the bound is a function
@@ -807,14 +846,34 @@ user's request before execution and the evidence the runtime observed.
   objective; see [`WORKSPACE_AUTHORITY.md`](WORKSPACE_AUTHORITY.md).
 - **Limited verification is a completed state, not a review.** When the run
   observed the requested change and the check capability reports `NOT_RUN`
-  because the workspace has no supported command, the evaluator returns
-  `CompletionCompletedLimited` / `RunCompletedLimited`, and the durable proof
-  records `Limitation` with no `Verified` entries. `Task.ObjectiveState`
-  reports `COMPLETED_LIMITED_VERIFICATION`. The headless verdict stays
-  `COMPLETED` and its reason names the limitation; the exit status is still
-  `0`. A failing check is not this state: it remains an observed failure and a
-  review boundary. See
+  because the workspace has no supported command, or when a requested
+  appearance was not directly observed but the implementation and behavior
+  check passed, the evaluator returns `CompletionCompletedLimited` /
+  `RunCompletedLimited`, and the durable proof records `Limitation` with no
+  `Verified` entries. `Task.ObjectiveState` reports
+  `COMPLETED_LIMITED_VERIFICATION`. The headless verdict stays `COMPLETED` and
+  its reason names the limitation; the exit status is still `0`. A failing
+  check is not this state: it remains an observed failure and a review
+  boundary. See
   [the sufficiency section](#evidence-sufficiency-and-the-exploration-stop).
+- **Fix status and proof status are separate.** `agent.Proof` records what the
+  runtime actually established (`IMPLEMENTED`, `BEHAVIOR_VERIFIED`, or
+  `VISUAL_VERIFIED`) while `Completion.State` records whether the objective is
+  satisfied. `Proof.Answer` records the answer lifecycle (committed, rejected,
+  superseded, narration) and is not a proof tier; an informational objective has
+  `Tier: NONE` and proves its answer through that lifecycle. A request that only
+  asks for a visual result ("make the edge soft") is behaviorally verified
+  without a visual observation: that is an implemented, behaviorally verified
+  fix whose proof names `visual appearance` as missing, not `NEEDS_REVIEW`. Only
+  an explicit request to verify the appearance ("verify visually", "check the
+  appearance") makes the visual observation a required class; a behavioral check
+  then cannot satisfy it. The visual class is observed by the `verify` tool's
+  browser `appearance` assertion, which reads the resolved mask/opacity the
+  browser will paint and measures the left/right fade width, centre opacity,
+  and symmetry. The same boundary governs the answer: a claim to have observed
+  the rendered appearance needs the `VISUAL` class, and an aesthetic judgement
+  ("polished", "beautiful") exceeds what resolved-style geometry can establish.
+  See [`TASK_CONTINUITY.md`](TASK_CONTINUITY.md) §9.5.
 - **Phase completion.** A turn can run under ASK or FUZZ while the persisted
   contract needs BUILD, or under BUILD before a conditional mutation branch is
   entered. `workspace.PhaseContract` and `contract.IntentContract.
@@ -1017,9 +1076,12 @@ the model said. Two properties keep the loop honest and small:
 - **An unavailable check is a limitation, not an incomplete objective.** When
   the run observed the change and the check capability reports `NOT_RUN` (no
   supported command was discovered), the objective is
-  `COMPLETED_LIMITED_VERIFICATION`. A failing check is different: it remains an
-  observed failure and a review boundary. The distinction is read from the
-  check's own result payload, never from model prose.
+  `COMPLETED_LIMITED_VERIFICATION`. The same state records a requested
+  appearance that was not directly observed while the implementation and
+  behavior check passed; the limitation names the missing observation. A
+  failing check is different: it remains an observed failure and a review
+  boundary. The distinction is read from the check's own result payload,
+  never from model prose.
 - **An unenumerable workspace is one environment blocker, not a series of tool
   failures.** The probe records a root enumeration failure
   (`RepositoryFacts.RootError`) — a macOS TCC denial reports `operation not
@@ -1146,18 +1208,25 @@ the model said. Two properties keep the loop honest and small:
   next evidence. A successful check advances the stage; a corrective change is
   also progress. New observations alone cannot close that obligation.
 - **A verification PASS is classed by what it observed.** Every
-  `agent.VerificationEvidence` carries `STATIC`, `TEST`, or `BEHAVIORAL`.
-  Builds, static analysis, and shell assertions are static; a test run is a
-  test observation; a live service, HTTP probe, or browser check is
-  behavioral. The classes are evidence, not confidence: a static check closes a
-  build or source requirement, never a claim that the page moves, scrolls, or
-  otherwise behaves. The answer gate rejects a behavioral sentence when no
-  behavioral check followed the last change, and completion uses the same
-  claim audit, so a published answer cannot be stronger than the durable
-  verification. A test-only PASS does not upgrade to a behavioral claim. A
-  rendered-text browser check proves what the page rendered, not that an
-  animation moved or had no lag; motion and performance claims remain
-  unverified until the runtime has an observation that measures them.
+  `agent.VerificationEvidence` carries `STATIC`, `TEST`, `BEHAVIORAL`,
+  `VISUAL`, `MOTION`, `LOOP`, or `PERFORMANCE`. Builds, static analysis, and
+  shell assertions are static; a test run is a test observation; a live service,
+  HTTP probe, or browser check is behavioral. A `VISUAL` observation reads the
+  resolved compositing the browser will paint (mask, opacity, surface) and
+  measures the appearance; it is independent of motion, so a motion or
+  behavioral check cannot satisfy it. A motion sample observes movement
+  across a timeline; only a loop observation measured the cycle boundary, so
+  only it establishes continuity. The classes are evidence, not confidence: a
+  static check closes a build or source requirement, never a claim that the
+  page moves, scrolls, or otherwise behaves. The contract records the required
+  class, sufficiency keeps the run in `verify` until a check of that class
+  follows the last change, and completion reads the same requirement, so a
+  carefully worded answer cannot bypass a missing modality. A rendered-text
+  browser check proves what the page rendered, not that an animation moved; a
+  movement sample does not prove the seam closes; and timing or performance is
+  its own class with no producing capability. A performance requirement ends
+  in review with the limitation named, and no motion or geometry sample stands
+  in for it.
 - **A user contradiction is an explicit verification conflict, not a fresh
   discovery.** When the user reports observed behavior that disputes a
   current successful check, the task layer records a contradiction against the
@@ -1411,6 +1480,13 @@ optional browser is `VERIFICATION_INSUFFICIENT`, never a fabricated pass.
 Cleanup is deferred and idempotent, so cancellation, a failed check, or a failed
 start cannot leave an orphaned server.
 
+Readiness discovery reads the service's advertised URL first. A server can
+buffer its startup line when its output is not a TTY (Python's `http.server`
+does), so an explicit `readiness.url` remains the direct path and the port
+named by the service command is the deterministic fallback. The fallback probes
+loopback only; it never treats a port mention as ownership of a process the
+plan did not start.
+
 HTTP targets are loopback-only. The browser check is optional: it discovers a
 headless Chromium/Chrome binary (`OHGO_CHROMIUM`/`OHGO_BROWSER` may override),
 runs it against the already-ready local URL, and reports unsupported when none
@@ -1418,6 +1494,17 @@ is available. Its `contains` assertions inspect extracted page text rather than
 serialized markup, normalize whitespace, and treat adjacent element text as
 separated words; attributes and head/script/style content cannot satisfy them.
 The core plan never requires Chromium.
+
+A browser check can also measure DOM boxes (`geometry`), sample an animation
+(`motion`), read boxes without asserting (`measure`), or observe the resolved
+surface (`appearance`). An appearance assertion reads the browser's computed
+mask/opacity for the selector, measures the left and right fade widths and the
+centre alpha, and compares the symmetry and transition band the plan declared.
+It proves the compositing the browser will paint, not sampled pixels; that
+stronger observation is not claimed. Appearance is its own `VISUAL` evidence
+class, because a geometry or behavioral check proves the page ran, not how the
+surface looked. A plan that also samples motion uses a separate browser check:
+one check carries one evidence class.
 
 A browser check may also assert DOM bounding boxes. `viewports` names up to six
 CSS pixel sizes, and `geometry` names up to sixteen assertions evaluated at every

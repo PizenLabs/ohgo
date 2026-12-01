@@ -649,9 +649,10 @@ type Status struct {
 	// SessionProtected marks the live session as retention-protected. The
 	// composer border appends the discrete ★ marker after the label.
 	SessionProtected bool
-	// UsageText is preformatted token/cost detail, e.g. "12.4k tok · $0.02".
-	// Empty hides it. The producer labels estimates; the view never invents
-	// numbers, and unknown values stay absent rather than rendering as zero.
+	// UsageText is the preformatted measured spend, e.g. "(0.02$)" or
+	// "(free)". Empty hides it. The producer labels estimates; the view never
+	// invents numbers, and an unknown price stays absent rather than rendering
+	// as zero.
 	UsageText string
 	// Workspace is the execution authority label, e.g. "BUILD". Empty hides
 	// it. It is authority identity, not decoration: it tells the user which
@@ -1720,7 +1721,14 @@ func (s *State) Apply(event Event) {
 		// boundary, so the progressive-disclosure telemetry restarts clean:
 		// the prior session's token counts and clock do not belong to it.
 		s.replaceEntries(e.Entries)
-		s.ProviderWait = nil
+		// A session boundary during a live turn must not erase the transport
+		// state that turn is in: the provider is still streaming, and clearing
+		// it makes the bar fall back to "preparing workspace" for as long as
+		// the provider stays silent. An idle boundary still clears the prior
+		// session's wait.
+		if !s.Status.Busy {
+			s.ProviderWait = nil
+		}
 		s.task = nil
 		s.taskKnown = false
 		s.task = latestTaskProjection(s)
@@ -3040,6 +3048,9 @@ func (s *State) resetSessionMetrics() {
 	s.Status.ContextUsed = 0
 	s.SessionIn = 0
 	s.SessionOut = 0
+	// The measured spend priced the old session's tokens; it must not survive
+	// the boundary as if the new session had already spent it.
+	s.Status.UsageText = ""
 	s.SessionElapsed = 0
 	s.TurnElapsed = 0
 }
@@ -6203,7 +6214,8 @@ type WorkspaceUpdated struct {
 	Cwd string
 	// Session names the session, e.g. "#12". Empty leaves it.
 	Session string
-	// UsageText is preformatted usage detail. Empty leaves it.
+	// UsageText is the preformatted measured spend, e.g. "(0.02$)" or
+	// "(free)". Empty clears it.
 	UsageText string
 	// Workspace is the execution authority label, e.g. "BUILD".
 	Workspace string

@@ -325,6 +325,7 @@ func (r record) toModel(provider Provider) (ai.Model, error) {
 			CacheRead:  r.Cost.CacheRead,
 			CacheWrite: r.Cost.CacheWrite,
 		},
+		Priced:             r.Priced,
 		Reasoning:          r.Reasoning,
 		ReasoningEfforts:   efforts,
 		ReasoningDisable:   disable,

@@ -7,6 +7,70 @@ immutable.
 
 ### Added
 
+- `@` image references now reach the model as real image input. The turn
+  resolver validates the bytes, supports PNG/JPEG/GIF/WebP, keeps gitignored
+  screenshots selectable, and withholds the attachment with an explicit warning
+  when the active model does not advertise image support. The full-screen turn,
+  one-shot `run`, and plain REPL share the resolver.
+- Headless and plain-REPL turns now resolve `@` file context the same way the
+  full-screen UI does, instead of sending the bare token.
+
+- A gap in a moving row now requires sampled **coverage**, not only a measured
+  cycle. Browser motion checks accept `cover` and `items` selectors and fail
+  when any sampled phase leaves a viewport-spanning hole; the completion
+  contract, answer audit, durable proof, and schema all use the new `COVERAGE`
+  class. A closed cycle with a visible gap no longer completes a "no gap"
+  request. `progress.json` was version 6; version 7 adds target identity and
+  the causal diagnosis proof described below.
+- A stated defect now requires **causal completion**. A mutation that repairs
+  an existing condition must carry a failing observation of a concrete target
+  before the first change and a successful observation of that same target
+  after it. A passing check on a healthy sibling cannot complete the repair,
+  and two distinct targets failing before the change is an ambiguity that
+  requires review rather than a licence to pick one. A check's thresholds
+  (motion tolerance, coverage gap, geometry bounds) are part of the target
+  identity, so widening a tolerance between the diagnosis and the recovery
+  changes the proposition and cannot complete it. A request that explicitly
+  excludes a component ("the ticker is already correct; do not change it")
+  cannot be completed by a recovery whose target identity names that
+  component, even when the failing and passing checks agree with each other.
+- A `targets` capability enumerates animated components with stable candidate
+  ids, selectors, labels, the animation that made them candidates, and source
+  coordinates. A reference-bound visual fix must enumerate, then pass the
+  chosen candidate id and the `@` reference to `verify`; completion checks the
+  candidate against the enumeration, the target selector, the attached
+  reference, and any component the request names. A broad enumeration is
+  scoped to the structural role of the first reference-bound candidate: a
+  closed-loop row request is not blocked by unrelated ambient elements. Every
+  candidate in that scope must be diagnosed before the first change, and
+  exactly one must fail; no failure means no defect was reproduced, and
+  multiple failures are ambiguous. A recovery must match the diagnosis's full
+  target identity, so widening a tolerance is a different proposition rather
+  than a repaired target.
+  `progress.json` is version 8 for the durable binding: a version-7 reader
+  would drop the reference and candidate id on its next write.
+- An early compaction threshold no longer aborts a run before the conversation
+  has a valid cut point. The request proceeds while it still fits the window,
+  and compaction runs once a later turn has history to compact.
+
+### Fixed
+
+- The system prompt no longer states that the runtime cannot decode images. It
+  describes the actual contract: use an attached image as symptom evidence, and
+  do not claim to have seen one that is absent.
+
+
+### Added
+
+- The completion contract carries the observation the user's stated outcome
+  requires, not only the check kind and scope, for mutation and execution
+  objectives alike. A continuity request needs a measured cycle; a
+  rendered-layout or temporal-defect request needs a live observation; a stated
+  value or failure-free outcome needs code to have run.
+  Sufficiency keeps the run in verification until that observation follows the
+  last change, so the model cannot answer early and leave completion to reject
+  the run. A checkpoint written before the field existed is repaired from its
+  persisted objective on load.
 - `verify` browser checks can measure DOM bounding boxes, not only rendered
   text. A check may name up to six viewport widths and up to sixteen geometry
   assertions: same-edge alignment with another selector, whole-rect
@@ -317,6 +381,10 @@ immutable.
 
 ### Changed
 
+- `progress.json` is version 5. The contract's required observation class and
+  each verification record's observed class are persisted, and the version is a
+  downgrade barrier: a version-4 reader would ignore both and could certify a
+  static build as proof that a page moves.
 - `ohgo doctor` now classifies each check as `OK`, `FALLBACK`, `OPTIONAL`,
   `WARN`, or `ERROR`, groups the report by operational domain, and exits
   non-zero only for `ERROR`. Default lines are compact; `--verbose` expands
@@ -387,6 +455,13 @@ immutable.
 
 ### Fixed
 
+- A carefully worded answer can no longer complete a behavioural objective on a
+  weaker check. A static build could satisfy a "loop continuously" or "does not
+  crash" contract when the prose avoided motion or performance wording; the
+  contract's required observation class is now enforced by completion, the
+  durable proof, and the execution frontier. Timing and performance are a
+  separate unmeasurable class: the run ends in review with the limitation named
+  instead of letting a motion or geometry sample imply it.
 - A mutation or execution completion records whether the final turn delivered a
   committed answer (`CompletionProof.answered`). The field was informational-
   only, so a host or benchmark reading the durable task saw no answer even when

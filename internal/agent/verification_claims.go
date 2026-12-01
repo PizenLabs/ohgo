@@ -28,9 +28,27 @@ var runtimeRenderingPattern = regexp.MustCompile(
 // performanceClaimPattern names a claim about timing or resource use. No
 // verification class measures frame timing, latency, or load cost, so these
 // stay unverified no matter how many motion or geometry samples passed.
+//
+// "Smooth" is deliberately absent: a static edge can look smooth without any
+// timing measurement. Only smoothness attached to motion, a running process,
+// or frame timing is a performance claim; see smoothPerformancePattern.
 var performanceClaimPattern = regexp.MustCompile(
-	`(?i)\b(?:jank(?:y|iness)?|no\s+lag|without\s+(?:any\s+)?lag|smooth(?:ly)?|` +
-		`fps|frame\s+rate|latency|responsive|fast(?:er)?|slow(?:er)?|performance)\b`)
+	`(?i)\b(?:jank(?:y|iness)?|no\s+lag|without\s+(?:any\s+)?lag|` +
+		`fps|frame\s+rate|latency|fast(?:er)?|slow(?:er)?|performance)\b`)
+
+// smoothPerformancePattern names smoothness that actually describes motion or
+// a running process. Without one of those subjects, "smooth" is a surface
+// quality the appearance verifier can observe.
+var smoothPerformancePattern = regexp.MustCompile(
+	`(?i)(?:` +
+		`\b(?:runs?|running|animat(?:e|es|ed|ing|ion)|scrolls?|scrolling|scrolled|` +
+		`plays?|playing|motion|frames?|fps|loops?|looped|looping|transitions?|` +
+		`loads?|loading)\b[^.]{0,30}\bsmooth(?:ly)?\b` +
+		`|` +
+		`\bsmooth(?:ly)?\b[^.]{0,30}\b(?:runs?|running|animat(?:e|es|ed|ing|ion)|` +
+		`scrolls?|scrolling|scrolled|plays?|playing|motion|frames?|fps|loops?|` +
+		`looped|looping|transitions?|loads?|loading)\b` +
+		`)`)
 
 // motionClaimPattern names movement over time. A rendered snapshot cannot
 // establish it; a sampled animation timeline (VerificationMotion) can.
@@ -40,10 +58,28 @@ var motionClaimPattern = regexp.MustCompile(
 
 // loopClaimPattern names a continuous cycle: the animation repeats and the
 // seam closes. Only a loop-class observation measured the cycle boundary.
+// "Seamless" is not here: a static surface can be seamless without any cycle,
+// so it becomes a continuity claim only when the same sentence claims motion.
 var loopClaimPattern = regexp.MustCompile(
 	`(?i)\b(?:loops?|looping|repeats?|repeating|cycles?|cycling|` +
-		`continuously|endlessly|non-?stop|seamless(?:ly)?|closed[\s-]+loop|` +
-		`wraps?\s+around|without\s+(?:a\s+)?(?:gap|jump|break|reset))\b`)
+		`continuously|endlessly|non-?stop|closed[\s-]+loop|` +
+		`wraps?\s+around)\b`)
+
+// seamClaimPattern names the boundary defect a continuity claim promises to
+// avoid. It is only a loop claim when the same sentence also claims motion: a
+// static layout can sit flush with no gap without any cycle being measured.
+// gapClaimPattern is the spatial half of a continuity claim: the row has no
+// hole at any phase. A measured cycle does not establish it; only sampled
+// coverage does.
+var gapClaimPattern = regexp.MustCompile(
+	`(?i)(?:\b(?:loop|scroll|marquee|carousel|animation|continuous(?:ly)?|moving)\b[^.]{0,120}` +
+		`\b(?:no|without|zero|free\s+of)\s+(?:visible\s+)?(?:gap|seam|hole|blank|empty\s+space)\b)|` +
+		`(?:\b(?:no|without|zero|free\s+of)\s+(?:visible\s+)?(?:gap|seam|hole|blank|empty\s+space)\b` +
+		`[^.]{0,120}\b(?:loop|scroll|marquee|carousel|animation|continuous(?:ly)?|moving)\b)`)
+
+var seamClaimPattern = regexp.MustCompile(
+	`(?i)\b(?:without\s+(?:a\s+)?(?:gap|jump|break|reset)|` +
+		`no\s+(?:visible\s+)?(?:gap|jump|break|reset)|seamless(?:ly)?)\b`)
 
 // runtimePagePattern catches a present-tense observation whose subject is the
 // running artifact. "The page shows the cards" is runtime behavior; "the card
@@ -59,12 +95,125 @@ var runtimeStatePattern = regexp.MustCompile(
 	`(?i)\b(?:is|are|was|were|stays?|remains?)\s+(?:running|up|ready|live|serving)\b|` +
 		`\b(?:runs|running|serving)\b`)
 
+// Visual claims are the answer-side counterpart to the VISUAL evidence class.
+//
+// A VISUAL observation proves the compositing geometry the browser resolved
+// (fade width, centre opacity, edge symmetry). It does not prove that the
+// answer actually looked at the page, and it does not prove an aesthetic
+// judgement such as "polished" or "beautiful". This audit keeps the answer
+// from claiming either.
+
+// visualObservationPattern names the answer asserting that it observed the
+// rendered appearance. A bare observation verb plus a surface ("the page looks
+// correct") is often a behavioural statement, so the caller requires a quality,
+// an aesthetic judgement, or explicit visual framing before treating a sentence
+// as an appearance claim.
+var visualObservationPattern = regexp.MustCompile(
+	`(?i)\b(?:looks?|looking|appears?|appearing)\b`)
+
+// explicitVisualFramingPattern names a sentence that tells the reader it is
+// reporting sight rather than inference: "visually", "by eye", "on screen",
+// "the rendered appearance".
+var explicitVisualFramingPattern = regexp.MustCompile(
+	`(?i)(?:` +
+		`\bvisually\b|\bby\s+eye\b|\bto\s+the\s+eye\b|\bwith\s+the\s+eye\b` +
+		`|\bon[-\s]?screen\b` +
+		`|\brendered\s+(?:appearance|result|surface|output)\b` +
+		`|\bvisual(?:ly)?\s+(?:appearance|effect|result|look)\b` +
+		`|\b(?:verified|checked|inspected|observed)\b[^.]{0,30}` +
+		`\b(?:visually|appearance|by\s+eye|on[-\s]?screen)\b` +
+		`)`)
+
+// visualSurfacePattern names a rendered surface or a property the appearance
+// verifier measures. It gates an observation verb so "the plan looks good" is
+// not read as a visual claim.
+var visualSurfacePattern = regexp.MustCompile(
+	`(?i)\b(?:edge(?:s|d)?|border(?:s|ed)?|fade[ds]?|fading|gradient|glow|` +
+		`shadow(?:s|ed)?|corner(?:s|ed)?|opacity|transparen(?:t|cy)|contrast|` +
+		`colou?r|palette|background|surface|appearance|styl(?:e|ing)|mask|` +
+		`overlay|blur|viewport|page|layout|design|interface|ui|card(?:s)?)\b`)
+
+// visualQualityPattern names surface qualities the appearance verifier can
+// constrain. "Subtle" is measurable as a bounded transition width, "balanced"
+// as left/right symmetry, and "opaque" as centre alpha; they are not
+// aesthetic superlatives.
+var visualQualityPattern = regexp.MustCompile(
+	`(?i)\b(?:subtle|soft(?:er|ly|en(?:ed)?)?|smooth(?:er|ly)?|balanced|` +
+		`symmetr(?:ic|ical|y)|clean(?:er)?|crisp(?:er)?|sharp(?:er)?|harsh|` +
+		`muted|vibrant|opaque|noticeable|seamless(?:ly)?)\b`)
+
+// aestheticQualifierPattern names a judgement about the result that resolved
+// compositing style cannot establish. These stay unsupported even when a
+// VISUAL observation exists.
+var aestheticQualifierPattern = regexp.MustCompile(
+	`(?i)\b(?:beautiful|gorgeous|stunning|elegant|exquisite|breathtaking|` +
+		`polished|professional|premium|luxurious|immaculate|flawless(?:ly)?|` +
+		`pixel[-\s]?perfect|eye[-\s]?catching|delightful)\b`)
+
+// visualHedgePattern names a prediction or hope, not an observation. "The
+// edges should look soft" is a design intent; only an indicative sentence is a
+// claim about the rendered result.
+var visualHedgePattern = regexp.MustCompile(
+	`(?i)\b(?:should|would|might|may|could|will)\s+(?:now\s+)?` +
+		`(?:look|appear|be|have|render|fade|soften|improve|feel)\b`)
+
+// visualCausativePattern names the implementation's intended effect ("the mask
+// makes the edges look soft") rather than an observation of the result.
+var visualCausativePattern = regexp.MustCompile(
+	`(?i)\b(?:makes?|made|making|gives?|gave|giving|creates?|created|` +
+		`produces?|produced)\b[^.]{0,30}\b(?:look|appear|feel)\b`)
+
+// visualAppearanceClaim reports a sentence that asserts something about the
+// rendered appearance.
+//
+//   - an aesthetic judgement ("polished", "beautiful") is visual whenever it is
+//     attributed to a surface or an observation;
+//   - a measurable quality ("subtle", "soft", "balanced") is visual when an
+//     observation verb frames it, so "the cards have a soft fade" stays an
+//     implementation description;
+//   - explicit framing ("visually", "by eye", "on screen") plus a surface is
+//     visual regardless of the quality word.
+//
+// The caller excludes hedged, causative, and request-restating sentences.
+func visualAppearanceClaim(sentence string) bool {
+	surface := visualSurfacePattern.MatchString(sentence)
+	observes := visualObservationPattern.MatchString(sentence)
+	framing := explicitVisualFramingPattern.MatchString(sentence)
+	switch {
+	case aestheticQualifierPattern.MatchString(sentence):
+		return surface || observes || framing
+	case visualQualityPattern.MatchString(sentence):
+		return observes || framing
+	default:
+		return framing && surface
+	}
+}
+
+// visualClaimRestatesRequest reports a sentence that restates the objective
+// instead of asserting a result. "You asked me to soften the edges" is not a
+// claim that they are soft.
+func visualClaimRestatesRequest(sentence string) bool {
+	lower := strings.ToLower(strings.TrimSpace(sentence))
+	for _, prefix := range []string{
+		"you asked", "the request is", "the request was", "the task is",
+		"the task was", "the goal is", "the goal was", "the objective is",
+		"the objective was",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // AssessVerificationClaims checks whether a mutation or execution answer
 // claims observed behavior that the run's verification class cannot support.
 //
 // A rendering claim needs behavioral evidence after the last change. Movement
 // needs a sampled timeline (VerificationMotion), and continuity needs a
-// measured cycle boundary (VerificationLoop). A test run is not a live
+// measured cycle boundary (VerificationLoop). An appearance observation needs
+// VerificationVisual, and an aesthetic judgement is refused even then because
+// resolved compositing style cannot establish it. A test run is not a live
 // observation, and a static build or shell assertion is weaker still. The
 // audit is intentionally conservative: implementation statements that do not
 // use an observation verb are left to the existing source and target audits.
@@ -73,7 +222,7 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 	if intent.Kind != contract.ObjectiveMutation && intent.Kind != contract.ObjectiveExecution {
 		return assessment
 	}
-	answer = strings.TrimSpace(answer)
+	answer = stripFencedCode(strings.TrimSpace(answer))
 	if answer == "" {
 		return assessment
 	}
@@ -89,14 +238,25 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 		}
 		rendering := runtimeRenderingPattern.MatchString(sentence)
 		motion := motionClaimPattern.MatchString(sentence)
-		loop := loopClaimPattern.MatchString(sentence)
-		performance := performanceClaimPattern.MatchString(sentence)
+		coverage := gapClaimPattern.MatchString(sentence)
+		loop := loopClaimPattern.MatchString(sentence) ||
+			(motion && seamClaimPattern.MatchString(sentence))
+		performance := performanceClaimPattern.MatchString(sentence) ||
+			smoothPerformancePattern.MatchString(sentence)
 		page := runtimePagePattern.MatchString(sentence)
-		if !rendering && !motion && !loop && !performance && !page {
+		// A hedged or causative sentence states the implementation's intent,
+		// and a restatement of the request is not a result. Neither is an
+		// appearance observation, so they are excluded from the visual half
+		// without weakening the motion and performance checks.
+		visual := visualAppearanceClaim(sentence) &&
+			!visualClaimRestatesRequest(sentence) &&
+			!visualHedgePattern.MatchString(sentence) &&
+			!visualCausativePattern.MatchString(sentence)
+		if !rendering && !motion && !loop && !coverage && !performance && !page && !visual {
 			continue
 		}
 		if runtimeObserved && runtimeStatePattern.MatchString(sentence) &&
-			!rendering && !motion && !loop && !performance {
+			!rendering && !motion && !loop && !coverage && !performance && !visual {
 			// "The service is running" is exactly what a live runtime
 			// observation proves, even without an HTTP/browser assertion.
 			continue
@@ -105,6 +265,7 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 		action := "run a live or browser check that exercises the reported behavior, or qualify the claim as unverified"
 		detail := "the answer claims observed behavior (%q), but no behavioral check followed the last change; " +
 			"a static build, static analysis, or test-only check cannot establish runtime behavior"
+		code := "unsupported_behavioral_claim"
 		switch {
 		case performance:
 			// Performance has no evidence class yet. Say so instead of
@@ -113,6 +274,16 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 			action = "remove the timing or performance claim, or state it as unverified"
 			detail = "the answer claims timing or performance (%q) that no verification class measures; " +
 				"a geometry sample and a rendered snapshot cannot establish it"
+		case coverage:
+			if !classedVerificationAfter(evidence, evidence.lastPotentialMutation, VerificationCoverage) {
+				requirement = "sampled coverage of the moving row"
+				action = "add cover and items to a browser verify motion check and sample the whole cycle, " +
+					"or state the claim as unverified"
+				detail = "the answer claims the row has no gap (%q) but no check sampled the viewport at each phase; " +
+					"a closed cycle alone can leave a visible hole"
+			} else {
+				continue
+			}
 		case loop:
 			if !classedVerificationAfter(evidence, evidence.lastPotentialMutation, VerificationLoop) {
 				requirement = "a full motion cycle measured at its seam"
@@ -133,6 +304,24 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 			} else {
 				continue
 			}
+		case visual:
+			if !classedVerificationAfter(evidence, evidence.lastPotentialMutation, VerificationVisual) {
+				code = "unsupported_visual_claim"
+				requirement = "a rendered appearance observation"
+				action = "run a browser verify appearance check on the changed surface, " +
+					"or state that the appearance was not directly observed"
+				detail = "the answer claims an observed rendered appearance (%q) but no appearance check followed the last change; " +
+					"a behavioral or static check proves the page ran, not how the surface looked"
+			} else if aestheticQualifierPattern.MatchString(sentence) {
+				code = "unmeasured_visual_qualifier"
+				requirement = "a measurement of the claimed aesthetic quality"
+				action = "state the measured property (fade width, symmetry, opacity) instead, " +
+					"or qualify the aesthetic judgement as subjective"
+				detail = "the answer makes an aesthetic claim (%q) that resolved-style appearance evidence cannot establish; " +
+					"the appearance class measures compositing geometry, not whether the result is polished or beautiful"
+			} else {
+				continue
+			}
 		default:
 			if behavioralVerificationAfter(evidence, evidence.lastPotentialMutation) {
 				// The rendering claim is exactly what the behavioral check
@@ -146,7 +335,7 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 		}
 		seen[claim] = true
 		issue := contract.GroundingIssue{
-			Code:        "unsupported_behavioral_claim",
+			Code:        code,
 			Detail:      fmt.Sprintf(detail, claim),
 			Claim:       claim,
 			Category:    "verification",
@@ -184,7 +373,7 @@ func classedVerificationAfter(evidence completionEvidence, after int, required V
 		if record.evidence == nil {
 			continue
 		}
-		if record.evidence.Class.Rank() >= required.Rank() {
+		if record.evidence.Class.CoversClass(required) {
 			return true
 		}
 	}

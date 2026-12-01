@@ -55,6 +55,12 @@ func runHeadlessGeometry(ctx context.Context, binary, rawURL string, viewport ve
 		"--no-default-browser-check",
 		"--disable-extensions",
 		"--disable-background-networking",
+		// Each probe already gets a fresh --user-data-dir, so it starts with
+		// no HTTP cache. Zero-sized caches make that boundary explicit and
+		// stop a browser build that reuses a profile path from serving stale
+		// assets to a verification check.
+		"--disk-cache-size=0",
+		"--media-cache-size=0",
 		"--hide-scrollbars",
 		"--force-device-scale-factor=1",
 		"--remote-debugging-port=0",
@@ -496,12 +502,15 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 			"property":  motion.Property,
 			"samples":   motion.Samples,
 			"tolerance": motion.Tolerance,
+			"cover":     motion.Cover,
+			"items":     motion.Items,
+			"maxGap":    motion.MaxGap,
 		})
 		motionScript = `(function(spec){` +
 			// The timeline is sampled through the Web Animations API, so the
 			// result does not depend on wall-clock timing or a resize.
 			`var el=document.querySelector(spec.selector);` +
-			`var m={found:false,infinite:false,duration:0,samples:[]};` +
+			`var m={found:false,infinite:false,duration:0,samples:[],coverage:[]};` +
 			`if(!el||!el.getAnimations){return m;}` +
 			`var prop=spec.property||'transform';` +
 			`var camel=prop.replace(/-([a-z])/g,function(_,c){return c.toUpperCase();});` +
@@ -531,6 +540,87 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 			`var eps=Math.min(1,Math.max(1e-6,duration*1e-6));` +
 			`m.found=true;m.infinite=(chosen.t.iterations===Infinity);m.duration=duration;` +
 			`chosen.a.pause();` +
+			`var covered=function(progress){` +
+			`var vp=document.querySelector(spec.cover);` +
+			`if(!vp){return {progress:progress,covered:false,gap:-1};}` +
+			`var vr=vp.getBoundingClientRect();` +
+			// A cover's CSS mask can fade its edges or cut a hole in the
+			// middle. The DOM box still spans the full viewport, so clipping
+			// items to the box counts a card under a transparent region as
+			// coverage. Measure the painted regions instead: consecutive mask
+			// stops that are both fully opaque bound a painted interval, and
+			// the blank between the box edge and an interval, or between two
+			// intervals, is a real gap.
+			`var fullLeft=vr.left,fullRight=vr.right;` +
+			`var regions=[[fullLeft,fullRight]];` +
+			`var maskGap=0;` +
+			`var vcs=getComputedStyle(vp);` +
+			`var vmask=((vcs.maskImage&&vcs.maskImage!=='none')?vcs.maskImage:((vcs.webkitMaskImage&&vcs.webkitMaskImage!=='none')?vcs.webkitMaskImage:''));` +
+			`if(vmask.indexOf('linear-gradient')===0){` +
+			// A vertical gradient does not create a horizontal blank, and a
+			// radial or image mask has no stop list this measurement can read.
+			// Only a horizontal linear gradient contributes painted intervals.
+			`var dir=((vmask.split('(')[1]||'').split(',')[0]||'').trim().toLowerCase();` +
+			`if(/^(?:to\s+(?:right|left)|90deg|270deg|-90deg)$/.test(dir)){` +
+			`var reverse=/^(?:to\s+left|270deg|-90deg)$/.test(dir);` +
+			`var w=vr.width>0?vr.width:1;` +
+			`var stops=[];var mre=/(rgba?\([^)]*\)|#[0-9a-fA-F]{3,8}|transparent)\s+([^,]+)/g;var mm;` +
+			`while((mm=mre.exec(vmask))){` +
+			`var col=mm[1].toLowerCase();var raw=mm[2].trim().toLowerCase();var at=NaN;` +
+			`if(/^-?[\d.]+%$/.test(raw)){at=parseFloat(raw)/100;}` +
+			`else if(/^-?[\d.]+px$/.test(raw)){at=parseFloat(raw)/w;}` +
+			`else if(/^-?[\d.]+$/.test(raw)){at=parseFloat(raw)/w;}` +
+			`else{var cm=raw.match(/^calc\(\s*([\d.]+)%\s*([+-])\s*([\d.]+)px\s*\)$/);` +
+			`if(cm){at=parseFloat(cm[1])/100+(cm[2]==='-'?-1:1)*parseFloat(cm[3])/w;}}` +
+			`if(isNaN(at)){continue;}` +
+			`var alpha=1;var am=col.match(/rgba?\(([^)]*)\)/);` +
+			`if(am){var parts=am[1].split(',');` +
+			`if(parts.length===4){alpha=parseFloat(parts[3]);}` +
+			`else if(parts.length===1){var slash=am[1].split('/');if(slash.length===2){alpha=parseFloat(slash[1]);}}}` +
+			`else if(col==='transparent'){alpha=0;}` +
+			`else if(col.length===9){alpha=parseInt(col.slice(7,9),16)/255;}` +
+			`if(reverse){at=1-at;}` +
+			`stops.push({at:at,alpha:alpha});` +
+			`}` +
+			`stops.sort(function(a,b){return a.at-b.at;});` +
+			`var painted=[];` +
+			`for(var q=1;q<stops.length;q++){` +
+			`if(stops[q-1].alpha>0.99&&stops[q].alpha>0.99&&stops[q].at>stops[q-1].at){` +
+			`painted.push([fullLeft+w*stops[q-1].at,fullLeft+w*stops[q].at]);` +
+			`}` +
+			`}` +
+			`if(painted.length){` +
+			`regions=painted;` +
+			// A mask blank is not layout spacing: a fully transparent edge or
+			// hole hides content even when the gap tolerance would allow it.
+			`for(var q=0;q<painted.length;q++){` +
+			`maskGap=Math.max(maskGap,painted[q][0]-fullLeft,fullRight-painted[q][1]);` +
+			`if(q>0){maskGap=Math.max(maskGap,painted[q][0]-painted[q-1][1]);}` +
+			`}` +
+			`}` +
+			`}` +
+			`}` +
+			`var nodes=document.querySelectorAll(spec.items);` +
+			`var spans=[];` +
+			`for(var q=0;q<nodes.length;q++){` +
+			`var r=nodes[q].getBoundingClientRect();` +
+			`if(!(r.width>0)){continue;}` +
+			`for(var z=0;z<regions.length;z++){` +
+			`var l=Math.max(r.left,regions[z][0]),rr=Math.min(r.right,regions[z][1]);` +
+			`if(rr>l){spans.push([l,rr]);}` +
+			`}` +
+			`}` +
+			`spans.sort(function(a,b){return a[0]-b[0];});` +
+			`if(!spans.length){return {progress:progress,covered:false,gap:Math.max(vr.width,maskGap),maskGap:maskGap};}` +
+			`var gap=Math.max(0,spans[0][0]-fullLeft);` +
+			`var end=spans[0][1];` +
+			`for(var q=1;q<spans.length;q++){` +
+			`if(spans[q][0]>end){gap=Math.max(gap,spans[q][0]-end);}` +
+			`if(spans[q][1]>end){end=spans[q][1];}` +
+			`}` +
+			`gap=Math.max(gap,fullRight-end);` +
+			`return {progress:progress,covered:(gap<=spec.maxGap&&maskGap<=0.5),gap:Math.max(gap,maskGap),maskGap:maskGap};` +
+			`};` +
 			`for(var i=0;i<n;i++){` +
 			`var at=delay+duration*(i/(n-1));` +
 			`if(i===n-1){at=delay+duration-eps;}` +
@@ -538,13 +628,14 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 			`var cs=getComputedStyle(el);` +
 			`var value=(cs.getPropertyValue(prop)||cs.transform||'none').trim();` +
 			`m.samples.push({progress:i/(n-1),value:value});` +
+			`if(spec.cover&&spec.items){m.coverage.push(covered(i/(n-1)));}` +
 			`}` +
 			`chosen.a.currentTime=delay;` +
 			`return m;` +
 			`})(` + string(spec) + `)`
 	}
 	return `(async function(){` +
-		`if(document.fonts&&document.fonts.ready){try{await Promise.race([document.fonts.ready,new Promise(function(r){setTimeout(r,1500);})]);}catch(e){}}` +
+		`if(document.fonts&&document.fonts.ready){try{await Promise.race([document.fonts.ready,new Promise(function(r){setTimeout(r,5000);})]);}catch(e){}}` +
 		`await new Promise(function(r){requestAnimationFrame(function(){requestAnimationFrame(r);});});` +
 		// Boxes are measured at a fixed phase. Without this, a moving track
 		// reports whatever x its animation happened to reach, and the same
@@ -559,7 +650,18 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 		`}` +
 		`var text=document.body?document.body.innerText:'';` +
 		`if(text.length>200000){text=text.slice(0,200000);}` +
+		`var styles={};` +
+		`for(var i=0;i<s.length;i++){` +
+		`var se=document.querySelector(s[i]);` +
+		`if(!se){continue;}` +
+		`var cs=getComputedStyle(se);` +
+		`var mask=(cs.getPropertyValue('mask-image')||'').trim();` +
+		`var webkitMask=(cs.getPropertyValue('-webkit-mask-image')||'').trim();` +
+		`styles[s[i]]={maskImage:mask,webkitMaskImage:webkitMask,opacity:parseFloat(cs.opacity||'1'),borderRadius:cs.borderRadius||'',backgroundImage:cs.backgroundImage||''};` +
+		`}` +
+		`var fonts={family:'',loaded:true,status:'',faces:[]};` +
+		`try{var ff=getComputedStyle(document.body).fontFamily||'';var first=(ff.split(',')[0]||'').replace(/["']/g,'').trim();fonts.family=first;if(first&&document.fonts){var faces=[];document.fonts.forEach(function(f){if((f.family||'').replace(/["']/g,'')===first){faces.push(f.family+':'+f.status);}});fonts.faces=faces;fonts.loaded=faces.length===0||faces.some(function(x){return x.slice(-7)===':loaded';});fonts.status=document.fonts.status;}}catch(e){}` +
 		`var motion=` + motionScript + `;` +
-		`return {rects:rects,text:text,motion:motion};` +
+		`return {rects:rects,text:text,motion:motion,fonts:fonts,styles:styles};` +
 		`})()`
 }

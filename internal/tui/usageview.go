@@ -63,6 +63,9 @@ type UsageView struct {
 	// CostKnown reports a price schedule resolved, so a zero cost is a real
 	// zero rather than an unknown price.
 	CostKnown bool
+	// CostFree reports a resolved schedule that bills nothing, so the card
+	// names the model free instead of printing a zero price.
+	CostFree bool
 	// TotalCost is the lifetime ledger cost in USD.
 	TotalCost float64
 	// SessionCost is the current session's cost in USD.
@@ -150,8 +153,8 @@ func usageModalContent(view UsageView, pal *Palette, interior int) []string {
 		usage = append(usage, field("Activity", "partial since restart; prior turns unavailable"))
 	}
 	usage = append(usage,
-		field("Total Cost", usageCostLine(view.CostKnown, view.TotalCost)),
-		field("Session Cost", usageCostLine(view.CostKnown, view.SessionCost)),
+		field("Total Cost", usageCostLine(view.CostKnown, view.CostFree, view.TotalCost)),
+		field("Session Cost", usageCostLine(view.CostKnown, view.CostFree, view.SessionCost)),
 	)
 
 	providers := usageProviderLines(view, pal, interior)
@@ -265,11 +268,15 @@ func usageMaxTokensLine(maxTokens int) string {
 	return formatCount(maxTokens)
 }
 
-// usageCostLine renders a dollar amount, or an em dash when no price schedule
-// resolved: an unknown price is not a free one.
-func usageCostLine(known bool, cost float64) string {
+// usageCostLine renders a dollar amount, "free" for a verified zero-price
+// schedule, or an em dash when no price schedule resolved: an unknown price is
+// not a free one.
+func usageCostLine(known, free bool, cost float64) string {
 	if !known {
 		return "—"
+	}
+	if free {
+		return "free"
 	}
 	return fmt.Sprintf("$%.4f", cost)
 }
@@ -334,6 +341,7 @@ func (p *Program) usageView() UsageView {
 		view.HasUsage = turns > 0
 		view.UsageUnknown = p.state.UsageUnknown
 		view.CostKnown = p.usage.CostKnown()
+		view.CostFree = p.usage.Free()
 		view.TotalCost = p.usage.Cost()
 		view.SessionCost = p.usage.CostOf(p.state.SessionIn, liveSessionOut(p.state), 0, 0)
 		if last, ok := p.usage.Last(); ok {

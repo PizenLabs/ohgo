@@ -206,6 +206,13 @@ func renderState(shape TaskShape, evidence *EvidenceState, execution ExecutionSt
 		} else {
 			suffLine.WriteString("Next action: answer from the evidence above. The plan is reconciled and no evidence tool is available.\n")
 		}
+	} else if suff.Stage == StageAct && shape.Kind == contract.ObjectiveMutation {
+		// The pre-change evidence is sufficient. The remaining deliverable is
+		// the change itself; another survey cannot satisfy it. Naming the edit
+		// as the next action is runtime state, not a second instruction layer:
+		// without it a model that has just finished diagnosing kept reading
+		// and verifying until the observation bound closed the task.
+		suffLine.WriteString("Next action: apply the requested change now with edit/write. The required pre-change evidence is known; do not run another survey or repeat the failing check. Re-run that same check after the change.\n")
 	}
 	if len(candidates.Notices) > 0 {
 		fmt.Fprintf(&suffLine, "Withheld: %s\n", bound(strings.Join(candidates.Notices, "; "), 420))
@@ -591,10 +598,14 @@ func verificationObservation(execution ExecutionState) string {
 		return ""
 	}
 	switch best {
+	case agent.VerificationCoverage:
+		return "COVERAGE (motion cycle measured and the viewport stayed covered)"
 	case agent.VerificationLoop:
 		return "LOOP (one full motion cycle measured)"
 	case agent.VerificationMotion:
 		return "MOTION (animation timeline sampled)"
+	case agent.VerificationVisual:
+		return "VISUAL (rendered appearance observed)"
 	case agent.VerificationBehavioral:
 		return "BEHAVIORAL (runtime behavior observed)"
 	case agent.VerificationTest:

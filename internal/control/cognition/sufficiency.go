@@ -72,6 +72,14 @@ const (
 	// moved the evidence boundary. The next request is a report or review,
 	// not another observation. It is a semantic bound, not a resource bound.
 	BlockProgressStalled BlockKind = "progress_stalled"
+	// BlockCandidateAmbiguity means more than one enumerated target reproduced
+	// the defect, or the request did not identify which component to repair.
+	// Selecting one would be an unjustified guess.
+	BlockCandidateAmbiguity BlockKind = "candidate_ambiguity"
+	// BlockNoDefectReproduced means every enumerated target passed the defect
+	// check. A change would be unwarranted because the requested defect was
+	// not observed.
+	BlockNoDefectReproduced BlockKind = "no_defect_reproduced"
 )
 
 // MaxConsecutiveNoProgress is the semantic circuit breaker for a run that keeps
@@ -147,10 +155,17 @@ const MaxConclusionAttempts = 3
 
 // VerificationRecord is one successful check at a run position.
 type VerificationRecord struct {
-	Position int
-	Check    contract.VerificationCheck
-	Class    agent.VerificationClass
-	Scopes   []string
+	Position    int
+	Check       contract.VerificationCheck
+	Class       agent.VerificationClass
+	Scopes      []string
+	Target      agent.TargetIdentity
+	CandidateID string
+	// Reference is the user artifact the check bound its candidate to. A
+	// reference-bound observation is the request's own disambiguation: it
+	// scopes candidate arbitration to the components matched against that
+	// artifact instead of every component the enumeration happened to find.
+	Reference string
 }
 
 // ExecutionState is the runtime's summary of what the run has done.
@@ -173,6 +188,15 @@ type ExecutionState struct {
 	LastMutation int
 	// LastVerification is the outcome position of the last successful check.
 	LastVerification int
+	// FirstMutation is the outcome position of the first definite change or
+	// write-capable execution, or -1. A defect diagnosis must precede it.
+	FirstMutation int
+	// Diagnosed reports that a failed observation established the target's
+	// defect before the change.
+	Diagnosed bool
+	// DiagnosisTargets are the distinct target identities observed failing.
+	// Multiple targets before a change are ambiguous, not a licence to pick.
+	DiagnosisTargets []string
 	// LastExecution is the outcome position of the last successful terminal
 	// process.
 	LastExecution int
@@ -194,12 +218,53 @@ type ExecutionState struct {
 	PendingFailures map[string]int
 	// Verifications records the successful checks in run order.
 	Verifications []VerificationRecord
+	// Diagnoses records the failed checks that observed a defect.
+	Diagnoses []VerificationRecord
+	// Candidates are the plausible components the last enumeration observed.
+	Candidates []agent.TargetCandidate
+	// CandidatesTruncated reports that the last target enumeration stopped at
+	// its candidate or file bound before exhausting the workspace. A bounded
+	// set is not an exhaustive one: a passing set does not prove the defect is
+	// absent.
+	CandidatesTruncated bool
+}
+
+// DiagnosedClass reports whether a failing observation of the required class
+// established a target's defect. A weaker or different class is not a
+// reproduction of the claimed defect: a motion sample cannot prove a coverage
+// gap, and an unrelated animation's failure is not the requested target's
+// diagnosis.
+func (e ExecutionState) DiagnosedClass(required agent.VerificationClass) bool {
+	for _, diagnosis := range e.Diagnoses {
+		if diagnosis.Class.CoversClass(required) {
+			return true
+		}
+	}
+	return false
+}
+
+// DiagnosisTargetsFor returns the distinct target identities observed failing
+// with a class that covers required. It is the class-scoped counterpart of
+// DiagnosisTargets, which counts every diagnosis regardless of what it
+// observed.
+func (e ExecutionState) DiagnosisTargetsFor(required agent.VerificationClass) []string {
+	var out []string
+	for _, diagnosis := range e.Diagnoses {
+		if !diagnosis.Class.CoversClass(required) {
+			continue
+		}
+		if key := diagnosis.Target.Key(); key != "" {
+			out = appendUnique(out, key)
+		}
+	}
+	return out
 }
 
 // SummarizeExecution folds completed turns into an ExecutionState.
 func SummarizeExecution(turns []agent.Turn) ExecutionState {
 	state := ExecutionState{
 		LastMutation:     -1,
+		FirstMutation:    -1,
 		LastVerification: -1,
 		LastExecution:    -1,
 		PendingFailures:  map[string]int{},
@@ -208,6 +273,36 @@ func SummarizeExecution(turns []agent.Turn) ExecutionState {
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
 			state.ToolCalls++
+			if len(outcome.Result.Candidates) > 0 {
+				for _, candidate := range outcome.Result.Candidates {
+					duplicate := false
+					for _, existing := range state.Candidates {
+						if existing.ID == candidate.ID {
+							duplicate = true
+							break
+						}
+					}
+					if !duplicate {
+						state.Candidates = append(state.Candidates, candidate)
+					}
+				}
+			}
+			if outcome.ToolName == "targets" {
+				if truncated, ok := detailsMap(outcome.Result.Details)["truncated"].(bool); ok {
+					state.CandidatesTruncated = truncated
+				}
+			}
+			if diagnosis := outcome.Result.Diagnosis; diagnosis != nil && !outcome.Refused() {
+				state.Diagnosed = true
+				if key := diagnosis.Target.Key(); key != "" {
+					state.DiagnosisTargets = appendUnique(state.DiagnosisTargets, key)
+				}
+				state.Diagnoses = append(state.Diagnoses, VerificationRecord{
+					Position: position, Check: diagnosis.EffectiveCheck(),
+					Class: diagnosis.Class.EffectiveClass(), Target: diagnosis.Target,
+					CandidateID: diagnosis.CandidateID, Reference: diagnosis.Reference,
+				})
+			}
 			if outcome.Result.IsError {
 				if !outcome.Refused() && !outcome.Result.NegativeObservation() {
 					state.FailedActions++
@@ -220,6 +315,9 @@ func SummarizeExecution(turns []agent.Turn) ExecutionState {
 			if definite {
 				state.Mutated = true
 				state.LastMutation = position
+				if state.FirstMutation < 0 {
+					state.FirstMutation = position
+				}
 				if path := outcomePath(outcome); path != "" {
 					state.MutatedPaths = appendUnique(state.MutatedPaths, path)
 				} else {
@@ -229,6 +327,9 @@ func SummarizeExecution(turns []agent.Turn) ExecutionState {
 			if outcome.Result.Executes && outcome.Result.Finished {
 				state.Executed = true
 				state.LastExecution = position
+				if state.FirstMutation < 0 && !outcome.ReadOnly() {
+					state.FirstMutation = position
+				}
 			}
 			if outcome.Result.Runtime != nil {
 				state.RuntimeObserved = true
@@ -242,9 +343,12 @@ func SummarizeExecution(turns []agent.Turn) ExecutionState {
 				state.Executed = true
 				state.LastVerification = position
 				record := VerificationRecord{
-					Position: position,
-					Check:    outcome.Result.Verification.EffectiveCheck(),
-					Class:    outcome.Result.Verification.Class.EffectiveClass(),
+					Position:    position,
+					Check:       outcome.Result.Verification.EffectiveCheck(),
+					Class:       outcome.Result.Verification.Class.EffectiveClass(),
+					Target:      outcome.Result.Verification.Target,
+					CandidateID: outcome.Result.Verification.CandidateID,
+					Reference:   outcome.Result.Verification.Reference,
 				}
 				if outcome.Result.Verification != nil {
 					for _, scope := range outcome.Result.Verification.Scopes {
@@ -287,6 +391,7 @@ func SummarizeExecution(turns []agent.Turn) ExecutionState {
 func ExecutionFromEvidence(state *EvidenceState) ExecutionState {
 	out := ExecutionState{
 		LastMutation:     -1,
+		FirstMutation:    -1,
 		LastVerification: -1,
 		LastExecution:    -1,
 		PendingFailures:  map[string]int{},
@@ -294,6 +399,8 @@ func ExecutionFromEvidence(state *EvidenceState) ExecutionState {
 	if state == nil {
 		return out
 	}
+	out.Candidates = append([]agent.TargetCandidate(nil), state.Candidates...)
+	out.CandidatesTruncated = state.CandidatesTruncated
 	for _, item := range state.Items {
 		if item.Status == StatusRequired || item.Status == StatusUnknown {
 			continue
@@ -303,11 +410,24 @@ func ExecutionFromEvidence(state *EvidenceState) ExecutionState {
 		case isMutationEvidence(item):
 			out.Mutated = true
 			out.LastMutation = maxInt(out.LastMutation, item.Seq)
+			if out.FirstMutation < 0 || item.Seq < out.FirstMutation {
+				out.FirstMutation = item.Seq
+			}
 			if path := cleanPath(item.Source.Path); path != "" {
 				out.MutatedPaths = appendUnique(out.MutatedPaths, path)
 			} else {
 				out.MutatedUnattributed = true
 			}
+		case strings.HasPrefix(item.ID, "diagnosis:"):
+			out.Diagnosed = true
+			if item.Source.Target != "" {
+				out.DiagnosisTargets = appendUnique(out.DiagnosisTargets, item.Source.Target)
+			}
+			out.Diagnoses = append(out.Diagnoses, VerificationRecord{
+				Position: item.Seq, Class: agent.VerificationClass(item.Source.Class).EffectiveClass(),
+				Target:      agent.TargetIdentity{Kind: "persisted", Primary: item.Source.Target},
+				CandidateID: item.Source.CandidateID, Reference: item.Source.Reference,
+			})
 		case isVerificationEvidenceItem(item):
 			check := contract.VerificationCheck(item.Source.Check)
 			if check == "" {
@@ -325,7 +445,11 @@ func ExecutionFromEvidence(state *EvidenceState) ExecutionState {
 				}
 			}
 			scope := item.Source.Scope
-			record := VerificationRecord{Position: item.Seq, Check: check, Class: class.EffectiveClass()}
+			record := VerificationRecord{
+				Position: item.Seq, Check: check, Class: class.EffectiveClass(),
+				Target:      agent.TargetIdentity{Kind: "persisted", Primary: item.Source.Target},
+				CandidateID: item.Source.CandidateID, Reference: item.Source.Reference,
+			}
 			if scope != "" {
 				record.Scopes = append(record.Scopes, scope)
 			}
@@ -378,6 +502,271 @@ func maxInt(a, b int) int {
 		return b
 	}
 	return a
+}
+
+// unsatisfiedObservation returns the strongest observation class the contract
+// requires that no successful check after the last relevant change observed.
+//
+// It is the execution-frontier half of the completion rule: the model must not
+// answer while the required modality is still missing, because another check
+// could produce it.
+// requiresPerformance reports whether the contract asks for a timing or
+// resource observation this runtime cannot measure.
+func requiresPerformance(shape TaskShape) bool {
+	for _, requirement := range shape.Verification {
+		if requirement.Observation == contract.ObservePerformance {
+			return true
+		}
+	}
+	return false
+}
+
+func requiredObservation(shape TaskShape) contract.Observation {
+	required := contract.Observation("")
+	for _, requirement := range shape.Verification {
+		if requirement.Observation.Rank() > required.Rank() {
+			required = requirement.Observation
+		}
+	}
+	return required
+}
+
+func unsatisfiedObservation(shape TaskShape, execution ExecutionState) (contract.Observation, bool) {
+	anchor := execution.LastMutation
+	if shape.Kind == contract.ObjectiveExecution && execution.LastExecution > anchor {
+		anchor = execution.LastExecution
+	}
+	if anchor < 0 {
+		anchor = 0
+	}
+	missing := contract.Observation("")
+	for _, requirement := range shape.Verification {
+		observation := requirement.Observation
+		// Performance is unmeasurable, not merely unmet. Keeping it out of
+		// this search lets the frontier demand the modalities that can still
+		// be observed, then report the timing gap as a limitation.
+		if observation == "" || observation == contract.ObservePerformance {
+			continue
+		}
+		if execution.verifiesObservationAfter(anchor, observation) {
+			continue
+		}
+		// Appearance and motion are independent, so a check that satisfies
+		// one may leave the other missing. Report the strongest unmet class;
+		// the next turn can still acquire it.
+		if missing == "" || observation.Rank() > missing.Rank() {
+			missing = observation
+		}
+	}
+	if missing == "" {
+		return "", false
+	}
+	return missing, true
+}
+
+// verifiesObservationAfter reports any check after position that can establish
+// the observation. Independent modalities (appearance and motion) cannot be
+// judged by the single strongest class alone.
+func (e ExecutionState) verifiesObservationAfter(position int, observation contract.Observation) bool {
+	for _, record := range e.Verifications {
+		if record.Position < position {
+			continue
+		}
+		if record.Class.SatisfiesObservation(observation) {
+			return true
+		}
+	}
+	return false
+}
+
+// candidateArbitration is the pre-mutation candidate decision.
+type candidateArbitration struct {
+	// Missing are candidates that have neither a passing nor a failing
+	// observation yet. The model must observe all of them before changing the
+	// repository.
+	Missing []string
+	// Failed are the candidates that reproduced the defect.
+	Failed []string
+	// Healthy are the candidates that passed the defect check.
+	Healthy []string
+	// Incomplete reports that the enumeration was bounded and no reference
+	// narrowed it, so a passing set does not prove the defect absent.
+	Incomplete bool
+	// ReferenceReview reports that the reference-bound candidate passed its
+	// check but the request attaches a reference image. The image is the
+	// pre-change symptom; a pass measured on the current geometry is a
+	// different claim, so the mutation stays available for the review.
+	ReferenceReview bool
+	// Issue explains a terminal ambiguity or a missing defect.
+	Issue string
+}
+
+// assessCandidateArbitration evaluates every enumerated candidate against the
+// contract's required observation. It is the authority that turns a candidate
+// list into a selection: exactly one candidate must fail before a mutation is
+// offered.
+func assessCandidateArbitration(shape TaskShape, execution ExecutionState) candidateArbitration {
+	var result candidateArbitration
+	if !shape.DiagnosisRequired || len(execution.Candidates) == 0 {
+		return result
+	}
+	required := requiredObservation(shape)
+	if required == "" || required == contract.ObservePerformance ||
+		required.Rank() < contract.ObserveBehavioral.Rank() {
+		return result
+	}
+	class := agent.ObservationClass(required)
+	candidates := candidateScope(shape, execution.Candidates)
+	candidates, referenceBound := referenceScope(shape, execution, candidates)
+	for _, candidate := range candidates {
+		failed := false
+		passed := false
+		for _, diagnosis := range execution.Diagnoses {
+			if !diagnosis.Class.CoversClass(class) || !candidateMatchesRecord(candidate, diagnosis) {
+				continue
+			}
+			failed = true
+			break
+		}
+		if !failed {
+			for _, verification := range execution.Verifications {
+				if !verification.Class.CoversClass(class) || !candidateMatchesRecord(candidate, verification) {
+					continue
+				}
+				passed = true
+				break
+			}
+		}
+		switch {
+		case failed:
+			result.Failed = append(result.Failed, candidate.Selector)
+		case passed:
+			result.Healthy = append(result.Healthy, candidate.Selector)
+		default:
+			result.Missing = append(result.Missing, candidate.ID+" "+candidate.Selector)
+		}
+	}
+	switch {
+	case len(result.Missing) > 0:
+		result.Issue = "every enumerated candidate must be observed before the change; still unobserved: " +
+			strings.Join(result.Missing, ", ")
+	case len(result.Failed) == 0:
+		if execution.CandidatesTruncated && !referenceBound {
+			result.Incomplete = true
+			result.Issue = "no enumerated candidate reproduced the defect within a bounded enumeration; more candidates may exist"
+			break
+		}
+		result.Issue = "no enumerated candidate reproduced the defect; nothing needs this change"
+	case len(result.Failed) > 1:
+		result.Issue = "multiple enumerated candidates reproduced the defect (" +
+			strings.Join(result.Failed, ", ") + "); the request does not identify which one to repair"
+	}
+	if len(result.Failed) == 0 && len(result.Healthy) > 0 && referenceBound &&
+		contract.ReferenceImage(shape.Objective) != "" {
+		result.ReferenceReview = true
+		result.Issue = "the reference image is the pre-change symptom; the current check passed on the current geometry"
+	}
+	return result
+}
+
+// candidateScope narrows an enumeration to the components the request names;
+// an unrelated animated component is not part of this objective.
+func candidateScope(shape TaskShape, candidates []agent.TargetCandidate) []agent.TargetCandidate {
+	excluded := map[string]bool{}
+	for _, name := range contract.ExcludedTargetNames(shape.Objective) {
+		excluded[strings.ToLower(name)] = true
+	}
+	var names []string
+	for _, name := range shape.NamedEntities {
+		name = strings.ToLower(strings.TrimSpace(name))
+		if name != "" && !excluded[name] {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return candidates
+	}
+	var matching []agent.TargetCandidate
+	for _, candidate := range candidates {
+		text := candidate.SearchText()
+		blocked := false
+		for name := range excluded {
+			if strings.Contains(text, name) {
+				blocked = true
+				break
+			}
+		}
+		if blocked {
+			continue
+		}
+		for _, name := range names {
+			if strings.Contains(text, name) {
+				matching = append(matching, candidate)
+				break
+			}
+		}
+	}
+	if len(matching) == 0 {
+		return candidates
+	}
+	return matching
+}
+
+func candidateMatchesRecord(candidate agent.TargetCandidate, record VerificationRecord) bool {
+	if record.CandidateID != "" && record.CandidateID == candidate.ID {
+		return true
+	}
+	if record.Target.Empty() {
+		return false
+	}
+	return strings.Contains(strings.ToLower(record.Target.Key()), strings.ToLower(candidate.Selector))
+}
+
+// referenceScope narrows arbitration to the candidate the first
+// reference-bound check selected. The second result reports whether a binding
+// actually narrowed the set; a bounded enumeration is only unsafe when no
+// reference identified the target.
+//
+// An attached reference is the request's own disambiguation. The first
+// candidate bound to it is the model's target choice; a later check on a
+// different component is an additional observation, not a second obligation.
+// Keeping every reference-bound candidate made a passing target wait behind a
+// sibling the model had bound later, and that sibling kept the frontier open.
+func referenceScope(shape TaskShape, execution ExecutionState, candidates []agent.TargetCandidate) ([]agent.TargetCandidate, bool) {
+	reference := contract.ReferenceImage(shape.Objective)
+	if reference == "" || len(candidates) == 0 {
+		return candidates, false
+	}
+	records := make([]VerificationRecord, 0, len(execution.Verifications)+len(execution.Diagnoses))
+	records = append(records, execution.Verifications...)
+	records = append(records, execution.Diagnoses...)
+	first := -1
+	var selected agent.TargetCandidate
+	for _, record := range records {
+		if !contract.SameReference(record.Reference, reference) {
+			continue
+		}
+		if first >= 0 && record.Position >= first {
+			continue
+		}
+		for _, candidate := range candidates {
+			// A reference-bound check may name the candidate id, the rendered
+			// target selector, or both. Either identity selects the scope; the
+			// schema does not make the id mandatory.
+			if candidateMatchesRecord(candidate, record) {
+				first = record.Position
+				selected = candidate
+				break
+			}
+		}
+	}
+	if first < 0 {
+		// The binding names a candidate the current enumeration no longer
+		// contains (a resumed run with a changed target). Keeping the original
+		// scope is safer than treating the frontier as empty.
+		return candidates, false
+	}
+	return []agent.TargetCandidate{selected}, true
 }
 
 // Sufficiency is the runtime's judgement about the current evidence.
@@ -602,6 +991,30 @@ func EvaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 				}
 				return result
 			}
+			if required, missing := unsatisfiedObservation(shape, execution); missing {
+				result.State = Insufficient
+				result.Stage = StageVerify
+				key := "verification:" + string(required)
+				result.Missing = append(result.Missing, key)
+				result.Next = append(result.Next, nextEvidence(key))
+				if execution.VerifiedAfterMutation {
+					result.Reasons = append(result.Reasons,
+						"the successful check did not observe the requested "+string(required)+" result")
+				} else {
+					result.Reasons = append(result.Reasons,
+						"a change was observed but no "+string(required)+" observation followed it")
+				}
+				return result
+			}
+			if requiresPerformance(shape) {
+				// The request asked for timing or resource behavior. No
+				// capability measures it, so another verification turn cannot
+				// close the gap; the answer must state the limitation instead.
+				result.Stage = StageAnswer
+				result.Reasons = append(result.Reasons,
+					"the request asks for a timing or performance observation this runtime cannot measure; report the limitation")
+				return result
+			}
 			if len(shape.Verification) > 0 && !execution.VerifiedAfterMutation {
 				if evidence.VerificationGap != "" {
 					// The workspace has no supported check. That is a
@@ -625,11 +1038,101 @@ func EvaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 			result.Reasons = append(result.Reasons, "the requested change and its verification are observed")
 			return result
 		}
+		if reference := contract.ReferenceImage(shape.Objective); reference != "" &&
+			shape.DiagnosisRequired && len(execution.Candidates) == 0 &&
+			requiredObservation(shape).Rank() >= contract.ObserveBehavioral.Rank() {
+			result.State = Insufficient
+			result.Stage = StageExplore
+			result.Missing = append(result.Missing, "target_candidates")
+			result.Next = append(result.Next, "run targets to enumerate the animated components, then observe every candidate")
+			result.Reasons = append(result.Reasons,
+				"the request attaches a reference; enumerate the plausible targets before changing the repository")
+			return result
+		}
+		if arbitration := assessCandidateArbitration(shape, execution); arbitration.Issue != "" {
+			result.Reasons = append(result.Reasons, arbitration.Issue)
+			switch {
+			case arbitration.ReferenceReview:
+				result.State = Sufficient
+				result.Stage = StageAct
+				result.Next = append(result.Next,
+					"the passing check is on a narrowed geometry; the reference shows the seam. "+
+						"Build the loop as repeated units: identical adjacent copies, with the keyframe "+
+						"advancing by exactly one unit (with N copies, shift by 100%/N between identical frames). "+
+						"If the track has two copies, append a third identical copy and shift by one-third. "+
+						"Do not change card gap, padding, margins, container width, or existing spacing; "+
+						"after the edit, count the copies in the DOM: the shift must equal 100% divided by the actual copy count, "+
+						"so a one-third shift requires three identical copies; never set the fraction without adding the matching copy. "+
+						"Then re-run the same check and confirm the advance equals one unit and the viewport is covered at every phase")
+			case arbitration.Incomplete:
+				result.State = Insufficient
+				result.Stage = StageExplore
+				result.Missing = append(result.Missing, "candidate_enumeration")
+				result.Next = append(result.Next, "narrow the target with a reference or a path, then re-run targets")
+			case len(arbitration.Missing) > 0:
+				result.State = Insufficient
+				result.Stage = StageExplore
+				for _, candidate := range arbitration.Missing {
+					result.Missing = append(result.Missing, "candidate_diagnosis:"+candidate)
+					result.Next = append(result.Next, "run the defect check on candidate "+candidate)
+				}
+			case len(arbitration.Failed) == 0:
+				result.State = Blocked
+				result.Stage = StageBlocked
+				result.Kind = BlockNoDefectReproduced
+				result.Next = append(result.Next, "report that no enumerated candidate reproduced the defect and require review")
+			default:
+				result.State = Blocked
+				result.Stage = StageBlocked
+				result.Kind = BlockCandidateAmbiguity
+				result.Next = append(result.Next, "report the ambiguous candidates and require the user to choose one")
+			}
+			return result
+		}
+		if required := requiredObservation(shape); shape.DiagnosisRequired &&
+			required != contract.ObservePerformance &&
+			required.Rank() >= contract.ObserveBehavioral.Rank() &&
+			!execution.DiagnosedClass(agent.ObservationClass(required)) {
+			// A stated defect must be reproduced on a target before the change.
+			// The task shape permits BUILD, but the runtime has not observed
+			// the condition the change claims to repair, so the write surface
+			// is not yet grounded in evidence.
+			result.State = Insufficient
+			result.Stage = StageExplore
+			key := "diagnosis:" + string(required)
+			result.Missing = append(result.Missing, key)
+			result.Next = append(result.Next, nextEvidence(key))
+			result.Reasons = append(result.Reasons,
+				"the request states a defect; reproduce it with a failing "+string(required)+
+					" observation on the target before changing the repository")
+			return result
+		}
 		result.State = Sufficient
 		result.Stage = StageAct
 		result.Reasons = append(result.Reasons, "the required pre-change evidence is known")
 		return result
 	case contract.ObjectiveExecution:
+		if required, missing := unsatisfiedObservation(shape, execution); missing {
+			result.State = Insufficient
+			result.Stage = StageVerify
+			key := "verification:" + string(required)
+			result.Missing = append(result.Missing, key)
+			result.Next = append(result.Next, nextEvidence(key))
+			if execution.VerifiedAfterExecution {
+				result.Reasons = append(result.Reasons,
+					"the successful check did not observe the requested "+string(required)+" result")
+			} else {
+				result.Reasons = append(result.Reasons,
+					"no "+string(required)+" observation followed the requested execution")
+			}
+			return result
+		}
+		if requiresPerformance(shape) {
+			result.Stage = StageAnswer
+			result.Reasons = append(result.Reasons,
+				"the request asks for a timing or performance observation this runtime cannot measure; report the limitation")
+			return result
+		}
 		if len(shape.Verification) > 0 && !execution.VerifiedAfterExecution {
 			if evidence.VerificationGap != "" {
 				result.Stage = StageComplete
@@ -1039,6 +1542,22 @@ func nextEvidence(key string) string {
 	case key == "external_observation":
 		return "use the external capability the request named and observe its result"
 	case key == "verification":
+		return "run the requested check and require a successful result"
+	case strings.HasPrefix(key, "verification:"):
+		switch contract.Observation(strings.TrimPrefix(key, "verification:")) {
+		case contract.ObserveCoverage:
+			return "run a browser verify motion check with repeat set to one repeated unit and cover/items set to the viewport and repeated cards; every sampled phase must fill the viewport within maxGap"
+		case contract.ObserveLoop:
+			return "run a browser verify check with motion.repeat set to one repeated unit and sample the full animation cycle; the measured advance must equal that unit"
+		case contract.ObserveMotion:
+			return "run a browser verify check with motion.selector and sample the animation timeline; a rendered snapshot cannot establish movement"
+		case contract.ObserveBehavioral:
+			return "run a live service or browser verify check that observes the rendered result; a build or isolated unit test cannot establish it"
+		case contract.ObserveVisual:
+			return "run a browser verify check with appearance.selector and appearance.effect; a behavioral check proves the page ran, not how the surface looked"
+		case contract.ObserveTest:
+			return "run the project's tests or a live check that exercises the requested behavior"
+		}
 		return "run the requested check and require a successful result"
 	case key == "execution_result":
 		return "run the requested command and observe its terminal state"

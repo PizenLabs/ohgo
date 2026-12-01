@@ -166,6 +166,20 @@ type EvidenceRecord struct {
 	// Scope is the repository-relative coverage a check reported, when the
 	// record is a verification. Empty means the scope was not recorded.
 	Scope string `json:"scope,omitempty"`
+	// Class is the observation class a check reported: STATIC, TEST,
+	// BEHAVIORAL, MOTION, or LOOP. Empty is the conservative static reading;
+	// it can satisfy a plain check but never a modality requirement.
+	Class string `json:"class,omitempty"`
+	// Target is the stable identity of the object the check observed. A
+	// diagnosis and the recovery it supports must name the same target.
+	Target string `json:"target,omitempty"`
+	// CandidateID is the enumerated candidate this observation bound.
+	CandidateID string `json:"candidateId,omitempty"`
+	// Reference is the reference artifact the binding was made against.
+	Reference string `json:"reference,omitempty"`
+	// Diagnosis reports that this record is a failing observation used to
+	// reproduce a defect, not a successful verification.
+	Diagnosis bool `json:"diagnosis,omitempty"`
 	// Artifact references a persisted result or artifact. It is a pointer, not
 	// a copy of the artifact.
 	Artifact string `json:"artifact,omitempty"`
@@ -427,6 +441,16 @@ type EvidenceInput struct {
 	// Scope is the repository-relative coverage a check reported, when the
 	// observation is a verification.
 	Scope string
+	// Class is the observation class a verification reported.
+	Class string
+	// Target is the stable identity of the object the check observed.
+	Target string
+	// CandidateID is the enumerated candidate this observation bound.
+	CandidateID string
+	// Reference is the reference artifact the binding was made against.
+	Reference string
+	// Diagnosis records a failing observation used to reproduce a defect.
+	Diagnosis bool
 	// Artifact references a persisted result.
 	Artifact string
 	// Summary is the bounded description.
@@ -1260,6 +1284,11 @@ func (t *Task) RecordEvidence(in EvidenceInput) (EvidenceRecord, error) {
 		Role:        in.Role,
 		Source:      boundText(in.Source, maxEvidenceRefBytes),
 		Scope:       boundText(strings.TrimSpace(in.Scope), maxEvidenceRefBytes),
+		Class:       boundText(strings.TrimSpace(in.Class), maxEvidenceRefBytes),
+		Target:      boundText(strings.TrimSpace(in.Target), maxEvidenceRefBytes),
+		CandidateID: boundText(strings.TrimSpace(in.CandidateID), maxEvidenceRefBytes),
+		Reference:   boundText(strings.TrimSpace(in.Reference), maxEvidenceRefBytes),
+		Diagnosis:   in.Diagnosis,
 		Artifact:    boundText(in.Artifact, maxEvidenceRefBytes),
 		Summary:     boundText(summary, maxEvidenceSummaryBytes),
 		Outcome:     in.Outcome,

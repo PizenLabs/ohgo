@@ -42,12 +42,49 @@ import (
 // derives a conservative contract from the restored role for older
 // checkpoints; no origin can be recovered from a file that never stored one.
 //
+// Version 5 carries the contract's required observation class and the class a
+// recorded verification observed. A version-4 reader would ignore both and
+// could certify a static build as proof that a page moves or loops, so the
+// downgrade barrier is required. A version-5 reader reconciles a version-4
+// contract from its persisted objective on load and treats an unclassified
+// verification record as the conservative static class.
+//
+// Version 6 adds the COVERAGE observation: a complete cycle that also sampled
+// spatial coverage. A version-5 reader would treat the unknown observation as
+// empty, so a covered gap requirement could be satisfied by any check; the
+// downgrade barrier is required. A version-6 reader reconciles a version-5
+// contract by deriving the stronger outcome observation from its objective.
+//
+// Version 7 adds target identity to verification and diagnosis evidence and the
+// contract's diagnosis requirement. A version-6 reader would ignore the target
+// and treat a passing check on a healthy sibling as proof for a broken
+// component, and would drop the durable diagnosis target on its next write.
+// The downgrade barrier is required. A version-7 reader reconciles a
+// version-6 contract by deriving the diagnosis requirement from its objective
+// and treats a legacy record without a target as unable to satisfy a
+// same-target proof.
+//
+// Version 8 adds the reference artifact and enumerated candidate id to the
+// durable binding and completion proof. A version-7 reader would drop both on
+// its next write and could not revalidate a reference-bound repair, so the
+// downgrade barrier is required. A version-8 reader derives the reference from
+// the persisted objective and treats a proof without a binding as unable to
+// support a reference-bound completion.
+//
+// Version 9 adds the VISUAL observation and verification class. A version-8
+// reader would treat the unknown observation as empty and the unknown class as
+// static, so an appearance requirement could be satisfied by a build or a
+// behavioral check. The downgrade barrier is required. A version-9 reader
+// reconciles a version-8 contract by deriving an explicit visual requirement
+// from its objective; an appearance request that only asked for the result
+// stays advisory and records a limited proof when no appearance was observed.
+//
 // Phase 9's evidenceState and audit fields are additive and optional. Phase 1's
 // structured context is an additive, self-versioned subdocument
 // (ContextVersion), and Phase 2's handoff record is additive in the same way.
 // None of them change the meaning of an existing field, so none of them move
 // the version on their own.
-const ProgressVersion = 4
+const ProgressVersion = 9
 
 // File names inside the project-local .ohgo directory.
 const (

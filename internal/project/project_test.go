@@ -301,3 +301,36 @@ func TestProjectLocalMetadataShape(t *testing.T) {
 		}
 	}
 }
+
+// A copied checkout carries the original's root spelling. The stable id and
+// metadata survive, but the root is repaired to the tree that owns the file so
+// later readers cannot anchor to the similarly named original.
+func TestEnsureWithRepairsStaleRoot(t *testing.T) {
+	root := t.TempDir()
+	stale := Identity{
+		ID:   "stable-id",
+		Root: "/some/other/checkout",
+		Name: "site",
+		User: User{Name: "alice"},
+	}
+	if err := write(root, stale); err != nil {
+		t.Fatalf("write stale identity: %v", err)
+	}
+	got, err := EnsureWith(root, Metadata{})
+	if err != nil {
+		t.Fatalf("EnsureWith: %v", err)
+	}
+	if got.ID != stale.ID || got.Name != stale.Name || got.User.Name != stale.User.Name {
+		t.Fatalf("identity = %+v, want the stable id and metadata preserved", got)
+	}
+	if !SameRoot(got.Root, Root(root)) {
+		t.Fatalf("root = %q, want %q", got.Root, Root(root))
+	}
+	reloaded, found, err := Load(root)
+	if err != nil || !found {
+		t.Fatalf("Load = %v found=%v", err, found)
+	}
+	if !SameRoot(reloaded.Root, Root(root)) {
+		t.Fatalf("persisted root = %q, want %q", reloaded.Root, Root(root))
+	}
+}
