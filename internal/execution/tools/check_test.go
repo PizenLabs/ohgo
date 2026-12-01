@@ -304,3 +304,40 @@ func TestCheckToolDiscoversNodeScripts(t *testing.T) {
 		t.Fatalf("plan did not name the Node ecosystem:\n%s", result.Text)
 	}
 }
+
+// A cancelled check is an aborted run, not a failing check. Reporting FAIL
+// would let an interrupted command become a pre-change diagnosis of the
+// project, which is the opposite of what cancellation means.
+func TestCheckToolCancellationIsNotAFailedCheck(t *testing.T) {
+	root := structureFixture(t, map[string]string{
+		"pkg/a.go":      "package pkg\n\nfunc A() {}\n",
+		"pkg/a_test.go": "package pkg\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) { A() }\n",
+	})
+	tool := NewCheckTool(NewStructuralSource(root))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	tool.run = func(runCtx context.Context, _ checkCommand, _ time.Duration) checkExecution {
+		close(started)
+		<-runCtx.Done()
+		return checkExecution{exitCode: -1, err: runCtx.Err()}
+	}
+	done := make(chan agent.Result, 1)
+	go func() {
+		done <- tool.Execute(agent.Context{Ctx: ctx}, map[string]any{
+			"mode": "run", "checks": []any{"test"},
+		})
+	}()
+	<-started
+	cancel()
+	result := <-done
+	if result.FailureClass != agent.ToolFailureCancelled {
+		t.Fatalf("failure class = %q, want %q; text: %s", result.FailureClass, agent.ToolFailureCancelled, result.Text)
+	}
+	if result.Verification != nil || result.Diagnosis != nil {
+		t.Fatalf("a cancelled check produced evidence: verification=%+v diagnosis=%+v", result.Verification, result.Diagnosis)
+	}
+	if !strings.Contains(strings.ToLower(result.Text), "cancel") {
+		t.Fatalf("cancellation was not reported: %s", result.Text)
+	}
+}
