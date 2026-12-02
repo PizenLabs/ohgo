@@ -415,6 +415,15 @@ func buildLoop(opts options, registry *ai.Registry, out io.Writer, store *sessio
 	}
 
 	toolSet := buildTools(opts, registry)
+	if len(opts.benchmarkTools) > 0 {
+		filtered := toolSet[:0]
+		for _, tool := range toolSet {
+			if opts.benchmarkTools[tool.Name()] {
+				filtered = append(filtered, tool)
+			}
+		}
+		toolSet = filtered
+	}
 	if len(toolSet) == 0 {
 		return nil, agent.ErrNoTools
 	}
@@ -445,6 +454,9 @@ func buildLoop(opts options, registry *ai.Registry, out io.Writer, store *sessio
 	// request.
 	projectContext := prompt.ProjectContext(opts.root)
 	systemPrompt := func() []ai.SystemPromptBlock {
+		if len(opts.benchmarkSystem) > 0 {
+			return opts.benchmarkSystem
+		}
 		var parts []string
 		if contract := prompt.WorkspaceContract(opts.authority().String()); contract != "" {
 			parts = append(parts, contract)
@@ -475,7 +487,9 @@ func buildLoop(opts options, registry *ai.Registry, out io.Writer, store *sessio
 	// One recall archive serves the loop's compaction and the recall tool, so an
 	// id a compaction writes always resolves to the text it replaced.
 	recall := agent.NewRecallStore()
-	toolSet = append(toolSet, tools.NewRecallTool(recall))
+	if len(opts.benchmarkTools) == 0 || opts.benchmarkTools["recall"] {
+		toolSet = append(toolSet, tools.NewRecallTool(recall))
+	}
 
 	loop, err := agent.New(agent.Config{
 		Model:                       opts.model,
