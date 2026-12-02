@@ -71,19 +71,21 @@ type LearnResult struct {
 
 // Summary is the compact read-only projection used by inspection surfaces.
 type Summary struct {
-	ID             string
-	Status         CandidateStatus
-	Scope          Scope
-	Kind           CandidateKind
-	LessonKind     string
-	Statement      string
-	Hint           string
-	Context        string
-	Observations   int
-	Contradictions int
-	Regression     string
-	LastValidated  time.Time
-	RetiredAt      *time.Time
+	ID               string
+	Status           CandidateStatus
+	Scope            Scope
+	Kind             CandidateKind
+	LessonKind       string
+	Statement        string
+	Hint             string
+	Context          string
+	Observations     int
+	Contradictions   int
+	Regression       string
+	PredictionHits   int
+	PredictionMisses int
+	LastValidated    time.Time
+	RetiredAt        *time.Time
 }
 
 // Engine owns the experience lifecycle for one project/runtime context.
@@ -105,7 +107,24 @@ type Engine struct {
 	globalDoc  Document
 	taskDoc    Document
 	warnings   []string
+
+	// pending holds predictions that were made when advice was applied but
+	// whose outcomes are not known yet. They are runtime-only: a restart
+	// cannot manufacture evidence for a run it did not observe.
+	pending []pendingPrediction
 }
+
+// pendingPrediction is one frozen expectation awaiting a terminal observation.
+type pendingPrediction struct {
+	recordID string
+	taskID   string
+	kind     CandidateKind
+	at       time.Time
+}
+
+// maxPendingPredictions bounds the in-memory prediction list. A prediction is
+// a short-lived audit record, not a second history of the session.
+const maxPendingPredictions = 256
 
 // New returns an engine. It performs no I/O until first use, so a cold start is
 // always safe even when the project or state directories are unavailable.
@@ -162,10 +181,16 @@ func (e *Engine) Observe(obs Observation) (LearnResult, error) {
 		obs.TaskID = e.cfg.TaskID
 	}
 	events := Extract(obs)
+	now := e.now().UTC()
+	// Evaluate earlier guidance before folding this observation's new events.
+	// A clean run is a hit precisely because it produced no recurring incident,
+	// so the empty-event return cannot precede this call.
+	if err := e.evaluatePredictionsLocked(obs, events, now); err != nil {
+		e.warnings = append(e.warnings, err.Error())
+	}
 	if len(events) == 0 {
 		return LearnResult{}, nil
 	}
-	now := e.now().UTC()
 	ctx := ContextFor(obs)
 	scopeKey := e.scopeKey(scope, obs)
 	doc := e.docForLocked(scope)
@@ -314,7 +339,181 @@ func (e *Engine) Advise(req cognition.AdviceRequest) cognition.Advice {
 		}
 	}
 	advice.Matched = uniqueStrings(advice.Matched)
+	if len(advice.Matched) > 0 {
+		e.recordPredictionsLocked(advice.Matched, req.TaskID, e.now().UTC())
+	}
 	return advice
+}
+
+// recordPredictionsLocked freezes one expectation per applied record.
+//
+// The prediction is intentionally simple and falsifiable: the incident that
+// produced the lesson will not recur before the task ends. It is recorded only
+// when the advice actually matched, so an inspection of an unused candidate
+// never creates evidence.
+func (e *Engine) recordPredictionsLocked(ids []string, taskID string, now time.Time) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		taskID = strings.TrimSpace(e.cfg.TaskID)
+	}
+	for _, id := range ids {
+		record, ok := e.recordLocked(id)
+		if !ok || !record.Candidate.Status.Active() {
+			continue
+		}
+		duplicate := false
+		for _, pending := range e.pending {
+			if pending.recordID == id && pending.taskID == taskID {
+				duplicate = true
+				break
+			}
+		}
+		if duplicate {
+			continue
+		}
+		e.pending = append(e.pending, pendingPrediction{
+			recordID: id,
+			taskID:   taskID,
+			kind:     record.Candidate.Kind,
+			at:       now,
+		})
+	}
+	if len(e.pending) > maxPendingPredictions {
+		e.pending = e.pending[len(e.pending)-maxPendingPredictions:]
+	}
+}
+
+// evaluatePredictionsLocked scores every prediction for the task that just
+// reached a terminal observation, appends the outcome to its record, and
+// retires guidance whose predictions repeatedly fail.
+//
+// Persistence failures are reported as warnings: a learning write is optional
+// and must never fail the turn that already completed.
+func (e *Engine) evaluatePredictionsLocked(obs Observation, events []Event, now time.Time) error {
+	taskID := strings.TrimSpace(obs.TaskID)
+	if taskID == "" {
+		taskID = strings.TrimSpace(e.cfg.TaskID)
+	}
+	var due []pendingPrediction
+	kept := e.pending[:0]
+	for _, pending := range e.pending {
+		if pending.taskID == taskID {
+			due = append(due, pending)
+			continue
+		}
+		kept = append(kept, pending)
+	}
+	e.pending = kept
+	if len(due) == 0 {
+		return nil
+	}
+	seenEvents := make(map[string]bool, len(events))
+	for _, event := range events {
+		seenEvents[event.Kind] = true
+	}
+	changed := make(map[Scope]bool)
+	for _, pending := range due {
+		scope, index := e.locateLocked(pending.recordID)
+		if index < 0 {
+			continue
+		}
+		doc := e.docForLocked(scope)
+		if doc == nil || index >= len(doc.Records) {
+			continue
+		}
+		record := doc.Records[index]
+		held, observed := predictionHeld(pending.kind, seenEvents, obs.Outcome)
+		record.Candidate.Predictions = append(record.Candidate.Predictions, Prediction{
+			ID:          stableID("prediction", pending.recordID+"|"+taskID+"|"+pending.at.UTC().Format(time.RFC3339Nano)),
+			TaskID:      taskID,
+			Expected:    predictionExpected(pending.kind),
+			At:          pending.at,
+			EvaluatedAt: now,
+			Held:        held,
+			Observed:    observed,
+		})
+		if len(record.Candidate.Predictions) > 8 {
+			record.Candidate.Predictions = record.Candidate.Predictions[len(record.Candidate.Predictions)-8:]
+		}
+		record.Candidate.LastPredictionAt = now
+		if held {
+			record.Candidate.PredictionHits++
+		} else {
+			record.Candidate.PredictionMisses++
+		}
+		record.UpdatedAt = now
+		if !held && record.Candidate.Status.Active() &&
+			record.Candidate.PredictionMisses >= 3 &&
+			record.Candidate.PredictionMisses > record.Candidate.PredictionHits*2 {
+			record = retireRecord(record, now, "applied guidance missed its predicted outcome repeatedly")
+		}
+		doc.Records[index] = record
+		changed[scope] = true
+	}
+	for scope := range changed {
+		if err := e.saveLocked(scope); err != nil {
+			return fmt.Errorf("experience: persist prediction outcome: %w", err)
+		}
+	}
+	return nil
+}
+
+// predictionExpected states the falsifiable expectation for one candidate kind.
+func predictionExpected(kind CandidateKind) string {
+	switch kind {
+	case CandidateDuplicateWarning:
+		return "the repeated probe will not recur before the task ends"
+	case CandidateRecoveryHint:
+		return "the same failure class will not recur before the task ends"
+	case CandidateEvidencePriority:
+		return "the missing-evidence review will not recur before the task ends"
+	case CandidateContextHint:
+		return "projected context will stay bounded through the task"
+	case CandidatePreferredToolOrder:
+		return "the task will complete without repeating the costly probe pattern"
+	default:
+		return "the observed incident will not recur before the task ends"
+	}
+}
+
+// predictionHeld judges one expectation against the terminal observation.
+//
+// A failed or cancelled run cannot support a positive prediction even when the
+// named incident is absent: guidance that did not prevent the terminal failure
+// is not evidence that it worked.
+func predictionHeld(kind CandidateKind, seen map[string]bool, outcome Outcome) (bool, string) {
+	if outcome == OutcomeFailed || outcome == OutcomeCancelled {
+		return false, "the task ended " + string(outcome)
+	}
+	kinds := predictionEventKinds(kind)
+	if len(kinds) == 0 {
+		return false, "no falsifiable prediction"
+	}
+	for _, eventKind := range kinds {
+		if seen[eventKind] {
+			return false, "recurred: " + eventKind
+		}
+	}
+	return true, "not observed: " + strings.Join(kinds, ", ")
+}
+
+// predictionEventKinds maps a candidate effect to the incidents it claims to
+// prevent.
+func predictionEventKinds(kind CandidateKind) []string {
+	switch kind {
+	case CandidateDuplicateWarning:
+		return []string{EventRepeatedProbe, EventHandoffRedundancy}
+	case CandidateRecoveryHint:
+		return []string{EventMaterialFailure, EventRecoverableFailure, EventAuthorityRefusal, EventStaleReview}
+	case CandidateEvidencePriority:
+		return []string{EventEvidenceGap, EventStaleReview}
+	case CandidateContextHint:
+		return []string{EventContextGrowth}
+	case CandidatePreferredToolOrder:
+		return []string{EventExpensivePath, EventRepeatedProbe}
+	default:
+		return nil
+	}
 }
 
 // List returns compact read-only summaries for one scope. An invalid scope
@@ -335,19 +534,21 @@ func (e *Engine) List(scope Scope) []Summary {
 			continue
 		}
 		out = append(out, Summary{
-			ID:             record.ID,
-			Status:         record.Candidate.Status,
-			Scope:          record.Scope,
-			Kind:           record.Candidate.Kind,
-			LessonKind:     record.Lesson.Kind,
-			Statement:      record.Lesson.Statement,
-			Hint:           record.Candidate.Hint,
-			Context:        record.Candidate.Context.Summary(),
-			Observations:   record.Candidate.Observations,
-			Contradictions: record.Candidate.Contradictions,
-			Regression:     record.Candidate.Regression.Name,
-			LastValidated:  record.Candidate.LastValidatedAt,
-			RetiredAt:      record.Candidate.RetiredAt,
+			ID:               record.ID,
+			Status:           record.Candidate.Status,
+			Scope:            record.Scope,
+			Kind:             record.Candidate.Kind,
+			LessonKind:       record.Lesson.Kind,
+			Statement:        record.Lesson.Statement,
+			Hint:             record.Candidate.Hint,
+			Context:          record.Candidate.Context.Summary(),
+			Observations:     record.Candidate.Observations,
+			Contradictions:   record.Candidate.Contradictions,
+			Regression:       record.Candidate.Regression.Name,
+			PredictionHits:   record.Candidate.PredictionHits,
+			PredictionMisses: record.Candidate.PredictionMisses,
+			LastValidated:    record.Candidate.LastValidatedAt,
+			RetiredAt:        record.Candidate.RetiredAt,
 		})
 	}
 	sort.SliceStable(out, func(i, j int) bool {

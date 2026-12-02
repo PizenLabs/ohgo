@@ -252,7 +252,9 @@ Read this before adding a field to anything.
 | Budget ledger | `budget.Budget` | run holder | TUI usage | `progress.json` (`budget.State`) |
 | Transcript | `session` | the store | TUI entries, REPL history | `sessions.db` |
 | Edit history | `recovery` | the store | `/undo` output | `recovery.db` |
-| Verified execution experience | `experience` | the engine | `/settings → Experience` (useful / under review / dismissed), advisory projection hints; hidden `/experience` diagnostic alias | `<project>/.ohgo/experience.json`; optional `~/.ohgo/experience/global.json` after explicit promotion |
+| Verified execution experience | `experience` | the engine | `/settings → Experience` (useful / under review / dismissed), advisory projection hints, held/missed predictions; hidden `/experience` diagnostic alias | `<project>/.ohgo/experience.json`; optional `~/.ohgo/experience/global.json` after explicit promotion |
+| Adaptive write intent | `contract.IntentContract.MutationScope` | the task contract | gate eligibility input (never authority), `/settings → Autonomy` policy text | `progress.json` (`contract`) |
+| Human decision pattern | the live session | `securityGate` (runtime-only) | one post-task reflection after a surprising refusal | never |
 | Repository structure | `ast.Index` | `tools.StructuralSource` | tool results, impact/inventory queries, language coverage | never (derived; rebuilt incrementally) |
 | Model facts | `catalog` | the catalog | pickers, cost | `cache/*.json` (derived) |
 | Settings | `config` | the file | options | `settings.json` |
@@ -355,7 +357,7 @@ domain surface instead:
 | Concern | Surface |
 |---|---|
 | "What should Ohgo do?" | `/settings` (autonomy, experience, interface) |
-| "What did Ohgo do?" | `/activity` (read-only execution history) |
+| "What did Ohgo do?" | `/activity` (current task; `--all` for project history) |
 | "What did Ohgo learn?" | `/settings → Experience` (value projection) |
 | "What may run at all?" | `/permissions` (ASK / FUZZ / BUILD) |
 | "Run without a prompt?" | `Shift+Tab` (MANUAL ↔ ADAPTIVE; authority unchanged) |

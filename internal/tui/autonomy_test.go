@@ -71,7 +71,7 @@ func TestActivityCommandBoundsAndRendersRows(t *testing.T) {
 	p := NewProgram(nil, "test", 0)
 	asked := 0
 	p.SetAutonomyHooks(AutonomyHooks{
-		Records: func(limit int) ([]ActionRecord, error) {
+		Records: func(_ string, _ bool, limit int) ([]ActionRecord, error) {
 			asked = limit
 			return []ActionRecord{{
 				At: "10:21:03", Tool: "bash", Class: "verify", Risk: "MEDIUM",
@@ -106,7 +106,7 @@ func TestActivityCommandSurfacesLedgerWriteFailure(t *testing.T) {
 	// the failure appears as one bounded line rather than being swallowed.
 	p := NewProgram(nil, "test", 0)
 	p.SetAutonomyHooks(AutonomyHooks{
-		Records: func(int) ([]ActionRecord, error) { return nil, nil },
+		Records: func(string, bool, int) ([]ActionRecord, error) { return nil, nil },
 		Health:  func() string { return "ledger: 2 write failure(s) after 1 recorded action(s)" },
 	})
 	p.activityCommand(nil)
@@ -229,5 +229,33 @@ func TestAdaptiveAutonomyIsVisibleInStatusBar(t *testing.T) {
 	s.Apply(AutonomyUpdated{Mode: "manual"})
 	if strings.Contains(statusLineFor(projectStatusBar(s)), "adaptive") {
 		t.Fatal("the adaptive badge survived the return to manual")
+	}
+}
+
+func TestActivityDefaultsToCurrentTaskAndAllIsExplicit(t *testing.T) {
+	p := NewProgram(nil, "test", 0)
+	var gotTask string
+	var gotAll bool
+	p.SetAutonomyHooks(AutonomyHooks{
+		TaskID: func() string { return "task-now" },
+		Records: func(taskID string, all bool, _ int) ([]ActionRecord, error) {
+			gotTask, gotAll = taskID, all
+			return nil, nil
+		},
+	})
+	p.activityCommand(nil)
+	if gotTask != "task-now" || gotAll {
+		t.Fatalf("default read = task %q all=%v, want the current task only", gotTask, gotAll)
+	}
+	if got := lastNotice(p); !strings.Contains(got, "current task") {
+		t.Fatalf("empty current-task message = %q", got)
+	}
+	p.activityCommand([]string{"--all", "5"})
+	if gotTask != "" || !gotAll {
+		t.Fatalf("--all read = task %q all=%v, want project history", gotTask, gotAll)
+	}
+	p.activityCommand([]string{"bogus"})
+	if got := lastNotice(p); !strings.Contains(got, "usage: /activity") {
+		t.Fatalf("bad argument = %q", got)
 	}
 }

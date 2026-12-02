@@ -56,8 +56,13 @@ type AutonomyHooks struct {
 	// SetMode changes the policy and returns the mode now in force. It never
 	// changes execution authority.
 	SetMode func(name string) (string, error)
-	// Records returns the most recent ledger rows, newest last.
-	Records func(limit int) ([]ActionRecord, error)
+	// Records returns the most recent ledger rows, newest last. all=false
+	// restricts the read to taskID so /activity answers for the current task;
+	// an empty taskID means no task is active and the project history is all
+	// that exists.
+	Records func(taskID string, all bool, limit int) ([]ActionRecord, error)
+	// TaskID reports the active task identity, or "" when no task is active.
+	TaskID func() string
 	// Candidates derives review candidates from the ledger.
 	Candidates func() ([]PolicyCandidate, error)
 	// Learning reports a non-blocking reflection for the current task, or
@@ -167,10 +172,16 @@ func (p *Program) learningCommand() {
 // shown on demand and never streamed into the transcript.
 func (p *Program) activityCommand(args []string) {
 	limit := 20
-	if len(args) > 0 {
-		n, err := strconv.Atoi(args[0])
+	all := false
+	for _, arg := range args {
+		switch strings.ToLower(arg) {
+		case "all", "--all":
+			all = true
+			continue
+		}
+		n, err := strconv.Atoi(arg)
 		if err != nil || n <= 0 {
-			p.state.Apply(Notice{Text: "usage: /activity [n] (positive row count)"})
+			p.state.Apply(Notice{Text: "usage: /activity [n] [--all] (current task by default)"})
 			return
 		}
 		if n > 200 {
@@ -182,12 +193,20 @@ func (p *Program) activityCommand(args []string) {
 		p.state.Apply(Notice{Text: "the activity record is unavailable in this session"})
 		return
 	}
-	records, err := p.autonomy.Records(limit)
+	taskID := ""
+	if !all && p.autonomy.TaskID != nil {
+		taskID = strings.TrimSpace(p.autonomy.TaskID())
+	}
+	records, err := p.autonomy.Records(taskID, all, limit)
 	if err != nil {
 		p.state.Apply(Notice{Text: "activity: " + err.Error()})
 		return
 	}
-	report := FormatActivityReport(records)
+	scope := "project"
+	if taskID != "" {
+		scope = "current task"
+	}
+	report := FormatActivityReportScoped(records, scope)
 	if p.autonomy.Health != nil {
 		if note := p.autonomy.Health(); note != "" {
 			report += "\n" + note
@@ -231,11 +250,24 @@ func FormatPolicyCandidates(candidates []PolicyCandidate) string {
 // that decided the prompt, and the observed verification result. Internal
 // lifecycle stages are not part of the human vocabulary.
 func FormatActivityReport(records []ActionRecord) string {
+	return FormatActivityReportScoped(records, "project")
+}
+
+// FormatActivityReportScoped renders the same bounded rows with the scope the
+// caller actually read. The scope is part of the answer: "no actions" for the
+// current task is not the same fact as an empty project history.
+func FormatActivityReportScoped(records []ActionRecord, scope string) string {
+	if scope == "" {
+		scope = "project"
+	}
 	if len(records) == 0 {
+		if scope == "current task" {
+			return "no actions recorded for the current task yet"
+		}
 		return "no actions recorded yet: no tool call has been decided or executed in this project"
 	}
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "activity (last %d actions):", len(records))
+	fmt.Fprintf(&sb, "activity (%s, last %d actions):", scope, len(records))
 	for _, r := range records {
 		sb.WriteString("\n  ")
 		if r.At != "" {

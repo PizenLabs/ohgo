@@ -160,23 +160,42 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 				continue
 			case "activity", "ledger":
 				limit := 20
-				if len(command.Args) > 0 {
-					n, err := strconv.Atoi(command.Args[0])
-					if err != nil || n <= 0 {
-						_, _ = fmt.Fprintln(out, "usage: /activity [n] (positive row count)")
+				all := false
+				bad := false
+				for _, arg := range command.Args {
+					switch strings.ToLower(arg) {
+					case "all", "--all":
+						all = true
 						continue
+					}
+					n, err := strconv.Atoi(arg)
+					if err != nil || n <= 0 {
+						bad = true
+						break
 					}
 					if n > 200 {
 						n = 200
 					}
 					limit = n
 				}
-				rows, err := ledgerRows(h.security, limit)
+				if bad {
+					_, _ = fmt.Fprintln(out, "usage: /activity [n] [--all] (current task by default)")
+					continue
+				}
+				taskID := ""
+				if !all {
+					taskID = h.security.CurrentTaskID()
+				}
+				rows, err := ledgerRows(h.security, taskID, all, limit)
 				if err != nil {
 					_, _ = fmt.Fprintln(out, "activity: "+err.Error())
 					continue
 				}
-				_, _ = fmt.Fprintln(out, tui.FormatActivityReport(rows))
+				scope := "project"
+				if strings.TrimSpace(taskID) != "" {
+					scope = "current task"
+				}
+				_, _ = fmt.Fprintln(out, tui.FormatActivityReportScoped(rows, scope))
 				if note := ledgerHealthNote(h.security); note != "" {
 					_, _ = fmt.Fprintln(out, note)
 				}

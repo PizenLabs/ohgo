@@ -10,6 +10,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/config"
 	"github.com/PizenLabs/ohgo/internal/continuity/ledger"
 	"github.com/PizenLabs/ohgo/internal/control/autonomy"
+	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/execution/tools"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
@@ -296,7 +297,7 @@ func TestActivityRowsJoinDecisionAndResult(t *testing.T) {
 		Result:        agent.Result{Verifies: true},
 	}}})
 
-	rows, err := ledgerRows(g, 20)
+	rows, err := ledgerRows(g, "", false, 20)
 	if err != nil {
 		t.Fatalf("ledgerRows: %v", err)
 	}
@@ -385,8 +386,8 @@ func TestREPLSettingsAndActivityUseTheSamePolicy(t *testing.T) {
 	if g.AutonomyMode() != autonomy.Adaptive {
 		t.Fatalf("settings did not move the gate policy: %s", g.AutonomyMode())
 	}
-	if !strings.Contains(text, "no actions recorded yet") {
-		t.Fatalf("activity did not read the shared store:\n%s", text)
+	if !strings.Contains(text, "no actions recorded") || !strings.Contains(text, "current task") {
+		t.Fatalf("activity did not read the shared task store:\n%s", text)
 	}
 }
 
@@ -411,7 +412,7 @@ func TestActivityShowsRefusedApprovalAsDenied(t *testing.T) {
 		Result:        agent.Result{IsError: true, FailureClass: agent.ToolFailureAuthorization},
 	}}})
 
-	rows, err := ledgerRows(g, 20)
+	rows, err := ledgerRows(g, "", false, 20)
 	if err != nil {
 		t.Fatalf("ledgerRows: %v", err)
 	}
@@ -450,7 +451,7 @@ func TestActivityKeepsHumanApprovalVisible(t *testing.T) {
 		CallID: call.ID, ToolName: call.Name, Authorization: &confirmed,
 	}}})
 
-	rows, err := ledgerRows(g, 20)
+	rows, err := ledgerRows(g, "", false, 20)
 	if err != nil {
 		t.Fatalf("ledgerRows: %v", err)
 	}
@@ -508,5 +509,134 @@ func TestLearningDoesNotLeakAnotherTasksEvidence(t *testing.T) {
 	}
 	if text, ok := learningCheckpoint(g); ok {
 		t.Fatalf("another task's evidence produced a reflection: %q", text)
+	}
+}
+
+func TestActivitySeparatesCurrentTaskFromProjectHistory(t *testing.T) {
+	g, _, store := gateWithAutonomy(t, autonomy.Adaptive)
+	for _, rec := range []ledger.Record{
+		{Stage: ledger.StageDecision, ActionID: "old", TaskID: "task-old", Tool: "read", ActionClass: "observe", Risk: "LOW", PolicyOutcome: "AUTO"},
+		{Stage: ledger.StageDecision, ActionID: "now", TaskID: "task-now", Tool: "bash", ActionClass: "verify", Risk: "MEDIUM", PolicyOutcome: "AUTO"},
+	} {
+		if err := store.Append(rec); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+	}
+	current, err := ledgerRows(g, "task-now", false, 20)
+	if err != nil {
+		t.Fatalf("current task: %v", err)
+	}
+	if len(current) != 1 || current[0].Tool != "bash" {
+		t.Fatalf("current task rows = %+v, want only the active task", current)
+	}
+	all, err := ledgerRows(g, "task-now", true, 20)
+	if err != nil {
+		t.Fatalf("all: %v", err)
+	}
+	if len(all) != 2 {
+		t.Fatalf("project rows = %d, want both tasks", len(all))
+	}
+}
+
+func TestAdaptiveWritesAreBoundedByTheTaskContract(t *testing.T) {
+	// Workspace authority allows both writes. Only the file the objective
+	// named may run unprompted; the other stays a human decision. This is an
+	// eligibility bound, never a denial: manual approvals are unchanged.
+	g, root, _ := gateWithAutonomy(t, autonomy.Adaptive)
+	intent := contract.IntentContract{
+		Kind: contract.ObjectiveMutation,
+		MutationScope: contract.MutationScope{
+			Kind:  contract.MutationScopePaths,
+			Files: []string{"internal/a.go"},
+		},
+	}
+	g.SetIntentSource(func() contract.IntentContract { return intent })
+
+	if d := g.Evaluate(secWriteCall("internal/a.go"), tools.NewWriteTool(root)); d.Outcome != security.OutcomeAuto {
+		t.Fatalf("in-scope write = %s, want AUTO", d.Outcome)
+	}
+	if d := g.Evaluate(secWriteCall("internal/b.go"), tools.NewWriteTool(root)); d.Outcome != security.OutcomeApprove {
+		t.Fatalf("out-of-scope write = %s, want APPROVE (not DENY)", d.Outcome)
+	}
+
+	intent.MutationScope = contract.MutationScope{Kind: contract.MutationScopeWorkspace}
+	if d := g.Evaluate(secWriteCall("internal/b.go"), tools.NewWriteTool(root)); d.Outcome != security.OutcomeAuto {
+		t.Fatalf("workspace-scoped mutation = %s, want AUTO", d.Outcome)
+	}
+
+	intent.Kind = contract.ObjectiveInformational
+	intent.MutationScope = contract.MutationScope{Kind: contract.MutationScopeWorkspace}
+	if d := g.Evaluate(secWriteCall("internal/a.go"), tools.NewWriteTool(root)); d.Outcome != security.OutcomeApprove {
+		t.Fatalf("informational objective write = %s, want APPROVE", d.Outcome)
+	}
+
+	// Intent never widens authority: an outside path is still denied.
+	intent.Kind = contract.ObjectiveMutation
+	if d := g.Evaluate(secWriteCall("../escape.go"), tools.NewWriteTool(root)); d.Outcome != security.OutcomeDeny {
+		t.Fatalf("outside write = %s, want DENY", d.Outcome)
+	}
+}
+
+func TestSurprisingHumanRefusalProducesOneBoundedReflection(t *testing.T) {
+	// The human's own decisions are a learning signal. After a clean run of
+	// approvals, a refusal is surprising enough to mention once; the pattern
+	// then includes a denial, so the intervention withdraws instead of
+	// predicting approval again. It never changes execution or authority.
+	g, root, _ := gateWithAutonomy(t, autonomy.Manual)
+	approved := true
+	g.SetAsk(func(ai.ToolCall, agent.Approval) (bool, string) { return approved, "" })
+	call := ai.ToolCall{ID: "c1", Name: "bash", Arguments: map[string]any{"command": "go test ./..."}}
+	tool := tools.NewBashTool(root)
+	decision := g.Evaluate(call, tool)
+	for i := 0; i < 5; i++ {
+		if _, ok := g.Approve(call, decision); !ok {
+			t.Fatalf("approval %d was not granted", i)
+		}
+	}
+	if note := g.TakeHumanLearningNote(); note != "" {
+		t.Fatalf("an unpredicted approval produced a note: %q", note)
+	}
+	approved = false
+	if _, ok := g.Approve(call, decision); ok {
+		t.Fatal("a refusal was granted")
+	}
+	note := g.TakeHumanLearningNote()
+	if !strings.Contains(note, "usually approve") {
+		t.Fatalf("surprising refusal note = %q", note)
+	}
+	if again := g.TakeHumanLearningNote(); again != "" {
+		t.Fatalf("note repeated: %q", again)
+	}
+	if _, ok := g.Approve(call, decision); ok {
+		t.Fatal("second refusal was granted")
+	}
+	if note := g.TakeHumanLearningNote(); note != "" {
+		t.Fatalf("withdrawn intervention spoke again: %q", note)
+	}
+}
+
+func TestAdaptiveMutatingShellCommandsFollowTheTaskScope(t *testing.T) {
+	// A shell command that mutates has no single target the gate can compare to
+	// an explicit task scope, so it prompts. Under a workspace-wide mutation it
+	// stays eligible. A non-mutating check is unaffected.
+	g, root, _ := gateWithAutonomy(t, autonomy.Adaptive)
+	intent := contract.IntentContract{
+		Kind: contract.ObjectiveMutation,
+		MutationScope: contract.MutationScope{
+			Kind:  contract.MutationScopePaths,
+			Files: []string{"internal/a.go"},
+		},
+	}
+	g.SetIntentSource(func() contract.IntentContract { return intent })
+	bash := tools.NewBashTool(root)
+	if d := g.Evaluate(secBashCall("gofmt -w internal/a.go"), bash); d.Outcome != security.OutcomeApprove {
+		t.Fatalf("scoped mutating command = %s, want APPROVE", d.Outcome)
+	}
+	if d := g.Evaluate(secBashCall("go test ./..."), bash); d.Outcome != security.OutcomeAuto {
+		t.Fatalf("scoped check = %s, want AUTO", d.Outcome)
+	}
+	intent.MutationScope = contract.MutationScope{Kind: contract.MutationScopeWorkspace}
+	if d := g.Evaluate(secBashCall("gofmt -w internal/a.go"), bash); d.Outcome != security.OutcomeAuto {
+		t.Fatalf("workspace-scoped mutating command = %s, want AUTO", d.Outcome)
 	}
 }

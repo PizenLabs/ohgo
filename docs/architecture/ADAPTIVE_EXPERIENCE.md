@@ -139,6 +139,34 @@ state block.
 12. No model-facing tool creates, promotes, retires, or edits experience; those
     are host APIs and human commands.
 
+## 7a. Prediction and outcome
+
+Applying a promoted record is a prediction, not a fact. When advice matches a
+task, the engine freezes one falsifiable expectation for that task: the incident
+that produced the lesson will not recur before the task ends. The next terminal
+observation for the same task is the only judge:
+
+- the named incident is absent and the run did not fail or cancel: **held**;
+- the incident recurs, or the run fails/cancels: **missed**.
+
+The outcome is appended to the record (bounded to eight), increments
+`PredictionHits` or `PredictionMisses`, and is persisted with the record. An
+active record retires after at least three misses when misses exceed twice the
+hits. Predictions are process-local until judged: a restart cannot manufacture
+evidence for a run it did not observe.
+
+This is the difference between a knowledge lifecycle and a learning loop. It
+does not grant authority, change evidence, decide completion, or call a
+provider. `/settings -> Experience` shows the held/missed counts with a useful
+lesson; the hidden `/experience show <id>` remains the full trace.
+
+The human approval loop has the same shape at a smaller scale. The gate tracks
+the session's approve/deny pattern per tool, capability, and risk. After a clean
+run of at least five approvals, a refusal is a surprising outcome. It produces
+one non-blocking reflection after the task; the denial is then part of the
+pattern, so the intervention withdraws instead of predicting approval again.
+This never gates execution and is never persisted as policy.
+
 ## 8. Persistence
 
 `experience.json` is a versioned document:
@@ -191,8 +219,12 @@ No transcript reconstruction is required.
   remains stateless and does not create a durable task or experience store.
 - A regression reference is linked and test-checked, but the runtime does not
   execute Go tests during a turn; the repository test suite is the executor.
-- Recurrence validation is not a probability. `Observations` and
-  `Contradictions` are counts, never a calibrated confidence score.
+- Recurrence validation is not a probability. `Observations`,
+  `Contradictions`, `PredictionHits`, and `PredictionMisses` are counts, never a
+  calibrated confidence score.
+- A prediction is judged once, at the next terminal observation for the same
+  task. A task abandoned without a terminal observation leaves no prediction
+  evidence.
 - Empirical validation, including the measured limits of the current extractor
   and advisor, is recorded in
   [`docs/reports/adaptive-experience-benchmark.md`](../reports/adaptive-experience-benchmark.md).

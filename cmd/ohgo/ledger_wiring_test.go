@@ -74,7 +74,7 @@ func TestBuildLoopLedgerRecordsRealExecution(t *testing.T) {
 		t.Fatalf("ledger records = %d, want at least a decision and a result", len(records))
 	}
 	g := loop.Authorizer().(*securityGate)
-	rows, err := ledgerRows(g, 20)
+	rows, err := ledgerRows(g, "", false, 20)
 	if err != nil {
 		t.Fatalf("ledgerRows: %v", err)
 	}

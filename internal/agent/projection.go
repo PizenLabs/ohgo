@@ -94,6 +94,9 @@ type ProjectionReport struct {
 	Reason string `json:"reason,omitempty"`
 	// ElidedToolResults counts tool results replaced by bounded evidence.
 	ElidedToolResults int `json:"elided_tool_results"`
+	// ElidedBytes is the projected request size reclaimed by those elisions.
+	// It makes context efficiency measurable instead of inferred from a count.
+	ElidedBytes int `json:"elided_bytes,omitempty"`
 	// KeptToolResults counts tool results sent verbatim.
 	KeptToolResults int `json:"kept_tool_results"`
 	// StateBlockBytes is the size of the appended runtime state block.

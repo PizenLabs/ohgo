@@ -15,6 +15,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/config"
 	"github.com/PizenLabs/ohgo/internal/continuity/task"
 	"github.com/PizenLabs/ohgo/internal/control/budget"
+	intentcontract "github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/execution/tools"
 	"github.com/PizenLabs/ohgo/internal/history"
@@ -171,6 +172,10 @@ func runOnce(cmd *cobra.Command, text string) error {
 		return reasoningHost.reasoningForWork(reasoningIntent, reasoningRequirement, nil, facts)
 	})
 	defer loop.SetReasoningPolicy(nil)
+	// A one-shot run has no task controller, so its own intent is the scope
+	// bound for adaptive writes.
+	runIntent := workspace.BuildIntentContract(text)
+	opts.security.SetIntentSource(func() intentcontract.IntentContract { return runIntent })
 	// The one-shot path uses the same tool-boundary policy as the interactive
 	// hosts: a staged task can move between BUILD and FUZZ when the model's own
 	// action requires the other capability. The target role's model is

@@ -876,3 +876,85 @@ func eventOfKind(events []Event, kind string) Event {
 	event, _ := findEvent(events, kind)
 	return event
 }
+
+func TestAppliedGuidanceIsScoredAgainstTheNextOutcome(t *testing.T) {
+	// Experience is not a knowledge archive: an applied lesson predicts the
+	// next run, and the next terminal observation either supports or refutes
+	// that prediction. Recurrent misses retire the guidance.
+	shape := testShape()
+	repeat := testObs(shape, []agent.Turn{
+		turn(readCall("1", "src/main.go")),
+		turn(readCall("2", "src/main.go")),
+	}, OutcomeCompleted)
+	projectPath := filepath.Join(t.TempDir(), "experience.json")
+	engine := newEngine(Config{ProjectID: "project-a", TaskID: "task-a", ProjectPath: projectPath, AutoPromote: true, MinObservations: 2})
+	if _, err := engine.Observe(repeat); err != nil {
+		t.Fatalf("Observe 1: %v", err)
+	}
+	if _, err := engine.Observe(repeat); err != nil {
+		t.Fatalf("Observe 2: %v", err)
+	}
+	records := engine.List("")
+	var recordID string
+	for _, record := range records {
+		if record.Kind == CandidateDuplicateWarning && record.Status.Active() {
+			recordID = record.ID
+		}
+	}
+	if recordID == "" {
+		t.Fatalf("records = %+v, want an active duplicate warning", records)
+	}
+
+	advice := engine.Advise(cognition.AdviceRequest{
+		TaskID:   "task-a",
+		Shape:    shape,
+		Evidence: cognition.NewEvidenceState(),
+		Turns:    repeat.Turns,
+	})
+	if len(advice.Matched) == 0 {
+		t.Fatal("the active duplicate warning did not match the repeated-probe shape")
+	}
+	clean := testObs(shape, []agent.Turn{turn(readCall("3", "src/parser.go"))}, OutcomeCompleted)
+	if _, err := engine.Observe(clean); err != nil {
+		t.Fatalf("clean Observe: %v", err)
+	}
+	summary := findSummary(engine.List(""), recordID)
+	if summary == nil || summary.PredictionHits != 1 || summary.PredictionMisses != 0 {
+		t.Fatalf("summary after clean run = %+v, want one held prediction", summary)
+	}
+	reloaded := newEngine(Config{ProjectID: "project-a", TaskID: "task-a", ProjectPath: projectPath})
+	persisted := findSummary(reloaded.List(""), recordID)
+	if persisted == nil || persisted.PredictionHits != 1 {
+		t.Fatalf("persisted summary = %+v, want the evaluated prediction on disk", persisted)
+	}
+
+	for i := 0; i < 3; i++ {
+		if advice := engine.Advise(cognition.AdviceRequest{
+			TaskID:   "task-a",
+			Shape:    shape,
+			Evidence: cognition.NewEvidenceState(),
+			Turns:    repeat.Turns,
+		}); len(advice.Matched) == 0 {
+			t.Fatalf("advice %d did not match", i)
+		}
+		if _, err := engine.Observe(repeat); err != nil {
+			t.Fatalf("miss Observe %d: %v", i, err)
+		}
+	}
+	summary = findSummary(engine.List(""), recordID)
+	if summary == nil || summary.PredictionMisses < 3 {
+		t.Fatalf("summary after misses = %+v, want three missed predictions", summary)
+	}
+	if summary.Status.Active() {
+		t.Fatalf("status = %s, want retirement after repeated prediction misses", summary.Status)
+	}
+}
+
+func findSummary(summaries []Summary, id string) *Summary {
+	for i := range summaries {
+		if summaries[i].ID == id {
+			return &summaries[i]
+		}
+	}
+	return nil
+}

@@ -179,6 +179,27 @@ func (s *Store) Read(limit int) ([]Record, error) {
 }
 
 func (s *Store) readLocked(limit int) ([]Record, error) {
+	return s.readLockedMatching(limit, nil)
+}
+
+// ReadTask returns up to limit of the most recent records bound to taskID.
+//
+// The activity surface filters to the current task without loading the whole
+// project history; the scan is bounded by the file's own retention limit.
+func (s *Store) ReadTask(taskID string, limit int) ([]Record, error) {
+	if s == nil {
+		return nil, nil
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return s.Read(limit)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readLockedMatching(limit, func(r Record) bool { return r.TaskID == taskID })
+}
+
+func (s *Store) readLockedMatching(limit int, match func(Record) bool) ([]Record, error) {
 	f, err := os.Open(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -201,6 +222,9 @@ func (s *Store) readLocked(limit int) ([]Record, error) {
 			continue
 		}
 		if r.Schema != Schema || r.Stage == "" {
+			continue
+		}
+		if match != nil && !match(r) {
 			continue
 		}
 		out = append(out, r)

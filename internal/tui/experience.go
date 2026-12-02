@@ -40,20 +40,22 @@ type ExperienceObservation struct {
 
 // ExperienceView is the read-only projection of one experience record.
 type ExperienceView struct {
-	ID             string
-	Status         string
-	Scope          string
-	Kind           string
-	LessonKind     string
-	Statement      string
-	Hint           string
-	Context        string
-	Observations   int
-	Contradictions int
-	Regression     string
-	Active         bool
-	LastValidated  string
-	RetiredAt      string
+	ID               string
+	Status           string
+	Scope            string
+	Kind             string
+	LessonKind       string
+	Statement        string
+	Hint             string
+	Context          string
+	Observations     int
+	Contradictions   int
+	Regression       string
+	PredictionHits   int
+	PredictionMisses int
+	Active           bool
+	LastValidated    string
+	RetiredAt        string
 }
 
 // ExperienceTrace is the complete explanation of one promoted or rejected
@@ -183,6 +185,10 @@ func FormatExperienceReport(views []ExperienceView) string {
 			if hint := oneLineText(view.Hint); hint != "" {
 				sb.WriteString("\n      ")
 				sb.WriteString(hint)
+			}
+			if view.PredictionHits+view.PredictionMisses > 0 {
+				fmt.Fprintf(&sb, "\n      predictions: %d held, %d missed",
+					view.PredictionHits, view.PredictionMisses)
 			}
 			shown++
 		}

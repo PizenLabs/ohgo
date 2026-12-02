@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/config"
 	"github.com/PizenLabs/ohgo/internal/continuity/ledger"
 	"github.com/PizenLabs/ohgo/internal/control/autonomy"
+	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/execution/tools"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
@@ -100,6 +102,10 @@ type securityGate struct {
 	settings    *config.Settings
 	// taskID reports the current task identity, when the task layer knows one.
 	taskID func() string
+	// intent reports the active task contract. It bounds adaptive automation
+	// to the objective's mutation scope; it never grants authority and never
+	// changes a manual decision.
+	intent func() contract.IntentContract
 	// sessionID binds grants to the session.
 	sessionID string
 	// autonomyPolicy is the human's autonomy policy. It modifies execution
@@ -115,6 +121,19 @@ type securityGate struct {
 	ledgerWrites    int
 	ledgerFailures  int
 	ledgerLastError string
+	// humanDecisions observes the human's own approval pattern. It is a
+	// session-local prediction loop, not a policy: it can only add one
+	// non-blocking reflection after a surprising decision, never a prompt or
+	// a grant.
+	humanDecisions map[string]humanDecisionPattern
+	humanNote      string
+}
+
+// humanDecisionPattern is the observed approve/deny history for one action
+// shape.
+type humanDecisionPattern struct {
+	approvals int
+	denials   int
 }
 
 // SetAsk installs the trusted human approval interaction after construction.
@@ -146,6 +165,17 @@ func (g *securityGate) SetFallback(ws workspace.Workspace) {
 func (g *securityGate) SetTaskSource(source func() string) {
 	g.mu.Lock()
 	g.taskID = source
+	g.mu.Unlock()
+}
+
+// SetIntentSource installs the active task contract used to bound adaptive
+// writes to the objective's mutation scope.
+//
+// Intent is an eligibility input, never an authorizer: the security kernel has
+// already decided the call is permitted, and a manual action is unchanged.
+func (g *securityGate) SetIntentSource(source func() contract.IntentContract) {
+	g.mu.Lock()
+	g.intent = source
 	g.mu.Unlock()
 }
 
@@ -249,7 +279,72 @@ func (g *securityGate) assess(req security.Request) (autonomy.Class, autonomy.Ve
 		Sensitive: sensitive,
 		Opaque:    opaque,
 	}
-	return autonomy.Classify(req, network, sensitive, opaque), autonomy.Evaluate(input)
+	verdict := autonomy.Evaluate(input)
+	if verdict.Auto {
+		if allowed, reason := g.intentAllowsAutoWrite(req); !allowed {
+			verdict.Auto = false
+			verdict.Reason = reason
+		}
+	}
+	return verdict.Class, verdict
+}
+
+// intentAllowsAutoWrite checks the active task's mutation scope for one
+// adaptive write.
+//
+// Workspace authority answers "may this path change at all". The task contract
+// answers the narrower question "did this objective ask for this artifact". A
+// write that the objective did not name stays a human decision; it is never
+// denied for that reason, because the human may still widen the work.
+func (g *securityGate) intentAllowsAutoWrite(req security.Request) (bool, string) {
+	directWrite := req.Capability == security.CapabilityWrite && req.Risk == security.RiskMedium
+	mutatingExec := req.Capability == security.CapabilityExec && req.Mutates
+	if !directWrite && !mutatingExec {
+		return true, ""
+	}
+	g.mu.Lock()
+	source := g.intent
+	g.mu.Unlock()
+	if source == nil {
+		return true, ""
+	}
+	intent := source()
+	if intent.Kind != contract.ObjectiveMutation {
+		return false, "the objective does not authorize an unprompted repository change"
+	}
+	scope := intent.MutationScope
+	if scope.Kind == contract.MutationScopeUnspecified || scope.Workspace() {
+		return true, ""
+	}
+	if !scope.ExplicitPaths() {
+		return false, "the objective names no writable path; approval required"
+	}
+	// A mutating command's own text can name any path; it has no single target
+	// the gate can compare to the objective. Prompt rather than guess, without
+	// denying the human's ability to run it.
+	if mutatingExec {
+		return false, "a mutating command has no objective-scoped target; approval required"
+	}
+	if req.Scope.Class != security.ScopeInside || req.Scope.Path == "" {
+		return false, "the write target is not a repository path the objective names"
+	}
+	rel, err := filepath.Rel(g.root, req.Scope.Path)
+	if err != nil {
+		return false, "the write target cannot be related to the task scope"
+	}
+	rel = filepath.ToSlash(filepath.Clean(rel))
+	for _, file := range scope.Files {
+		if rel == filepath.ToSlash(filepath.Clean(file)) {
+			return true, ""
+		}
+	}
+	for _, dir := range scope.Directories {
+		dir = filepath.ToSlash(filepath.Clean(dir))
+		if dir == "." || rel == dir || strings.HasPrefix(rel, dir+"/") {
+			return true, ""
+		}
+	}
+	return false, "the write target is outside the task's mutation scope; approval required"
 }
 
 // applyVerdict upgrades an already-permitted action to automatic execution.
@@ -458,7 +553,10 @@ func (g *securityGate) Approve(call ai.ToolCall, decision security.Decision) (se
 		if ask == nil {
 			return security.Grant{}, false
 		}
+		key := humanDecisionKey(call, decision)
+		predicted := g.predictHumanApproval(key)
 		approved, _ := ask(call, approvalFor(decision, preview))
+		g.observeHumanDecision(key, predicted, approved)
 		if !approved {
 			return security.Grant{}, false
 		}
@@ -466,6 +564,68 @@ func (g *securityGate) Approve(call ai.ToolCall, decision security.Decision) (se
 	grant := g.grantFor(decision, call.ID)
 	g.grants.Add(grant)
 	return grant, true
+}
+
+// humanDecisionKey names one approval pattern. It deliberately includes the
+// tool because a human may trust a check but not a general shell.
+func humanDecisionKey(call ai.ToolCall, decision security.Decision) string {
+	return call.Name + "|" + string(decision.Capability) + "|" + string(decision.Risk)
+}
+
+// predictHumanApproval reports whether the session's observed decisions make
+// approval the expected outcome. It requires a clean run of at least five
+// decisions, so one early approval cannot become a prediction.
+func (g *securityGate) predictHumanApproval(key string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pattern, ok := g.humanDecisions[key]
+	if !ok {
+		return false
+	}
+	return pattern.approvals+pattern.denials >= 5 && pattern.denials == 0
+}
+
+// observeHumanDecision records the outcome and, only when a well-supported
+// prediction was wrong, leaves one bounded reflection for the post-task
+// surface. A surprising denial also moves the pattern off "always approved",
+// so the intervention withdraws immediately instead of repeating.
+func (g *securityGate) observeHumanDecision(key string, predicted, approved bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.humanDecisions == nil {
+		g.humanDecisions = make(map[string]humanDecisionPattern)
+	}
+	pattern := g.humanDecisions[key]
+	if approved {
+		pattern.approvals++
+	} else {
+		pattern.denials++
+	}
+	g.humanDecisions[key] = pattern
+	if predicted && !approved && g.humanNote == "" {
+		parts := strings.Split(key, "|")
+		subject := key
+		if len(parts) == 3 {
+			subject = fmt.Sprintf("%s %s actions at %s risk", parts[0], parts[1], strings.ToLower(parts[2]))
+		}
+		g.humanNote = fmt.Sprintf(
+			"You usually approve %s (%d previous approvals); this one was refused. "+
+				"The exception is recorded for this session, not as policy.",
+			subject, pattern.approvals)
+	}
+}
+
+// TakeHumanLearningNote returns and clears the one pending human-learning
+// reflection. It is a notice, never a gate: a caller may ignore it entirely.
+func (g *securityGate) TakeHumanLearningNote() string {
+	if g == nil {
+		return ""
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	note := g.humanNote
+	g.humanNote = ""
+	return note
 }
 
 // authorityInForce resolves the authority for this decision.

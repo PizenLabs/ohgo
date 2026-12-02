@@ -226,7 +226,7 @@ func TestSettingsExposesAutonomyExperienceAndActivity(t *testing.T) {
 			mode = name
 			return name, nil
 		},
-		Records: func(int) ([]ActionRecord, error) {
+		Records: func(string, bool, int) ([]ActionRecord, error) {
 			return []ActionRecord{{At: "10:00:00", Tool: "bash", Class: "verify", Outcome: "AUTO", Autonomy: "adaptive", Verified: true}}, nil
 		},
 	})

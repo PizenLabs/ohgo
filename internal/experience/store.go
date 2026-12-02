@@ -186,6 +186,7 @@ func cloneRecord(record Record) Record {
 	out.Candidate.PreferredTools = append([]string(nil), record.Candidate.PreferredTools...)
 	out.Candidate.Validation = append([]Validation(nil), record.Candidate.Validation...)
 	out.Candidate.Transitions = append([]Transition(nil), record.Candidate.Transitions...)
+	out.Candidate.Predictions = append([]Prediction(nil), record.Candidate.Predictions...)
 	return out
 }
 
@@ -262,6 +263,15 @@ func sanitizeRecord(record Record) (Record, bool, bool) {
 	if len(record.Candidate.Transitions) > 32 {
 		record.Candidate.Transitions = record.Candidate.Transitions[:32]
 		changed = true
+	}
+	if len(record.Candidate.Predictions) > 8 {
+		record.Candidate.Predictions = record.Candidate.Predictions[len(record.Candidate.Predictions)-8:]
+		changed = true
+	}
+	for i := range record.Candidate.Predictions {
+		record.Candidate.Predictions[i].Expected = bounded(record.Candidate.Predictions[i].Expected, 240)
+		record.Candidate.Predictions[i].Observed = bounded(record.Candidate.Predictions[i].Observed, 240)
+		record.Candidate.Predictions[i].TaskID = bounded(record.Candidate.Predictions[i].TaskID, 128)
 	}
 	return record, changed, true
 }

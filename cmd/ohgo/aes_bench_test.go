@@ -82,6 +82,7 @@ type aesBenchAdvice struct {
 
 type aesBenchRun struct {
 	Label             string           `json:"label"`
+	Workflow          string           `json:"workflow,omitempty"`
 	Phase             string           `json:"phase"`
 	Model             string           `json:"model"`
 	Provider          string           `json:"provider"`
@@ -117,9 +118,13 @@ type aesBenchRun struct {
 	StateBlockBytes   int              `json:"state_block_bytes"`
 	BytesBefore       int              `json:"bytes_before"`
 	BytesAfter        int              `json:"bytes_after"`
+	ElidedToolResults int              `json:"elided_tool_results,omitempty"`
+	ElidedBytes       int              `json:"elided_bytes,omitempty"`
 	ExperienceApplied []string         `json:"experience_applied,omitempty"`
 	ExperienceHints   []string         `json:"experience_hints,omitempty"`
 	ToolOrder         []string         `json:"tool_order,omitempty"`
+	PredictionHits    int              `json:"prediction_hits,omitempty"`
+	PredictionMisses  int              `json:"prediction_misses,omitempty"`
 	Records           []aesBenchRecord `json:"experience_records,omitempty"`
 	ExperienceFile    string           `json:"experience_file,omitempty"`
 	ExperienceBytes   int64            `json:"experience_file_bytes"`
@@ -146,10 +151,12 @@ func TestAESBenchLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	label := envOr("AES_BENCH_LABEL", "run")
+	workflow := envOr("AES_BENCH_WORKFLOW", "")
 	phase := envOr("AES_BENCH_PHASE", "cold")
 	prompt := envOr("AES_BENCH_PROMPT", "Check this project and analyze what this project is about?")
 	modelRef := envOr("AES_BENCH_MODEL", "groq/openai/gpt-oss-120b")
 	authority := strings.ToLower(envOr("AES_BENCH_AUTHORITY", "ask"))
+	adaptive := os.Getenv("AES_BENCH_ADAPTIVE") == "1"
 	maxTurns := envInt("AES_BENCH_MAX_TURNS", 12)
 	projectID := strings.TrimSpace(os.Getenv("AES_BENCH_PROJECT_ID"))
 
@@ -176,6 +183,7 @@ func TestAESBenchLive(t *testing.T) {
 		maxDepth:    1,
 		settings:    settings,
 		autoApprove: true,
+		adaptive:    adaptive,
 	}
 
 	started := time.Now().UTC()
@@ -272,6 +280,7 @@ func TestAESBenchLive(t *testing.T) {
 
 	run := aesBenchRun{
 		Label:             label,
+		Workflow:          workflow,
 		Phase:             phase,
 		Model:             model.Ref(),
 		Provider:          model.Provider,
@@ -294,6 +303,8 @@ func TestAESBenchLive(t *testing.T) {
 		StateBlockBytes:   report.StateBlockBytes,
 		BytesBefore:       report.BytesBefore,
 		BytesAfter:        report.BytesAfter,
+		ElidedToolResults: report.ElidedToolResults,
+		ElidedBytes:       report.ElidedBytes,
 		ExperienceApplied: report.ExperienceApplied,
 		ExperienceHints:   report.ExperienceHints,
 		ToolOrder:         report.ToolNames,
@@ -353,6 +364,8 @@ func TestAESBenchLive(t *testing.T) {
 	}
 
 	for _, summary := range engine.List("") {
+		run.PredictionHits += summary.PredictionHits
+		run.PredictionMisses += summary.PredictionMisses
 		run.Records = append(run.Records, aesBenchRecord{
 			ID:             summary.ID,
 			Status:         string(summary.Status),

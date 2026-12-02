@@ -6245,6 +6245,7 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	if p.task.Evidence != nil {
 		projector := cognition.NewProjector(shape, p.task.Evidence(), facts)
 		projector.Advisor = p.experience.Advisor
+		projector.TaskID = taskID
 		p.loop.SetProjectionHook(projector.Project)
 		p.loop.SetProjectionReportHook(p.task.RecordProjection)
 		var taskBlocks []string

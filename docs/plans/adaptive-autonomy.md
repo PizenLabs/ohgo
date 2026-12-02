@@ -383,3 +383,36 @@ projection seams; no provider quota was used:
 
 A live-model end-to-end run remains out of scope for this change, as in §11:
 the deterministic tests prove the control transitions, not provider quality.
+
+### 12.8 Post-P7 loop closure
+
+The feedback audit identified four code-level gaps that the P7 surface work left
+open. They are now closed without adding a command or a store:
+
+| Gap | Change | Test |
+|---|---|---|
+| Activity was project-scoped | `/activity` defaults to the current task; `--all` selects project history. The ledger gains a task-filtered read, so the result is the task's history, not a tail intersection. | `TestActivitySeparatesCurrentTaskFromProjectHistory`, `TestActivityDefaultsToCurrentTaskAndAllIsExplicit` |
+| Adaptive writes were workspace-bounded only | The task contract's `MutationScope` is an eligibility input. A direct write or mutating shell command inside the workspace but outside the objective keeps `APPROVE`; it is never denied for that reason. Manual decisions and authority are unchanged. | `TestAdaptiveWritesAreBoundedByTheTaskContract` |
+| Experience was a knowledge archive | Applying advice freezes a prediction ("the incident will not recur"); the next terminal observation scores held/missed, persists the outcome, and retires guidance after repeated misses. | `TestAppliedGuidanceIsScoredAgainstTheNextOutcome` |
+| Context reclamation was unmeasured | `ProjectionReport.ElidedBytes` reports the request bytes removed by bounded evidence; the live benchmark records it. | `TestProjectionReportsTheBytesItsBoundsActuallyReclaimed` |
+
+The human decision loop is closed at a smaller scale. After a clean run of five
+approvals for one action shape, a refusal is a surprising outcome; it produces
+one non-blocking post-task reflection and then the denial is part of the
+pattern, so the intervention withdraws. It never gates execution.
+
+### 12.9 Live workflow evidence
+
+Workflow A (read-only investigation) completed against a live model:
+`COMPLETED`, `SUFFICIENT`, 3 model calls, 2 tool calls, 12,696 input tokens, 262
+output tokens, 50.8 s, 1,926-byte state block. Raw run:
+`docs/benchmarks/results/workflow-a-live.json`; matrix and provider limits are
+in `docs/benchmarks/workflow-matrix.md`.
+
+Workflows B–G have deterministic coverage but not live runs in this change.
+Workflow F's deterministic path is `TestLongTaskLedgerHoldsThirtyActions`: 30
+unique actions produce 30 decisions and 30 results.
+The observed blockers were provider quota, not runtime behavior: Groq rejected a
+10,296-token request at a 7,000 ITPM limit, OpenRouter had no credits, and the
+Gemini run is the remaining live check. The matrix must not be reported as
+complete until those runs exist.

@@ -75,10 +75,27 @@ func installAutonomy(program *tui.Program, opts options) {
 			opts.security.SetAutonomyMode(mode)
 			return string(mode), nil
 		},
-		Records:    func(limit int) ([]tui.ActionRecord, error) { return ledgerRows(opts.security, limit) },
+		Records: func(taskID string, all bool, limit int) ([]tui.ActionRecord, error) {
+			return ledgerRows(opts.security, taskID, all, limit)
+		},
+		TaskID: func() string {
+			if opts.security == nil {
+				return ""
+			}
+			return opts.security.CurrentTaskID()
+		},
 		Candidates: func() ([]tui.PolicyCandidate, error) { return policyCandidates(opts.security) },
-		Learning:   func() (string, bool) { return learningCheckpoint(opts.security) },
-		Health:     func() string { return ledgerHealthNote(opts.security) },
+		Learning: func() (string, bool) {
+			text, ok := learningCheckpoint(opts.security)
+			if note := opts.security.TakeHumanLearningNote(); note != "" {
+				if ok {
+					return text + "\n" + note, true
+				}
+				return note, true
+			}
+			return text, ok
+		},
+		Health: func() string { return ledgerHealthNote(opts.security) },
 	})
 }
 
@@ -88,13 +105,13 @@ func installAutonomy(program *tui.Program, opts options) {
 // turn boundary. The human view is one row per action, so both stages are
 // joined by action id: showing them as two rows made a single execution look
 // like two events and hid the outcome that belongs to the decision.
-func ledgerRows(gate *securityGate, limit int) ([]tui.ActionRecord, error) {
+func ledgerRows(gate *securityGate, taskID string, all bool, limit int) ([]tui.ActionRecord, error) {
 	if limit <= 0 {
 		limit = 20
 	}
 	// Two records per action in the common case; the read is bounded by the
 	// store's own retention bound as well.
-	records, err := readLedger(gate, limit*2)
+	records, err := readLedgerFor(gate, taskID, all, limit*2)
 	if err != nil {
 		return nil, err
 	}
@@ -254,9 +271,19 @@ func learningCheckpoint(gate *securityGate) (string, bool) {
 // readLedger returns the most recent records, or an error when no store is
 // installed. It never creates a ledger as a side effect of inspection.
 func readLedger(gate *securityGate, limit int) ([]ledger.Record, error) {
+	return readLedgerFor(gate, "", true, limit)
+}
+
+// readLedgerFor reads the activity source for one scope. A named task with
+// all=false is filtered at the store, so the result is the current task's
+// history rather than the tail of the project intersected by chance.
+func readLedgerFor(gate *securityGate, taskID string, all bool, limit int) ([]ledger.Record, error) {
 	store := gate.LedgerStore()
 	if store == nil {
 		return nil, fmt.Errorf("no action ledger for this session")
+	}
+	if !all && strings.TrimSpace(taskID) != "" {
+		return store.ReadTask(taskID, limit)
 	}
 	return store.Read(limit)
 }
