@@ -23,11 +23,14 @@ immutable.
   authority still permits the path; an unnamed artifact or mutating shell
   command now needs approval instead of running unprompted.
 - Experience records now predict the next observation when applied and are
-  scored by the next terminal outcome. Repeated misses retire the guidance;
-  prediction accuracy appears in the useful-lesson projection.
-- The human approval loop records its own decision pattern. A surprising
-  refusal after a clean approval run produces one non-blocking reflection; the
-  pattern then includes the denial, so the intervention withdraws.
+  scored by the next terminal outcome. A prediction is judged only on behavior
+  after the advice point, so the incident that motivated the guidance is not
+  counted as its own miss. Repeated misses retire the guidance; prediction
+  accuracy appears in the useful-lesson projection.
+- The human approval loop now closes into a bounded Gym question. After a
+  clean approval run, a surprising refusal opens one post-task card asking
+  whether it was a one-off or a rule. The answer changes only the next
+  prediction; it never changes authority, execution, or a running task.
 - Projection reports now expose `ElidedBytes`, making context reclamation
   measurable alongside the elided-result count.
 
@@ -50,6 +53,9 @@ immutable.
 - Learning reflection requires a task identity. Without one it stays silent
   instead of attributing an older task's denials or failures to the task that
   just ended.
+- `ohgo run` no longer panics when installing the task-intent source before the
+  security gate exists. The one-shot host now creates the gate first, matching
+  the interactive path.
 
 ## [v0.1.4] - 2026-12-02
 
