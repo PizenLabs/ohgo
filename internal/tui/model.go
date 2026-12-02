@@ -662,6 +662,10 @@ type Status struct {
 	// from workspace.Style(). The view prefers the theme-specific form when
 	// the label is known; empty falls back to a neutral accent.
 	WorkspaceAccent string
+	// Autonomy is the execution policy in force ("manual" or "adaptive"). It
+	// is orthogonal to Workspace: autonomy decides whether an already-
+	// permitted action prompts, while the workspace decides what is permitted.
+	Autonomy string
 	// User is the project worker display name from the project-local metadata.
 	// Empty hides it: the view never invents a name.
 	User string
@@ -903,6 +907,10 @@ type State struct {
 	// mutation runs while it is unresolved (I4-I6). It is ephemeral and never
 	// enters the transcript, history, or session.
 	Transition *TransitionPrompt
+	// Gym is the post-task learning question, or nil. It is a reflection
+	// surface, not an execution gate: the task is already complete, and it
+	// never withholds a tool or changes authority.
+	Gym *GymPrompt
 	// Permissions is the open authority selector, or nil. It is a modal
 	// overlay like the picker: while set it owns the keyboard and the middle
 	// of the screen, and confirming routes the chosen name through the
@@ -1163,6 +1171,7 @@ func (s *State) Apply(event Event) {
 		// turn supersedes any proposal still held (I: stale state cannot
 		// survive into another turn).
 		s.Transition = nil
+		s.Gym = nil
 		s.pushEntry(Entry{Kind: EntryUser, UserText: e.Text, AppearedAt: e.At})
 		s.Input = ""
 		s.Cursor = 0
@@ -1737,6 +1746,7 @@ func (s *State) Apply(event Event) {
 		s.footerEmitted = false
 		s.OutputTokens = 0
 		s.Transition = nil
+		s.Gym = nil
 		s.Selection = nil
 		// A transient clipboard confirmation never survives a session
 		// boundary: the selection it confirmed no longer exists.
@@ -1905,6 +1915,21 @@ func (s *State) Apply(event Event) {
 	case TransitionResolved:
 		s.Transition = nil
 
+	case GymProposed:
+		prompt := e.Prompt
+		if prompt.Selection < 0 || prompt.Selection >= len(prompt.Choices) {
+			prompt.Selection = 0
+		}
+		s.Gym = &prompt
+
+	case GymMoved:
+		if s.Gym != nil {
+			s.Gym.Move(e.Delta)
+		}
+
+	case GymResolved:
+		s.Gym = nil
+
 	case PermissionsOpened:
 		// The cursor parks on the authority in force, so Enter on an
 		// unchanged selection is a deliberate reaffirmation rather than a
@@ -1935,6 +1960,7 @@ func (s *State) Apply(event Event) {
 
 	case SettingsOpened:
 		s.SettingsModal = &SettingsState{
+			Autonomy:   normalizeAutonomyLabel(s.Status.Autonomy),
 			AutoPrune:  s.AutoPruneEnabled,
 			KeepRecent: normalizeKeepRecent(s.KeepRecentMax),
 		}
@@ -2764,6 +2790,12 @@ func (s *State) Apply(event Event) {
 		s.ConnOK = e.OK
 		s.ConnDetail = e.Detail
 
+	case AutonomyUpdated:
+		s.Status.Autonomy = normalizeAutonomyLabel(e.Mode)
+		if s.SettingsModal != nil {
+			s.SettingsModal.Autonomy = s.Status.Autonomy
+		}
+
 	case WorkspaceUpdated:
 		if e.HasCwd {
 			s.Status.Cwd = e.Cwd
@@ -2780,6 +2812,7 @@ func (s *State) Apply(event Event) {
 			s.Status.WorkspaceAccent = e.WorkspaceAccent
 			// The workspace moved, so a proposal naming the old one is stale.
 			s.Transition = nil
+			s.Gym = nil
 			// The placeholder follows the authority: a new mode teaches a
 			// binding that mode can actually use.
 			if changed {
@@ -2843,6 +2876,7 @@ func (s *State) Apply(event Event) {
 		s.Quit = true
 		s.QuitConfirm = nil
 		s.Transition = nil
+		s.Gym = nil
 		s.UpdateRestart = nil
 		s.PostUpdate = nil
 
@@ -3011,6 +3045,7 @@ func (s *State) Apply(event Event) {
 		s.Pending = nil
 		s.QuitConfirm = nil
 		s.Transition = nil
+		s.Gym = nil
 		s.Permissions = nil
 		s.StatusModal = nil
 		s.UsageModal = nil
@@ -5331,10 +5366,14 @@ var Commands = []CommandSpec{
 	{Name: "resume", Usage: "resume", Description: "browse and resume saved sessions", Hidden: true, Category: CommandGroupControl},
 	{Name: "jobs", Usage: "jobs", Description: "inspect background jobs", Category: CommandGroupControl},
 	{Name: "task", Usage: "task [status|list|show|resume|cancel|accept]", Description: "manage durable tasks: inspect, list, resume, or abandon", Category: CommandGroupControl},
-	{Name: "experience", Usage: "experience [list|show <id>|retire <id>|reject <id>]", Description: "inspect or retire learned execution experience", Category: CommandGroupControl},
+	{Name: "activity", Usage: "activity [n]", Description: "inspect what Ohgo executed, decided, and verified", Category: CommandGroupControl},
+	{Name: "experience", Usage: "experience [list|show <id>|retire <id>|reject <id>]", Description: "inspect or retire learned execution experience", Hidden: true, Category: CommandGroupControl},
+	{Name: "autonomy", Usage: "autonomy [manual|adaptive|candidates]", Description: "choose how much runs without a prompt; authority is unchanged", Hidden: true, Category: CommandGroupControl},
+	{Name: "ledger", Usage: "ledger [n]", Description: "inspect recent action decisions and outcomes", Hidden: true, Category: CommandGroupControl},
+	{Name: "learn", Usage: "learn", Description: "reflect on the last task's consequential decisions", Hidden: true, Category: CommandGroupControl},
 	{Name: "audit", Usage: "audit", Description: "explain the last context projection and action surface", Category: CommandGroupControl},
 	{Name: "theme", Usage: "theme [auto|dark|light]", Description: "choose the appearance", Category: CommandGroupControl},
-	{Name: "settings", Usage: "settings", Description: "configure interface preferences", Category: CommandGroupControl},
+	{Name: "settings", Usage: "settings", Description: "configure autonomy, experience, and interface preferences", Category: CommandGroupControl},
 	{Name: "connect", Usage: "connect", Description: "set up a provider connection", Category: CommandGroupControl},
 	{Name: "disconnect", Usage: "disconnect [provider]", Description: "remove a saved credential", Category: CommandGroupControl},
 	{Name: "status", Usage: "status", Description: "show workspace, session, and authority status", Category: CommandGroupControl},
@@ -6204,6 +6243,18 @@ type ProbeFinished struct {
 }
 
 func (ProbeFinished) eventKind() string { return "probe_finished" }
+
+// AutonomyUpdated records the autonomy policy in force for chrome.
+//
+// It is separate from WorkspaceUpdated because authority and autonomy are
+// orthogonal: one decides what may run, the other decides whether an
+// already-permitted action still owes a prompt.
+type AutonomyUpdated struct {
+	// Mode is "manual" or "adaptive". Empty resolves to the safe default.
+	Mode string
+}
+
+func (AutonomyUpdated) eventKind() string { return "autonomy_updated" }
 
 // WorkspaceUpdated carries out-of-band chrome metadata: working directory,
 // session label, measured usage text, and the execution authority. It never

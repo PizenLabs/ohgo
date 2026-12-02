@@ -20,6 +20,9 @@ type ExperienceAdvisor interface {
 
 // AdviceRequest is the read-only state an advisor may consult.
 type AdviceRequest struct {
+	// TaskID is the current task identity, when known. It binds a prediction
+	// to the run that will be judged; it is not authority.
+	TaskID      string
 	Shape       TaskShape
 	Evidence    *EvidenceState
 	Execution   ExecutionState
@@ -50,7 +53,7 @@ func (a Advice) Empty() bool {
 }
 
 // adviceFor consults the optional advisor and bounds its output.
-func adviceFor(advisor ExperienceAdvisor, shape TaskShape, evidence *EvidenceState, execution ExecutionState, suff Sufficiency, tools []agent.Tool, turns []agent.Turn) (advice Advice) {
+func adviceFor(advisor ExperienceAdvisor, taskID string, shape TaskShape, evidence *EvidenceState, execution ExecutionState, suff Sufficiency, tools []agent.Tool, turns []agent.Turn) (advice Advice) {
 	if advisor == nil {
 		return Advice{}
 	}
@@ -62,6 +65,7 @@ func adviceFor(advisor ExperienceAdvisor, shape TaskShape, evidence *EvidenceSta
 		}
 	}()
 	advice = advisor.Advise(AdviceRequest{
+		TaskID:      taskID,
 		Shape:       shape,
 		Evidence:    evidence,
 		Execution:   execution,

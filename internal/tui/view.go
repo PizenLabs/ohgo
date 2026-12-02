@@ -346,6 +346,8 @@ func renderCanvasBody(sb *strings.Builder, state State, pal *Palette, layout Lay
 		renderPostUpdateArea(sb, state, pal, layout)
 	} else if state.Transition != nil {
 		renderTransitionArea(sb, state, pal, layout)
+	} else if state.Gym != nil {
+		renderGymArea(sb, state, pal, layout)
 	} else if state.QuitConfirm != nil {
 		renderQuitConfirmArea(sb, state, pal, layout)
 	} else if state.Diff != nil {
@@ -2025,7 +2027,7 @@ func one(show bool) int {
 // Idleness stays quiet, and an approval modal owns its dialog, so both
 // yield no line at all.
 func composerStateLine(state State, pal *Palette, layout Layout) string {
-	if state.Pending != nil || state.QuitConfirm != nil || state.Transition != nil || state.UpdateRestart != nil || state.PostUpdate != nil {
+	if state.Pending != nil || state.QuitConfirm != nil || state.Transition != nil || state.Gym != nil || state.UpdateRestart != nil || state.PostUpdate != nil {
 		return ""
 	}
 	n := len(state.Queued)
@@ -3254,6 +3256,88 @@ func renderTransitionArea(sb *strings.Builder, state State, _ *Palette, layout L
 	}
 	for len(lines) < avail {
 		lines = append(lines, strings.Repeat(" ", width))
+	}
+	for _, line := range lines {
+		sb.WriteString(line + "\n")
+	}
+}
+
+// gymCardWidth bounds the post-task learning card.
+func gymCardWidth(termWidth int) int {
+	return centeredCardWidth(termWidth, 56, 32, 12)
+}
+
+// gymCardForTheme renders the one post-task learning question. It is a
+// reflection surface: the task is complete, so nothing is waiting on this
+// answer and Esc is a valid dismissal.
+func gymCardForTheme(prompt *GymPrompt, cardW int, theme string) string {
+	if prompt == nil {
+		return ""
+	}
+	if cardW < 12 {
+		cardW = 12
+	}
+	t := design.For(theme)
+	title := lipgloss.NewStyle().
+		Foreground(lipgloss.Color(t.Warning)).Bold(true).
+		Render("Learning check")
+	question := lipgloss.NewStyle().
+		Foreground(lipgloss.Color(t.TextPrimary)).
+		Render(prompt.Question)
+	detail := lipgloss.NewStyle().
+		Foreground(lipgloss.Color(t.TextSecondary)).
+		Render(strings.Join(WrapToWidth(prompt.Detail, cardW-4), "\n"))
+	rows := []string{title, question, detail, ""}
+	for i, choice := range prompt.Choices {
+		label := gymChoiceLabel(choice)
+		active := i == prompt.Selection
+		line := "[ " + label + " ]"
+		if active {
+			line = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(t.Warning)).Bold(true).
+				Render("◀ " + line + " ▶")
+		} else {
+			line = lipgloss.NewStyle().
+				Foreground(lipgloss.Color(t.TextSecondary)).
+				Render(line)
+		}
+		rows = append(rows, line)
+	}
+	rows = append(rows, "", lipgloss.NewStyle().
+		Foreground(lipgloss.Color(t.TextSecondary)).
+		Render("Enter to answer · Esc to dismiss"))
+	inner := lipgloss.JoinVertical(lipgloss.Left, rows...)
+	card := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(lipgloss.Color(t.Warning)).
+		Padding(1, 2).
+		Width(cardW).
+		Render(inner)
+	return paintSurface(card, t.SurfaceElevated)
+}
+
+// renderGymArea draws the post-task learning card in the conversation area.
+func renderGymArea(sb *strings.Builder, state State, _ *Palette, layout Layout) {
+	prompt := state.Gym
+	if prompt == nil {
+		return
+	}
+	if state.Width <= 0 || state.Height <= 0 {
+		sb.WriteString(gymCardForTheme(prompt, gymCardWidth(0), state.Theme) + "\n")
+		return
+	}
+	avail := layout.ConversationHeight
+	if avail < 0 {
+		avail = 0
+	}
+	card := gymCardForTheme(prompt, gymCardWidth(state.Width), state.Theme)
+	placed := lipgloss.Place(state.Width, avail, lipgloss.Center, lipgloss.Center, card)
+	lines := strings.Split(placed, "\n")
+	if len(lines) > avail {
+		lines = lines[:avail]
+	}
+	for len(lines) < avail {
+		lines = append(lines, strings.Repeat(" ", state.Width))
 	}
 	for _, line := range lines {
 		sb.WriteString(line + "\n")

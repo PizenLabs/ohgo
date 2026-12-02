@@ -147,8 +147,8 @@ func TestSettingsCleanupSectionPrunesManually(t *testing.T) {
 		}
 	}
 
-	// Auto-prune is the second row and toggles through Enter/Space.
-	keyPress(p, tea.KeyMsg{Type: tea.KeyDown})
+	// Auto-prune toggles through Enter/Space on its own row.
+	p.state.SettingsModal.Cursor = settingsRowAutoPrune
 	keyPress(p, tea.KeyMsg{Type: tea.KeySpace})
 	if !p.state.AutoPruneEnabled {
 		t.Fatal("space did not enable auto-prune")
@@ -157,8 +157,8 @@ func TestSettingsCleanupSectionPrunesManually(t *testing.T) {
 		t.Fatalf("saved auto-prune = %v, want one enabled value", savedAuto)
 	}
 
-	// Keep Recent Max is the third row; right/left adjust the numeric value.
-	keyPress(p, tea.KeyMsg{Type: tea.KeyDown})
+	// Keep Recent Max adjusts with the numeric keys.
+	p.state.SettingsModal.Cursor = settingsRowKeepRecent
 	keyPress(p, tea.KeyMsg{Type: tea.KeyRight})
 	if p.state.KeepRecentMax != DefaultKeepRecentSessions+1 {
 		t.Fatalf("keep recent = %d, want %d", p.state.KeepRecentMax, DefaultKeepRecentSessions+1)
@@ -167,8 +167,8 @@ func TestSettingsCleanupSectionPrunesManually(t *testing.T) {
 		t.Fatalf("saved keep = %v, want the adjusted value persisted", savedKeep)
 	}
 
-	// Run Manual Clean is the fourth row and uses the adjusted value.
-	keyPress(p, tea.KeyMsg{Type: tea.KeyDown})
+	// Run Manual Clean uses the adjusted value.
+	p.state.SettingsModal.Cursor = settingsRowManualClean
 	keyPress(p, tea.KeyMsg{Type: tea.KeyEnter})
 	if ranWith != DefaultKeepRecentSessions+1 {
 		t.Fatalf("manual clean ran with keep=%d, want %d", ranWith, DefaultKeepRecentSessions+1)
@@ -190,8 +190,7 @@ func TestSettingsKeepRecentHasSafeFloor(t *testing.T) {
 		t.Fatalf("keep recent = %d, want the default", p.state.KeepRecentMax)
 	}
 	p.state.Apply(SettingsOpened{})
-	keyPress(p, tea.KeyMsg{Type: tea.KeyDown})
-	keyPress(p, tea.KeyMsg{Type: tea.KeyDown})
+	p.state.SettingsModal.Cursor = settingsRowKeepRecent
 	for i := 0; i < 20; i++ {
 		keyPress(p, tea.KeyMsg{Type: tea.KeyLeft})
 	}
@@ -212,4 +211,63 @@ func TestSettingsCommandIsRegistered(t *testing.T) {
 		}
 	}
 	t.Fatal("/settings is missing from the command registry")
+}
+
+// Settings owns configuration for autonomy and exposes the user-facing
+// projection of learned experience. Activity stays separate: selecting it
+// closes settings and opens the read-only record.
+func TestSettingsExposesAutonomyExperienceAndActivity(t *testing.T) {
+	p := NewProgram(nil, "test", 0)
+	p.state.Apply(TerminalResized{Width: 140, Height: 48})
+	mode := "manual"
+	p.SetAutonomyHooks(AutonomyHooks{
+		Mode: func() string { return mode },
+		SetMode: func(name string) (string, error) {
+			mode = name
+			return name, nil
+		},
+		Records: func(string, bool, int) ([]ActionRecord, error) {
+			return []ActionRecord{{At: "10:00:00", Tool: "bash", Class: "verify", Outcome: "AUTO", Autonomy: "adaptive", Verified: true}}, nil
+		},
+	})
+	p.SetExperienceHooks(ExperienceHooks{
+		List: func() []ExperienceView {
+			return []ExperienceView{
+				{ID: "experience:promoted", Status: "promoted", Statement: "prefer the shorter sufficient observation sequence"},
+				{ID: "experience:candidate", Status: "candidate", Statement: "speculative advice", Observations: 1},
+				{ID: "experience:rejected", Status: "rejected", Statement: "contradicted advice", Contradictions: 4},
+			}
+		},
+	})
+
+	p.runCommand(Command{Name: "settings", Raw: "/settings"})
+	out := ansi.Strip(RenderSettingsModal(*p.state.SettingsModal, true, DarkPalette(), 74, 40))
+	for _, want := range []string{"AUTONOMY", "Mode", "[manual]", "EXPERIENCE", "Lessons", "1 useful · 1 review"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("settings surface missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "obs=") || strings.Contains(out, "speculative advice") {
+		t.Fatalf("settings leaked raw experience detail:\n%s", out)
+	}
+
+	p.state.SettingsModal.Cursor = settingsRowAutonomy
+	keyPress(p, tea.KeyMsg{Type: tea.KeySpace})
+	if mode != "adaptive" {
+		t.Fatalf("settings did not change autonomy: %q", mode)
+	}
+	if p.state.SettingsModal.Autonomy != "adaptive" {
+		t.Fatalf("settings snapshot = %q", p.state.SettingsModal.Autonomy)
+	}
+
+	p.state.SettingsModal.Cursor = settingsRowExperience
+	keyPress(p, tea.KeyMsg{Type: tea.KeyEnter})
+	notice := p.state.SettingsModal.Notice
+	if !strings.Contains(notice, "prefer the shorter sufficient observation sequence") {
+		t.Fatalf("experience detail = %q", notice)
+	}
+	if strings.Contains(notice, "speculative advice") || strings.Contains(notice, "contradicted advice") {
+		t.Fatalf("unvalidated experience surfaced as advice: %q", notice)
+	}
+
 }

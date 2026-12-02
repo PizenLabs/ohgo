@@ -329,10 +329,18 @@ type Candidate struct {
 	Validation        []Validation    `json:"validation,omitempty"`
 	Regression        RegressionCase  `json:"regression"`
 	LastValidatedAt   time.Time       `json:"lastValidatedAt,omitempty"`
-	PromotedAt        *time.Time      `json:"promotedAt,omitempty"`
-	RetiredAt         *time.Time      `json:"retiredAt,omitempty"`
-	RetirementReason  string          `json:"retirementReason,omitempty"`
-	Transitions       []Transition    `json:"transitions,omitempty"`
+	// PredictionHits and PredictionMisses score the guidance this record
+	// actually produced. A hit means the applied lesson was followed and the
+	// incident it names did not recur; a miss means it did. They are evidence,
+	// never a grant.
+	PredictionHits   int          `json:"predictionHits,omitempty"`
+	PredictionMisses int          `json:"predictionMisses,omitempty"`
+	LastPredictionAt time.Time    `json:"lastPredictionAt,omitempty"`
+	Predictions      []Prediction `json:"predictions,omitempty"`
+	PromotedAt       *time.Time   `json:"promotedAt,omitempty"`
+	RetiredAt        *time.Time   `json:"retiredAt,omitempty"`
+	RetirementReason string       `json:"retirementReason,omitempty"`
+	Transitions      []Transition `json:"transitions,omitempty"`
 }
 
 // ValidationKind classifies one piece of promotion evidence.
@@ -354,6 +362,21 @@ func (k ValidationKind) Valid() bool {
 	default:
 		return false
 	}
+}
+
+// Prediction is one frozen expectation recorded when a record guided a task.
+//
+// It is the missing half of the learning loop: the record predicted a future
+// observation before the outcome was known. Evaluation happens once, at the
+// next terminal observation for the same task, and cannot be rewritten.
+type Prediction struct {
+	ID          string    `json:"id"`
+	TaskID      string    `json:"taskId,omitempty"`
+	Expected    string    `json:"expected"`
+	At          time.Time `json:"at"`
+	EvaluatedAt time.Time `json:"evaluatedAt,omitempty"`
+	Held        bool      `json:"held,omitempty"`
+	Observed    string    `json:"observed,omitempty"`
 }
 
 // Validation is one auditable promotion check.

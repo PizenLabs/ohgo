@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/PizenLabs/ohgo/internal/control/autonomy"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/tui"
 )
@@ -64,12 +65,18 @@ func turnTransition(held *harness, contract workspace.ExecutionContract, text st
 	// The workspace decision stayed. A request can still carry a decision about
 	// the execution path (for example, which implementation approach to take).
 	// That proposal is independent of authority and uses the existing approval
-	// surface.
-	prediction := workspace.ClassifyPrediction(text)
-	proposal, ok := workspace.AssessProposal(active, text, proposalFacts(held.root))
+	// surface. The decision frontier decides whether this is machine work or
+	// consequential judgment: an adaptive session continues through a bounded,
+	// reversible layout choice instead of asking.
+	accumulated := proposalFacts(held.root)
+	proposal, ok := workspace.AssessProposal(active, text, accumulated)
 	if !ok {
 		return tui.TurnTransition{}, false
 	}
+	if continueUnprompted(held, proposal, accumulated) {
+		return tui.TurnTransition{}, false
+	}
+	prediction := workspace.ClassifyPrediction(text)
 	return tui.TurnTransition{
 		Kind:     tui.TransitionKindProposal,
 		Proposal: &proposal,
@@ -78,6 +85,25 @@ func turnTransition(held *harness, contract workspace.ExecutionContract, text st
 		Question: proposal.Question,
 		Reason:   proposal.Reason,
 	}, true
+}
+
+// continueUnprompted applies the decision frontier to a pending proposal.
+//
+// Only an adaptive session continues through a machine-resolvable choice. A
+// manual session keeps the prior behaviour and asks, and no mode can continue
+// through an authority move, an irreversible choice, or a trade-off the human
+// opened.
+func continueUnprompted(held *harness, proposal workspace.Proposal, facts workspace.ProposalFacts) bool {
+	mode := autonomy.Manual
+	if held != nil && held.security != nil {
+		mode = held.security.AutonomyMode()
+	}
+	continueRun, _ := autonomy.ContinueUnprompted(mode, autonomy.DecisionFacts{
+		UserNamedAlternatives: proposal.Dimension == workspace.ProposalAlternative,
+		EstablishedConvention: facts.HasConvention,
+		Bounded:               true,
+	})
+	return continueRun
 }
 
 // proposalFacts builds the generic workspace evidence a proposal assessment

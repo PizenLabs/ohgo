@@ -1772,3 +1772,32 @@ func TestConclusionWindowForcesTheConcludeTool(t *testing.T) {
 		t.Fatalf("the conclusion window became terminal before the forced call: %+v", projected.Report)
 	}
 }
+
+func TestProjectionReportsTheBytesItsBoundsActuallyReclaimed(t *testing.T) {
+	// Eliding a result is only worth the prefix invalidation if it materially
+	// reduces the request. The report must expose the reclaimed bytes, not
+	// just the number of rewritten results.
+	state := NewEvidenceState()
+	text := strings.Repeat("y", ProjectorOptions{}.normalized().ExactKeepBytes*3)
+	state.ObserveOutcome(agent.ToolOutcome{
+		CallID: "read-1", ToolName: "read", Args: map[string]any{"path": "big.go"},
+		Result: agent.Result{Text: text, Details: map[string]any{"path": "big.go", "totalLines": 1, "offset": 1, "limit": 2000}},
+	})
+	messages := []agent.Message{agent.ToolResultMessage{
+		ToolCallID: "read-1", ToolName: "read", Content: []ai.ContentBlock{ai.TextContent{Text: text}},
+	}}
+	_, report := projectMessages(messages, state, ProjectorOptions{})
+	if report.ElidedToolResults != 1 || report.ElidedBytes <= 0 {
+		t.Fatalf("report = %+v, want one elision with reclaimed bytes", report)
+	}
+	var reclaimed int
+	for _, elision := range report.Elisions {
+		reclaimed += elision.Before - elision.After
+	}
+	if report.ElidedBytes != reclaimed {
+		t.Fatalf("elided bytes = %d, want %d", report.ElidedBytes, reclaimed)
+	}
+	if report.BytesBefore-report.BytesAfter != report.ElidedBytes {
+		t.Fatalf("bytes before-after = %d, elided = %d", report.BytesBefore-report.BytesAfter, report.ElidedBytes)
+	}
+}

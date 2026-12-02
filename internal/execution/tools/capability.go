@@ -809,6 +809,286 @@ func destructiveProgram(program string, args []string) bool {
 	return false
 }
 
+// CommandNetwork reports whether a shell command can reach a remote actor.
+//
+// It is an eligibility input, not an authorization decision: an adaptive run
+// refuses to grant a prompt-free execution to a command that can send or fetch
+// data outside the machine. Like CommandDestructive it is conservative in the
+// safe direction — a false positive only costs one prompt, while a false
+// negative would quietly widen the envelope.
+//
+// Package managers are recognised by subcommand: `npm test` and `cargo build`
+// stay local checks, while `npm install` and `cargo add` can fetch.
+func CommandNetwork(command string) bool {
+	for _, segment := range shellSegments(command) {
+		words := shellWords(segment)
+		program, args := programAndArgs(words)
+		if program == "" {
+			continue
+		}
+		if networkProgram(path.Base(program), args) {
+			return true
+		}
+	}
+	return false
+}
+
+// networkProgram reports whether a program can perform network I/O.
+func networkProgram(program string, args []string) bool {
+	switch program {
+	case "curl", "wget", "nc", "netcat", "ncat", "telnet", "ssh", "scp",
+		"sftp", "rsync", "ftp", "lftp", "socat", "dig", "nslookup", "host",
+		"ping", "ping6", "traceroute", "tracepath", "whois",
+		"aws", "gcloud", "az", "gh", "heroku", "fly", "flyctl", "vercel",
+		"netlify", "supabase", "terraform":
+		return true
+	case "git":
+		switch firstNonFlag(args) {
+		case "clone", "fetch", "pull", "push", "ls-remote", "remote", "submodule":
+			return true
+		}
+		return false
+	case "go":
+		return goNetwork(args)
+	case "npm", "pnpm", "yarn", "bun":
+		switch firstNonFlag(args) {
+		case "test", "run", "exec", "start", "build", "lint":
+			return false
+		}
+		return true
+	case "pip", "pip3", "uv":
+		switch firstNonFlag(args) {
+		case "list", "show", "freeze", "check":
+			return false
+		}
+		return true
+	case "poetry", "pipenv":
+		switch firstNonFlag(args) {
+		case "run", "show", "env":
+			return false
+		}
+		return true
+	case "cargo":
+		switch firstNonFlag(args) {
+		case "test", "build", "check", "run", "clippy", "fmt", "doc", "bench":
+			return false
+		}
+		return true
+	case "dotnet":
+		switch firstNonFlag(args) {
+		case "test", "build", "run":
+			return false
+		}
+		return true
+	case "gem", "composer", "bundle", "mvn", "gradle", "brew", "port",
+		"apt", "apt-get", "yum", "dnf", "pacman", "zypper", "apk",
+		"nix", "nix-env":
+		return true
+	}
+	return false
+}
+
+// goNetwork reports whether a `go` invocation needs the network.
+func goNetwork(args []string) bool {
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		switch arg {
+		case "get", "install":
+			return true
+		case "mod":
+			if i+1 < len(args) {
+				switch args[i+1] {
+				case "download", "tidy", "verify", "vendor":
+					return true
+				}
+			}
+			return false
+		}
+		// The first positional word is the subcommand.
+		return false
+	}
+	return false
+}
+
+// CommandLocal reports whether a shell command is a recognised local
+// build/check/read tool whose effects stay on the machine.
+//
+// It is the provenance half of eligibility: a known test runner, formatter,
+// linter, or read-only utility may run unprompted in adaptive mode, while an
+// opaque program (an interpreter, a downloaded binary, a project script) may
+// not. The list is not an authority grant — authority is still the workspace's
+// — and an unrecognised program simply falls back to a prompt, which is the
+// safe default.
+func CommandLocal(command string) bool {
+	for _, segment := range shellSegments(command) {
+		words := shellWords(segment)
+		program, args := programAndArgs(words)
+		if program == "" {
+			continue
+		}
+		if !localProgram(path.Base(program), args) {
+			return false
+		}
+	}
+	return true
+}
+
+// localProgram reports whether one program is a recognised local tool.
+func localProgram(program string, args []string) bool {
+	switch program {
+	// Read-only observation utilities: a shell equivalent of the read/search
+	// tools, with no remote effect.
+	case "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg",
+		"file", "stat", "pwd", "echo", "printf", "true", "test",
+		"which", "type", "du", "df", "uniq", "cut", "tr",
+		"jq", "yq", "column", "diff", "comm", "nl", "basename", "dirname",
+		"realpath", "readlink", "date", "uname", "id", "whoami", "tree":
+		return true
+	// Build, test, format, and lint toolchains. Their local subcommands are
+	// handled below where a program can also fetch.
+	case "gofmt", "goimports", "golint", "staticcheck", "gotestsum",
+		"golangci-lint", "rustc", "rustfmt", "shellcheck", "shfmt",
+		"tsc", "eslint", "prettier", "biome", "jest", "vitest", "mocha",
+		"pytest", "ruff", "black", "mypy", "isort", "flake8", "rspec",
+		"phpunit", "ctest", "cmake", "ninja", "bazel", "rake", "make":
+		return true
+	case "go":
+		switch firstNonFlag(args) {
+		case "test", "build", "vet", "fmt", "run", "list", "env", "version", "doc":
+			return true
+		}
+		return false
+	case "git":
+		switch firstNonFlag(args) {
+		case "status", "diff", "log", "show", "blame", "grep", "rev-parse",
+			"ls-files", "describe", "shortlog":
+			return true
+		}
+		return false
+	case "npm", "pnpm", "yarn", "bun":
+		switch firstNonFlag(args) {
+		case "test", "run", "exec", "start", "build", "lint":
+			return true
+		}
+		return false
+	case "cargo":
+		switch firstNonFlag(args) {
+		case "test", "build", "check", "run", "clippy", "fmt", "doc", "bench":
+			return true
+		}
+		return false
+	case "python", "python3":
+		// Only the stdlib test runner is recognised; an arbitrary script is
+		// opaque, because its network behavior cannot be established.
+		return moduleIs(args, "pytest") || moduleIs(args, "unittest")
+	case "node":
+		return containsFlag(args, "--test")
+	case "dotnet":
+		switch firstNonFlag(args) {
+		case "test", "build", "run":
+			return true
+		}
+		return false
+	case "mvn", "gradle", "gradlew":
+		switch firstNonFlag(args) {
+		case "test", "compile", "verify":
+			return true
+		}
+		return false
+	case "mix":
+		switch firstNonFlag(args) {
+		case "test", "compile":
+			return true
+		}
+		return false
+	case "swift":
+		switch firstNonFlag(args) {
+		case "test", "build":
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+// moduleIs reports whether a Python invocation runs module as a script.
+func moduleIs(args []string, module string) bool {
+	for i, arg := range args {
+		if arg == "-m" && i+1 < len(args) {
+			return args[i+1] == module
+		}
+	}
+	return false
+}
+
+// containsFlag reports whether args contains an exact flag.
+func containsFlag(args []string, flag string) bool {
+	for _, arg := range args {
+		if arg == flag {
+			return true
+		}
+	}
+	return false
+}
+
+// CommandSensitive reports whether a shell command reads credential-shaped
+// process or keychain state.
+//
+// It is deliberately small: the workspace filesystem is already bounded by the
+// read authority, so this only covers commands whose purpose is to print the
+// environment or a secret store. A command this classifier does not recognise
+// stays out of the class, which is why the class is one input among several
+// rather than a replacement for the security gate.
+func CommandSensitive(command string) bool {
+	for _, segment := range shellSegments(command) {
+		if sensitiveWords(shellWords(segment)) {
+			return true
+		}
+	}
+	return false
+}
+
+// sensitiveWords reports whether one command segment prints credentials.
+//
+// `env` is also a command wrapper, so it only counts as a dump when it has no
+// program after it: `env` alone prints the environment, while
+// `env VAR=1 go test` runs a command.
+func sensitiveWords(words []string) bool {
+	i := 0
+	for i < len(words) {
+		switch path.Base(words[i]) {
+		case "sudo", "command", "nice", "ionice", "time", "nohup", "exec", "stdbuf":
+			i++
+			for i < len(words) && (strings.HasPrefix(words[i], "-") || isAssignment(words[i])) {
+				i++
+			}
+			continue
+		case "env":
+			for _, word := range words[i+1:] {
+				if strings.HasPrefix(word, "-") || isAssignment(word) {
+					continue
+				}
+				return sensitiveProgram(path.Base(word))
+			}
+			return true
+		default:
+			return sensitiveProgram(path.Base(words[i]))
+		}
+	}
+	return false
+}
+
+// sensitiveProgram names the programs whose purpose is to print secrets.
+func sensitiveProgram(program string) bool {
+	switch program {
+	case "printenv", "env", "security", "op", "pass", "keychain":
+		return true
+	}
+	return false
+}
+
 // commandWrites reports whether a shell command provably mutates the
 // filesystem or the repository.
 func commandWrites(command string) bool {

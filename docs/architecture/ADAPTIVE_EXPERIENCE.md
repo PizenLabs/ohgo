@@ -139,6 +139,42 @@ state block.
 12. No model-facing tool creates, promotes, retires, or edits experience; those
     are host APIs and human commands.
 
+## 7a. Prediction and outcome
+
+Applying a promoted record is a prediction, not a fact. When advice matches a
+task, the engine freezes one falsifiable expectation for that task: the incident
+that produced the lesson will not recur before the task ends. The next terminal
+observation for the same task is the only judge:
+
+- the named incident is absent and the run did not fail or cancel: **held**;
+- the incident recurs, or the run fails/cancels: **missed**.
+
+The outcome is appended to the record (bounded to eight), increments
+`PredictionHits` or `PredictionMisses`, and is persisted with the record. An
+active record retires after at least three misses when misses exceed twice the
+hits. Predictions are process-local until judged: a restart cannot manufacture
+evidence for a run it did not observe.
+
+This is the difference between a knowledge lifecycle and a learning loop. It
+does not grant authority, change evidence, decide completion, or call a
+provider. `/settings -> Experience` shows the held/missed counts with a useful
+lesson; the hidden `/experience show <id>` remains the full trace.
+
+The human approval loop has the same shape at a smaller scale. The gate tracks
+the session's approve/deny pattern per tool, capability, and risk. After a clean
+run of at least five approvals, a refusal is a surprising outcome. The task
+completes first; then one post-task card asks whether the refusal was a one-off
+or a rule:
+
+- **One-off** removes the surprising denial from the prediction pattern, so a
+  later clean run can predict approval again.
+- **Rule** suppresses approval predictions for that shape for the session.
+
+Esc dismisses the card without an answer. The card never gates execution, never
+moves authority, and is never persisted as policy. It is the bounded human
+learning loop; a full adaptive teaching curriculum remains out of scope until
+the prediction data justifies it.
+
 ## 8. Persistence
 
 `experience.json` is a versioned document:
@@ -164,10 +200,17 @@ second task record and cannot restore or complete a task.
 
 ## 9. Inspection
 
-`/experience list` shows active and historical records. `/experience show <id>`
-shows the incident, lesson, hint, context, scope, observations,
-contradictions, regression, last validation, and transition trail.
-`/experience retire|reject <id>` are human actions.
+The user-facing surface is `/settings → Experience`. It projects value, not
+lifecycle: promoted or monitored records appear as **useful** lessons with their
+statement; candidates and validated records stay **under review** as a count;
+rejected and retired records appear as **dismissed**. Raw observation counts,
+contradiction counts, and record identifiers stay internal unless the human asks
+for one record. `/experience` remains a hidden compatibility alias for that
+diagnostic view; a candidate is never rendered as a recommendation.
+
+`/experience show <id>` shows the value, incident, lesson, hint, context, scope,
+observations, contradictions, regression, last validation, and transition
+trail. `/experience retire|reject <id>` are human actions.
 
 The same information is available through `Engine.List` and `Engine.Explain`.
 No transcript reconstruction is required.
@@ -184,8 +227,12 @@ No transcript reconstruction is required.
   remains stateless and does not create a durable task or experience store.
 - A regression reference is linked and test-checked, but the runtime does not
   execute Go tests during a turn; the repository test suite is the executor.
-- Recurrence validation is not a probability. `Observations` and
-  `Contradictions` are counts, never a calibrated confidence score.
+- Recurrence validation is not a probability. `Observations`,
+  `Contradictions`, `PredictionHits`, and `PredictionMisses` are counts, never a
+  calibrated confidence score.
+- A prediction is judged once, at the next terminal observation for the same
+  task. A task abandoned without a terminal observation leaves no prediction
+  evidence.
 - Empirical validation, including the measured limits of the current extractor
   and advisor, is recorded in
   [`docs/reports/adaptive-experience-benchmark.md`](../reports/adaptive-experience-benchmark.md).

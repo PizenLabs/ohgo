@@ -61,6 +61,7 @@ var domainOf = map[string]string{
 	// Control plane: intent, authority, shape, grounding.
 	"internal/control/workspace": "control",
 	"internal/control/cognition": "control",
+	"internal/control/autonomy":  "control",
 
 	// Execution plane: capabilities.
 	"internal/execution/tools": "execution",
@@ -71,6 +72,7 @@ var domainOf = map[string]string{
 	"internal/continuity/session":  "continuity",
 	"internal/continuity/task":     "continuity",
 	"internal/continuity/recovery": "continuity",
+	"internal/continuity/ledger":   "continuity",
 	"internal/memory":              "continuity",
 
 	// Verified execution experience: advisory path selection over structured

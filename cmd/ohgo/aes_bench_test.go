@@ -26,6 +26,7 @@ import (
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/config"
+	"github.com/PizenLabs/ohgo/internal/continuity/task"
 	"github.com/PizenLabs/ohgo/internal/control/cognition"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/experience"
@@ -82,6 +83,7 @@ type aesBenchAdvice struct {
 
 type aesBenchRun struct {
 	Label             string           `json:"label"`
+	Workflow          string           `json:"workflow,omitempty"`
 	Phase             string           `json:"phase"`
 	Model             string           `json:"model"`
 	Provider          string           `json:"provider"`
@@ -117,9 +119,13 @@ type aesBenchRun struct {
 	StateBlockBytes   int              `json:"state_block_bytes"`
 	BytesBefore       int              `json:"bytes_before"`
 	BytesAfter        int              `json:"bytes_after"`
+	ElidedToolResults int              `json:"elided_tool_results,omitempty"`
+	ElidedBytes       int              `json:"elided_bytes,omitempty"`
 	ExperienceApplied []string         `json:"experience_applied,omitempty"`
 	ExperienceHints   []string         `json:"experience_hints,omitempty"`
 	ToolOrder         []string         `json:"tool_order,omitempty"`
+	PredictionHits    int              `json:"prediction_hits,omitempty"`
+	PredictionMisses  int              `json:"prediction_misses,omitempty"`
 	Records           []aesBenchRecord `json:"experience_records,omitempty"`
 	ExperienceFile    string           `json:"experience_file,omitempty"`
 	ExperienceBytes   int64            `json:"experience_file_bytes"`
@@ -146,10 +152,12 @@ func TestAESBenchLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	label := envOr("AES_BENCH_LABEL", "run")
+	workflow := envOr("AES_BENCH_WORKFLOW", "")
 	phase := envOr("AES_BENCH_PHASE", "cold")
 	prompt := envOr("AES_BENCH_PROMPT", "Check this project and analyze what this project is about?")
 	modelRef := envOr("AES_BENCH_MODEL", "groq/openai/gpt-oss-120b")
 	authority := strings.ToLower(envOr("AES_BENCH_AUTHORITY", "ask"))
+	adaptive := os.Getenv("AES_BENCH_ADAPTIVE") == "1"
 	maxTurns := envInt("AES_BENCH_MAX_TURNS", 12)
 	projectID := strings.TrimSpace(os.Getenv("AES_BENCH_PROJECT_ID"))
 
@@ -167,15 +175,30 @@ func TestAESBenchLive(t *testing.T) {
 	}
 
 	settings := config.Default()
+	benchTools := map[string]bool{}
+	if raw := strings.TrimSpace(os.Getenv("AES_BENCH_TOOLS")); raw != "" {
+		for _, name := range strings.Split(raw, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				benchTools[name] = true
+			}
+		}
+	}
 	opts := options{
-		root:        root,
-		workspace:   ws,
-		model:       model,
-		maxTokens:   resolveMaxTokens(settings, model),
-		maxTurns:    maxTurns,
-		maxDepth:    1,
-		settings:    settings,
-		autoApprove: true,
+		root:           root,
+		workspace:      ws,
+		model:          model,
+		maxTokens:      resolveMaxTokens(settings, model),
+		maxTurns:       maxTurns,
+		maxDepth:       1,
+		settings:       settings,
+		autoApprove:    true,
+		adaptive:       adaptive,
+		benchmarkTools: benchTools,
+	}
+	if os.Getenv("AES_BENCH_MINIMAL_PROMPT") == "1" {
+		opts.benchmarkSystem = []ai.SystemPromptBlock{
+			{Text: "You are a coding agent operating one repository. Use the offered tools to observe and change it. Do not claim a fact you did not observe. Answer when the request is satisfied.", Cache: true},
+		}
 	}
 
 	started := time.Now().UTC()
@@ -244,10 +267,7 @@ func TestAESBenchLive(t *testing.T) {
 			runErr = "submit produced no command"
 			return
 		}
-		msg := cmd()
-		if msg != nil {
-			program.Update(msg)
-		}
+		drainBenchProgram(program, cmd, controller)
 	}()
 	finished := time.Now().UTC()
 
@@ -272,6 +292,7 @@ func TestAESBenchLive(t *testing.T) {
 
 	run := aesBenchRun{
 		Label:             label,
+		Workflow:          workflow,
 		Phase:             phase,
 		Model:             model.Ref(),
 		Provider:          model.Provider,
@@ -294,6 +315,8 @@ func TestAESBenchLive(t *testing.T) {
 		StateBlockBytes:   report.StateBlockBytes,
 		BytesBefore:       report.BytesBefore,
 		BytesAfter:        report.BytesAfter,
+		ElidedToolResults: report.ElidedToolResults,
+		ElidedBytes:       report.ElidedBytes,
 		ExperienceApplied: report.ExperienceApplied,
 		ExperienceHints:   report.ExperienceHints,
 		ToolOrder:         report.ToolNames,
@@ -353,6 +376,8 @@ func TestAESBenchLive(t *testing.T) {
 	}
 
 	for _, summary := range engine.List("") {
+		run.PredictionHits += summary.PredictionHits
+		run.PredictionMisses += summary.PredictionMisses
 		run.Records = append(run.Records, aesBenchRecord{
 			ID:             summary.ID,
 			Status:         string(summary.Status),
@@ -382,6 +407,73 @@ func TestAESBenchLive(t *testing.T) {
 	}
 	if run.Error != "" {
 		t.Fatalf("benchmark run failed: %s", run.Error)
+	}
+}
+
+// drainBenchProgram feeds the messages a command tree produces until the task
+// reaches a terminal state or the bounded wait expires. The production TUI
+// runtime normally performs this pump; the benchmark has no renderer, so it
+// must do the same work explicitly or it samples a task mid-turn.
+func drainBenchProgram(program *tui.Program, first tea.Cmd, controller interface {
+	Current() (task.Task, bool)
+}) {
+	queue := []tea.Cmd{first}
+	deadline := time.Now().Add(2 * time.Minute)
+	firstCmd := true
+	for len(queue) > 0 && time.Now().Before(deadline) {
+		if current, ok := controller.Current(); ok && benchTaskSettled(current) {
+			return
+		}
+		cmd := queue[0]
+		queue = queue[1:]
+		if cmd == nil {
+			continue
+		}
+		wait := 60 * time.Second
+		if firstCmd {
+			wait = 3 * time.Minute
+			firstCmd = false
+		}
+		msg := awaitBenchCmd(cmd, wait)
+		if msg == nil {
+			continue
+		}
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			queue = append(queue, batch...)
+			continue
+		}
+		_, next := program.Update(msg)
+		if next != nil {
+			queue = append(queue, next)
+		}
+	}
+	// The turn may finalize on its own goroutine after the last message. Poll
+	// the durable owner rather than reporting a task that is still RUNNING.
+	for time.Now().Before(deadline) {
+		if current, ok := controller.Current(); ok && benchTaskSettled(current) {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// benchTaskSettled reports that the benchmark has a final task observation.
+// NEEDS_REVIEW is a completed turn boundary even though the task remains
+// resumable, so waiting for IsTerminal would hide the very outcome under test.
+func benchTaskSettled(t task.Task) bool {
+	return t.Status.IsTerminal() || t.Status == task.StatusNeedsReview
+}
+
+// awaitBenchCmd bounds one command so a blocking event wait cannot stall the
+// benchmark forever. A timed-out command is abandoned; it holds no task state.
+func awaitBenchCmd(cmd tea.Cmd, wait time.Duration) tea.Msg {
+	ch := make(chan tea.Msg, 1)
+	go func() { ch <- cmd() }()
+	select {
+	case msg := <-ch:
+		return msg
+	case <-time.After(wait):
+		return nil
 	}
 }
 

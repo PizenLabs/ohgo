@@ -296,7 +296,7 @@ func canvasOwnedByModal(s State) bool {
 		s.InformationModal != nil || s.SessionModal != nil || s.HelpModal != nil ||
 		s.SettingsModal != nil ||
 		s.ConnectModal != nil || s.ConnectKey != nil || s.Pending != nil ||
-		s.QuitConfirm != nil || s.Transition != nil || s.UpdateRestart != nil ||
+		s.QuitConfirm != nil || s.Transition != nil || s.Gym != nil || s.UpdateRestart != nil ||
 		s.PostUpdate != nil || s.Permissions != nil || s.Diff != nil
 }
 
@@ -314,7 +314,7 @@ func overlayHidesComposer(s State) bool {
 		s.InformationModal != nil || s.SessionModal != nil || s.HelpModal != nil ||
 		s.SettingsModal != nil ||
 		s.ConnectModal != nil || s.ConnectKey != nil || s.QuitConfirm != nil ||
-		s.Transition != nil || s.UpdateRestart != nil || s.PostUpdate != nil ||
+		s.Transition != nil || s.Gym != nil || s.UpdateRestart != nil || s.PostUpdate != nil ||
 		s.Permissions != nil || s.Diff != nil
 }
 
@@ -389,7 +389,7 @@ func composerHeight(s State, contentWidth int, mode LayoutMode, hintRows, teleme
 // approval states live in the header, status, and modal (see
 // composerStateLine); only the queue needs this row.
 func composerStateRows(s State) int {
-	if s.Pending != nil || s.QuitConfirm != nil || s.Transition != nil || s.UpdateRestart != nil || s.PostUpdate != nil {
+	if s.Pending != nil || s.QuitConfirm != nil || s.Transition != nil || s.Gym != nil || s.UpdateRestart != nil || s.PostUpdate != nil {
 		return 0
 	}
 	if len(s.Queued) > 0 {

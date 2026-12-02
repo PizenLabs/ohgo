@@ -504,6 +504,10 @@ type Program struct {
 	// the turn boundary may record a structured observation. It never owns
 	// authority, evidence, completion, or the task lifecycle.
 	experience ExperienceHooks
+	// autonomy is the optional policy and ledger inspection surface. It is
+	// presentation only: the host owns the policy, and no UI action here can
+	// change authority or promote a candidate.
+	autonomy AutonomyHooks
 	// reasoningSelect is the host's per-turn reasoning policy. Nil keeps the
 	// role's configured reasoning; a selector returns the provider-native
 	// setting the loop should use for this turn.
@@ -1187,7 +1191,7 @@ const mouseScrollLines = 3
 // owning the keyboard. That is the state a reader is in, and the one where
 // scrolling is what the user means. Typing keeps the arrows for editing.
 func wheelScrolls(s State) bool {
-	if s.Picker != nil || s.Plane != nil || s.ConnectKey != nil || s.Pending != nil || s.QuitConfirm != nil || s.Transition != nil || s.UpdateRestart != nil || s.PostUpdate != nil || s.SupportPanel != nil || s.Permissions != nil || s.Diff != nil || s.HelpModal != nil || s.SettingsModal != nil || s.StatusModal != nil || s.UsageModal != nil || s.InfoModal != nil || s.InformationModal != nil {
+	if s.Picker != nil || s.Plane != nil || s.ConnectKey != nil || s.Pending != nil || s.QuitConfirm != nil || s.Transition != nil || s.Gym != nil || s.UpdateRestart != nil || s.PostUpdate != nil || s.SupportPanel != nil || s.Permissions != nil || s.Diff != nil || s.HelpModal != nil || s.SettingsModal != nil || s.StatusModal != nil || s.UsageModal != nil || s.InfoModal != nil || s.InformationModal != nil {
 		return false
 	}
 	return s.Input == ""
@@ -1501,6 +1505,11 @@ func (p *Program) handleKeyCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return p, nil
 	}
+	// A post-task learning question is a reflection surface, not a pending
+	// execution: Esc dismisses it, and no tool is waiting on its answer.
+	if p.state.Gym != nil {
+		return p.handleGymKey(msg)
+	}
 	// Quit confirmation wins over a blocked tool: confirming /q must be able
 	// to deny the tool and exit, while dismissing leaves the tool waiting.
 	if p.state.QuitConfirm != nil {
@@ -1690,6 +1699,12 @@ func (p *Program) handleKeyCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg.String() {
+	case "shift+tab":
+		// The frequent policy action: MANUAL <-> ADAPTIVE without a command.
+		// Authority is untouched; /permissions still owns ASK, FUZZ, and BUILD.
+		p.toggleAutonomy()
+		return p, nil
+
 	case "ctrl+o":
 		// Expand or collapse the latest activity block. Presentation-only:
 		// the toggle flips the block's Expanded flag and never re-runs
@@ -2199,8 +2214,27 @@ func (p *Program) runCommand(command Command) tea.Cmd {
 		p.taskCommand(command.Args)
 		return nil
 
+	case "activity":
+		p.activityCommand(command.Args)
+		return nil
+
+	// Hidden compatibility commands. They stay runnable for existing scripts
+	// and muscle memory, but the product surfaces are Shift+Tab (autonomy),
+	// /settings (configuration and experience), and /activity (the record).
 	case "experience":
 		p.experienceCommand(command.Args)
+		return nil
+
+	case "autonomy":
+		p.autonomyCommand(command.Args)
+		return nil
+
+	case "ledger":
+		p.ledgerCommand(command.Args)
+		return nil
+
+	case "learn":
+		p.learningCommand()
 		return nil
 
 	case "audit":
@@ -6216,6 +6250,7 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	if p.task.Evidence != nil {
 		projector := cognition.NewProjector(shape, p.task.Evidence(), facts)
 		projector.Advisor = p.experience.Advisor
+		projector.TaskID = taskID
 		p.loop.SetProjectionHook(projector.Project)
 		p.loop.SetProjectionReportHook(p.task.RecordProjection)
 		var taskBlocks []string
@@ -6957,6 +6992,17 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 		}
 	}
 
+	// P6: a non-blocking learning checkpoint. It appears only when the task
+	// exercised consequential judgment, and it never waits for an answer: the
+	// task has already reached its terminal transition.
+	if action == taskActionComplete || action == taskActionCompleteLimited || action == taskActionReview {
+		if p.autonomy.Learning != nil {
+			if text, ok := p.autonomy.Learning(); ok {
+				p.PublishNotice(text)
+			}
+		}
+	}
+
 	// The terminal transition has landed. Record the structured run outcome for
 	// the optional experience layer. It is advisory only and cannot change the
 	// transition that just committed, the task's proof, or the workspace.
@@ -6990,6 +7036,14 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 			FinishedAt:        time.Now(),
 			Scope:             "project",
 		})
+	}
+	// A Gym question is post-task: the turn has already committed its
+	// verdict, so this surface never gates execution. It stays quiet when
+	// another modal already owns the screen.
+	if p.autonomy.Gym != nil {
+		if prompt := p.autonomy.Gym(); prompt != nil {
+			p.publish(GymProposed{Prompt: *prompt})
+		}
 	}
 	if loopErr != nil {
 		// A cancelled turn is an interruption, not a failure: reporting

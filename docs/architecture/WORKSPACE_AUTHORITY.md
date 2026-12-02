@@ -2,7 +2,7 @@
 
 > **Status:** implemented.
 > **Scope:** ASK / BUILD / FUZZ authority, turn routing, cooperation, boundaries.
-> **Canonical topology:** [`OHGO_ARCHITECTURE_MAP.md`](../../OHGO_ARCHITECTURE_MAP.md).
+> **Canonical topology:** [`OHGO_ARCHITECTURE_MAP.md`](OHGO_ARCHITECTURE_MAP.md).
 > **Permanent rules:** [`AGENTS.md`](../../AGENTS.md) and the architecture
 > constraints enforced by `internal/architecture`.
 > **Runtime behaviour:** [`ARCHITECTURE.md`](ARCHITECTURE.md).

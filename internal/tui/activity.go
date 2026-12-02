@@ -118,7 +118,7 @@ func (s State) activityEntryIndex(thinking ThinkingState) int {
 func activityDialogOwns(s State) bool {
 	return s.Pending != nil ||
 		s.QuitConfirm != nil ||
-		s.Transition != nil ||
+		s.Transition != nil || s.Gym != nil ||
 		s.UpdateRestart != nil ||
 		s.PostUpdate != nil ||
 		s.Picker != nil ||

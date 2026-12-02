@@ -15,6 +15,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/config"
 	"github.com/PizenLabs/ohgo/internal/continuity/task"
 	"github.com/PizenLabs/ohgo/internal/control/budget"
+	intentcontract "github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/execution/tools"
 	"github.com/PizenLabs/ohgo/internal/history"
@@ -171,6 +172,13 @@ func runOnce(cmd *cobra.Command, text string) error {
 		return reasoningHost.reasoningForWork(reasoningIntent, reasoningRequirement, nil, facts)
 	})
 	defer loop.SetReasoningPolicy(nil)
+	// A one-shot run has no task controller, so its own intent is the scope
+	// bound for adaptive writes.
+	runIntent := workspace.BuildIntentContract(text)
+	if opts.security == nil {
+		opts.security = opts.newSecurityGate(nil)
+	}
+	opts.security.SetIntentSource(func() intentcontract.IntentContract { return runIntent })
 	// The one-shot path uses the same tool-boundary policy as the interactive
 	// hosts: a staged task can move between BUILD and FUZZ when the model's own
 	// action requires the other capability. The target role's model is
@@ -403,6 +411,8 @@ func runSession(cmd *cobra.Command, args []string) error {
 			return ""
 		}))
 		installExperience(program, opts.root, opts.projectID)
+		installAutonomy(program, opts)
+		program.PublishAutonomy(string(opts.security.AutonomyMode()))
 		program.SetCompletionContext(opts.root, structuralResolver(loop.Tools()))
 		// A grant is bound to the task it was approved for, when the task layer
 		// knows one. The task remains authoritative for continuity; the gate
@@ -635,7 +645,9 @@ func runSession(cmd *cobra.Command, args []string) error {
 		// The program owns turn output and persistence here (transcript via
 		// events, store via runTurn): the loop's hooks must stay silent, or
 		// every turn prints raw text over the alt-screen and persists twice.
-		loop.SetTurnHook(nil)
+		// The one exception is the ledger: it records structured fields only
+		// and emits nothing, so the result stage is not lost in the TUI path.
+		loop.SetTurnHook(func(turn agent.Turn) { opts.security.RecordTurn(turn) })
 		loop.SetCompactHook(func(result agent.CompactResult) {
 			mode := result.Mode
 			if mode == "" {

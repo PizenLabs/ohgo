@@ -67,8 +67,13 @@ func TestExperienceCommandListsAndExplains(t *testing.T) {
 	})
 	p.experienceCommand([]string{"list"})
 	list := lastExperienceNotice(p)
-	if !strings.Contains(list, "execution experience") || !strings.Contains(list, "experience:abc123") {
+	// The list is a value projection: the active lesson's statement, never the
+	// internal identifier or observation counters.
+	if !strings.Contains(list, "learned experience") || !strings.Contains(list, "a low-cost path completed the objective") {
 		t.Fatalf("list notice = %q", list)
+	}
+	if strings.Contains(list, "experience:abc123") || strings.Contains(list, "obs=") {
+		t.Fatalf("list leaked internal record detail: %q", list)
 	}
 	p.experienceCommand([]string{"show", "experience:abc"})
 	trace := lastExperienceNotice(p)

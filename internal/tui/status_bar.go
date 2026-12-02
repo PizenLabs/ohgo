@@ -71,6 +71,7 @@ const (
 	statusKindCost      statusKind = "cost"
 	statusKindTurn      statusKind = "turn"
 	statusKindWorkspace statusKind = "workspace"
+	statusKindAutonomy  statusKind = "autonomy"
 	statusKindAction    statusKind = "action"
 	statusKindNotice    statusKind = "notice"
 )
@@ -146,7 +147,7 @@ func projectStatusBar(state State) statusBarProjection {
 // in a different order and still render them in this order.
 func projectStatusBarFor(state State, surface statusSurface) statusBarProjection {
 	switch {
-	case state.Pending != nil || state.QuitConfirm != nil || state.Transition != nil ||
+	case state.Pending != nil || state.QuitConfirm != nil || state.Transition != nil || state.Gym != nil ||
 		state.UpdateRestart != nil || state.PostUpdate != nil:
 		// The open dialog prints its own keys; advertising composer chords
 		// here would contradict it.
@@ -214,6 +215,12 @@ func projectStatusBarFor(state State, surface statusSurface) statusBarProjection
 		}
 	}
 	add(workspaceStatusItem(state))
+	// The default policy is quiet: manual mode asks for every approval, so it
+	// needs no badge. Adaptive is a widened execution policy and must be
+	// visible without a command; absence of the badge therefore means manual.
+	if strings.EqualFold(strings.TrimSpace(state.Status.Autonomy), "adaptive") {
+		add(newStatusItem(statusKindAutonomy, "adaptive", statusPriorityWorkspace, statusToneNeutral))
+	}
 
 	p.actions = statusActionItems(state, surface)
 	return p

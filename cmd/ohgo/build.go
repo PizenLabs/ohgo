@@ -11,6 +11,7 @@ import (
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/config"
+	"github.com/PizenLabs/ohgo/internal/continuity/ledger"
 	"github.com/PizenLabs/ohgo/internal/continuity/session"
 	"github.com/PizenLabs/ohgo/internal/control/budget"
 	"github.com/PizenLabs/ohgo/internal/control/cognition"
@@ -407,8 +408,22 @@ func buildLoop(opts options, registry *ai.Registry, out io.Writer, store *sessio
 	if sess != nil {
 		opts.security.SetSession(fmt.Sprintf("%d", sess.ID))
 	}
+	// The ledger is project-scoped and fail-soft: a session without a writable
+	// `.ohgo` directory still executes, it just leaves no per-action trail.
+	if ledgerStore, err := ledger.Open(filepath.Join(opts.root, ".ohgo", ledger.FileName)); err == nil {
+		opts.security.SetLedger(ledgerStore)
+	}
 
 	toolSet := buildTools(opts, registry)
+	if len(opts.benchmarkTools) > 0 {
+		filtered := toolSet[:0]
+		for _, tool := range toolSet {
+			if opts.benchmarkTools[tool.Name()] {
+				filtered = append(filtered, tool)
+			}
+		}
+		toolSet = filtered
+	}
 	if len(toolSet) == 0 {
 		return nil, agent.ErrNoTools
 	}
@@ -439,6 +454,9 @@ func buildLoop(opts options, registry *ai.Registry, out io.Writer, store *sessio
 	// request.
 	projectContext := prompt.ProjectContext(opts.root)
 	systemPrompt := func() []ai.SystemPromptBlock {
+		if len(opts.benchmarkSystem) > 0 {
+			return opts.benchmarkSystem
+		}
 		var parts []string
 		if contract := prompt.WorkspaceContract(opts.authority().String()); contract != "" {
 			parts = append(parts, contract)
@@ -457,15 +475,21 @@ func buildLoop(opts options, registry *ai.Registry, out io.Writer, store *sessio
 		onTurn = func(turn agent.Turn) {
 			printTurn(out, turn)
 			persistTurn(store, *sess, turn)
+			opts.security.RecordTurn(turn)
 		}
 	} else {
-		onTurn = func(turn agent.Turn) { printTurn(out, turn) }
+		onTurn = func(turn agent.Turn) {
+			printTurn(out, turn)
+			opts.security.RecordTurn(turn)
+		}
 	}
 
 	// One recall archive serves the loop's compaction and the recall tool, so an
 	// id a compaction writes always resolves to the text it replaced.
 	recall := agent.NewRecallStore()
-	toolSet = append(toolSet, tools.NewRecallTool(recall))
+	if len(opts.benchmarkTools) == 0 || opts.benchmarkTools["recall"] {
+		toolSet = append(toolSet, tools.NewRecallTool(recall))
+	}
 
 	loop, err := agent.New(agent.Config{
 		Model:                       opts.model,

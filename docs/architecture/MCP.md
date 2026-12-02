@@ -1,8 +1,8 @@
 # MCP Capability Layer
 
 > **Scope:** the external MCP capability boundary and its authority path.
-> **Canonical topology:** [`OHGO_ARCHITECTURE_MAP.md`](../../OHGO_ARCHITECTURE_MAP.md).
-> **Permanent rules:** [`OHGO_ARCHITECTURE_RULES.md`](../../OHGO_ARCHITECTURE_RULES.md) §13–§15.
+> **Canonical topology:** [`OHGO_ARCHITECTURE_MAP.md`](OHGO_ARCHITECTURE_MAP.md).
+> **Permanent rules:** [`OHGO_ARCHITECTURE_RULES.md`](../migration/OHGO_ARCHITECTURE_RULES.md) §13–§15.
 > **Runtime behaviour:** [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 MCP is an **external capability protocol**. It is not an authority mechanism,

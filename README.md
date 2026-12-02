@@ -888,11 +888,11 @@ the supported-version policy.
 
 The canonical architecture sources are:
 
-- [`OHGO_ARCHITECTURE_MAP.md`](OHGO_ARCHITECTURE_MAP.md) — current package
+- [`OHGO_ARCHITECTURE_MAP.md`](docs/architecture/OHGO_ARCHITECTURE_MAP.md) — current package
   topology, domains, ownership, and feature placement.
-- [`OHGO_ARCHITECTURE_RULES.md`](OHGO_ARCHITECTURE_RULES.md) — the permanent,
+- [`OHGO_ARCHITECTURE_RULES.md`](docs/migration/OHGO_ARCHITECTURE_RULES.md) — the permanent,
   machine-enforced architectural contract.
-- [`OHGO_ARCHITECTURE_MIGRATION.md`](OHGO_ARCHITECTURE_MIGRATION.md) — why the
+- [`OHGO_ARCHITECTURE_MIGRATION.md`](docs/migration/OHGO_ARCHITECTURE_MIGRATION.md) — why the
   tree is shaped this way and how the migration was proven safe.
 
 The runtime behaviour reference is

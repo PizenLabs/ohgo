@@ -200,11 +200,11 @@ changes in separate commits.
 Canonical sources:
 
 - Architecture topology and ownership:
-  [`OHGO_ARCHITECTURE_MAP.md`](OHGO_ARCHITECTURE_MAP.md).
+  [`OHGO_ARCHITECTURE_MAP.md`](docs/architecture/OHGO_ARCHITECTURE_MAP.md).
 - Permanent architectural rules:
-  [`OHGO_ARCHITECTURE_RULES.md`](OHGO_ARCHITECTURE_RULES.md).
+  [`OHGO_ARCHITECTURE_RULES.md`](docs/migration/OHGO_ARCHITECTURE_RULES.md).
 - Migration history:
-  [`OHGO_ARCHITECTURE_MIGRATION.md`](OHGO_ARCHITECTURE_MIGRATION.md).
+  [`OHGO_ARCHITECTURE_MIGRATION.md`](docs/migration/OHGO_ARCHITECTURE_MIGRATION.md).
 - User-facing behaviour: [`README.md`](README.md).
 - Release history: [`CHANGELOG.md`](CHANGELOG.md).
 - Agent-facing conventions: [`AGENTS.md`](AGENTS.md).

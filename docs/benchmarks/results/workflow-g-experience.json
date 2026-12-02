@@ -1,0 +1,479 @@
+{
+  "version": 1,
+  "records": [
+    {
+      "id": "experience:aeb717407d24e8d8",
+      "incident": {
+        "id": "incident:d7be6fe932eabd83",
+        "key": "repeated_probe|ask|informational|execute|1|0|0|0|0|0|0|read|read\u0000path:README.md",
+        "kind": "repeated_probe",
+        "summary": "an identical successful probe was repeated without new evidence: read",
+        "context": {
+          "workspace": "ask",
+          "taskKind": "informational",
+          "intent": "execute",
+          "repositoryScope": true
+        },
+        "tool": "read",
+        "target": "read\u0000path:README.md",
+        "evidence": [
+          "call:996e8f5c4e1825c0"
+        ],
+        "cost": {
+          "toolCalls": 2,
+          "repeatedToolCalls": 1,
+          "modelTurns": 2,
+          "inputTokens": 8731,
+          "outputTokens": 274,
+          "durationMs": 5340,
+          "evidenceGained": 2
+        },
+        "occurrences": 4,
+        "firstSeen": "2026-12-02T12:53:25.826228Z",
+        "lastSeen": "2026-12-02T12:57:00.679746Z"
+      },
+      "lesson": {
+        "id": "lesson:d7be6fe932eabd83",
+        "key": "repeated_probe|ask|informational|execute|1|0|0|0|0|0|0|read|read\u0000path:README.md",
+        "kind": "repeated_probe",
+        "statement": "An identical successful probe was repeated without new evidence. Reuse the earlier observation or change the coordinate.",
+        "context": {
+          "workspace": "ask",
+          "taskKind": "informational",
+          "intent": "execute",
+          "repositoryScope": true
+        },
+        "regression": {
+          "kind": "repeated_probe",
+          "name": "TestRepeatedProbeIncidentIsDeterministic",
+          "description": "an identical successful probe without a mutation is recorded once and becomes a duplicate warning, never a hard refusal"
+        },
+        "at": "2026-12-02T12:53:25.826228Z"
+      },
+      "candidate": {
+        "id": "candidate:d7be6fe932eabd83",
+        "lessonId": "lesson:d7be6fe932eabd83",
+        "key": "repeated_probe|ask|informational|execute|1|0|0|0|0|0|0|read|read\u0000path:README.md",
+        "kind": "duplicate_warning",
+        "statement": "An identical successful probe was repeated without new evidence. Reuse the earlier observation or change the coordinate.",
+        "hint": "Do not repeat read with identical arguments; use the existing observation or change the coordinate.",
+        "context": {
+          "workspace": "ask",
+          "taskKind": "informational",
+          "intent": "execute",
+          "repositoryScope": true
+        },
+        "scope": "project",
+        "scopeKey": "/tmp/ohgo-g-live",
+        "status": "monitored",
+        "observations": 4,
+        "cost": {
+          "toolCalls": 2,
+          "repeatedToolCalls": 1,
+          "modelTurns": 2,
+          "inputTokens": 8731,
+          "outputTokens": 274,
+          "durationMs": 5340,
+          "evidenceGained": 2
+        },
+        "validation": [
+          {
+            "kind": "recurrence",
+            "ref": "2 independent matching observation(s)",
+            "passed": true,
+            "observations": 2,
+            "at": "2026-12-02T12:55:29.58925Z"
+          }
+        ],
+        "regression": {
+          "kind": "repeated_probe",
+          "name": "TestRepeatedProbeIncidentIsDeterministic",
+          "description": "an identical successful probe without a mutation is recorded once and becomes a duplicate warning, never a hard refusal"
+        },
+        "lastValidatedAt": "2026-12-02T12:57:00.679746Z",
+        "predictionHits": 2,
+        "lastPredictionAt": "2026-12-02T12:57:00.679746Z",
+        "predictions": [
+          {
+            "id": "prediction:97a94a71feff37aa",
+            "taskId": "2507e6d12057748f5e6b0337",
+            "expected": "the repeated probe will not recur before the task ends",
+            "at": "2026-12-02T12:56:46.082885Z",
+            "evaluatedAt": "2026-12-02T12:56:49.302308Z",
+            "held": true,
+            "observed": "not observed: repeated_probe, handoff_redundancy"
+          },
+          {
+            "id": "prediction:4d0e336b2c6f6894",
+            "taskId": "ed677615dbf8db0491b5441e",
+            "expected": "the repeated probe will not recur before the task ends",
+            "at": "2026-12-02T12:56:57.643868Z",
+            "evaluatedAt": "2026-12-02T12:57:00.679746Z",
+            "held": true,
+            "observed": "not observed: repeated_probe, handoff_redundancy"
+          }
+        ],
+        "promotedAt": "2026-12-02T12:55:29.58925Z",
+        "transitions": [
+          {
+            "to": "candidate",
+            "reason": "observed once; validation required before application",
+            "at": "2026-12-02T12:53:25.826228Z"
+          },
+          {
+            "from": "candidate",
+            "to": "validated",
+            "reason": "repeated matching observation; contradictions=0",
+            "at": "2026-12-02T12:55:29.58925Z"
+          },
+          {
+            "from": "validated",
+            "to": "promoted",
+            "reason": "recurrence validated; regression linked",
+            "at": "2026-12-02T12:55:29.58925Z"
+          },
+          {
+            "from": "promoted",
+            "to": "monitored",
+            "reason": "continued success after promotion",
+            "at": "2026-12-02T12:56:49.302308Z"
+          }
+        ]
+      },
+      "scope": "project",
+      "scopeKey": "/tmp/ohgo-g-live",
+      "createdAt": "2026-12-02T12:53:25.826228Z",
+      "updatedAt": "2026-12-02T12:57:00.679746Z"
+    },
+    {
+      "id": "experience:79f955e89e21b9c3",
+      "incident": {
+        "id": "incident:b63903bcc2bd654e",
+        "key": "expensive_path|ask|informational|execute|1|0|0|0|0|0|0||",
+        "kind": "expensive_path",
+        "summary": "a successful path used 2 tool call(s), including 1 repeated call(s)",
+        "context": {
+          "workspace": "ask",
+          "taskKind": "informational",
+          "intent": "execute",
+          "repositoryScope": true
+        },
+        "cost": {
+          "toolCalls": 2,
+          "repeatedToolCalls": 1,
+          "modelTurns": 2,
+          "inputTokens": 8731,
+          "outputTokens": 274,
+          "durationMs": 5340,
+          "evidenceGained": 2
+        },
+        "occurrences": 4,
+        "firstSeen": "2026-12-02T12:53:25.826228Z",
+        "lastSeen": "2026-12-02T12:57:00.679746Z"
+      },
+      "lesson": {
+        "id": "lesson:b63903bcc2bd654e",
+        "key": "expensive_path|ask|informational|execute|1|0|0|0|0|0|0||",
+        "kind": "expensive_path",
+        "statement": "A successful path spent redundant calls. Prefer the shorter sufficient observation sequence under matching conditions.",
+        "context": {
+          "workspace": "ask",
+          "taskKind": "informational",
+          "intent": "execute",
+          "repositoryScope": true
+        },
+        "regression": {
+          "kind": "expensive_path",
+          "name": "TestExpensivePathProducesACostedCandidate",
+          "description": "a successful but expensive path records a lower-cost preference without discarding evidence"
+        },
+        "at": "2026-12-02T12:53:25.826228Z"
+      },
+      "candidate": {
+        "id": "candidate:b63903bcc2bd654e",
+        "lessonId": "lesson:b63903bcc2bd654e",
+        "key": "expensive_path|ask|informational|execute|1|0|0|0|0|0|0||",
+        "kind": "preferred_tool_order",
+        "statement": "A successful path spent redundant calls. Prefer the shorter sufficient observation sequence under matching conditions.",
+        "hint": "Prefer observed probes that produced evidence without repeats; a cheaper path must still acquire the required evidence.",
+        "preferredTools": [
+          "read"
+        ],
+        "context": {
+          "workspace": "ask",
+          "taskKind": "informational",
+          "intent": "execute",
+          "repositoryScope": true
+        },
+        "scope": "project",
+        "scopeKey": "/tmp/ohgo-g-live",
+        "status": "monitored",
+        "observations": 4,
+        "cost": {
+          "toolCalls": 2,
+          "repeatedToolCalls": 1,
+          "modelTurns": 2,
+          "inputTokens": 8731,
+          "outputTokens": 274,
+          "durationMs": 5340,
+          "evidenceGained": 2
+        },
+        "validation": [
+          {
+            "kind": "recurrence",
+            "ref": "2 independent matching observation(s)",
+            "passed": true,
+            "observations": 2,
+            "at": "2026-12-02T12:55:29.58925Z"
+          }
+        ],
+        "regression": {
+          "kind": "expensive_path",
+          "name": "TestExpensivePathProducesACostedCandidate",
+          "description": "a successful but expensive path records a lower-cost preference without discarding evidence"
+        },
+        "lastValidatedAt": "2026-12-02T12:57:00.679746Z",
+        "predictionMisses": 2,
+        "lastPredictionAt": "2026-12-02T12:57:00.679746Z",
+        "predictions": [
+          {
+            "id": "prediction:7f7d665c08df42a1",
+            "taskId": "2507e6d12057748f5e6b0337",
+            "expected": "the task will complete without repeating the costly probe pattern",
+            "at": "2026-12-02T12:56:44.598269Z",
+            "evaluatedAt": "2026-12-02T12:56:49.302308Z",
+            "observed": "recurred: expensive_path"
+          },
+          {
+            "id": "prediction:aca807ea830d16d3",
+            "taskId": "ed677615dbf8db0491b5441e",
+            "expected": "the task will complete without repeating the costly probe pattern",
+            "at": "2026-12-02T12:56:54.988302Z",
+            "evaluatedAt": "2026-12-02T12:57:00.679746Z",
+            "observed": "recurred: expensive_path"
+          }
+        ],
+        "promotedAt": "2026-12-02T12:55:29.58925Z",
+        "transitions": [
+          {
+            "to": "candidate",
+            "reason": "observed once; validation required before application",
+            "at": "2026-12-02T12:53:25.826228Z"
+          },
+          {
+            "from": "candidate",
+            "to": "validated",
+            "reason": "repeated matching observation; contradictions=0",
+            "at": "2026-12-02T12:55:29.58925Z"
+          },
+          {
+            "from": "validated",
+            "to": "promoted",
+            "reason": "recurrence validated; regression linked",
+            "at": "2026-12-02T12:55:29.58925Z"
+          },
+          {
+            "from": "promoted",
+            "to": "monitored",
+            "reason": "continued success after promotion",
+            "at": "2026-12-02T12:56:49.302308Z"
+          }
+        ]
+      },
+      "scope": "project",
+      "scopeKey": "/tmp/ohgo-g-live",
+      "createdAt": "2026-12-02T12:53:25.826228Z",
+      "updatedAt": "2026-12-02T12:57:00.679746Z"
+    },
+    {
+      "id": "experience:eb78803c0f02cf2f",
+      "incident": {
+        "id": "incident:72db8b833c7e8059",
+        "key": "repeated_probe|ask|informational|read|1|0|0|0|0|0|0|read|read\u0000path:README.md",
+        "kind": "repeated_probe",
+        "summary": "an identical successful probe was repeated without new evidence: read",
+        "context": {
+          "workspace": "ask",
+          "taskKind": "informational",
+          "intent": "read",
+          "repositoryScope": true
+        },
+        "tool": "read",
+        "target": "read\u0000path:README.md",
+        "evidence": [
+          "call:996e8f5c4e1825c0"
+        ],
+        "cost": {
+          "toolCalls": 3,
+          "repeatedToolCalls": 1,
+          "modelTurns": 3,
+          "inputTokens": 12889,
+          "outputTokens": 730,
+          "durationMs": 10067,
+          "evidenceGained": 2
+        },
+        "occurrences": 1,
+        "firstSeen": "2026-12-02T13:17:15.345906Z",
+        "lastSeen": "2026-12-02T13:17:15.345906Z"
+      },
+      "lesson": {
+        "id": "lesson:72db8b833c7e8059",
+        "key": "repeated_probe|ask|informational|read|1|0|0|0|0|0|0|read|read\u0000path:README.md",
+        "kind": "repeated_probe",
+        "statement": "An identical successful probe was repeated without new evidence. Reuse the earlier observation or change the coordinate.",
+        "context": {
+          "workspace": "ask",
+          "taskKind": "informational",
+          "intent": "read",
+          "repositoryScope": true
+        },
+        "regression": {
+          "kind": "repeated_probe",
+          "name": "TestRepeatedProbeIncidentIsDeterministic",
+          "description": "an identical successful probe without a mutation is recorded once and becomes a duplicate warning, never a hard refusal"
+        },
+        "at": "2026-12-02T13:17:15.345906Z"
+      },
+      "candidate": {
+        "id": "candidate:72db8b833c7e8059",
+        "lessonId": "lesson:72db8b833c7e8059",
+        "key": "repeated_probe|ask|informational|read|1|0|0|0|0|0|0|read|read\u0000path:README.md",
+        "kind": "duplicate_warning",
+        "statement": "An identical successful probe was repeated without new evidence. Reuse the earlier observation or change the coordinate.",
+        "hint": "Do not repeat read with identical arguments; use the existing observation or change the coordinate.",
+        "context": {
+          "workspace": "ask",
+          "taskKind": "informational",
+          "intent": "read",
+          "repositoryScope": true
+        },
+        "scope": "project",
+        "scopeKey": "/tmp/ohgo-g-live",
+        "status": "candidate",
+        "observations": 1,
+        "cost": {
+          "toolCalls": 3,
+          "repeatedToolCalls": 1,
+          "modelTurns": 3,
+          "inputTokens": 12889,
+          "outputTokens": 730,
+          "durationMs": 10067,
+          "evidenceGained": 2
+        },
+        "regression": {
+          "kind": "repeated_probe",
+          "name": "TestRepeatedProbeIncidentIsDeterministic",
+          "description": "an identical successful probe without a mutation is recorded once and becomes a duplicate warning, never a hard refusal"
+        },
+        "lastValidatedAt": "0001-01-01T00:00:00Z",
+        "lastPredictionAt": "0001-01-01T00:00:00Z",
+        "transitions": [
+          {
+            "to": "candidate",
+            "reason": "observed once; validation required before application",
+            "at": "2026-12-02T13:17:15.345906Z"
+          }
+        ]
+      },
+      "scope": "project",
+      "scopeKey": "/tmp/ohgo-g-live",
+      "createdAt": "2026-12-02T13:17:15.345906Z",
+      "updatedAt": "2026-12-02T13:17:15.345906Z"
+    },
+    {
+      "id": "experience:cd69c7f1f9ea6f7a",
+      "incident": {
+        "id": "incident:af2dba0a977fa117",
+        "key": "expensive_path|ask|informational|read|1|0|0|0|0|0|0||",
+        "kind": "expensive_path",
+        "summary": "a successful path used 3 tool call(s), including 1 repeated call(s)",
+        "context": {
+          "workspace": "ask",
+          "taskKind": "informational",
+          "intent": "read",
+          "repositoryScope": true
+        },
+        "cost": {
+          "toolCalls": 3,
+          "repeatedToolCalls": 1,
+          "modelTurns": 3,
+          "inputTokens": 12889,
+          "outputTokens": 730,
+          "durationMs": 10067,
+          "evidenceGained": 2
+        },
+        "occurrences": 1,
+        "firstSeen": "2026-12-02T13:17:15.345906Z",
+        "lastSeen": "2026-12-02T13:17:15.345906Z"
+      },
+      "lesson": {
+        "id": "lesson:af2dba0a977fa117",
+        "key": "expensive_path|ask|informational|read|1|0|0|0|0|0|0||",
+        "kind": "expensive_path",
+        "statement": "A successful path spent redundant calls. Prefer the shorter sufficient observation sequence under matching conditions.",
+        "context": {
+          "workspace": "ask",
+          "taskKind": "informational",
+          "intent": "read",
+          "repositoryScope": true
+        },
+        "regression": {
+          "kind": "expensive_path",
+          "name": "TestExpensivePathProducesACostedCandidate",
+          "description": "a successful but expensive path records a lower-cost preference without discarding evidence"
+        },
+        "at": "2026-12-02T13:17:15.345906Z"
+      },
+      "candidate": {
+        "id": "candidate:af2dba0a977fa117",
+        "lessonId": "lesson:af2dba0a977fa117",
+        "key": "expensive_path|ask|informational|read|1|0|0|0|0|0|0||",
+        "kind": "preferred_tool_order",
+        "statement": "A successful path spent redundant calls. Prefer the shorter sufficient observation sequence under matching conditions.",
+        "hint": "Prefer observed probes that produced evidence without repeats; a cheaper path must still acquire the required evidence.",
+        "preferredTools": [
+          "read",
+          "prepare_answer"
+        ],
+        "context": {
+          "workspace": "ask",
+          "taskKind": "informational",
+          "intent": "read",
+          "repositoryScope": true
+        },
+        "scope": "project",
+        "scopeKey": "/tmp/ohgo-g-live",
+        "status": "candidate",
+        "observations": 1,
+        "cost": {
+          "toolCalls": 3,
+          "repeatedToolCalls": 1,
+          "modelTurns": 3,
+          "inputTokens": 12889,
+          "outputTokens": 730,
+          "durationMs": 10067,
+          "evidenceGained": 2
+        },
+        "regression": {
+          "kind": "expensive_path",
+          "name": "TestExpensivePathProducesACostedCandidate",
+          "description": "a successful but expensive path records a lower-cost preference without discarding evidence"
+        },
+        "lastValidatedAt": "0001-01-01T00:00:00Z",
+        "lastPredictionAt": "0001-01-01T00:00:00Z",
+        "transitions": [
+          {
+            "to": "candidate",
+            "reason": "observed once; validation required before application",
+            "at": "2026-12-02T13:17:15.345906Z"
+          }
+        ]
+      },
+      "scope": "project",
+      "scopeKey": "/tmp/ohgo-g-live",
+      "createdAt": "2026-12-02T13:17:15.345906Z",
+      "updatedAt": "2026-12-02T13:17:15.345906Z"
+    }
+  ],
+  "updatedAt": "2026-12-02T13:17:15.345922Z"
+}

@@ -97,6 +97,10 @@ type Projector struct {
 	// already-constructed tool surface and append bounded advisory hints. It
 	// never widens the surface, grants authority, or changes evidence.
 	Advisor ExperienceAdvisor
+	// TaskID binds advice to the task whose outcome will judge it. Empty is a
+	// session-shaped run with no task identity; predictions then use the
+	// engine's configured identity.
+	TaskID string
 
 	// progress tracks consecutive completed turns that did not advance the
 	// task. It is runtime-only state for one run; a new run starts fresh.
@@ -442,7 +446,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 			candidates.Tools = []agent.Tool{forced}
 		}
 	}
-	advice := adviceFor(p.Advisor, shape, p.Evidence, execution, suff, candidates.Tools, req.Turns)
+	advice := adviceFor(p.Advisor, p.TaskID, shape, p.Evidence, execution, suff, candidates.Tools, req.Turns)
 	if line := preferredToolHint(advice.PreferredTools, candidates.Tools); line != "" {
 		// The advisor cannot add a tool, and it does not reorder one either:
 		// the preference travels in the runtime block so the stable tool
@@ -555,7 +559,6 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 
 	report.Turn = req.Turn
 	report.Messages = len(messages)
-	report.ElidedToolResults = len(report.Elisions)
 	report.StateBlockBytes = len(state)
 	report.ToolNames = toolNames(candidates.Tools)
 	report.Excluded = candidates.Excluded
@@ -815,6 +818,13 @@ func projectMessages(messages []agent.Message, evidence *EvidenceState, options 
 			Before: before,
 			After:  after,
 		})
+	}
+	report.ElidedToolResults = len(report.Elisions)
+	report.ElidedBytes = 0
+	for _, elision := range report.Elisions {
+		if elision.Before > elision.After {
+			report.ElidedBytes += elision.Before - elision.After
+		}
 	}
 	return out, report
 }
