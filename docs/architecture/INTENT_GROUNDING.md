@@ -4,8 +4,8 @@
 > **Scope:** user request → semantic contract → tool proposal → completion.
 > **Non-goal:** a second agent, a planner, a prompt framework, or an LLM judge
 > on every request.
-> **Canonical topology:** [`OHGO_ARCHITECTURE_MAP.md`](../../OHGO_ARCHITECTURE_MAP.md).
-> **Permanent rules:** [`OHGO_ARCHITECTURE_RULES.md`](../../OHGO_ARCHITECTURE_RULES.md) §11, §13.
+> **Canonical topology:** [`OHGO_ARCHITECTURE_MAP.md`](OHGO_ARCHITECTURE_MAP.md).
+> **Permanent rules:** [`OHGO_ARCHITECTURE_RULES.md`](../migration/OHGO_ARCHITECTURE_RULES.md) §11, §13.
 > **Runtime behaviour:** [`ARCHITECTURE.md`](ARCHITECTURE.md).
 
 ## 1. Why this layer exists

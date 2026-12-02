@@ -4,10 +4,10 @@
 > completion, subagents, concurrency, errors, storage, startup, transports,
 > CLI/harness, terminal workspace, credentials, external knowledge, and
 > performance.
-> **Canonical topology:** [`OHGO_ARCHITECTURE_MAP.md`](../../OHGO_ARCHITECTURE_MAP.md)
+> **Canonical topology:** [`OHGO_ARCHITECTURE_MAP.md`](OHGO_ARCHITECTURE_MAP.md)
 > is the single source for packages, domains, ownership, and dependency
 > direction.
-> **Permanent rules:** [`OHGO_ARCHITECTURE_RULES.md`](../../OHGO_ARCHITECTURE_RULES.md).
+> **Permanent rules:** [`OHGO_ARCHITECTURE_RULES.md`](../migration/OHGO_ARCHITECTURE_RULES.md).
 
 This document explains how the current runtime behaves. It does not restate the
 package map; when a package or dependency question arises, the map and the

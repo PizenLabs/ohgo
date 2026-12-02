@@ -1,8 +1,8 @@
 # State, Persistence & Memory Boundaries
 
 > **Scope:** machine, project, session, derived, and runtime state ownership.
-> **Canonical topology:** [`OHGO_ARCHITECTURE_MAP.md`](../../OHGO_ARCHITECTURE_MAP.md).
-> **Permanent rules:** [`OHGO_ARCHITECTURE_RULES.md`](../../OHGO_ARCHITECTURE_RULES.md) §11–§12.
+> **Canonical topology:** [`OHGO_ARCHITECTURE_MAP.md`](OHGO_ARCHITECTURE_MAP.md).
+> **Permanent rules:** [`OHGO_ARCHITECTURE_RULES.md`](../migration/OHGO_ARCHITECTURE_RULES.md) §11–§12.
 > **Runtime behaviour:** [`ARCHITECTURE.md`](ARCHITECTURE.md); authority:
 > [`WORKSPACE_AUTHORITY.md`](WORKSPACE_AUTHORITY.md).
 
@@ -10,7 +10,7 @@ How OHGO separates machine, project, session, derived, and runtime state — and
 where each boundary is drawn, why, and what owns it.
 
 This document is the ownership contract for persisted state and memory. The
-authority rules live in [`OHGO_ARCHITECTURE_RULES.md`](../../OHGO_ARCHITECTURE_RULES.md)
+authority rules live in [`OHGO_ARCHITECTURE_RULES.md`](../migration/OHGO_ARCHITECTURE_RULES.md)
 §13–§14; this file answers a narrower question: **who owns each datum, where
 does it live, what survives what, and what is never allowed to become durable.**
 
