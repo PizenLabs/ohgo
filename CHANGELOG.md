@@ -17,6 +17,19 @@ immutable.
 - `/settings` now has Autonomy and Experience domains. Experience projects
   value, not lifecycle: useful (promoted/monitored), under review (candidate or
   validated, count only), and dismissed (rejected/retired, count only).
+- `/activity` defaults to the current task and accepts `--all` for project
+  history. An empty current-task view is distinct from an empty project view.
+- Adaptive writes are bounded by the task contract's mutation scope. Workspace
+  authority still permits the path; an unnamed artifact or mutating shell
+  command now needs approval instead of running unprompted.
+- Experience records now predict the next observation when applied and are
+  scored by the next terminal outcome. Repeated misses retire the guidance;
+  prediction accuracy appears in the useful-lesson projection.
+- The human approval loop records its own decision pattern. A surprising
+  refusal after a clean approval run produces one non-blocking reflection; the
+  pattern then includes the denial, so the intervention withdraws.
+- Projection reports now expose `ElidedBytes`, making context reclamation
+  measurable alongside the elided-result count.
 
 ### Changed
 
