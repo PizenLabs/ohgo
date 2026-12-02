@@ -1191,7 +1191,7 @@ const mouseScrollLines = 3
 // owning the keyboard. That is the state a reader is in, and the one where
 // scrolling is what the user means. Typing keeps the arrows for editing.
 func wheelScrolls(s State) bool {
-	if s.Picker != nil || s.Plane != nil || s.ConnectKey != nil || s.Pending != nil || s.QuitConfirm != nil || s.Transition != nil || s.UpdateRestart != nil || s.PostUpdate != nil || s.SupportPanel != nil || s.Permissions != nil || s.Diff != nil || s.HelpModal != nil || s.SettingsModal != nil || s.StatusModal != nil || s.UsageModal != nil || s.InfoModal != nil || s.InformationModal != nil {
+	if s.Picker != nil || s.Plane != nil || s.ConnectKey != nil || s.Pending != nil || s.QuitConfirm != nil || s.Transition != nil || s.Gym != nil || s.UpdateRestart != nil || s.PostUpdate != nil || s.SupportPanel != nil || s.Permissions != nil || s.Diff != nil || s.HelpModal != nil || s.SettingsModal != nil || s.StatusModal != nil || s.UsageModal != nil || s.InfoModal != nil || s.InformationModal != nil {
 		return false
 	}
 	return s.Input == ""
@@ -1504,6 +1504,11 @@ func (p *Program) handleKeyCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return p, nil
 		}
 		return p, nil
+	}
+	// A post-task learning question is a reflection surface, not a pending
+	// execution: Esc dismisses it, and no tool is waiting on its answer.
+	if p.state.Gym != nil {
+		return p.handleGymKey(msg)
 	}
 	// Quit confirmation wins over a blocked tool: confirming /q must be able
 	// to deny the tool and exit, while dismissing leaves the tool waiting.
@@ -7031,6 +7036,14 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 			FinishedAt:        time.Now(),
 			Scope:             "project",
 		})
+	}
+	// A Gym question is post-task: the turn has already committed its
+	// verdict, so this surface never gates execution. It stays quiet when
+	// another modal already owns the screen.
+	if p.autonomy.Gym != nil {
+		if prompt := p.autonomy.Gym(); prompt != nil {
+			p.publish(GymProposed{Prompt: *prompt})
+		}
 	}
 	if loopErr != nil {
 		// A cancelled turn is an interruption, not a failure: reporting

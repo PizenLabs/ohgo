@@ -153,7 +153,7 @@ func (p *Program) transcriptModalOpen() bool {
 		s.InformationModal != nil || s.SessionModal != nil || s.HelpModal != nil ||
 		s.SettingsModal != nil ||
 		s.ConnectModal != nil || s.ConnectKey != nil || s.Diff != nil ||
-		s.QuitConfirm != nil || s.Transition != nil || s.UpdateRestart != nil || s.PostUpdate != nil || s.Permissions != nil
+		s.QuitConfirm != nil || s.Transition != nil || s.Gym != nil || s.UpdateRestart != nil || s.PostUpdate != nil || s.Permissions != nil
 }
 
 // positionAt maps a terminal cell to a logical position.

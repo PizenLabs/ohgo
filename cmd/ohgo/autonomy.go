@@ -85,15 +85,20 @@ func installAutonomy(program *tui.Program, opts options) {
 			return opts.security.CurrentTaskID()
 		},
 		Candidates: func() ([]tui.PolicyCandidate, error) { return policyCandidates(opts.security) },
-		Learning: func() (string, bool) {
-			text, ok := learningCheckpoint(opts.security)
-			if note := opts.security.TakeHumanLearningNote(); note != "" {
-				if ok {
-					return text + "\n" + note, true
-				}
-				return note, true
+		Learning:   func() (string, bool) { return learningCheckpoint(opts.security) },
+		Gym: func() *tui.GymPrompt {
+			prompt := opts.security.TakeHumanLearningPrompt()
+			if prompt == nil {
+				return nil
 			}
-			return text, ok
+			out := &tui.GymPrompt{ID: prompt.ID, Question: prompt.Question, Detail: prompt.Detail}
+			for _, choice := range prompt.Choices {
+				out.Choices = append(out.Choices, tui.GymChoice{ID: choice.ID, Label: choice.Label})
+			}
+			return out
+		},
+		GymAnswer: func(id, choice string) {
+			opts.security.AnswerHumanLearning(id, choice)
 		},
 		Health: func() string { return ledgerHealthNote(opts.security) },
 	})

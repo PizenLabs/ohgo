@@ -126,7 +126,8 @@ type securityGate struct {
 	// non-blocking reflection after a surprising decision, never a prompt or
 	// a grant.
 	humanDecisions map[string]humanDecisionPattern
-	humanNote      string
+	humanRules     map[string]bool
+	humanPrompt    *HumanLearningPrompt
 }
 
 // humanDecisionPattern is the observed approve/deny history for one action
@@ -134,6 +135,22 @@ type securityGate struct {
 type humanDecisionPattern struct {
 	approvals int
 	denials   int
+}
+
+// HumanLearningChoice is one answer to a post-task learning question.
+type HumanLearningChoice struct {
+	ID    string
+	Label string
+}
+
+// HumanLearningPrompt is the bounded Gym intervention: one question about a
+// surprising human decision, with one-tap answers. It is a reflection surface,
+// never an execution gate.
+type HumanLearningPrompt struct {
+	ID       string
+	Question string
+	Detail   string
+	Choices  []HumanLearningChoice
 }
 
 // SetAsk installs the trusted human approval interaction after construction.
@@ -578,6 +595,9 @@ func humanDecisionKey(call ai.ToolCall, decision security.Decision) string {
 func (g *securityGate) predictHumanApproval(key string) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.humanRules[key] {
+		return false
+	}
 	pattern, ok := g.humanDecisions[key]
 	if !ok {
 		return false
@@ -602,30 +622,63 @@ func (g *securityGate) observeHumanDecision(key string, predicted, approved bool
 		pattern.denials++
 	}
 	g.humanDecisions[key] = pattern
-	if predicted && !approved && g.humanNote == "" {
+	if predicted && !approved && g.humanPrompt == nil {
 		parts := strings.Split(key, "|")
 		subject := key
 		if len(parts) == 3 {
 			subject = fmt.Sprintf("%s %s actions at %s risk", parts[0], parts[1], strings.ToLower(parts[2]))
 		}
-		g.humanNote = fmt.Sprintf(
-			"You usually approve %s (%d previous approvals); this one was refused. "+
-				"The exception is recorded for this session, not as policy.",
-			subject, pattern.approvals)
+		g.humanPrompt = &HumanLearningPrompt{
+			ID:       key,
+			Question: "Was this refusal a one-off or a rule?",
+			Detail: fmt.Sprintf(
+				"You approved %s %d times before this refusal. Your answer changes the prediction, not the authority.",
+				subject, pattern.approvals),
+			Choices: []HumanLearningChoice{
+				{ID: "one-off", Label: "One-off"},
+				{ID: "rule", Label: "Rule for this session"},
+			},
+		}
 	}
 }
 
-// TakeHumanLearningNote returns and clears the one pending human-learning
-// reflection. It is a notice, never a gate: a caller may ignore it entirely.
-func (g *securityGate) TakeHumanLearningNote() string {
+// TakeHumanLearningPrompt returns and clears the one pending Gym question.
+func (g *securityGate) TakeHumanLearningPrompt() *HumanLearningPrompt {
 	if g == nil {
-		return ""
+		return nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	note := g.humanNote
-	g.humanNote = ""
-	return note
+	prompt := g.humanPrompt
+	g.humanPrompt = nil
+	return prompt
+}
+
+// AnswerHumanLearning folds the human's reflection into the decision pattern.
+//
+// A rule suppresses future approval predictions for that shape. A one-off
+// removes the surprising denial from the pattern, so later clean approvals can
+// make the same prediction again. Neither answer changes authority or
+// execution policy.
+func (g *securityGate) AnswerHumanLearning(id, choice string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if strings.TrimSpace(id) == "" {
+		return
+	}
+	pattern := g.humanDecisions[id]
+	switch choice {
+	case "rule":
+		if g.humanRules == nil {
+			g.humanRules = make(map[string]bool)
+		}
+		g.humanRules[id] = true
+	case "one-off":
+		if pattern.denials > 0 {
+			pattern.denials--
+		}
+		g.humanDecisions[id] = pattern
+	}
 }
 
 // authorityInForce resolves the authority for this decision.

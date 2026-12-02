@@ -739,6 +739,8 @@ func liveOverlay(s State, pal *Palette, layout Layout) []string {
 		return livePostUpdateLines(s, pal, layout)
 	case s.Transition != nil:
 		return liveTransitionLines(s)
+	case s.Gym != nil:
+		return liveGymLines(s)
 	case s.QuitConfirm != nil:
 		return liveQuitConfirmLines(s, pal, layout)
 	case s.Diff != nil:
@@ -977,6 +979,18 @@ func liveTransitionLines(s State) []string {
 	return lines
 }
 
+// liveGymLines renders the post-task learning card in output-first mode.
+func liveGymLines(s State) []string {
+	if s.Gym == nil {
+		return nil
+	}
+	lines := splitLines(gymCardForTheme(s.Gym, gymCardWidth(s.Width), s.Theme))
+	if limit := liveRows(s); len(lines) > limit {
+		lines = lines[:limit]
+	}
+	return lines
+}
+
 // liveConnectKeyLines renders the /connect API-key modal in output-first mode
 // with the same centering and bound as the other working modals.
 func liveConnectKeyLines(s State, pal *Palette, layout Layout) []string {
@@ -1073,7 +1087,7 @@ func liveComposerWidth(s State, layout Layout) int {
 // is simply the last thing on screen, which is where the terminal already
 // puts it.
 func liveComposerLines(s State, pal *Palette, layout Layout) []string {
-	if s.ConnectKey != nil || s.Picker != nil || s.HelpModal != nil || s.SettingsModal != nil || s.StatusModal != nil || s.UsageModal != nil || s.InfoModal != nil || s.InformationModal != nil || s.Pending != nil || s.QuitConfirm != nil || s.Transition != nil || s.UpdateRestart != nil || s.PostUpdate != nil {
+	if s.ConnectKey != nil || s.Picker != nil || s.HelpModal != nil || s.SettingsModal != nil || s.StatusModal != nil || s.UsageModal != nil || s.InfoModal != nil || s.InformationModal != nil || s.Pending != nil || s.QuitConfirm != nil || s.Transition != nil || s.Gym != nil || s.UpdateRestart != nil || s.PostUpdate != nil {
 		return nil
 	}
 	clean, cleanCursor := sanitizeWithCursor(s.Input, s.Cursor)

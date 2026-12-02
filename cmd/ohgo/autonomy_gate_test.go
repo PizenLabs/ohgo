@@ -577,11 +577,11 @@ func TestAdaptiveWritesAreBoundedByTheTaskContract(t *testing.T) {
 	}
 }
 
-func TestSurprisingHumanRefusalProducesOneBoundedReflection(t *testing.T) {
+func TestSurprisingHumanRefusalProducesOneBoundedGymQuestion(t *testing.T) {
 	// The human's own decisions are a learning signal. After a clean run of
-	// approvals, a refusal is surprising enough to mention once; the pattern
-	// then includes a denial, so the intervention withdraws instead of
-	// predicting approval again. It never changes execution or authority.
+	// approvals, a refusal is surprising enough to ask one post-task question.
+	// A "rule" answer suppresses future predictions for that shape; a
+	// "one-off" answer restores the clean pattern. Neither changes authority.
 	g, root, _ := gateWithAutonomy(t, autonomy.Manual)
 	approved := true
 	g.SetAsk(func(ai.ToolCall, agent.Approval) (bool, string) { return approved, "" })
@@ -593,25 +593,54 @@ func TestSurprisingHumanRefusalProducesOneBoundedReflection(t *testing.T) {
 			t.Fatalf("approval %d was not granted", i)
 		}
 	}
-	if note := g.TakeHumanLearningNote(); note != "" {
-		t.Fatalf("an unpredicted approval produced a note: %q", note)
+	if prompt := g.TakeHumanLearningPrompt(); prompt != nil {
+		t.Fatalf("an unpredicted approval produced a question: %+v", prompt)
 	}
 	approved = false
 	if _, ok := g.Approve(call, decision); ok {
 		t.Fatal("a refusal was granted")
 	}
-	note := g.TakeHumanLearningNote()
-	if !strings.Contains(note, "usually approve") {
-		t.Fatalf("surprising refusal note = %q", note)
+	prompt := g.TakeHumanLearningPrompt()
+	if prompt == nil || len(prompt.Choices) != 2 || !strings.Contains(prompt.Detail, "5 times") {
+		t.Fatalf("surprising refusal prompt = %+v", prompt)
 	}
-	if again := g.TakeHumanLearningNote(); again != "" {
-		t.Fatalf("note repeated: %q", again)
+	g.AnswerHumanLearning(prompt.ID, "rule")
+	if again := g.TakeHumanLearningPrompt(); again != nil {
+		t.Fatalf("question repeated: %+v", again)
 	}
 	if _, ok := g.Approve(call, decision); ok {
 		t.Fatal("second refusal was granted")
 	}
-	if note := g.TakeHumanLearningNote(); note != "" {
-		t.Fatalf("withdrawn intervention spoke again: %q", note)
+	if prompt := g.TakeHumanLearningPrompt(); prompt != nil {
+		t.Fatalf("a rule was ignored: %+v", prompt)
+	}
+
+	// A one-off answer puts the prediction back after clean approvals.
+	g2, root2, _ := gateWithAutonomy(t, autonomy.Manual)
+	approved = true
+	g2.SetAsk(func(ai.ToolCall, agent.Approval) (bool, string) { return approved, "" })
+	read := secReadCall("README.md")
+	readDecision := g2.Evaluate(read, tools.NewReadTool(root2))
+	for i := 0; i < 5; i++ {
+		if _, ok := g2.Approve(read, readDecision); !ok {
+			t.Fatalf("read approval %d was not granted", i)
+		}
+	}
+	approved = false
+	if _, ok := g2.Approve(read, readDecision); ok {
+		t.Fatal("read refusal was granted")
+	}
+	readPrompt := g2.TakeHumanLearningPrompt()
+	if readPrompt == nil {
+		t.Fatal("the read shape did not produce a question")
+	}
+	g2.AnswerHumanLearning(readPrompt.ID, "one-off")
+	approved = true
+	if _, ok := g2.Approve(read, readDecision); !ok {
+		t.Fatal("post-one-off approval was not granted")
+	}
+	if g2.TakeHumanLearningPrompt() != nil {
+		t.Fatal("an expected approval produced a question")
 	}
 }
 

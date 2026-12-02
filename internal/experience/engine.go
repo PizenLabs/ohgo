@@ -120,6 +120,10 @@ type pendingPrediction struct {
 	taskID   string
 	kind     CandidateKind
 	at       time.Time
+	// turn is the number of completed turns when the advice was applied. The
+	// prediction is about behavior after that point, not the incident that
+	// caused the advice to be offered.
+	turn int
 }
 
 // maxPendingPredictions bounds the in-memory prediction list. A prediction is
@@ -185,7 +189,7 @@ func (e *Engine) Observe(obs Observation) (LearnResult, error) {
 	// Evaluate earlier guidance before folding this observation's new events.
 	// A clean run is a hit precisely because it produced no recurring incident,
 	// so the empty-event return cannot precede this call.
-	if err := e.evaluatePredictionsLocked(obs, events, now); err != nil {
+	if err := e.evaluatePredictionsLocked(obs, now); err != nil {
 		e.warnings = append(e.warnings, err.Error())
 	}
 	if len(events) == 0 {
@@ -340,7 +344,7 @@ func (e *Engine) Advise(req cognition.AdviceRequest) cognition.Advice {
 	}
 	advice.Matched = uniqueStrings(advice.Matched)
 	if len(advice.Matched) > 0 {
-		e.recordPredictionsLocked(advice.Matched, req.TaskID, e.now().UTC())
+		e.recordPredictionsLocked(advice.Matched, req.TaskID, len(req.Turns), e.now().UTC())
 	}
 	return advice
 }
@@ -351,7 +355,7 @@ func (e *Engine) Advise(req cognition.AdviceRequest) cognition.Advice {
 // produced the lesson will not recur before the task ends. It is recorded only
 // when the advice actually matched, so an inspection of an unused candidate
 // never creates evidence.
-func (e *Engine) recordPredictionsLocked(ids []string, taskID string, now time.Time) {
+func (e *Engine) recordPredictionsLocked(ids []string, taskID string, turn int, now time.Time) {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		taskID = strings.TrimSpace(e.cfg.TaskID)
@@ -376,6 +380,7 @@ func (e *Engine) recordPredictionsLocked(ids []string, taskID string, now time.T
 			taskID:   taskID,
 			kind:     record.Candidate.Kind,
 			at:       now,
+			turn:     turn,
 		})
 	}
 	if len(e.pending) > maxPendingPredictions {
@@ -389,7 +394,7 @@ func (e *Engine) recordPredictionsLocked(ids []string, taskID string, now time.T
 //
 // Persistence failures are reported as warnings: a learning write is optional
 // and must never fail the turn that already completed.
-func (e *Engine) evaluatePredictionsLocked(obs Observation, events []Event, now time.Time) error {
+func (e *Engine) evaluatePredictionsLocked(obs Observation, now time.Time) error {
 	taskID := strings.TrimSpace(obs.TaskID)
 	if taskID == "" {
 		taskID = strings.TrimSpace(e.cfg.TaskID)
@@ -407,10 +412,6 @@ func (e *Engine) evaluatePredictionsLocked(obs Observation, events []Event, now 
 	if len(due) == 0 {
 		return nil
 	}
-	seenEvents := make(map[string]bool, len(events))
-	for _, event := range events {
-		seenEvents[event.Kind] = true
-	}
 	changed := make(map[Scope]bool)
 	for _, pending := range due {
 		scope, index := e.locateLocked(pending.recordID)
@@ -422,7 +423,17 @@ func (e *Engine) evaluatePredictionsLocked(obs Observation, events []Event, now 
 			continue
 		}
 		record := doc.Records[index]
-		held, observed := predictionHeld(pending.kind, seenEvents, obs.Outcome)
+		after := obs
+		if pending.turn > 0 && pending.turn < len(obs.Turns) {
+			after.Turns = obs.Turns[pending.turn:]
+		} else if pending.turn >= len(obs.Turns) {
+			after.Turns = nil
+		}
+		afterSeen := make(map[string]bool)
+		for _, event := range Extract(after) {
+			afterSeen[event.Kind] = true
+		}
+		held, observed := predictionHeld(pending.kind, afterSeen, obs.Outcome)
 		record.Candidate.Predictions = append(record.Candidate.Predictions, Prediction{
 			ID:          stableID("prediction", pending.recordID+"|"+taskID+"|"+pending.at.UTC().Format(time.RFC3339Nano)),
 			TaskID:      taskID,

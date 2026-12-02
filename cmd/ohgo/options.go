@@ -88,6 +88,14 @@ type options struct {
 	// the session without rewriting configuration.
 	reasoningFlag bool
 	effortFlag    string
+	// benchmarkSystem overrides the composed system prompt for the live
+	// workflow benchmark. It exists so a provider with a small request quota
+	// can still exercise the real loop, task, gate, ledger, and projection
+	// seams; normal CLI composition leaves it nil.
+	benchmarkSystem []ai.SystemPromptBlock
+	// benchmarkTools limits the constructed tool surface by name for the same
+	// benchmark. Nil means the full production surface.
+	benchmarkTools map[string]bool
 }
 
 // authority returns the workspace in force.

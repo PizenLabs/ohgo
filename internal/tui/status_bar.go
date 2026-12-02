@@ -147,7 +147,7 @@ func projectStatusBar(state State) statusBarProjection {
 // in a different order and still render them in this order.
 func projectStatusBarFor(state State, surface statusSurface) statusBarProjection {
 	switch {
-	case state.Pending != nil || state.QuitConfirm != nil || state.Transition != nil ||
+	case state.Pending != nil || state.QuitConfirm != nil || state.Transition != nil || state.Gym != nil ||
 		state.UpdateRestart != nil || state.PostUpdate != nil:
 		// The open dialog prints its own keys; advertising composer chords
 		// here would contradict it.

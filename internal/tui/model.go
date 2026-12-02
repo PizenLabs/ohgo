@@ -907,6 +907,10 @@ type State struct {
 	// mutation runs while it is unresolved (I4-I6). It is ephemeral and never
 	// enters the transcript, history, or session.
 	Transition *TransitionPrompt
+	// Gym is the post-task learning question, or nil. It is a reflection
+	// surface, not an execution gate: the task is already complete, and it
+	// never withholds a tool or changes authority.
+	Gym *GymPrompt
 	// Permissions is the open authority selector, or nil. It is a modal
 	// overlay like the picker: while set it owns the keyboard and the middle
 	// of the screen, and confirming routes the chosen name through the
@@ -1167,6 +1171,7 @@ func (s *State) Apply(event Event) {
 		// turn supersedes any proposal still held (I: stale state cannot
 		// survive into another turn).
 		s.Transition = nil
+		s.Gym = nil
 		s.pushEntry(Entry{Kind: EntryUser, UserText: e.Text, AppearedAt: e.At})
 		s.Input = ""
 		s.Cursor = 0
@@ -1741,6 +1746,7 @@ func (s *State) Apply(event Event) {
 		s.footerEmitted = false
 		s.OutputTokens = 0
 		s.Transition = nil
+		s.Gym = nil
 		s.Selection = nil
 		// A transient clipboard confirmation never survives a session
 		// boundary: the selection it confirmed no longer exists.
@@ -1908,6 +1914,21 @@ func (s *State) Apply(event Event) {
 
 	case TransitionResolved:
 		s.Transition = nil
+
+	case GymProposed:
+		prompt := e.Prompt
+		if prompt.Selection < 0 || prompt.Selection >= len(prompt.Choices) {
+			prompt.Selection = 0
+		}
+		s.Gym = &prompt
+
+	case GymMoved:
+		if s.Gym != nil {
+			s.Gym.Move(e.Delta)
+		}
+
+	case GymResolved:
+		s.Gym = nil
 
 	case PermissionsOpened:
 		// The cursor parks on the authority in force, so Enter on an
@@ -2791,6 +2812,7 @@ func (s *State) Apply(event Event) {
 			s.Status.WorkspaceAccent = e.WorkspaceAccent
 			// The workspace moved, so a proposal naming the old one is stale.
 			s.Transition = nil
+			s.Gym = nil
 			// The placeholder follows the authority: a new mode teaches a
 			// binding that mode can actually use.
 			if changed {
@@ -2854,6 +2876,7 @@ func (s *State) Apply(event Event) {
 		s.Quit = true
 		s.QuitConfirm = nil
 		s.Transition = nil
+		s.Gym = nil
 		s.UpdateRestart = nil
 		s.PostUpdate = nil
 
@@ -3022,6 +3045,7 @@ func (s *State) Apply(event Event) {
 		s.Pending = nil
 		s.QuitConfirm = nil
 		s.Transition = nil
+		s.Gym = nil
 		s.Permissions = nil
 		s.StatusModal = nil
 		s.UsageModal = nil

@@ -928,6 +928,12 @@ func TestAppliedGuidanceIsScoredAgainstTheNextOutcome(t *testing.T) {
 		t.Fatalf("persisted summary = %+v, want the evaluated prediction on disk", persisted)
 	}
 
+	// A miss is recurrence AFTER the advice. The two reads that caused the
+	// warning are history, not the prediction's subject.
+	missTurns := append(append([]agent.Turn(nil), repeat.Turns...),
+		turn(readCall("3", "src/main.go")),
+		turn(readCall("4", "src/main.go")))
+	miss := testObs(shape, missTurns, OutcomeCompleted)
 	for i := 0; i < 3; i++ {
 		if advice := engine.Advise(cognition.AdviceRequest{
 			TaskID:   "task-a",
@@ -937,7 +943,7 @@ func TestAppliedGuidanceIsScoredAgainstTheNextOutcome(t *testing.T) {
 		}); len(advice.Matched) == 0 {
 			t.Fatalf("advice %d did not match", i)
 		}
-		if _, err := engine.Observe(repeat); err != nil {
+		if _, err := engine.Observe(miss); err != nil {
 			t.Fatalf("miss Observe %d: %v", i, err)
 		}
 	}

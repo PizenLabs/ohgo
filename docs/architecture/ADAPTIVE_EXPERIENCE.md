@@ -162,10 +162,18 @@ lesson; the hidden `/experience show <id>` remains the full trace.
 
 The human approval loop has the same shape at a smaller scale. The gate tracks
 the session's approve/deny pattern per tool, capability, and risk. After a clean
-run of at least five approvals, a refusal is a surprising outcome. It produces
-one non-blocking reflection after the task; the denial is then part of the
-pattern, so the intervention withdraws instead of predicting approval again.
-This never gates execution and is never persisted as policy.
+run of at least five approvals, a refusal is a surprising outcome. The task
+completes first; then one post-task card asks whether the refusal was a one-off
+or a rule:
+
+- **One-off** removes the surprising denial from the prediction pattern, so a
+  later clean run can predict approval again.
+- **Rule** suppresses approval predictions for that shape for the session.
+
+Esc dismisses the card without an answer. The card never gates execution, never
+moves authority, and is never persisted as policy. It is the bounded human
+learning loop; a full adaptive teaching curriculum remains out of scope until
+the prediction data justifies it.
 
 ## 8. Persistence
 

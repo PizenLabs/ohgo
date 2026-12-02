@@ -397,9 +397,11 @@ open. They are now closed without adding a command or a store:
 | Context reclamation was unmeasured | `ProjectionReport.ElidedBytes` reports the request bytes removed by bounded evidence; the live benchmark records it. | `TestProjectionReportsTheBytesItsBoundsActuallyReclaimed` |
 
 The human decision loop is closed at a smaller scale. After a clean run of five
-approvals for one action shape, a refusal is a surprising outcome; it produces
-one non-blocking post-task reflection and then the denial is part of the
-pattern, so the intervention withdraws. It never gates execution.
+approvals for one action shape, a refusal is a surprising outcome. The task
+completes first, then one post-task Gym card asks whether the refusal was a
+one-off or a rule. "Rule" suppresses future approval predictions for that
+shape; "one-off" restores the clean pattern. Esc dismisses it. It never gates
+execution or changes authority.
 
 ### 12.9 Live workflow evidence
 
@@ -409,10 +411,18 @@ output tokens, 50.8 s, 1,926-byte state block. Raw run:
 `docs/benchmarks/results/workflow-a-live.json`; matrix and provider limits are
 in `docs/benchmarks/workflow-matrix.md`.
 
-Workflows B–G have deterministic coverage but not live runs in this change.
-Workflow F's deterministic path is `TestLongTaskLedgerHoldsThirtyActions`: 30
-unique actions produce 30 decisions and 30 results.
-The observed blockers were provider quota, not runtime behavior: Groq rejected a
-10,296-token request at a 7,000 ITPM limit, OpenRouter had no credits, and the
-Gemini run is the remaining live check. The matrix must not be reported as
-complete until those runs exist.
+Workflows B–F now have live runs on `opencode-go/deepseek-v4.1-flash`:
+B completed a bounded edit and passed its test; C completed the write via
+`AUTO` while its sensitive bash check required a grant, then reported review;
+D recovered from a failed glob, read the target, and answered; E reported the
+conflicting documents without guessing; F read 30 files and reported the
+correct 10-file `alpha` set. A completed on Groq and on OpenCode Go. G's live runs promoted two records from two independent observations, then
+applied them on a later informational task: the duplicate-warning prediction
+held 2/2 and the preferred-order prediction missed 2/2. The task reached
+COMPLETED and recorded "completed and proven". An earlier execution-classified
+G prompt under ASK stayed RUNNING by design; the deferred-execution phase test
+covers that boundary. Predictions are now scored only on
+behavior after the advice point, so the incident that motivated the guidance is
+not counted as its own miss.
+Provider quota and a Google 503 blocked the earlier Groq/Gemini attempts, not
+the runtime.

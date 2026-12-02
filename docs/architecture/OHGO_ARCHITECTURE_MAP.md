@@ -254,7 +254,7 @@ Read this before adding a field to anything.
 | Edit history | `recovery` | the store | `/undo` output | `recovery.db` |
 | Verified execution experience | `experience` | the engine | `/settings → Experience` (useful / under review / dismissed), advisory projection hints, held/missed predictions; hidden `/experience` diagnostic alias | `<project>/.ohgo/experience.json`; optional `~/.ohgo/experience/global.json` after explicit promotion |
 | Adaptive write intent | `contract.IntentContract.MutationScope` | the task contract | gate eligibility input (never authority), `/settings → Autonomy` policy text | `progress.json` (`contract`) |
-| Human decision pattern | the live session | `securityGate` (runtime-only) | one post-task reflection after a surprising refusal | never |
+| Human decision pattern | the live session | `securityGate` (runtime-only) | one post-task Gym question after a surprising refusal; rule/one-off only changes the next prediction | never |
 | Repository structure | `ast.Index` | `tools.StructuralSource` | tool results, impact/inventory queries, language coverage | never (derived; rebuilt incrementally) |
 | Model facts | `catalog` | the catalog | pickers, cost | `cache/*.json` (derived) |
 | Settings | `config` | the file | options | `settings.json` |

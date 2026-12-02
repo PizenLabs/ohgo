@@ -71,6 +71,13 @@ type AutonomyHooks struct {
 	// Health reports a ledger write failure as one diagnosable line. Empty
 	// means the audit trail is healthy; a successful write is not chrome.
 	Health func() string
+	// Gym returns one post-task learning question, or nil when the human's
+	// decisions produced no meaningful learning opportunity. It is called
+	// after the task has already reached its terminal transition.
+	Gym func() *GymPrompt
+	// GymAnswer records the human's reflection. It never changes authority or
+	// execution policy.
+	GymAnswer func(id, choice string)
 }
 
 // SetAutonomyHooks installs the autonomy and ledger inspection surface.

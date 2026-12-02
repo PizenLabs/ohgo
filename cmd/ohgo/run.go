@@ -175,6 +175,9 @@ func runOnce(cmd *cobra.Command, text string) error {
 	// A one-shot run has no task controller, so its own intent is the scope
 	// bound for adaptive writes.
 	runIntent := workspace.BuildIntentContract(text)
+	if opts.security == nil {
+		opts.security = opts.newSecurityGate(nil)
+	}
 	opts.security.SetIntentSource(func() intentcontract.IntentContract { return runIntent })
 	// The one-shot path uses the same tool-boundary policy as the interactive
 	// hosts: a staged task can move between BUILD and FUZZ when the model's own
