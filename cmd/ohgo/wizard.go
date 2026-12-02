@@ -96,6 +96,8 @@ func runSessionWizard(cmd *cobra.Command, opts options, registry *ai.Registry, o
 		return ""
 	}))
 	installExperience(program, opts.root, opts.projectID)
+	installAutonomy(program, opts)
+	program.PublishAutonomy(string(opts.security.AutonomyMode()))
 	program.SetCompletionContext(opts.root, structuralResolver(loop.Tools()))
 	opts.security.SetTaskSource(func() string {
 		if current, ok := controller.Current(); ok {

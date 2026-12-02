@@ -662,6 +662,10 @@ type Status struct {
 	// from workspace.Style(). The view prefers the theme-specific form when
 	// the label is known; empty falls back to a neutral accent.
 	WorkspaceAccent string
+	// Autonomy is the execution policy in force ("manual" or "adaptive"). It
+	// is orthogonal to Workspace: autonomy decides whether an already-
+	// permitted action prompts, while the workspace decides what is permitted.
+	Autonomy string
 	// User is the project worker display name from the project-local metadata.
 	// Empty hides it: the view never invents a name.
 	User string
@@ -1935,6 +1939,7 @@ func (s *State) Apply(event Event) {
 
 	case SettingsOpened:
 		s.SettingsModal = &SettingsState{
+			Autonomy:   normalizeAutonomyLabel(s.Status.Autonomy),
 			AutoPrune:  s.AutoPruneEnabled,
 			KeepRecent: normalizeKeepRecent(s.KeepRecentMax),
 		}
@@ -2763,6 +2768,12 @@ func (s *State) Apply(event Event) {
 	case ProbeFinished:
 		s.ConnOK = e.OK
 		s.ConnDetail = e.Detail
+
+	case AutonomyUpdated:
+		s.Status.Autonomy = normalizeAutonomyLabel(e.Mode)
+		if s.SettingsModal != nil {
+			s.SettingsModal.Autonomy = s.Status.Autonomy
+		}
 
 	case WorkspaceUpdated:
 		if e.HasCwd {
@@ -5331,10 +5342,14 @@ var Commands = []CommandSpec{
 	{Name: "resume", Usage: "resume", Description: "browse and resume saved sessions", Hidden: true, Category: CommandGroupControl},
 	{Name: "jobs", Usage: "jobs", Description: "inspect background jobs", Category: CommandGroupControl},
 	{Name: "task", Usage: "task [status|list|show|resume|cancel|accept]", Description: "manage durable tasks: inspect, list, resume, or abandon", Category: CommandGroupControl},
-	{Name: "experience", Usage: "experience [list|show <id>|retire <id>|reject <id>]", Description: "inspect or retire learned execution experience", Category: CommandGroupControl},
+	{Name: "activity", Usage: "activity [n]", Description: "inspect what Ohgo executed, decided, and verified", Category: CommandGroupControl},
+	{Name: "experience", Usage: "experience [list|show <id>|retire <id>|reject <id>]", Description: "inspect or retire learned execution experience", Hidden: true, Category: CommandGroupControl},
+	{Name: "autonomy", Usage: "autonomy [manual|adaptive|candidates]", Description: "choose how much runs without a prompt; authority is unchanged", Hidden: true, Category: CommandGroupControl},
+	{Name: "ledger", Usage: "ledger [n]", Description: "inspect recent action decisions and outcomes", Hidden: true, Category: CommandGroupControl},
+	{Name: "learn", Usage: "learn", Description: "reflect on the last task's consequential decisions", Hidden: true, Category: CommandGroupControl},
 	{Name: "audit", Usage: "audit", Description: "explain the last context projection and action surface", Category: CommandGroupControl},
 	{Name: "theme", Usage: "theme [auto|dark|light]", Description: "choose the appearance", Category: CommandGroupControl},
-	{Name: "settings", Usage: "settings", Description: "configure interface preferences", Category: CommandGroupControl},
+	{Name: "settings", Usage: "settings", Description: "configure autonomy, experience, and interface preferences", Category: CommandGroupControl},
 	{Name: "connect", Usage: "connect", Description: "set up a provider connection", Category: CommandGroupControl},
 	{Name: "disconnect", Usage: "disconnect [provider]", Description: "remove a saved credential", Category: CommandGroupControl},
 	{Name: "status", Usage: "status", Description: "show workspace, session, and authority status", Category: CommandGroupControl},
@@ -6204,6 +6219,18 @@ type ProbeFinished struct {
 }
 
 func (ProbeFinished) eventKind() string { return "probe_finished" }
+
+// AutonomyUpdated records the autonomy policy in force for chrome.
+//
+// It is separate from WorkspaceUpdated because authority and autonomy are
+// orthogonal: one decides what may run, the other decides whether an
+// already-permitted action still owes a prompt.
+type AutonomyUpdated struct {
+	// Mode is "manual" or "adaptive". Empty resolves to the safe default.
+	Mode string
+}
+
+func (AutonomyUpdated) eventKind() string { return "autonomy_updated" }
 
 // WorkspaceUpdated carries out-of-band chrome metadata: working directory,
 // session label, measured usage text, and the execution authority. It never

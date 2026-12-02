@@ -99,8 +99,11 @@ type StatusView struct {
 	Model string
 	// Workspace is the authority label, e.g. "BUILD".
 	Workspace string
-	// Policy is the plain-language mode, e.g. "Read-Only".
+	// Policy is the plain-language authority mode, e.g. "Read-Only".
 	Policy string
+	// Autonomy is the execution policy in force ("manual" or "adaptive"). It
+	// is orthogonal to Workspace.
+	Autonomy string
 }
 
 // statusCardWidth resolves the total card width for a terminal width,
@@ -214,6 +217,7 @@ func statusModalContent(view StatusView, pal *Palette, interior int) []string {
 		statusBlock("ENGINE & AUTHORITY", pal, interior,
 			field("Model", statusValueOr(view.Model, "no model")),
 			field("Mode", statusModeLine(view)),
+			field("Autonomy", statusAutonomyLine(view)),
 		),
 	)
 	var rows []string
@@ -430,6 +434,17 @@ func statusModeLine(view StatusView) string {
 	}
 }
 
+// statusAutonomyLine states what the autonomy policy changes, once.
+//
+// It never restates the authority rules: /permissions owns ASK, FUZZ, and
+// BUILD, and this line names autonomy as orthogonal to that boundary.
+func statusAutonomyLine(view StatusView) string {
+	if strings.EqualFold(strings.TrimSpace(view.Autonomy), "adaptive") {
+		return "adaptive · eligible local checks and bounded writes run unprompted; authority unchanged"
+	}
+	return "manual · every non-auto action asks; authority unchanged"
+}
+
 // statusPolicy maps an authority label to its plain-language mode. An unknown
 // or empty label reports nothing rather than guessing an authority.
 func statusPolicy(workspace string) string {
@@ -550,6 +565,7 @@ func (p *Program) statusView() StatusView {
 		Model:         p.state.Status.Model,
 		Workspace:     p.state.Status.Workspace,
 		Policy:        statusPolicy(p.state.Status.Workspace),
+		Autonomy:      p.state.Status.Autonomy,
 	}
 }
 

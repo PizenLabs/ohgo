@@ -61,6 +61,7 @@ func rootCmd() *cobra.Command {
 	root.PersistentFlags().StringP("dir", "d", "", "working directory")
 	root.PersistentFlags().Bool("no-tools", false, "run without any tools")
 	root.PersistentFlags().BoolP("yes", "y", false, "auto-approve every tool call")
+	root.PersistentFlags().Bool("adaptive", false, "autonomy: run eligible workspace-scoped actions without a prompt (authority unchanged)")
 	root.PersistentFlags().Bool("reasoning", false, "enable extended thinking")
 	root.PersistentFlags().String("effort", "", "reasoning effort: minimal, low, medium, high")
 	root.PersistentFlags().Int("max-depth", 1, "subagent nesting depth, counting this agent (1 disables delegation)")

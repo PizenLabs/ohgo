@@ -74,6 +74,10 @@ type options struct {
 	noTools bool
 	// autoApprove skips every approval prompt.
 	autoApprove bool
+	// adaptive is the autonomy policy: eligible workspace-scoped actions run
+	// without a prompt while everything outside the envelope still asks. It
+	// never widens workspace authority.
+	adaptive bool
 	// reasoning enables extended thinking.
 	reasoning bool
 	// effort is the resolved starting reasoning effort level.
@@ -148,6 +152,7 @@ func resolveOptions(cmd *cobra.Command) (options, *ai.Registry, error) {
 
 	opts.noTools, _ = cmd.Flags().GetBool("no-tools")
 	opts.autoApprove, _ = cmd.Flags().GetBool("yes")
+	opts.adaptive, _ = cmd.Flags().GetBool("adaptive")
 	opts.reasoning, _ = cmd.Flags().GetBool("reasoning")
 	opts.effort, _ = cmd.Flags().GetString("effort")
 	opts.reasoningFlag = opts.reasoning

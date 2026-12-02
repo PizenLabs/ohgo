@@ -74,11 +74,11 @@ create a boundary that does not exist.
 | Domain | Packages | Owns | Does **not** own |
 |---|---|---|---|
 | **runtime** | `agent` | The turn loop, tool dispatch, the authorization sequence, grounding admission, completion evaluation, subagent execution, the projection seam, the edit-journal seam | Tool implementations, workspace policy, persistence, rendering |
-| **control** | `control/contract`, `control/budget`, `control/workspace`, `control/cognition`, `security` | Completion vocabulary (including the capability a contract requires); resource admission; authority policy + routing + intent contracts + persistent task execution authority + transition decisions + capability preflight; task shape + evidence + narrowing + reasoning demand; the authorization kernel | Execution, persistence, presentation |
+| **control** | `control/contract`, `control/budget`, `control/workspace`, `control/cognition`, `control/autonomy`, `security` | Completion vocabulary (including the capability a contract requires); resource admission; authority policy + routing + intent contracts + persistent task execution authority + transition decisions + capability preflight; task shape + evidence + narrowing + reasoning demand; action eligibility (which already-permitted actions may run unprompted); the authorization kernel | Execution, persistence, presentation |
 | **execution** | `execution/tools`, `execution/mcp`, `execution/sandbox`, `execution/shell`, `execution/exec` | Concrete capabilities; MCP transport + classification; the OS read-only boundary; shell-output decoding; the human `!` escape | The decision to allow an operation |
 | **intelligence** | `intelligence/ast`, `intelligence/ignore`, `intelligence/structural`, `intelligence/retrieval`, `intelligence/semantic`, `intelligence/runtime`, `intelligence/evidence`, `intelligence/planner`, `intelligence/investigate`, `intelligence/gry`, `intelligence/wire` | One in-process, incremental structural snapshot (Go native plus pinned tree-sitter adapters; symbols, packages/namespaces, files, tests, entrypoints, imports, references, calls, explicit relations, language coverage), repository scoping, the adaptive structural analysis layer (multi-resolution model, evidence/confidence, strategy portfolio, planner, bounded graph analysis, result cache), Okapi BM25 retrieval, LSP semantic observations, authorized DAP runtime observations, the shared evidence engine, and the cross-provider planner | Anything about the agent, models, authority, or UI |
 | **provider** | `provider/ai`, `provider/catalog`, `provider/creds` | Wire protocols and streams; canonical stream normalization (native and serialized tool calls); model facts and discovery; credential resolution | Policy, routing, cost decisions, execution authority |
-| **continuity** | `continuity/session`, `continuity/task`, `continuity/recovery`, `memory` | The durable transcript; the durable task checkpoint; the edit history; the project-memory trust boundary | What should be recorded (that is control-plane) |
+| **continuity** | `continuity/session`, `continuity/task`, `continuity/recovery`, `continuity/ledger`, `memory` | The durable transcript; the durable task checkpoint; the edit history; the append-only per-action ledger; the project-memory trust boundary | What should be recorded (that is control-plane) |
 | **experience** | `experience` | Verified execution experience: deterministic incidents, lessons, candidate strategies, validation, promotion, scoped store, and advisory path advice | Authority, evidence, completion, task lifecycle, transcript, tool execution |
 | **external** | `external/knowledge`, `external/search` | The external-evidence envelope; the web-search client | Repository knowledge |
 | **configuration** | `config`, `state`, `project` | Machine settings; the single `~/.ohgo` path owner; project identity | Runtime authority (that is `workspace` + the gate) |
@@ -103,6 +103,7 @@ edges that are architecturally forbidden (the ones enforced today are marked).
 | `internal/promptopt` | deterministic prompt/title text transforms | stdlib only **\[ENFORCED]** | every module package |
 | `internal/control/workspace` | authority + routing + persistent execution authority | `agent`, `control/contract` | `execution/*`, `continuity/*`, `tui` **\[ENFORCED]** |
 | `internal/control/cognition` | shape + evidence + reasoning demand | `agent`, `control/{contract,budget}`, `provider/ai`, `external/knowledge` | `execution/*`, `continuity/*`, `tui` **\[ENFORCED]** |
+| `internal/control/autonomy` | action eligibility (permitted → unprompted) | `security` | `execution/*`, `continuity/*`, `tui` **\[ENFORCED]**; authority, evidence, or completion |
 | `internal/control/contract` | completion vocabulary | stdlib only **\[ENFORCED]** | every module package |
 | `internal/control/budget` | resource admission | stdlib only **\[ENFORCED]** | every module package |
 | `internal/execution/tools` | capabilities | `agent`, `control/*`, `security`, `provider/ai`, `intelligence/*`, `execution/{mcp,sandbox}`, `external/*`, `jsonschema`, `diff`, `edit` | `continuity/*`, `tui` **\[ENFORCED]** |
@@ -123,6 +124,7 @@ edges that are architecturally forbidden (the ones enforced today are marked).
 | `internal/continuity/session` | transcript | `agent`, `provider/ai`, `state`, `tokens`, `control/workspace` | `tui`, `commit`, `startup`, `update`, `history` **\[ENFORCED]** |
 | `internal/continuity/task` | durable task | `agent`, `control/{budget,cognition,contract,workspace}`, `project` | `tui` **\[ENFORCED]**; also `execution/*` by direction |
 | `internal/continuity/recovery` | edit history | `agent`, `intelligence/ignore`, `state`, `vcs` | `tui`, `commit`, … **\[ENFORCED]** |
+| `internal/continuity/ledger` | append-only action ledger | stdlib only | authority, evidence, completion, or task lifecycle |
 | `internal/experience` | verified execution experience | `agent`, `control/{budget,cognition,contract}`, `jsonschema`, `provider/ai` — **exactly these** | `execution/*`, `continuity/*`, `tui`, application services **\[ENFORCED]** |
 | `internal/configuration` (`config`, `state`, `project`) | settings, paths, identity | `state`, `vcs` | `agent`, `execution/*`, `tui` |
 | `internal/tui` | presentation | the whole tree **except** concrete capabilities and the task controller | `execution/tools`, `execution/mcp`, `continuity/task` **\[ENFORCED]** |
@@ -250,7 +252,7 @@ Read this before adding a field to anything.
 | Budget ledger | `budget.Budget` | run holder | TUI usage | `progress.json` (`budget.State`) |
 | Transcript | `session` | the store | TUI entries, REPL history | `sessions.db` |
 | Edit history | `recovery` | the store | `/undo` output | `recovery.db` |
-| Verified execution experience | `experience` | the engine | `/experience`, advisory projection hints | `<project>/.ohgo/experience.json`; optional `~/.ohgo/experience/global.json` after explicit promotion |
+| Verified execution experience | `experience` | the engine | `/settings → Experience` (useful / under review / dismissed), advisory projection hints; hidden `/experience` diagnostic alias | `<project>/.ohgo/experience.json`; optional `~/.ohgo/experience/global.json` after explicit promotion |
 | Repository structure | `ast.Index` | `tools.StructuralSource` | tool results, impact/inventory queries, language coverage | never (derived; rebuilt incrementally) |
 | Model facts | `catalog` | the catalog | pickers, cost | `cache/*.json` (derived) |
 | Settings | `config` | the file | options | `settings.json` |
@@ -336,6 +338,32 @@ configuration, application, or presentation?
 Does it create a second source of truth / authority path / index /
 completion decision / persistence representation?
 ```
+
+### 7.2 Control surface test
+
+A capability does not automatically earn a top-level slash command. A new
+top-level command requires at least one of:
+
+1. frequent direct user action;
+2. a meaningful task or state transition;
+3. a high-value explicit operational action.
+
+Configuration, telemetry, learning, policy inspection, diagnostics, history,
+and internal architecture concepts normally reach the human through an existing
+domain surface instead:
+
+| Concern | Surface |
+|---|---|
+| "What should Ohgo do?" | `/settings` (autonomy, experience, interface) |
+| "What did Ohgo do?" | `/activity` (read-only execution history) |
+| "What did Ohgo learn?" | `/settings → Experience` (value projection) |
+| "What may run at all?" | `/permissions` (ASK / FUZZ / BUILD) |
+| "Run without a prompt?" | `Shift+Tab` (MANUAL ↔ ADAPTIVE; authority unchanged) |
+
+Hidden compatibility aliases may keep dispatch working for scripts, but they
+stay out of autocomplete, `/help`, and the command registry's visible rows.
+Adding a command still requires its decision/state owner to live in the package
+that owns the domain; the command is a thin application surface.
 
 ---
 

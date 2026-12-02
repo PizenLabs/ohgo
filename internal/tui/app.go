@@ -504,6 +504,10 @@ type Program struct {
 	// the turn boundary may record a structured observation. It never owns
 	// authority, evidence, completion, or the task lifecycle.
 	experience ExperienceHooks
+	// autonomy is the optional policy and ledger inspection surface. It is
+	// presentation only: the host owns the policy, and no UI action here can
+	// change authority or promote a candidate.
+	autonomy AutonomyHooks
 	// reasoningSelect is the host's per-turn reasoning policy. Nil keeps the
 	// role's configured reasoning; a selector returns the provider-native
 	// setting the loop should use for this turn.
@@ -1690,6 +1694,12 @@ func (p *Program) handleKeyCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg.String() {
+	case "shift+tab":
+		// The frequent policy action: MANUAL <-> ADAPTIVE without a command.
+		// Authority is untouched; /permissions still owns ASK, FUZZ, and BUILD.
+		p.toggleAutonomy()
+		return p, nil
+
 	case "ctrl+o":
 		// Expand or collapse the latest activity block. Presentation-only:
 		// the toggle flips the block's Expanded flag and never re-runs
@@ -2199,8 +2209,27 @@ func (p *Program) runCommand(command Command) tea.Cmd {
 		p.taskCommand(command.Args)
 		return nil
 
+	case "activity":
+		p.activityCommand(command.Args)
+		return nil
+
+	// Hidden compatibility commands. They stay runnable for existing scripts
+	// and muscle memory, but the product surfaces are Shift+Tab (autonomy),
+	// /settings (configuration and experience), and /activity (the record).
 	case "experience":
 		p.experienceCommand(command.Args)
+		return nil
+
+	case "autonomy":
+		p.autonomyCommand(command.Args)
+		return nil
+
+	case "ledger":
+		p.ledgerCommand(command.Args)
+		return nil
+
+	case "learn":
+		p.learningCommand()
 		return nil
 
 	case "audit":
@@ -6954,6 +6983,17 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	case taskActionFail:
 		if p.task.Fail != nil {
 			p.PublishTask(p.task.Fail(reason))
+		}
+	}
+
+	// P6: a non-blocking learning checkpoint. It appears only when the task
+	// exercised consequential judgment, and it never waits for an answer: the
+	// task has already reached its terminal transition.
+	if action == taskActionComplete || action == taskActionCompleteLimited || action == taskActionReview {
+		if p.autonomy.Learning != nil {
+			if text, ok := p.autonomy.Learning(); ok {
+				p.PublishNotice(text)
+			}
 		}
 	}
 

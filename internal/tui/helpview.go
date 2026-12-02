@@ -130,6 +130,7 @@ var Keybindings = []ShortcutSpec{
 	{Keys: "Ctrl+C", Description: "Interrupt the turn, clear the prompt, or close an overlay.", Category: ShortcutGroupSession},
 	{Keys: "Ctrl+D", Description: "Exit when the prompt is empty and idle; else delete forward.", Category: ShortcutGroupSession},
 	{Keys: "Ctrl+S", Description: "Open the $sup support surface.", Category: ShortcutGroupSession},
+	{Keys: "Shift+Tab", Description: "Toggle autonomy between manual and adaptive; /permissions still owns authority.", Category: ShortcutGroupSession},
 
 	{Keys: "?", Description: "Open this Command & Help Center (empty prompt).", Category: ShortcutGroupWorkspace},
 	{Keys: "!", Description: "Run a shell command directly in the workspace.", Category: ShortcutGroupWorkspace},

@@ -1419,8 +1419,10 @@ naming tools that are already offered. It cannot add, remove, or reorder a tool
 reorder would cost the provider's cached prefix to convey a preference the
 guidance line states for free. It cannot grant a capability, bypass the security
 gate, change evidence/sufficiency, or mark a task complete. The model still chooses the action; the control plane still
-decides; the safety boundary is unchanged. `/experience` is a read-only
-inspection surface except for explicit human `retire`/`reject` commands.
+decides; the safety boundary is unchanged. `/settings → Experience` is the
+user-facing projection (useful, under review, dismissed); the hidden
+`/experience` alias remains a read-only diagnostic view except for explicit
+human `retire`/`reject` commands.
 
 Cold start is a no-op: an empty store and a nil advisor preserve the previous
 behaviour exactly.
@@ -1745,8 +1747,10 @@ outcome),
 credential roster, an API-key modal collects the credential — pasted or
 detected — then a wizard: validated model list → saved key + settings),
 `/disconnect`
-(file/explicit keys only; env/shell keys say where to unset), `/experience`
-(inspect or retire verified execution experience). Presentation
+(file/explicit keys only; env/shell keys say where to unset), `/activity`
+(read-only execution history), `/settings` (autonomy, experience, interface),
+and the hidden `/experience` compatibility alias for deep inspection.
+Presentation
 differs; decisions do not. Commands parse before anything reaches the
 model; a bare `/` is a path. `$sup <question>` opens the ephemeral support
 surface (a SUP-role interaction that is never persisted and never enters the

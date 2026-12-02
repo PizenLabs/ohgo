@@ -5,6 +5,39 @@ immutable.
 
 ## [Unreleased]
 
+### Added
+
+- `Shift+Tab` toggles autonomy between `MANUAL` and `ADAPTIVE` on the composer
+  and in `/settings`. The status bar shows `adaptive` only while the widened
+  policy is active; authority remains owned by `/permissions`.
+- `/activity` is the read-only execution history: one row per action, joining
+  the authorization decision with its observed result, verification, and the
+  autonomy mode that decided the prompt. A ledger write failure is fail-soft and
+  surfaced as one diagnosable line.
+- `/settings` now has Autonomy and Experience domains. Experience projects
+  value, not lifecycle: useful (promoted/monitored), under review (candidate or
+  validated, count only), and dismissed (rejected/retired, count only).
+
+### Changed
+
+- `/autonomy`, `/learn`, `/experience`, and `/ledger` are hidden compatibility
+  aliases. They stay runnable for scripts but no longer appear in autocomplete
+  or `/help`. Learning remains automatic and non-blocking after a task reaches
+  its terminal transition.
+- A capability no longer automatically earns a top-level command; the rule is
+  now part of `OHGO_ARCHITECTURE_MAP.md` §7.2.
+
+### Fixed
+
+- The action ledger is now proven end to end: the production loop constructor
+  installs the store, a real tool call records a joinable decision/result pair,
+  and a human refusal shows the effective `DENY` in `/activity`. A successful
+  grant confirmation is no longer counted as a second decision, so activity
+  keeps the human `APPROVE` and candidate/reflection counts stay accurate.
+- Learning reflection requires a task identity. Without one it stays silent
+  instead of attributing an older task's denials or failures to the task that
+  just ended.
+
 ## [v0.1.4] - 2026-12-02
 
 ### Added

@@ -108,11 +108,100 @@ func experienceOutcome(action taskAction) string {
 	}
 }
 
-// experienceCommand handles /experience [list|show|retire|reject].
+// ExperienceValue is the user-facing projection of the internal lifecycle.
 //
-// It is read-only unless the human explicitly retires or rejects a record. The
-// handler is not model-reachable and cannot change authority, evidence, or a
-// task's completion.
+// The lifecycle (candidate, monitored, promoted, rejected, retired) is
+// implementation vocabulary. A human asks three things instead: is this
+// useful, is it under review, or was it dismissed?
+type ExperienceValue string
+
+const (
+	// ExperienceUseful means the record is active and may guide a path.
+	ExperienceUseful ExperienceValue = "useful"
+	// ExperienceUnderReview means the evidence is not yet sufficient to act on.
+	ExperienceUnderReview ExperienceValue = "under review"
+	// ExperienceDismissed means the record was rejected or retired.
+	ExperienceDismissed ExperienceValue = "dismissed"
+)
+
+// ExperienceValueFor projects one stored status onto the user vocabulary.
+func ExperienceValueFor(status string) ExperienceValue {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "promoted", "monitored":
+		return ExperienceUseful
+	case "rejected", "retired":
+		return ExperienceDismissed
+	default:
+		// Candidate and validated records are evidence, not guidance.
+		return ExperienceUnderReview
+	}
+}
+
+// ExperienceCounts returns the projected value counts for one snapshot.
+func ExperienceCounts(views []ExperienceView) (useful, review, dismissed int) {
+	for _, view := range views {
+		switch ExperienceValueFor(view.Status) {
+		case ExperienceUseful:
+			useful++
+		case ExperienceDismissed:
+			dismissed++
+		default:
+			review++
+		}
+	}
+	return useful, review, dismissed
+}
+
+// FormatExperienceReport renders the bounded, user-facing learning summary.
+//
+// Active lessons are shown with their statement; under-review and dismissed
+// records stay counts. Raw observation totals, contradiction counters, and
+// candidate identifiers are diagnostic detail, not a primary surface, and
+// speculative candidates never become recommendations here.
+func FormatExperienceReport(views []ExperienceView) string {
+	useful, review, dismissed := ExperienceCounts(views)
+	if useful == 0 && review == 0 && dismissed == 0 {
+		return "no learned experience yet: lessons appear only after repeated evidence"
+	}
+	var sb strings.Builder
+	sb.WriteString("learned experience")
+	if useful == 0 {
+		sb.WriteString("\n  no validated lessons yet")
+	} else {
+		fmt.Fprintf(&sb, "\n  useful (%d, applied automatically)", useful)
+		shown := 0
+		for _, view := range views {
+			if ExperienceValueFor(view.Status) != ExperienceUseful {
+				continue
+			}
+			if shown == 3 {
+				fmt.Fprintf(&sb, "\n  … %d more", useful-shown)
+				break
+			}
+			sb.WriteString("\n    ")
+			sb.WriteString(oneLineText(view.Statement))
+			if hint := oneLineText(view.Hint); hint != "" {
+				sb.WriteString("\n      ")
+				sb.WriteString(hint)
+			}
+			shown++
+		}
+	}
+	if review > 0 {
+		fmt.Fprintf(&sb, "\n  under review: %d (evidence not yet sufficient; stays internal)", review)
+	}
+	if dismissed > 0 {
+		fmt.Fprintf(&sb, "\n  dismissed: %d (rejected or retired; not applied)", dismissed)
+	}
+	return sb.String()
+}
+
+// experienceCommand handles the hidden compatibility command.
+//
+// The user-facing surface is /settings → Experience. This command remains a
+// diagnostic escape hatch for scripts and deep inspection. It is read-only
+// unless the human explicitly retires or rejects a record, and it cannot
+// change authority, evidence, or a task's completion.
 func (p *Program) experienceCommand(args []string) {
 	action := "list"
 	rest := []string{}
@@ -126,18 +215,7 @@ func (p *Program) experienceCommand(args []string) {
 	}
 	switch action {
 	case "list":
-		views := p.experience.List()
-		if len(views) == 0 {
-			p.state.Apply(Notice{Text: "no execution experience recorded"})
-			return
-		}
-		var sb strings.Builder
-		sb.WriteString("execution experience (active first):")
-		for _, view := range views {
-			sb.WriteString("\n  ")
-			sb.WriteString(formatExperienceRow(view))
-		}
-		p.state.Apply(Notice{Text: sb.String()})
+		p.state.Apply(Notice{Text: FormatExperienceReport(p.experience.List())})
 		return
 	case "show":
 		if len(rest) == 0 {
@@ -216,24 +294,17 @@ func (p *Program) resolveExperienceID(query string) string {
 	return query
 }
 
-// formatExperienceRow renders one bounded list row.
-func formatExperienceRow(view ExperienceView) string {
-	status := string(view.Status)
-	active := " "
-	if view.Active {
-		active = "*"
-	}
-	return fmt.Sprintf("%s %s %-10s %-20s obs=%d contras=%d %s",
-		active, shortExperienceID(view.ID), status, view.Kind, view.Observations,
-		view.Contradictions, oneLineText(view.Statement))
-}
-
 // formatExperienceTrace renders the complete explanation without raw payloads.
+//
+// The value projection leads; the stored lifecycle status and evidence counts
+// remain available because the human asked for this specific record.
 func formatExperienceTrace(trace ExperienceTrace) string {
 	view := trace.View
 	var sb strings.Builder
 	sb.WriteString("experience ")
 	sb.WriteString(shortExperienceID(view.ID))
+	sb.WriteString("\nvalue: ")
+	sb.WriteString(string(ExperienceValueFor(view.Status)))
 	sb.WriteString("\nstatus: ")
 	sb.WriteString(view.Status)
 	if trace.Applied {

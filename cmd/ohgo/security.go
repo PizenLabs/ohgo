@@ -9,6 +9,8 @@ import (
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/config"
+	"github.com/PizenLabs/ohgo/internal/continuity/ledger"
+	"github.com/PizenLabs/ohgo/internal/control/autonomy"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/execution/tools"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
@@ -100,6 +102,19 @@ type securityGate struct {
 	taskID func() string
 	// sessionID binds grants to the session.
 	sessionID string
+	// autonomyPolicy is the human's autonomy policy. It modifies execution
+	// policy only: the security kernel still decides whether the action is
+	// permitted at all.
+	autonomyPolicy *autonomyPolicy
+	// ledger records the decision and, at the turn boundary, its outcome. It is
+	// optional: a nil store leaves behaviour exactly as it was.
+	ledger *ledger.Store
+	// ledgerWrites and ledgerFailures are telemetry about the audit trail
+	// itself. Append errors are deliberately non-fatal, so without a counter a
+	// broken ledger would be indistinguishable from "nothing ran yet".
+	ledgerWrites    int
+	ledgerFailures  int
+	ledgerLastError string
 }
 
 // SetAsk installs the trusted human approval interaction after construction.
@@ -134,10 +149,41 @@ func (g *securityGate) SetTaskSource(source func() string) {
 	g.mu.Unlock()
 }
 
+// SetLedger installs the durable action ledger. A nil store disables recording.
+//
+// Ledger failures are deliberately swallowed: an audit trail must never become
+// a new way for execution to fail.
+func (g *securityGate) SetLedger(store *ledger.Store) {
+	g.mu.Lock()
+	g.ledger = store
+	g.mu.Unlock()
+}
+
+// LedgerStore returns the installed ledger, or nil.
+//
+// It exists for the human inspection surface. Callers may read it; only the
+// gate appends.
+func (g *securityGate) LedgerStore() *ledger.Store {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.ledger
+}
+
 // Evaluate implements agent.Authorizer.
-func (g *securityGate) Evaluate(call ai.ToolCall, tool agent.Tool) security.Decision {
+func (g *securityGate) Evaluate(call ai.ToolCall, tool agent.Tool) (decision security.Decision) {
 	taskID, sessionID := g.identity()
 	req := securityRequest(g.root, tool, call.Arguments, call.ID, taskID, sessionID)
+	// Eligibility runs after the security decision and before the ledger, so
+	// both the caller and the record see the outcome that actually applies.
+	// It can only upgrade APPROVE to AUTO; DENY never reaches execution.
+	defer func() {
+		class, verdict := g.assess(req)
+		decision = applyVerdict(decision, verdict)
+		g.recordDecision(req, decision, class)
+	}()
 	// A shell command is the one capability whose filesystem targets are
 	// carried in text. The bash tool refuses an outside read before it runs;
 	// this is the same decision at the authorization boundary, so a host that
@@ -187,6 +233,184 @@ func (g *securityGate) Evaluate(call ai.ToolCall, tool agent.Tool) security.Deci
 		return g.policy.Evaluate(req, g.authorityInForce(), nil)
 	}
 	return g.policy.Evaluate(req, g.authorityInForce(), &grant)
+}
+
+// assess derives the action class and eligibility verdict once, so the record
+// and the decision cannot disagree about what the action was.
+func (g *securityGate) assess(req security.Request) (autonomy.Class, autonomy.Verdict) {
+	command := executionCommand(req)
+	network := tools.CommandNetwork(command)
+	sensitive := tools.CommandSensitive(command)
+	opaque := command != "" && !tools.CommandLocal(command)
+	input := autonomy.Input{
+		Mode:      g.autonomyMode(),
+		Request:   req,
+		Network:   network,
+		Sensitive: sensitive,
+		Opaque:    opaque,
+	}
+	return autonomy.Classify(req, network, sensitive, opaque), autonomy.Evaluate(input)
+}
+
+// applyVerdict upgrades an already-permitted action to automatic execution.
+//
+// It never touches a refusal: eligibility answers "may this run unprompted",
+// not "may this run". Keeping the upgrade one-directional is what makes the
+// authority gate and the safety gate independent.
+func applyVerdict(d security.Decision, v autonomy.Verdict) security.Decision {
+	if d.Outcome != security.OutcomeApprove || !v.Auto {
+		return d
+	}
+	d.Outcome = security.OutcomeAuto
+	d.Rule = "adaptive_eligible"
+	d.Reason = fmt.Sprintf("adaptive autonomy: %s (%s)", v.Reason, v.Class)
+	return d
+}
+
+// recordDecision appends the authorization decision to the ledger.
+//
+// It records the decision the caller is about to act on, not a prediction.
+func (g *securityGate) recordDecision(req security.Request, d security.Decision, class autonomy.Class) {
+	g.mu.Lock()
+	store := g.ledger
+	g.mu.Unlock()
+	if store == nil {
+		return
+	}
+	command := executionCommand(req)
+	g.appendLedger(store, ledger.Record{
+		Stage:         ledger.StageDecision,
+		ActionID:      req.OperationID,
+		TaskID:        req.TaskID,
+		SessionID:     req.SessionID,
+		Workspace:     workspaceOf(g.authorityInForce()).Label(),
+		Autonomy:      string(g.autonomyMode()),
+		Tool:          req.ToolName,
+		ActionClass:   string(class),
+		Capability:    string(req.Capability),
+		Risk:          string(req.Risk),
+		Scope:         string(req.Scope.Class),
+		Command:       command,
+		Network:       tools.CommandNetwork(command),
+		Mutates:       req.Mutates,
+		PolicyOutcome: string(d.Outcome),
+		PolicyRule:    d.Rule,
+		PolicyVersion: autonomy.PolicyVersion,
+		Reason:        d.Reason,
+	})
+}
+
+// RecordTurn appends one result record per executed tool call.
+//
+// It is called from the turn hook, after execution, so the ledger links the
+// authorization decision to what the runtime actually observed. It records
+// only structured fields: never tool output, transcript, or model prose.
+func (g *securityGate) RecordTurn(turn agent.Turn) {
+	g.mu.Lock()
+	store := g.ledger
+	g.mu.Unlock()
+	if store == nil {
+		return
+	}
+	taskID, sessionID := g.identity()
+	for _, out := range turn.Results {
+		rec := ledger.Record{
+			Stage:     ledger.StageResult,
+			ActionID:  out.CallID,
+			TaskID:    taskID,
+			SessionID: sessionID,
+			Workspace: workspaceOf(g.authorityInForce()).Label(),
+			Tool:      out.ToolName,
+			Files:     out.Result.AffectedPaths,
+			Verified:  out.Result.Verifies,
+			Failed:    out.Result.IsError,
+			Executes:  out.Result.Executes,
+			Finished:  out.Result.Finished,
+		}
+		if out.Authorization != nil {
+			rec.Capability = string(out.Authorization.Capability)
+			rec.Risk = string(out.Authorization.Risk)
+			rec.Scope = string(out.Authorization.Scope.Class)
+			rec.Mutates = out.Authorization.Mutates
+			rec.PolicyOutcome = string(out.Authorization.Outcome)
+			rec.PolicyRule = out.Authorization.Rule
+		}
+		g.appendLedger(store, rec)
+	}
+}
+
+// appendLedger writes one record and counts the attempt.
+//
+// The append is fail-soft by contract: a broken audit trail must never change
+// an authorization or fail an execution. The counters are the diagnostic seam
+// that keeps that failure visible instead of silent.
+func (g *securityGate) appendLedger(store *ledger.Store, rec ledger.Record) {
+	err := store.Append(rec)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err != nil {
+		g.ledgerFailures++
+		g.ledgerLastError = err.Error()
+		return
+	}
+	g.ledgerWrites++
+}
+
+// LedgerHealth reports the path, successful writes, failures, and last failure
+// reason for the installed ledger. A nil store reports an empty path.
+func (g *securityGate) LedgerHealth() (path string, writes, failures int, lastError string) {
+	if g == nil {
+		return "", 0, 0, ""
+	}
+	g.mu.Lock()
+	store := g.ledger
+	writes, failures, lastError = g.ledgerWrites, g.ledgerFailures, g.ledgerLastError
+	g.mu.Unlock()
+	if store != nil {
+		path = store.Path()
+	}
+	return path, writes, failures, lastError
+}
+
+// autonomyMode resolves the policy, defaulting to Manual for an unset or
+// invalid source. A typo must never mean "more autonomy".
+func (g *securityGate) autonomyMode() autonomy.Mode {
+	if g == nil {
+		return autonomy.Manual
+	}
+	g.mu.Lock()
+	policy := g.autonomyPolicy
+	g.mu.Unlock()
+	mode := policy.Mode()
+	if !mode.Valid() {
+		return autonomy.Manual
+	}
+	return mode
+}
+
+// AutonomyMode reports the policy in force. It is the read side of the human
+// toggle; it never changes eligibility by itself.
+func (g *securityGate) AutonomyMode() autonomy.Mode { return g.autonomyMode() }
+
+// SetAutonomyMode changes the policy for the next decision. An invalid mode is
+// refused, so a typo can never widen autonomy.
+func (g *securityGate) SetAutonomyMode(mode autonomy.Mode) {
+	if g == nil || !mode.Valid() {
+		return
+	}
+	g.mu.Lock()
+	policy := g.autonomyPolicy
+	g.mu.Unlock()
+	policy.Set(mode)
+}
+
+// executionCommand returns the shell command a request carries, when the
+// capability is process execution. A non-exec request has no command text.
+func executionCommand(req security.Request) string {
+	if req.Capability != security.CapabilityExec {
+		return ""
+	}
+	return strings.TrimSpace(req.Summary)
 }
 
 // Approve implements agent.Authorizer.
@@ -272,6 +496,14 @@ func (g *securityGate) identity() (taskID, sessionID string) {
 		taskID = strings.TrimSpace(source())
 	}
 	return taskID, sessionID
+}
+
+// CurrentTaskID reports the task the gate is currently bound to, or "".
+//
+// It is read-only and exists for the ledger and learning surfaces.
+func (g *securityGate) CurrentTaskID() string {
+	taskID, _ := g.identity()
+	return taskID
 }
 
 // grantFor records the authority one approval established.
@@ -621,12 +853,13 @@ func argString(args map[string]any, key string) string {
 // later; a nil ask fails APPROVE closed until it is set.
 func (o options) newSecurityGate(ask func(ai.ToolCall, agent.Approval) (bool, string)) *securityGate {
 	return &securityGate{
-		root:        o.root,
-		grants:      security.NewGrantStore(),
-		authority:   o.authority,
-		fallback:    o.authority(),
-		ask:         ask,
-		autoApprove: o.autoApprove,
-		settings:    &o.settings,
+		root:           o.root,
+		grants:         security.NewGrantStore(),
+		authority:      o.authority,
+		fallback:       o.authority(),
+		ask:            ask,
+		autoApprove:    o.autoApprove,
+		settings:       &o.settings,
+		autonomyPolicy: newAutonomyPolicy(adaptiveMode(o.adaptive)),
 	}
 }

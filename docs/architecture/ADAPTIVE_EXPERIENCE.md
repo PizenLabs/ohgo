@@ -164,10 +164,17 @@ second task record and cannot restore or complete a task.
 
 ## 9. Inspection
 
-`/experience list` shows active and historical records. `/experience show <id>`
-shows the incident, lesson, hint, context, scope, observations,
-contradictions, regression, last validation, and transition trail.
-`/experience retire|reject <id>` are human actions.
+The user-facing surface is `/settings → Experience`. It projects value, not
+lifecycle: promoted or monitored records appear as **useful** lessons with their
+statement; candidates and validated records stay **under review** as a count;
+rejected and retired records appear as **dismissed**. Raw observation counts,
+contradiction counts, and record identifiers stay internal unless the human asks
+for one record. `/experience` remains a hidden compatibility alias for that
+diagnostic view; a candidate is never rendered as a recommendation.
+
+`/experience show <id>` shows the value, incident, lesson, hint, context, scope,
+observations, contradictions, regression, last validation, and transition
+trail. `/experience retire|reject <id>` are human actions.
 
 The same information is available through `Engine.List` and `Engine.Explain`.
 No transcript reconstruction is required.

@@ -26,14 +26,32 @@ const (
 	// change execution authority.
 	settingsSectionInterface = "INTERFACE"
 
+	// settingsSectionAutonomy groups the execution policy that decides whether
+	// an already-permitted action needs a prompt. It never changes authority.
+	settingsSectionAutonomy = "AUTONOMY"
+
+	// settingsSectionExperience groups learned-behaviour visibility. It
+	// configures nothing the engine does not already own.
+	settingsSectionExperience = "EXPERIENCE"
+
 	// settingsSectionCleanup groups transcript retention preferences.
 	settingsSectionCleanup = "CLEANUP"
 
 	// settingsTaskRailLabel and its descriptions name the trigger and the
 	// fallback so the toggle never needs a second explanatory row.
 	settingsTaskRailLabel = "Task rail"
-	settingsTaskRailOn    = "Shown only while an execution request has open todos. Questions and finished work keep the full-width transcript."
-	settingsTaskRailOff   = "Hidden for every request. Todos remain in the transcript and /task."
+	settingsTaskRailOn    = "Shown only while an execution request has open todos."
+	settingsTaskRailOff   = "Hidden for every request; todos remain in /task."
+
+	// Autonomy, experience, and activity rows. The notes state the policy
+	// boundary once, so the settings screen never duplicates the security
+	// kernel's rules. They stay one line on a normal terminal: the surface is
+	// a control panel, not a document.
+	settingsAutonomyLabel    = "Mode"
+	settingsAutonomyManual   = "Every approval asks; /permissions owns authority."
+	settingsAutonomyAdaptive = "Eligible local checks and bounded writes run unprompted; authority unchanged."
+	settingsExperienceLabel  = "Lessons"
+	settingsExperienceNote   = "Validated lessons apply automatically; raw observations stay internal."
 
 	// Cleanup rows and their values. Labels are words, never bare glyphs.
 	settingsAutoPruneLabel   = "Auto-Prune Sessions"
@@ -46,6 +64,8 @@ const (
 // Settings row indexes, in render order.
 const (
 	settingsRowTaskRail = iota
+	settingsRowAutonomy
+	settingsRowExperience
 	settingsRowAutoPrune
 	settingsRowKeepRecent
 	settingsRowManualClean
@@ -64,12 +84,21 @@ const DefaultKeepRecentSessions = session.DefaultKeepRecent
 type SettingsState struct {
 	// Cursor is the highlighted preference row.
 	Cursor int
+	// Autonomy is the policy in force when the surface opened, refreshed after
+	// an in-place toggle. It is a projection of the gate's policy, never a
+	// second copy the settings screen may write on its own.
+	Autonomy string
+	// ExperienceUseful and ExperienceReview are the projected lesson counts;
+	// the raw records stay out of settings.
+	ExperienceUseful int
+	ExperienceReview int
 	// AutoPrune and KeepRecent mirror the durable cleanup values while the
 	// surface is open. They are a snapshot of host-owned settings, refreshed
 	// through state events when a row changes.
 	AutoPrune  bool
 	KeepRecent int
-	// Notice reports the last manual-clean outcome or a persistence failure.
+	// Notice reports the last manual-clean outcome, a selected detail view, or
+	// a persistence failure.
 	Notice string
 }
 
@@ -116,12 +145,13 @@ func RenderSettingsModal(view SettingsState, taskRailEnabled bool, pal *Palette,
 	return renderModalFrameWithFooter(settingsModalTitle, content, settingsFooterBar(pal, interior), pal, interior)
 }
 
-// settingsContent builds the dialog body: an interface section with the
-// current task-rail value, then the cleanup section with retention and an
-// explicit manual action.
+// settingsContent builds the dialog body: the interface preference, the two
+// execution-policy domains (autonomy and learned experience), and cleanup.
+// Activity is inspection, not configuration, so it stays on /activity rather
+// than being embedded here.
 func settingsContent(view SettingsState, taskRailEnabled bool, pal *Palette, interior int) []string {
+	mode := normalizeAutonomyLabel(view.Autonomy)
 	rows := []string{statusSectionHeader(settingsSectionInterface, interior)}
-	rows = append(rows, "")
 	rows = append(rows, settingsToggleRow(view.Cursor == settingsRowTaskRail, settingsTaskRailLabel, taskRailEnabled, pal, interior))
 	description := settingsTaskRailOn
 	if !taskRailEnabled {
@@ -130,8 +160,24 @@ func settingsContent(view SettingsState, taskRailEnabled bool, pal *Palette, int
 	rows = append(rows, settingsDescription(description, pal, interior)...)
 
 	rows = append(rows, "")
-	rows = append(rows, statusSectionHeader(settingsSectionCleanup, interior))
+	rows = append(rows, statusSectionHeader(settingsSectionAutonomy, interior))
+	rows = append(rows, settingsValueRow(view.Cursor == settingsRowAutonomy, settingsAutonomyLabel,
+		mode, pal.Choice, pal, interior))
+	autonomyNote := settingsAutonomyManual
+	if mode == "adaptive" {
+		autonomyNote = settingsAutonomyAdaptive
+	}
+	rows = append(rows, settingsDescription(autonomyNote, pal, interior)...)
+
 	rows = append(rows, "")
+	rows = append(rows, statusSectionHeader(settingsSectionExperience, interior))
+	experienceValue := fmt.Sprintf("%d useful · %d review", view.ExperienceUseful, view.ExperienceReview)
+	rows = append(rows, settingsValueRow(view.Cursor == settingsRowExperience, settingsExperienceLabel,
+		experienceValue, pal.ToolDone, pal, interior))
+	rows = append(rows, settingsDescription(settingsExperienceNote, pal, interior)...)
+
+	rows = append(rows, "")
+	rows = append(rows, statusSectionHeader(settingsSectionCleanup, interior))
 	rows = append(rows, settingsToggleRow(view.Cursor == settingsRowAutoPrune, settingsAutoPruneLabel, view.AutoPrune, pal, interior))
 	rows = append(rows, settingsValueRow(view.Cursor == settingsRowKeepRecent, settingsKeepRecentLabel,
 		fmt.Sprintf("%d", normalizeKeepRecent(view.KeepRecent)), pal.ToolDone, pal, interior))
@@ -143,6 +189,15 @@ func settingsContent(view SettingsState, taskRailEnabled bool, pal *Palette, int
 			pal.ToolRun.Render(TruncateToWidth(sanitizeInline(view.Notice), maxInt(interior-statusFieldIndent, 1))))
 	}
 	return rows
+}
+
+// normalizeAutonomyLabel clamps an unknown value to the safe default, so the
+// settings screen can never render an empty or invented policy name.
+func normalizeAutonomyLabel(mode string) string {
+	if strings.EqualFold(strings.TrimSpace(mode), "adaptive") {
+		return "adaptive"
+	}
+	return "manual"
 }
 
 // settingsDescription renders a muted explanatory paragraph at the dialog's
@@ -235,6 +290,33 @@ func (p *Program) openSettings() {
 		return
 	}
 	p.state.Apply(SettingsOpened{})
+	p.refreshSettingsSnapshot()
+}
+
+// refreshSettingsSnapshot projects the hooks' current values into the open
+// settings surface. It never changes the policy it reports.
+func (p *Program) refreshSettingsSnapshot() {
+	view := p.state.SettingsModal
+	if view == nil {
+		return
+	}
+	if p.autonomy.Mode != nil {
+		view.Autonomy = normalizeAutonomyLabel(p.autonomy.Mode())
+	} else {
+		view.Autonomy = normalizeAutonomyLabel(p.state.Status.Autonomy)
+	}
+	useful, review, _ := p.experienceCounts()
+	view.ExperienceUseful, view.ExperienceReview = useful, review
+}
+
+// experienceCounts projects the optional experience layer to the two counts
+// settings exposes. A host without the layer reports zero, not an invented
+// history.
+func (p *Program) experienceCounts() (useful, review, dismissed int) {
+	if p.experience.List == nil {
+		return 0, 0, 0
+	}
+	return ExperienceCounts(p.experience.List())
 }
 
 // closeSettings dismisses the preferences surface.
@@ -247,6 +329,10 @@ func (p *Program) handleSettingsKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "up", "k":
 		p.state.Apply(SettingsMoved{Delta: -1})
+	case "shift+tab":
+		// Shift+Tab is the global autonomy chord, so it means the same thing
+		// inside settings as it does on the composer: toggle the policy.
+		p.toggleAutonomy()
 	case "down", "j":
 		p.state.Apply(SettingsMoved{Delta: 1})
 	case "left", "h", "-":
@@ -270,11 +356,24 @@ func (p *Program) activateSettingsRow() {
 	switch view.Cursor {
 	case settingsRowTaskRail:
 		p.toggleTaskRail()
+	case settingsRowAutonomy:
+		p.toggleAutonomy()
+	case settingsRowExperience:
+		p.state.Apply(SettingsNoticed{Text: FormatExperienceReport(p.experienceList())})
 	case settingsRowAutoPrune:
 		p.setCleanupSettings(!p.state.AutoPruneEnabled, p.state.KeepRecentMax)
 	case settingsRowManualClean:
 		p.runManualClean()
 	}
+}
+
+// experienceList returns the hook's snapshot, or nil when the host did not
+// install the optional layer.
+func (p *Program) experienceList() []ExperienceView {
+	if p.experience.List == nil {
+		return nil
+	}
+	return p.experience.List()
 }
 
 // toggleTaskRail flips the preference and persists it through the host seam.

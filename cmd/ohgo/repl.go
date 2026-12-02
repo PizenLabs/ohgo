@@ -9,12 +9,14 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/commit"
 	"github.com/PizenLabs/ohgo/internal/continuity/session"
+	"github.com/PizenLabs/ohgo/internal/control/autonomy"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/state"
 	"github.com/PizenLabs/ohgo/internal/tui"
@@ -114,6 +116,102 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 				for _, id := range h.ModelList() {
 					_, _ = fmt.Fprintln(out, "  "+id)
 				}
+				continue
+			case "autonomy":
+				if h.security == nil {
+					_, _ = fmt.Fprintln(out, "autonomy control is unavailable in this session")
+					continue
+				}
+				action := "status"
+				if len(command.Args) > 0 {
+					action = strings.ToLower(command.Args[0])
+				}
+				switch action {
+				case "status":
+					_, _ = fmt.Fprintln(out, tui.FormatAutonomyStatus(string(h.security.AutonomyMode())))
+				case "candidates":
+					candidates, err := policyCandidates(h.security)
+					if err != nil {
+						_, _ = fmt.Fprintln(out, "policy candidates: "+err.Error())
+						continue
+					}
+					_, _ = fmt.Fprintln(out, tui.FormatPolicyCandidates(candidates))
+				default:
+					mode, ok := autonomy.ParseMode(action)
+					if !ok {
+						_, _ = fmt.Fprintf(out, "autonomy: unknown mode %q: use manual or adaptive\n", action)
+						continue
+					}
+					h.security.SetAutonomyMode(mode)
+					_, _ = fmt.Fprintln(out, "autonomy: "+string(mode))
+				}
+				continue
+			case "learn":
+				if h.security == nil {
+					_, _ = fmt.Fprintln(out, "learning checkpoints are unavailable in this session")
+					continue
+				}
+				text, ok := learningCheckpoint(h.security)
+				if !ok {
+					_, _ = fmt.Fprintln(out, "no meaningful learning checkpoint for this task")
+					continue
+				}
+				_, _ = fmt.Fprintln(out, text)
+				continue
+			case "activity", "ledger":
+				limit := 20
+				if len(command.Args) > 0 {
+					n, err := strconv.Atoi(command.Args[0])
+					if err != nil || n <= 0 {
+						_, _ = fmt.Fprintln(out, "usage: /activity [n] (positive row count)")
+						continue
+					}
+					if n > 200 {
+						n = 200
+					}
+					limit = n
+				}
+				rows, err := ledgerRows(h.security, limit)
+				if err != nil {
+					_, _ = fmt.Fprintln(out, "activity: "+err.Error())
+					continue
+				}
+				_, _ = fmt.Fprintln(out, tui.FormatActivityReport(rows))
+				if note := ledgerHealthNote(h.security); note != "" {
+					_, _ = fmt.Fprintln(out, note)
+				}
+				continue
+			case "settings":
+				// The plain REPL has no modal surface, so settings prints its
+				// configuration domains and accepts the one policy change that
+				// the full-screen UI exposes through Shift+Tab.
+				if len(command.Args) > 0 {
+					if !strings.EqualFold(command.Args[0], "autonomy") || len(command.Args) != 2 {
+						_, _ = fmt.Fprintln(out, "usage: /settings [autonomy manual|adaptive]")
+						continue
+					}
+					if h.security == nil {
+						_, _ = fmt.Fprintln(out, "autonomy control is unavailable in this session")
+						continue
+					}
+					mode, ok := autonomy.ParseMode(command.Args[1])
+					if !ok {
+						_, _ = fmt.Fprintf(out, "autonomy: unknown mode %q: use manual or adaptive\n", command.Args[1])
+						continue
+					}
+					h.security.SetAutonomyMode(mode)
+					_, _ = fmt.Fprintln(out, "autonomy: "+string(mode))
+					continue
+				}
+				mode := "manual"
+				if h.security != nil {
+					mode = string(h.security.AutonomyMode())
+				}
+				_, _ = fmt.Fprintf(out, "settings\n  autonomy: %s  (/settings autonomy manual|adaptive)\n"+
+					"  authority: %s  (/permissions in the full-screen UI)\n"+
+					"  activity: /activity\n"+
+					"  experience: applied automatically after each task\n",
+					mode, h.workspace)
 				continue
 			case "status":
 				_, _ = fmt.Fprintln(out, h.StatusReport(history, 0, "full-screen UI only", false))

@@ -403,6 +403,8 @@ func runSession(cmd *cobra.Command, args []string) error {
 			return ""
 		}))
 		installExperience(program, opts.root, opts.projectID)
+		installAutonomy(program, opts)
+		program.PublishAutonomy(string(opts.security.AutonomyMode()))
 		program.SetCompletionContext(opts.root, structuralResolver(loop.Tools()))
 		// A grant is bound to the task it was approved for, when the task layer
 		// knows one. The task remains authoritative for continuity; the gate
@@ -635,7 +637,9 @@ func runSession(cmd *cobra.Command, args []string) error {
 		// The program owns turn output and persistence here (transcript via
 		// events, store via runTurn): the loop's hooks must stay silent, or
 		// every turn prints raw text over the alt-screen and persists twice.
-		loop.SetTurnHook(nil)
+		// The one exception is the ledger: it records structured fields only
+		// and emits nothing, so the result stage is not lost in the TUI path.
+		loop.SetTurnHook(func(turn agent.Turn) { opts.security.RecordTurn(turn) })
 		loop.SetCompactHook(func(result agent.CompactResult) {
 			mode := result.Mode
 			if mode == "" {
