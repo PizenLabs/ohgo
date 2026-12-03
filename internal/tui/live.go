@@ -1017,9 +1017,11 @@ func liveStatusLine(s State, pal *Palette, layout Layout) string {
 		// is doing, without painting text that may be withdrawn.
 		parts = append(parts, "verifying evidence…")
 	}
-	// Shutting down is the one non-idle state no active telemetry row claims:
-	// the turn is already leaving, so the footer keeps the phase word.
-	if runtime := DeriveRuntime(s); runtime == RuntimeShuttingDown {
+	// Shutting down and an open review are the resting states no active
+	// telemetry row claims: the turn is already settled, so the footer keeps
+	// the phase word. A review must not read as an idle footer after its turn
+	// footer has scrolled away.
+	if runtime := DeriveRuntime(s); runtime == RuntimeShuttingDown || runtime == RuntimeReview {
 		parts = append(parts, RuntimeMarker(runtime)+" "+string(runtime))
 	}
 	if s.Status.Model != "" {
