@@ -41,6 +41,7 @@ func TestGryLive(t *testing.T) {
 			"index_status":         "read",
 			"check_index_coverage": "read",
 			"detect_changes":       "read",
+			"get_task_context":     "read",
 			"manage_adr":           "mutate",
 			"ingest_traces":        "mutate",
 		},
@@ -69,8 +70,8 @@ func TestGryLive(t *testing.T) {
 		}
 	}
 	t.Logf("discovered %d capabilities (%d tools, %d prompts)", len(discovery.Capabilities), tools, prompts)
-	if tools != 17 {
-		t.Fatalf("discovered %d tools, want 17", tools)
+	if tools != 18 {
+		t.Fatalf("discovered %d tools, want 18", tools)
 	}
 	if !strings.Contains(discovery.Instructions, "search_graph") {
 		t.Fatalf("server instructions were not surfaced: %q", discovery.Instructions)
