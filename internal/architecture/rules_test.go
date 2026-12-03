@@ -88,6 +88,7 @@ var domainOf = map[string]string{
 	"internal/update":             "application",
 	"internal/history":            "application",
 	"internal/gryhook":            "application",
+	"internal/suggest":            "application",
 	"internal/tui":                "presentation",
 	"internal/tui/design":         "presentation",
 	"internal/tui/diff":           "presentation",
