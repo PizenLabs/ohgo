@@ -2185,6 +2185,101 @@
           "description": "A default `make build` produced the Go-only adapter set, so `structure` reported `adapters: go`, `parsed_files: 0/77`, and `structural: UNSUPPORTED` even though the tree-sitter adapters existed. The capability was never missing; the default build did not compile it. The portable build still reports those sources as `UNSUPPORTED`, and `ohgo doctor` now names the rebuild command."
         }
       ]
+    },
+    "v0.1.5": {
+      "title": "What's new in v0.1.5",
+      "changes": [
+        {
+          "id": "shift-tab-toggles-autonomy-between-manual-and-ad",
+          "type": "added",
+          "title": "`Shift+Tab` toggles autonomy between `MANUAL` and `ADAPTIVE` on the composer and in `/settings`",
+          "description": "The status bar shows `adaptive` only while the widened policy is active; authority remains owned by `/permissions`."
+        },
+        {
+          "id": "activity-is-the-read-only-execution-history",
+          "type": "added",
+          "title": "`/activity` is the read-only execution history",
+          "description": "one row per action, joining the authorization decision with its observed result, verification, and the autonomy mode that decided the prompt. A ledger write failure is fail-soft and surfaced as one diagnosable line."
+        },
+        {
+          "id": "settings-now-has-autonomy-and-experience-domains",
+          "type": "added",
+          "title": "`/settings` now has Autonomy and Experience domains",
+          "description": "Experience projects value, not lifecycle: useful (promoted/monitored), under review (candidate or validated, count only), and dismissed (rejected/retired, count only)."
+        },
+        {
+          "id": "activity-defaults-to-the-current-task-and-accept",
+          "type": "added",
+          "title": "`/activity` defaults to the current task and accepts `--all` for project history",
+          "description": "An empty current-task view is distinct from an empty project view."
+        },
+        {
+          "id": "adaptive-writes-are-bounded-by-the-task-contract",
+          "type": "added",
+          "title": "Adaptive writes are bounded by the task contract's mutation scope",
+          "description": "Workspace authority still permits the path; an unnamed artifact or mutating shell command now needs approval instead of running unprompted."
+        },
+        {
+          "id": "experience-records-now-predict-the-next-observat",
+          "type": "added",
+          "title": "Experience records now predict the next observation when applied and are scored by the next",
+          "description": "terminal outcome. A prediction is judged only on behavior after the advice point, so the incident that motivated the guidance is not counted as its own miss. Repeated misses retire the guidance; prediction accuracy appears in the useful-lesson projection."
+        },
+        {
+          "id": "the-human-approval-loop-now-closes-into-a-bounde",
+          "type": "added",
+          "title": "The human approval loop now closes into a bounded Gym question",
+          "description": "After a clean approval run, a surprising refusal opens one post-task card asking whether it was a one-off or a rule. The answer changes only the next prediction; it never changes authority, execution, or a running task."
+        },
+        {
+          "id": "projection-reports-now-expose-elidedbytes-making",
+          "type": "added",
+          "title": "Projection reports now expose `ElidedBytes`, making context reclamation measurable alongside the",
+          "description": "elided-result count."
+        },
+        {
+          "id": "autonomy-learn-experience-and-ledger-are-hidden",
+          "type": "changed",
+          "title": "`/autonomy`, `/learn`, `/experience`, and `/ledger` are hidden compatibility aliases",
+          "description": "They stay runnable for scripts but no longer appear in autocomplete or `/help`. Learning remains automatic and non-blocking after a task reaches its terminal transition."
+        },
+        {
+          "id": "a-capability-no-longer-automatically-earns-a-top",
+          "type": "changed",
+          "title": "A capability no longer automatically earns a top-level command; the rule is now part of",
+          "description": "`OHGO_ARCHITECTURE_MAP.md` §7.2."
+        },
+        {
+          "id": "a-layout-request-framed-as-a-desired-state-i-wou",
+          "type": "fixed",
+          "title": "A layout request framed as a desired state (\"I would like the main screen … to occupy its own",
+          "description": "dedicated space\") is now a mutation objective. It previously classified as informational, so BUILD exposed only observation tools and the agent could see the regions but had no capability to change them. A request that merely discusses a layout stays informational."
+        },
+        {
+          "id": "a-settled-turn-whose-durable-task-is-waiting-for",
+          "type": "fixed",
+          "title": "A settled turn whose durable task is waiting for review no longer reports `idle`",
+          "description": "The resting header (and the output-first status row) names `⚠ needs review` until the task leaves `NEEDS_REVIEW`, so a review stop stays visible after the transcript scrolls and on a task with no open todos, where the task rail closes."
+        },
+        {
+          "id": "the-action-ledger-is-now-proven-end-to-end",
+          "type": "fixed",
+          "title": "The action ledger is now proven end to end",
+          "description": "the production loop constructor installs the store, a real tool call records a joinable decision/result pair, and a human refusal shows the effective `DENY` in `/activity`. A successful grant confirmation is no longer counted as a second decision, so activity keeps the human `APPROVE` and candidate/reflection counts stay accurate."
+        },
+        {
+          "id": "learning-reflection-requires-a-task-identity",
+          "type": "fixed",
+          "title": "Learning reflection requires a task identity",
+          "description": "Without one it stays silent instead of attributing an older task's denials or failures to the task that just ended."
+        },
+        {
+          "id": "ohgo-run-no-longer-panics-when-installing-the-ta",
+          "type": "fixed",
+          "title": "`ohgo run` no longer panics when installing the task-intent source before the security gate exists",
+          "description": "The one-shot host now creates the gate first, matching the interactive path."
+        }
+      ]
     }
   }
 }
