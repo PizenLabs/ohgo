@@ -51,6 +51,7 @@ type openAIRequest struct {
 	// StreamOptions asks for usage in the final chunk.
 	StreamOptions   *openAIStreamOptions `json:"stream_options,omitempty"`
 	ReasoningEffort string               `json:"reasoning_effort,omitempty"`
+	Stop            []string             `json:"stop,omitempty"`
 }
 
 type openAIStreamOptions struct {
@@ -144,6 +145,7 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request) (*Stream, erro
 	if req.Temperature != nil {
 		body.Temperature = req.Temperature
 	}
+	body.Stop = append([]string(nil), req.Stop...)
 	if req.Reasoning && req.Model.Reasoning && req.ReasoningEffort != "" {
 		body.ReasoningEffort = req.ReasoningEffort
 	}
@@ -293,15 +295,29 @@ func joinSystem(blocks []SystemPromptBlock) string {
 	return strings.Join(parts, "\n\n")
 }
 
-func toOpenAIUserContent(content []ContentBlock) ([]openAIContent, error) {
-	parts := make([]openAIContent, 0, len(content))
+// toOpenAIUserContent serializes one user turn.
+//
+// A text-only turn travels as a plain string. That is the shape every
+// Chat Completions endpoint accepts and the shape some gateways require to
+// emit a final answer: with a content-parts array they think, then stop with no
+// visible text. Only a turn that actually carries an image needs the array.
+func toOpenAIUserContent(content []ContentBlock) (any, error) {
+	var text strings.Builder
+	var parts []openAIContent
+	hasImage := false
 	for _, block := range content {
 		switch b := block.(type) {
 		case TextContent:
-			if b.Text != "" {
-				parts = append(parts, openAIContent{Type: "text", Text: b.Text})
+			if b.Text == "" {
+				continue
 			}
+			if text.Len() > 0 {
+				text.WriteString("\n\n")
+			}
+			text.WriteString(b.Text)
+			parts = append(parts, openAIContent{Type: "text", Text: b.Text})
 		case ImageContent:
+			hasImage = true
 			parts = append(parts, openAIContent{
 				Type:     "image_url",
 				ImageURL: &openAIImageURL{URL: "data:" + b.MediaType + ";base64," + b.base64()},
@@ -310,8 +326,11 @@ func toOpenAIUserContent(content []ContentBlock) ([]openAIContent, error) {
 			return nil, fmt.Errorf("ai: unsupported user content block %T", block)
 		}
 	}
-	if len(parts) == 0 {
+	if text.Len() == 0 && !hasImage {
 		return nil, fmt.Errorf("ai: user message has no sendable content")
+	}
+	if !hasImage {
+		return text.String(), nil
 	}
 	return parts, nil
 }

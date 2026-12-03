@@ -2002,7 +2002,14 @@ approval, shutting down) are computed per render, never stored.
   border block header naming the live session
   (`──────────── [Fix failing parser] ───`), with a discrete `★` when
   the session is retention-protected; the title is `promptopt`-sanitized and
-  width-bounded so it can never break the frame. `?` on an empty composer opens the
+  width-bounded so it can never break the frame. The empty composer can carry
+  one adaptive next-step ghost: after a settled turn, `suggest.Engine` asks the
+  SUP role's model for `DONE` or one `CONTINUE:` action over a thin
+  goal/conclusion/workspace slice. The ghost survives typing (hidden, then
+  restored on an emptied composer) until the next turn clears it; the right
+  arrow accepts it, Tab remains local completion, and the contextual action
+  rail yields while it is visible. A timeout, error, or `DONE` reverts to the
+  ordinary hint with no notice. `?` on an empty composer opens the
   Command & Help Center from the registry; while composing it stays literal. Overlays take
   over (transcript + composer hidden) so streaming output never fights a
   moving cursor.

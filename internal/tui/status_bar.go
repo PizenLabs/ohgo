@@ -261,6 +261,12 @@ func workspaceStatusItem(state State) statusItem {
 // chord. The row may legitimately be empty.
 func statusActionItems(state State, surface statusSurface) []statusItem {
 	var actions []statusItem
+	// One suggestion mechanism owns the prompt at a time. While the adaptive
+	// ghost is visible it is the whole prompt, so the contextual rail yields
+	// rather than competing with a second instruction.
+	if state.intelligentSuggestion() != "" {
+		return nil
+	}
 	add := func(text string) {
 		actions = append(actions, newStatusItem(statusKindAction, text, statusPriorityAction, statusToneNeutral))
 	}

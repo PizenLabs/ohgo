@@ -52,6 +52,7 @@ type anthropicRequest struct {
 	ToolChoice  any                `json:"tool_choice,omitempty"`
 	Temperature *float64           `json:"temperature,omitempty"`
 	Thinking    *anthropicThinking `json:"thinking,omitempty"`
+	Stop        []string           `json:"stop_sequences,omitempty"`
 }
 
 type anthropicSystem struct {
@@ -146,6 +147,7 @@ func (p *AnthropicProvider) Stream(ctx context.Context, req Request) (*Stream, e
 	if req.Temperature != nil {
 		body.Temperature = req.Temperature
 	}
+	body.Stop = append([]string(nil), req.Stop...)
 	if req.Reasoning && req.Model.Reasoning && req.ReasoningEffort != "" {
 		// The thinking budget is drawn from the completion budget this request
 		// actually sends, not the model's maximum: a budget above max_tokens is

@@ -774,6 +774,17 @@ type State struct {
 	// the input is empty. A submitted prompt advances it to the next curated
 	// entry; repaints, resizes, and theme changes never shuffle it.
 	Tip string
+	// SuggestionText is the adaptive next-step ghost text, when the SUP worker
+	// proposed one for SuggestionSeq. It is presentation-only: it never enters
+	// the input buffer or the submission until the user accepts it.
+	SuggestionText string
+	// SuggestionSeq is the turn the cached suggestion belongs to. A late reply
+	// from an older turn is dropped by comparing it with TurnSeq, while the
+	// cache survives typing so an emptied composer restores the same ghost.
+	SuggestionSeq int
+	// SuggestionMode is the configured "off", "auto", or "always" policy for
+	// requesting a suggestion after a settled turn.
+	SuggestionMode string
 	// Integrations is the sidebar's snapshot of active MCP and LSP
 	// connections. It is a projection with no connection authority: the
 	// managers remain the owners and the view never probes a server.
@@ -1088,6 +1099,7 @@ func New() State {
 		ThemeSource:     ThemeSourceFallback,
 		KeepRecentMax:   DefaultKeepRecentSessions,
 		Tip:             firstHint(hintContextWelcome),
+		SuggestionMode:  config.DefaultSuggestionMode,
 	}
 }
 
@@ -1165,6 +1177,11 @@ func (s *State) Apply(event Event) {
 		s.footerEmitted = false
 		s.TurnStartedAt = e.At
 		s.resetTelemetryStatus()
+		// A new execution phase clears the previous turn's ghost cache. The
+		// worker result is also sequence-checked, so a late reply cannot
+		// resurrect text for the turn that just ended.
+		s.SuggestionText = ""
+		s.SuggestionSeq = 0
 		// A new prompt starts a fresh measured turn in the bottom status line.
 		s.TurnElapsed = 0
 		// A resolved decision never outlives the turn it was made for: a new
@@ -1296,6 +1313,24 @@ func (s *State) Apply(event Event) {
 		})
 		s.assistantText = true
 		s.growScroll(countLines(text))
+
+	case SuggestionProposed:
+		// The worker's reply is authoritative only for the turn it was asked
+		// for, and only while that turn is settled. A reply that crosses a new
+		// turn boundary or a cancellation is discarded, never applied late.
+		if e.Seq == 0 || e.Seq != s.TurnSeq || s.Status.Busy || s.Cancelled {
+			return
+		}
+		text := sanitizeInline(strings.TrimSpace(e.Text))
+		if text == "" {
+			return
+		}
+		s.SuggestionText = text
+		s.SuggestionSeq = e.Seq
+
+	case SuggestionCleared:
+		s.SuggestionText = ""
+		s.SuggestionSeq = 0
 
 	case AssistantDone:
 		// A turn boundary supersedes any pending proposal. A proposal can
@@ -1960,9 +1995,10 @@ func (s *State) Apply(event Event) {
 
 	case SettingsOpened:
 		s.SettingsModal = &SettingsState{
-			Autonomy:   normalizeAutonomyLabel(s.Status.Autonomy),
-			AutoPrune:  s.AutoPruneEnabled,
-			KeepRecent: normalizeKeepRecent(s.KeepRecentMax),
+			Autonomy:       normalizeAutonomyLabel(s.Status.Autonomy),
+			SuggestionMode: config.NormalizeSuggestionMode(s.SuggestionMode),
+			AutoPrune:      s.AutoPruneEnabled,
+			KeepRecent:     normalizeKeepRecent(s.KeepRecentMax),
 		}
 
 	case SettingsMoved:
@@ -1980,6 +2016,12 @@ func (s *State) Apply(event Event) {
 
 	case TaskRailToggled:
 		s.TaskRailDisabled = !e.Enabled
+
+	case SuggestionModeChanged:
+		s.SuggestionMode = config.NormalizeSuggestionMode(e.Mode)
+		if s.SettingsModal != nil {
+			s.SettingsModal.SuggestionMode = s.SuggestionMode
+		}
 
 	case CleanupSettingsChanged:
 		s.AutoPruneEnabled = e.AutoPrune
@@ -3067,6 +3109,8 @@ func (s *State) Apply(event Event) {
 		s.footerEmitted = false
 		s.OutputTokens = 0
 		s.UsageUnknown = false
+		s.SuggestionText = ""
+		s.SuggestionSeq = 0
 		s.resetSessionMetrics()
 		// Clearing returns to the onboarding interaction, so the placeholder
 		// starts from that pool rather than carrying an active-session hint.
@@ -4780,6 +4824,30 @@ type CleanupSettingsChanged struct {
 }
 
 func (CleanupSettingsChanged) eventKind() string { return "cleanup_settings_changed" }
+
+// SuggestionProposed carries one parsed adaptive next-step command for the
+// turn that produced it.
+type SuggestionProposed struct {
+	// Text is the single-line command the ghost text shows.
+	Text string
+	// Seq identifies the turn the suggestion answers.
+	Seq int
+}
+
+func (SuggestionProposed) eventKind() string { return "suggestion_proposed" }
+
+// SuggestionCleared drops the cached adaptive ghost without a transcript
+// entry. A session boundary owns the next prompt, so old ghost text must not
+// reappear in it.
+type SuggestionCleared struct{}
+
+func (SuggestionCleared) eventKind() string { return "suggestion_cleared" }
+
+// SuggestionModeChanged applies the durable adaptive-suggestion policy. The
+// host owns persistence; the state event makes the next turn obey it.
+type SuggestionModeChanged struct{ Mode string }
+
+func (SuggestionModeChanged) eventKind() string { return "suggestion_mode_changed" }
 
 // SettingsNoticed reports a manual-clean outcome inside the open settings
 // modal without adding a transcript entry.

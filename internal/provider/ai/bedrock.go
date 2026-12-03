@@ -66,8 +66,9 @@ type bedrockRequest struct {
 }
 
 type bedrockInference struct {
-	MaxTokens   int      `json:"maxTokens,omitempty"`
-	Temperature *float64 `json:"temperature,omitempty"`
+	MaxTokens     int      `json:"maxTokens,omitempty"`
+	Temperature   *float64 `json:"temperature,omitempty"`
+	StopSequences []string `json:"stopSequences,omitempty"`
 }
 
 type bedrockSystemBlock struct {
@@ -226,7 +227,11 @@ func toBedrockRequest(req Request) (bedrockRequest, error) {
 	if maxTokens <= 0 {
 		maxTokens = defaultMaxTokens(req.Model)
 	}
-	out.Inference = &bedrockInference{MaxTokens: maxTokens, Temperature: req.Temperature}
+	out.Inference = &bedrockInference{
+		MaxTokens:     maxTokens,
+		Temperature:   req.Temperature,
+		StopSequences: append([]string(nil), req.Stop...),
+	}
 	if req.Reasoning && req.Model.Reasoning && req.ReasoningEffort != "" {
 		// Bedrock's Claude models take the thinking budget through
 		// additionalModelRequestFields; the Converse inferenceConfig has no

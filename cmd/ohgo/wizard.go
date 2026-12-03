@@ -124,6 +124,15 @@ func runSessionWizard(cmd *cobra.Command, opts options, registry *ai.Registry, o
 		return surface.ask(ctx, question, onDelta)
 	})
 	program.SetSupportInfo(held.SupportInfo)
+	program.SetSuggestionMode(opts.settings.SuggestionMode())
+	program.SetSuggestionProvider(suggestionRunner(&opts.settings, registry,
+		workspaceSummary(opts.root)(), func() string { return loop.Model().Ref() }))
+	program.SetSuggestionModeChangedHandler(func(mode string) {
+		opts.settings.IntelligentSuggestions = config.NormalizeSuggestionMode(mode)
+		if err := config.Save(opts.settings); err != nil {
+			fmt.Fprintf(os.Stderr, "ohgo: could not save suggestion preference: %v\n", err)
+		}
+	})
 	program.SetMentionLister(mentionLister(opts.root))
 	program.SetMentionReader(mentionReader(opts.root))
 	program.SetMentionImageReader(mentionImageReader(opts.root))

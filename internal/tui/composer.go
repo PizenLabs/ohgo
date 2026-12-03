@@ -116,17 +116,43 @@ func fitBorderTitle(title string, budget int) string {
 	return bounded + "…"
 }
 
-// inlineSuggestion returns the history prompt that completes the current
-// input, or "" when there is nothing to complete.
+// intelligentSuggestion returns the adaptive next-step ghost text, or "" when
+// it has no display authority right now.
+//
+// The cache survives typing: when the composer holds even one character the
+// ghost is hidden, and deleting back to an empty composer restores it without
+// another request. Recall, an open palette, a running turn, and a cancelled
+// turn each own the composer instead.
+func (s State) intelligentSuggestion() string {
+	if s.SuggestionText == "" || s.SuggestionSeq == 0 || s.SuggestionSeq != s.TurnSeq {
+		return ""
+	}
+	if s.Status.Busy || s.Cancelled || s.HistCursor >= 0 {
+		return ""
+	}
+	if strings.TrimSpace(s.Input) != "" || len(paletteEntriesFor(s)) > 0 {
+		return ""
+	}
+	return sanitizeInline(s.SuggestionText)
+}
+
+// inlineSuggestion returns the prompt that completes the current input, or ""
+// when there is nothing to complete.
 //
 // A suggestion is offered only while the cursor sits at the end of the live
 // input. Once the user moves into the middle of a line, inserting a tail would
 // complete text ahead of the cursor rather than from it. Recalled entries and
 // an open palette are excluded for the same reason: the user is already
 // choosing, and a second completion would compete with that choice.
+//
+// The adaptive suggestion has display authority over the history completion
+// while it is visible; only one ghost text can occupy the cursor.
 func (s State) inlineSuggestion() string {
 	if s.HistCursor >= 0 || s.Cursor != len([]rune(s.Input)) {
 		return ""
+	}
+	if full := s.intelligentSuggestion(); full != "" {
+		return full
 	}
 	if len(paletteEntriesFor(s)) > 0 {
 		return ""
@@ -153,6 +179,12 @@ func (s State) suggestionTail() string {
 // hint steps aside there rather than competing with that choice.
 func (s State) composerHint() string {
 	if s.Input != "" || s.HistCursor >= 0 {
+		return ""
+	}
+	if s.intelligentSuggestion() != "" {
+		// A concrete next action outranks a rotating tip: the ghost text is
+		// the one thing the empty composer should teach until it is accepted
+		// or the turn changes.
 		return ""
 	}
 	if len(paletteEntriesFor(s)) > 0 {

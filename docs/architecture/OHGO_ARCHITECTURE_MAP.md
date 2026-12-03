@@ -258,6 +258,7 @@ Read this before adding a field to anything.
 | Repository structure | `ast.Index` | `tools.StructuralSource` | tool results, impact/inventory queries, language coverage | never (derived; rebuilt incrementally) |
 | Model facts | `catalog` | the catalog | pickers, cost | `cache/*.json` (derived) |
 | Settings | `config` | the file | options | `settings.json` |
+| Adaptive next-step suggestion | `config.IntelligentSuggestions` (policy) | `suggest.Engine`, one request per settled turn | TUI ghost text, `/settings → Intelligent` | `settings.json` |
 
 Rule of thumb: **a value that is persisted has exactly one writer.** A second
 writer is a bug even when both writers agree — see the model reference and the

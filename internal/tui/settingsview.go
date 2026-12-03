@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/PizenLabs/ohgo/internal/config"
 	"github.com/PizenLabs/ohgo/internal/continuity/session"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -43,6 +44,13 @@ const (
 	settingsTaskRailOn    = "Shown only while an execution request has open todos."
 	settingsTaskRailOff   = "Hidden for every request; todos remain in /task."
 
+	// The adaptive suggestion row cycles off -> auto -> always. Its note names
+	// the trigger so the mode never needs a second row.
+	settingsSuggestionLabel  = "Intelligent"
+	settingsSuggestionOff    = "Off; only ordinary history completion is offered."
+	settingsSuggestionAuto   = "After turns that executed an action."
+	settingsSuggestionAlways = "After every settled turn."
+
 	// Autonomy, experience, and activity rows. The notes state the policy
 	// boundary once, so the settings screen never duplicates the security
 	// kernel's rules. They stay one line on a normal terminal: the surface is
@@ -64,6 +72,7 @@ const (
 // Settings row indexes, in render order.
 const (
 	settingsRowTaskRail = iota
+	settingsRowSuggestion
 	settingsRowAutonomy
 	settingsRowExperience
 	settingsRowAutoPrune
@@ -88,6 +97,9 @@ type SettingsState struct {
 	// an in-place toggle. It is a projection of the gate's policy, never a
 	// second copy the settings screen may write on its own.
 	Autonomy string
+	// SuggestionMode is the projected adaptive-suggestion policy. The host
+	// owns persistence; the surface only edits and displays it.
+	SuggestionMode string
 	// ExperienceUseful and ExperienceReview are the projected lesson counts;
 	// the raw records stay out of settings.
 	ExperienceUseful int
@@ -158,6 +170,10 @@ func settingsContent(view SettingsState, taskRailEnabled bool, pal *Palette, int
 		description = settingsTaskRailOff
 	}
 	rows = append(rows, settingsDescription(description, pal, interior)...)
+	suggestionMode := config.NormalizeSuggestionMode(view.SuggestionMode)
+	rows = append(rows, settingsValueRow(view.Cursor == settingsRowSuggestion, settingsSuggestionLabel,
+		suggestionMode, pal.Choice, pal, interior))
+	rows = append(rows, settingsDescription(settingsSuggestionNote(suggestionMode), pal, interior)...)
 
 	rows = append(rows, "")
 	rows = append(rows, statusSectionHeader(settingsSectionAutonomy, interior))
@@ -189,6 +205,18 @@ func settingsContent(view SettingsState, taskRailEnabled bool, pal *Palette, int
 			pal.ToolRun.Render(TruncateToWidth(sanitizeInline(view.Notice), maxInt(interior-statusFieldIndent, 1))))
 	}
 	return rows
+}
+
+// settingsSuggestionNote returns the one-line trigger note for a mode.
+func settingsSuggestionNote(mode string) string {
+	switch mode {
+	case config.SuggestionOff:
+		return settingsSuggestionOff
+	case config.SuggestionAlways:
+		return settingsSuggestionAlways
+	default:
+		return settingsSuggestionAuto
+	}
 }
 
 // normalizeAutonomyLabel clamps an unknown value to the safe default, so the
@@ -307,6 +335,7 @@ func (p *Program) refreshSettingsSnapshot() {
 	}
 	useful, review, _ := p.experienceCounts()
 	view.ExperienceUseful, view.ExperienceReview = useful, review
+	view.SuggestionMode = config.NormalizeSuggestionMode(p.state.SuggestionMode)
 }
 
 // experienceCounts projects the optional experience layer to the two counts
@@ -356,6 +385,8 @@ func (p *Program) activateSettingsRow() {
 	switch view.Cursor {
 	case settingsRowTaskRail:
 		p.toggleTaskRail()
+	case settingsRowSuggestion:
+		p.cycleSuggestionMode()
 	case settingsRowAutonomy:
 		p.toggleAutonomy()
 	case settingsRowExperience:
@@ -383,6 +414,25 @@ func (p *Program) toggleTaskRail() {
 	p.state.Apply(TaskRailToggled{Enabled: enabled})
 	if p.onTaskRailChanged != nil {
 		p.onTaskRailChanged(enabled)
+	}
+}
+
+// cycleSuggestionMode advances the adaptive-suggestion policy off -> auto ->
+// always -> off and persists it through the host seam. The modal stays open so
+// the new mode and its trigger note are visible immediately.
+func (p *Program) cycleSuggestionMode() {
+	mode := config.NormalizeSuggestionMode(p.state.SuggestionMode)
+	switch mode {
+	case config.SuggestionOff:
+		mode = config.SuggestionAuto
+	case config.SuggestionAuto:
+		mode = config.SuggestionAlways
+	default:
+		mode = config.SuggestionOff
+	}
+	p.state.Apply(SuggestionModeChanged{Mode: mode})
+	if p.onSuggestionModeChanged != nil {
+		p.onSuggestionModeChanged(mode)
 	}
 }
 

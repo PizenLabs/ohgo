@@ -218,6 +218,12 @@ func (p *OllamaProvider) Stream(ctx context.Context, req Request) (*Stream, erro
 		}
 		body.Options["temperature"] = *req.Temperature
 	}
+	if len(req.Stop) > 0 {
+		if body.Options == nil {
+			body.Options = map[string]any{}
+		}
+		body.Options["stop"] = append([]string(nil), req.Stop...)
+	}
 
 	payload, err := json.Marshal(body)
 	if err != nil {
