@@ -120,3 +120,32 @@ func TestSpatialGapSentenceIsNotAContinuityClaim(t *testing.T) {
 		t.Fatalf("a motion seam claim passed without a measured cycle: %+v", assessment)
 	}
 }
+
+// "Move" is also the ordinary noun for a layout or source transformation. The
+// reported failure: an answer describing an uncommitted move of a block in the
+// markup was audited as a claim that something moved over time, so a passing
+// geometry check could not publish it. A repository move is an implementation
+// statement, not a motion observation.
+func TestLayoutMoveSentenceIsNotAMotionClaim(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{mutationTurn(), classedVerification(VerificationVisual, contract.CheckAny)}
+	answer := `One note: the working tree already contained a partial uncommitted move of the hero out of <main>; ` +
+		`I built on that and gave it the id="hero" anchor.`
+	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("a layout move was audited as rendered motion: %+v", assessment.Reasons)
+	}
+}
+
+// The cue requirement must not weaken real motion claims: "move" with a
+// direction still needs a sampled timeline.
+func TestDirectionalMoveStillRequiresSampledTimeline(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{mutationTurn(), classedVerification(VerificationBehavioral, contract.CheckAny)}
+	if assessment := AssessVerificationClaims(intent, turns, "The hero moves across the viewport on load."); assessment.Pass() {
+		t.Fatalf("a directional move published without a motion sample: %+v", assessment.Reasons)
+	}
+	turns = append(turns, classedVerification(VerificationMotion, contract.CheckAny))
+	if assessment := AssessVerificationClaims(intent, turns, "The hero moves across the viewport on load."); !assessment.Pass() {
+		t.Fatalf("a motion sample did not support a directional move: %+v", assessment.Reasons)
+	}
+}

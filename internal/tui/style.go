@@ -353,6 +353,11 @@ type RuntimeState string
 const (
 	// RuntimeIdle means ready for input.
 	RuntimeIdle RuntimeState = "idle"
+	// RuntimeReview means the live task stopped at a review boundary and is
+	// waiting for a human decision. No turn is running, but the session is not
+	// unqualified idle: the next settled state is a review, and the header is
+	// the only surface that outlives a scrolled transcript.
+	RuntimeReview RuntimeState = "needs review"
 	// RuntimeStreaming means the model is producing text.
 	RuntimeStreaming RuntimeState = "streaming"
 	// RuntimeRunningTool means a tool is executing.
@@ -396,6 +401,12 @@ func DeriveRuntime(s State) RuntimeState {
 		}
 		return RuntimeWorking
 	}
+	// A settled turn is not necessarily idle. The durable task decides: an
+	// open review is waiting on a human decision, and naming it here keeps the
+	// header from reporting a stop as readiness.
+	if taskAwaitingReview(s) {
+		return RuntimeReview
+	}
 	return RuntimeIdle
 }
 
@@ -433,6 +444,8 @@ func RuntimeMarker(r RuntimeState) string {
 	switch r {
 	case RuntimeIdle:
 		return "○"
+	case RuntimeReview:
+		return "⚠"
 	case RuntimeStreaming, RuntimeWorking, RuntimeRunningTool, RuntimeCommitting, RuntimeCompacting:
 		return "●"
 	case RuntimeAwaitingApproval:

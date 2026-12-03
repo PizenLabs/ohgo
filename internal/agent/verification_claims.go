@@ -50,11 +50,45 @@ var smoothPerformancePattern = regexp.MustCompile(
 		`looped|looping|transitions?|loads?|loading)\b` +
 		`)`)
 
-// motionClaimPattern names movement over time. A rendered snapshot cannot
-// establish it; a sampled animation timeline (VerificationMotion) can.
-var motionClaimPattern = regexp.MustCompile(
-	`(?i)\b(?:moves?|moving|scrolls?|scrolled|animates?|animating|` +
+// unambiguousMotionPattern names movement over time that has no common
+// second sense. A rendered snapshot cannot establish it; a sampled animation
+// timeline (VerificationMotion) can.
+var unambiguousMotionPattern = regexp.MustCompile(
+	`(?i)\b(?:scrolls?|scrolled|animates?|animating|` +
 		`slides?|sliding|plays?|playing|has\s+motion)\b`)
+
+// moveClaimPattern names the ambiguous movement verb. "Move" is also the
+// ordinary noun for a layout or source transformation ("an uncommitted move of
+// the hero out of <main>", "a move into its own stage"), so the word alone is
+// not evidence that the answer claims observed motion; motionClaim requires a
+// cue from motionCuePattern.
+var moveClaimPattern = regexp.MustCompile(`(?i)\b(?:moves?|moving|moved)\b`)
+
+// motionCuePattern names the context that makes "move" a claim about movement
+// over time: a direction or destination, a repeated path, an animation subject,
+// a rate, or an interaction that drives the motion. A layout edit ("moved the
+// hero out of <main>") has none of these.
+var motionCuePattern = regexp.MustCompile(
+	`(?i)(?:` +
+		`\b(?:across|along|around|forward|backward|upward|downward|leftward|rightward|sideways)\b` +
+		`|\b(?:up|down|left|right)\b` +
+		`|\b(?:back\s+and\s+forth|in\s+and\s+out|up\s+and\s+down|side\s+to\s+side|to\s+and\s+fro)\b` +
+		`|\b(?:into|out\s+of)\s+(?:view|the\s+viewport|frame)\b` +
+		`|\b(?:animation|animated|animates?|transition|keyframes?|carousel|marquee|ticker|` +
+		`scroll(?:s|ed|ing)?|slides?|sliding|motion|loop(?:s|ing)?)\b` +
+		`|\b(?:smooth(?:ly)?|continuously|seamlessly)\b` +
+		`|\bon\s+(?:hover|scroll|click|drag|load)\b` +
+		`|\b\d+(?:\.\d+)?\s*(?:px|rem|em|%|deg)?\s*(?:per|\/)\s*(?:second|sec|s)\b` +
+		`)`)
+
+// motionClaim reports whether a sentence claims movement over time. Only the
+// ambiguous "move" needs a cue; every other motion verb is unambiguous.
+func motionClaim(sentence string) bool {
+	if unambiguousMotionPattern.MatchString(sentence) {
+		return true
+	}
+	return moveClaimPattern.MatchString(sentence) && motionCuePattern.MatchString(sentence)
+}
 
 // loopClaimPattern names a continuous cycle: the animation repeats and the
 // seam closes. Only a loop-class observation measured the cycle boundary.
@@ -237,7 +271,7 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 			continue
 		}
 		rendering := runtimeRenderingPattern.MatchString(sentence)
-		motion := motionClaimPattern.MatchString(sentence)
+		motion := motionClaim(sentence)
 		coverage := gapClaimPattern.MatchString(sentence)
 		loop := loopClaimPattern.MatchString(sentence) ||
 			(motion && seamClaimPattern.MatchString(sentence))

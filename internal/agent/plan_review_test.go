@@ -166,3 +166,89 @@ func lastRuntimeState(t *testing.T, req ai.Request) string {
 	}
 	return ""
 }
+
+const testPlanContinuationDirective = "Plan continuation: {{reason}}"
+
+func planContinuationLoop(t *testing.T, stream ai.StreamFn, plan Tool, intent contract.IntentContract) *Loop {
+	t.Helper()
+	loop, err := New(Config{
+		Model:                   catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream:                  stream,
+		Tools:                   []Tool{plan},
+		Grounding:               intent.Grounding,
+		CompletionReviewRequest: testReviewDirective,
+		PlanContinuationRequest: testPlanContinuationDirective,
+		AnswerReview: func(turns []Turn, answer string) string {
+			return ReviewInformationalAnswer(intent, turns, answer)
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return loop
+}
+
+// A final answer while the model's own plan is still open is unfinished work,
+// not a rejected claim set. Repeating the same answer must earn a continuation
+// asking for the work instead of terminating at review: the plan-continuation
+// bound, not the claim-repair key, owns that decision.
+func TestOpenPlanContinuationAsksForTheWork(t *testing.T) {
+	plan := &scriptedPlanTool{items: []string{"trace the pipeline"}}
+	answer := reviewAnswer("The project indexes a repository into a graph.")
+	stream := &reviewStream{responses: []ai.AssistantMessage{
+		answer,
+		answer,
+		{
+			Content: []ai.ContentBlock{
+				ai.ToolCall{ID: "call_todo", Name: "todo", Arguments: map[string]any{
+					"op": "done", "task": "trace the pipeline",
+				}},
+			},
+			StopReason: ai.StopToolUse,
+		},
+		answer,
+	}}
+	loop := planContinuationLoop(t, stream.fn(), plan, reviewIntent())
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "what is this project?"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if plan.calls != 1 {
+		t.Fatalf("plan executions = %d, want the reconciliation call", plan.calls)
+	}
+	if turns[len(turns)-1].Answer != AnswerCommitted {
+		t.Fatal("the answer after the continuation was not committed")
+	}
+	if len(stream.requests) != 4 {
+		t.Fatalf("requests = %d, want two continuations and the reconciliation turn", len(stream.requests))
+	}
+	for _, req := range stream.requests[1:3] {
+		state := lastRuntimeState(t, req)
+		if !strings.Contains(state, "Plan continuation:") ||
+			!strings.Contains(state, "task plan still has 1 open item") {
+			t.Fatalf("continuation request did not ask for the open work: %q", state)
+		}
+	}
+}
+
+// A model that only repeats its final answer cannot turn the continuation into
+// a loop. Past the bound, the open plan is reported as a review boundary.
+func TestOpenPlanContinuationIsBounded(t *testing.T) {
+	plan := &scriptedPlanTool{items: []string{"trace the pipeline"}}
+	answer := reviewAnswer("The project indexes a repository into a graph.")
+	stream := &reviewStream{responses: []ai.AssistantMessage{answer, answer, answer, answer}}
+	loop := planContinuationLoop(t, stream.fn(), plan, reviewIntent())
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "what is this project?"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(turns) != MaxPlanContinuations+1 {
+		t.Fatalf("turns = %d, want the bound and the refused answer", len(turns))
+	}
+	if turns[len(turns)-1].Answer != AnswerRejected {
+		t.Fatalf("final disposition = %v, want the open plan refused", turns[len(turns)-1].Answer)
+	}
+	if !strings.Contains(turns[len(turns)-1].AnswerReview, "task plan still has 1 open item") {
+		t.Fatalf("final review = %q, want the open plan reason", turns[len(turns)-1].AnswerReview)
+	}
+}

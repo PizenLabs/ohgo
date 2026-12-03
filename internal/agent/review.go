@@ -172,7 +172,9 @@ func (l *Loop) answerReviewReason(turns []Turn) string {
 //
 // The report is a union of the plan owners' own state. It never judges whether
 // the plan was good, complete, or relevant; it only requires each item to reach
-// a terminal disposition before the answer.
+// a terminal disposition before the answer. The wording asks for the work, not
+// for bookkeeping: removing an item the model will not do is the escape hatch,
+// but it must not be presented as the default way to publish an answer.
 func (l *Loop) planReviewReason() string {
 	if l == nil {
 		return ""
@@ -182,8 +184,22 @@ func (l *Loop) planReviewReason() string {
 		return ""
 	}
 	return fmt.Sprintf(
-		"the task plan still has %d open item(s) (%s); mark each done, or remove it if you will not do it, with the plan tool before the final answer. A blocked item keeps the task open",
+		"the task plan still has %d open item(s) (%s); continue that work before the final answer and mark each item done only when it is complete. Remove an item only when it is no longer required; a blocked item keeps the task open",
 		len(items), boundRepair(strings.Join(items, "; "), 240))
+}
+
+// planContinuationDirective renders the request that follows a final answer
+// withheld by its own open plan. It falls back to the ordinary prose correction
+// so a host that installed only CompletionReviewRequest still gets a
+// continuation turn.
+func (l *Loop) planContinuationDirective(reason string) string {
+	if l == nil {
+		return ""
+	}
+	if directive := completionReviewDirective(l.cfg.PlanContinuationRequest, reason); directive != "" {
+		return directive
+	}
+	return completionReviewDirective(l.cfg.CompletionReviewRequest, reason)
 }
 
 // answerPlanLedgerReason renders the accepted plan ledger for the next
@@ -340,6 +356,13 @@ const MaxRepairInstructions = 5
 // review names a different claim set (answerRepairKey), so this cannot become a
 // retry loop.
 const MaxAnswerCorrections = 2
+
+// MaxPlanContinuations bounds how many continuation turns an open plan may
+// earn. The plan is the model's own work queue, so a final answer before it is
+// closed is unfinished work the runtime should push back onto the model — but a
+// model that only repeats the answer must not turn that push into a retry loop.
+// Past this bound the answer is refused by the ordinary publication review.
+const MaxPlanContinuations = 2
 
 // blocksPublication reports whether a review's issues are factual claims that
 // must not be published. A review with no claim list is a prose rejection (a

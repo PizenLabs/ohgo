@@ -1060,9 +1060,12 @@ Specific rules:
   completed todo list is not evidence for a mutation or execution objective,
   because the todo tool records a model plan and not an observed result. The
   answer boundary keeps an open plan's tool offered after it closes every
-  evidence tool, and an answer with open items is sent back for one bounded
-  reconciliation before publication. The plan tool is bookkeeping, not
-  evidence, so the correction allowance does not consume it. An unreconciled
+  evidence tool, and an answer with open items is sent back for a bounded
+  continuation that asks for the remaining work, not a rewritten answer. A
+  repeated final answer cannot consume the claim-repair key and end the run:
+  the plan continuation has its own small bound, and only after that bound does
+  publication refuse the answer. The plan tool is bookkeeping, not evidence, so
+  neither allowance consumes it. An unreconciled
   plan leaves the task `RUNNING` and renders a review footer, never a clean
   verification;
 - a non-complete evaluation is refused;
