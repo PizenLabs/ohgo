@@ -209,6 +209,13 @@ const OutputRecoveryRequest = `Runtime recovery: your previous response produced
 // shown in the transcript.
 const CompletionReviewRequest = `Runtime completion review: the previous answer cannot be accepted because {{reason}}. The previous candidate was withheld and has not been shown to the user; the corrected answer must be complete. The action surface is open for this repair. First obtain the missing observation with the available tools; the runtime reopened them for this purpose. Keep every supported sentence and the answer's structure. Do not add a general disclaimer about coverage or uncertainty; a disclaimer does not resolve an unrelated claim. If the allowed tools cannot establish a named fact, qualify or remove only the sentence that carries it and say what specifically remains unverified.`
 
+// PlanContinuationRequest is the bounded continuation the loop appends when a
+// final answer is withheld because the model's own plan still has open items.
+// It asks for the unfinished work rather than for a rewritten answer; the
+// placeholder is the plan reason, which names the items. It is runtime-authored,
+// never persisted as a user turn, and never shown in the transcript.
+const PlanContinuationRequest = `Runtime plan continuation: the answer cannot be published because {{reason}}. The open items are unfinished work, not a checklist to clear. Do not restate or revise the answer. Continue the task now: make the next necessary tool call for the first open item, then keep working until every item is either done or removed because it is no longer required. Mark an item done only after its work is complete. If an item cannot be completed, state what blocks it.`
+
 // ClaimRepairRequest is the bounded, claim-level correction. It is used in
 // place of CompletionReviewRequest when the review can name the rejected
 // claims. The model must repair only those claims, keep the rest of the

@@ -285,6 +285,12 @@ type Config struct {
 	// AnswerRepairs returns a repairable claim, it replaces the prose
 	// CompletionReviewRequest. Empty falls back to the prose directive.
 	RepairRequest string
+	// PlanContinuationRequest is the directive carried when a final answer is
+	// withheld because the model's own plan still has open items. It may
+	// contain {{reason}} and must ask for the remaining work, not for a
+	// rewritten answer. Empty falls back to CompletionReviewRequest, so a host
+	// that installed only the answer-repair seam still gets a continuation.
+	PlanContinuationRequest string
 	// CorrectionAnswerRequest is the directive carried after a correction's
 	// tool allowance is spent. The earlier candidate was withheld, not
 	// delivered, so the model must write the complete answer instead of a
@@ -1264,6 +1270,11 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// cannot turn the correction into a retry loop.
 	answerCorrections := 0
 	lastRepairKey := ""
+	// planContinuations bounds the continuation turns an open plan may earn.
+	// It is separate from answerCorrections because the plan is unfinished
+	// work, not a rejected claim set: the same open plan must not be dismissed
+	// as a repeated correction while the model can still act on it.
+	planContinuations := 0
 	correctionPending := false
 	// planPassed records that the pre-prose claim audit accepted a plan for
 	// this run. planAttempts bounds refused plans so a model that cannot
@@ -1440,6 +1451,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			return false
 		}
 
+		planReason := l.planReviewReason()
 		reason := l.answerReviewReason(turns)
 		repairs := l.answerRepairs(turns)
 		if strings.Contains(reason, withheldDraftReviewReason) {
@@ -1464,13 +1476,38 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 
 		if reason != "" {
 			key := answerRepairKey(repairs, reason)
-			// One correction cannot repair a claim the repair itself
-			// introduced. A second pass is admitted only when the review
-			// names a different claim set; repeating the same rejection
-			// terminates at review instead of spinning. Claim-level repairs
-			// are the only ones that preserve valid work; a prose-only
-			// rejection keeps the generic bounded correction.
-			if answerCorrections < MaxAnswerCorrections && key != lastRepairKey &&
+			// An open plan is unfinished work, not a rejected claim set. A
+			// final answer before it closes gets a continuation turn that
+			// names the remaining items, with its own bound: admitting it
+			// through the claim-repair key would refuse the second identical
+			// answer while the model can still act. The action allowance starts
+			// over because the continuation is expected to spend calls on work
+			// the runtime has not seen yet, not on re-reading the evidence.
+			if planReason != "" {
+				if planContinuations < MaxPlanContinuations && len(turns) < l.cfg.MaxTurns {
+					if directive := l.planContinuationDirective(reason); directive != "" {
+						if haveDraft {
+							draft.State = AnswerDraftSuperseded
+							ledger.supersede(draft.Version)
+							last.Draft = &draft
+						}
+						supersede()
+						l.noteRejected()
+						l.correctionCalls.Store(0)
+						planContinuations++
+						correctionPending = true
+						correctionDirective = directive
+						l.correctionActive.Store(true)
+						finish()
+						return false
+					}
+				}
+				// The continuation allowance is spent or the host authorized
+				// no continuation. Prose cannot close an open plan, and the
+				// claim-repair key would name the same unresolved plan, so the
+				// answer is refused rather than handed another correction that
+				// cannot change the plan state.
+			} else if answerCorrections < MaxAnswerCorrections && key != lastRepairKey &&
 				len(turns) < l.cfg.MaxTurns {
 				if directive := l.correctionDirective(turns, reason, ledger.preserved()); directive != "" {
 					if haveDraft {

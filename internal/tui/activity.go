@@ -143,10 +143,13 @@ func activityDialogOwns(s State) bool {
 // activity line, a running tool entry, an open reasoning entry, or the dialog
 // that owns the screen. Printing it again in the header would make the same
 // fact appear twice. The header therefore keeps only the resting phases it
-// alone can name: idle and shutting down.
+// alone can name: idle, an open review (the task is waiting on a human), and
+// shutting down. The task rail may also name a review, but only while the task
+// still has todos; the header is the surface that survives a scrolled
+// transcript and a terminal projection without items.
 func HeaderPhase(s State) (RuntimeState, bool) {
 	switch runtime := DeriveRuntime(s); runtime {
-	case RuntimeIdle, RuntimeShuttingDown:
+	case RuntimeIdle, RuntimeReview, RuntimeShuttingDown:
 		return runtime, true
 	default:
 		return runtime, false

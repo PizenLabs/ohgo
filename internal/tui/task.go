@@ -1485,6 +1485,25 @@ func latestTaskProjection(s *State) *TaskProjection {
 	return nil
 }
 
+// taskAwaitingReview reports a live task stopped at a review boundary.
+//
+// It is the one resting state that is neither idle nor working: no turn is
+// running, but the durable task is waiting for a human decision. The check is
+// on lifecycle status, never on ReviewReason, so a terminal projection that
+// still carries the historical reason cannot keep claiming a review. The
+// helper takes State by value and only scans when the cache is cold, so the
+// per-frame render path does not walk the transcript.
+func taskAwaitingReview(s State) bool {
+	task := s.task
+	if task == nil && !s.taskKnown {
+		task = latestTaskProjection(&s)
+	}
+	if task == nil || taskStatusTerminal(task.Status) {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(task.Status), "NEEDS_REVIEW")
+}
+
 // activeTaskProjection returns the latest task while it still owns a plan.
 //
 // The task rail is transient chrome, not a transcript for every request. It

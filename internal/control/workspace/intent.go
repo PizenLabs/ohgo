@@ -1194,6 +1194,26 @@ func visualMutationRequest(text string) bool {
 	return contract.VisualAppearanceObjective(text) && visualMutationPattern.MatchString(text)
 }
 
+// layoutMutationPattern names the change frame around layout vocabulary.
+//
+// The frame is required: "the hero is above the install section" describes the
+// current state, while "I would like the hero to occupy its own space above the
+// install section" asks for a change. The recalled failure classified the
+// latter as informational, so BUILD exposed only observation tools and the
+// agent could not make the requested layout change.
+var layoutMutationPattern = regexp.MustCompile(`(?i)(?:` +
+	`\b(?:i|we)(?:'d| would| want| need)\b[^.]{0,160}\b(?:screen|page|section|hero|header|footer|main|content|layout|panel|card|sidebar|region|band|install|navigation|nav|viewport|row|grid)\b[^.]{0,160}\bto\s+(?:occupy|sit|span|start|begin|be\s+(?:placed|positioned|separated|detached|attached|stacked|aligned|centered|moved)|have\s+(?:its|their|a|an|the)?\s*(?:own\s+)?(?:space|room|width|band|row|column)|take\s+(?:its|their)\s+own\s+(?:space|room)|fill\s+the\s+(?:width|viewport|row))\b` +
+	`|\bshould\s+(?:occupy|sit|span|start|begin|be\s+(?:placed|positioned|separated|detached|attached|stacked|aligned|centered|moved))\b` +
+	`|\b(?:move|place|position|split|separate|extract|detach|attach|stack|align|center|span|make|reorder|restructure|resize|widen|narrow|shift|push|pull|give)\b[^.]{0,90}\b(?:layout|space|spacing|position|placement|band|section|hero|header|footer|column|row|grid|viewport|width|margin|padding|gap)\b` +
+	`)`)
+
+// layoutMutationRequest reports a layout outcome with an explicit change frame.
+// It is a contract-kind signal only; authority still comes from the route and
+// the live gate.
+func layoutMutationRequest(text string) bool {
+	return contract.LayoutObjective(text) && layoutMutationPattern.MatchString(text)
+}
+
 // RequestsMutation reports whether a request clearly contains a clause that
 // asks for a repository change.
 //
@@ -1216,7 +1236,9 @@ func RequestsMutation(text string) bool {
 	// A visual change can put its verb and its surface noun in different
 	// clauses: "make the cards have a subtle, soft-edged appearance". The
 	// clause model must not lose the change because the comma split the
-	// adjective list.
+	// adjective list. Layout changes stay clause-scoped: the geometry nouns
+	// ("position", "row") are also ordinary read objects, so the whole-request
+	// fallback would turn "describe the position…" into a mutation.
 	return visualMutationRequest(request)
 }
 
@@ -1243,6 +1265,15 @@ func clauseRequestsMutation(entry clause) bool {
 		// to have…") or a "make" head that is not in mutationHeads. The
 		// appearance vocabulary plus an explicit change frame is a change
 		// request, not a description.
+		return true
+	}
+	if layoutMutationRequest(entry.text) && !headMatches(readHeads, head) {
+		// Layout requests use the same desire/imperative frames but geometry
+		// vocabulary ("occupy its own space", "full-width", "above"). The head
+		// is often a pronoun ("I would like the main screen…"), so the clause
+		// model would otherwise fall back to READ. A read-headed clause is
+		// excluded: "describe the position of the hero" names geometry without
+		// asking to change it.
 		return true
 	}
 	if verificationObservationPhrase(entry.text) {
