@@ -520,17 +520,18 @@ const (
 //
 // Active work is deliberately absent here: a running tool entry, an open
 // reasoning entry, the live footer's activity fallback, or the dialog that owns
-// the screen already names it exactly once. The header keeps only idle and
-// shutting down, the phases no other surface owns. The line reads `ohgo v1.0.0 ·
-// model · phase · check` at rest and drops the phase segment while work is
-// represented below.
+// the screen already names it exactly once. The header keeps only the resting
+// phases no other surface owns: idle, an open review, and shutting down. The
+// line reads `ohgo v1.0.0 · model · phase · check` at rest and drops the phase
+// segment while work is represented below.
 // Each segment resolves through its chrome role: the brand in primary, the
-// release label muted beside it, the blue-slate model, a resting phase in muted,
-// the check status in amber, and every separator in dim slate. A known newer
-// release appends an update segment last: availability, or the stage of an
-// explicit /update. Phase and connection stay words, never colour alone. An
-// unknown version hides rather than rendering as a placeholder, and the model
-// budget shrinks to pay for the label so the header stays one row.
+// release label muted beside it, the blue-slate model, a resting phase in muted
+// (an open review in warning), the check status in amber, and every separator
+// in dim slate. A known newer release appends an update segment last:
+// availability, or the stage of an explicit /update. Phase and connection stay
+// words, never colour alone. An unknown version hides rather than rendering as
+// a placeholder, and the model budget shrinks to pay for the label so the
+// header stays one row.
 //
 // Width sheds detail, never rows: full terminals show the whole model id and
 // probe detail; medium terminals keep the state word and shorten the model;
@@ -588,8 +589,12 @@ func renderHeader(state State, pal *Palette, layout Layout) string {
 	modelShown, effortShown := FitHeaderModelWithEffort(baseModel, effectiveEffort, width-headerChromeOverhead(marker, phase, conn, showConn, version, updateHint)-reserved)
 
 	// The header only ever names a resting phase (see HeaderPhase), so it
-	// always uses the idle chrome role; activity surfaces carry the live accent.
+	// stays on the resting chrome role; an open review takes the warning role
+	// because it waits on a human decision, not on the next prompt.
 	phaseStyle := chrome.Idle
+	if runtime == RuntimeReview {
+		phaseStyle = ExtrasFor(state.Theme).Warning
+	}
 	var sb strings.Builder
 	sb.WriteString(chrome.Brand.Render("ohgo"))
 	if version != "" {
