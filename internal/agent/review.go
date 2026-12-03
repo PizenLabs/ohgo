@@ -582,6 +582,15 @@ func RepairInstructions(repairs []contract.GroundingIssue) string {
 			line.WriteString("; action: ")
 			line.WriteString(boundRepair(action, 120))
 		}
+		// The detail carries the permitted repair wording for a claim class
+		// (for example "0 test files were reported" for a static inventory).
+		// Without it the generic action names the boundary but not what the
+		// audit will accept, and a model rewords the same claim until the
+		// bounded plan attempts are spent.
+		if detail := strings.TrimSpace(repair.Detail); detail != "" {
+			line.WriteString("; detail: ")
+			line.WriteString(boundRepair(detail, 260))
+		}
 		if location := strings.TrimSpace(repair.Location); location != "" {
 			line.WriteString("; at: ")
 			line.WriteString(boundRepair(location, 140))

@@ -257,7 +257,7 @@ func TestClaimRepairDirectiveListsOnlyRejectedClaims(t *testing.T) {
 	}
 
 	many := make([]contract.GroundingIssue, 0, 8)
-	for index := 0; index < 8; index++ {
+	for range 8 {
 		many = append(many, contract.GroundingIssue{Code: "x", Detail: "d", Claim: "claim", Category: "absence"})
 	}
 	if got := completionRepairDirective("{{count}}/{{repairs}}", "fb", "r", many, 1); !strings.HasPrefix(got, "5/") {
@@ -265,6 +265,32 @@ func TestClaimRepairDirectiveListsOnlyRejectedClaims(t *testing.T) {
 	}
 	if got := completionRepairDirective("{{count}}", "fallback {{reason}}", "r", nil, 1); got != "fallback r" {
 		t.Fatalf("no repairs did not fall back to prose: %q", got)
+	}
+}
+
+// The bounded repair line must carry the audit's permitted wording, not only
+// the evidence class and the generic action. A model told only "bound the
+// claim" rewords the same absence until the plan attempts are spent.
+func TestRepairInstructionCarriesThePermittedWording(t *testing.T) {
+	repairs := []contract.GroundingIssue{{
+		Code:        "unsupported_negative_conclusion",
+		Detail:      `the run's static test inventory reports 0 test file(s); a static inventory is not proof that tests do not exist. Say "0 test files were reported" or remove the claim`,
+		Claim:       "test",
+		Category:    "absence",
+		Requirement: "complete current inventory",
+		Action:      "inspect the observed subject or bound the claim to the inspected scope",
+		Location:    "no test files were observed",
+	}}
+	line := RepairInstructions(repairs)
+	for _, want := range []string{
+		"detail: the run's static test inventory reports 0 test file(s)",
+		`Say "0 test files were reported"`,
+		"required: complete current inventory",
+		"action: inspect the observed subject",
+	} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("repair line missing %q:\n%s", want, line)
+		}
 	}
 }
 

@@ -356,6 +356,15 @@ func AssessGrounding(intent contract.IntentContract, turns []Turn, answer string
 				detail = fmt.Sprintf(
 					"the answer treats %q as absent, but the run's static test inventory reports %d test file(s); a static inventory is not proof that tests do not exist. Say \"0 test files were reported\" or remove the claim",
 					claim.Subject, coverage.testFiles)
+			} else if isFileClaim(claim.Subject) {
+				// A file's absence is provable, but only by the enumeration the
+				// coverage gate accepts. The generic "without evidence" detail
+				// named the boundary without the permitted action, and a model
+				// responded by repeating a static inventory that can never
+				// establish it.
+				detail = fmt.Sprintf(
+					"the answer treats %q as absent without a complete enumeration; a root listing (ls) or a recursive glob (**) proves a file's absence, while a static structure inventory or a gitignore-pruned scan does not. Name the exact file and enumerate it, or mark the claim unverified",
+					claim.Subject)
 			}
 			addIssue(contract.GroundingIssue{
 				Code:        "unsupported_negative_conclusion",

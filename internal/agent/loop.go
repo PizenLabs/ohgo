@@ -1743,6 +1743,15 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// answers, not just the first one: a repair may need a read, a
 			// second read, and then the corrected text.
 			correcting := correctionPending || l.correctionActive.Load()
+			// The projection renders the runtime block before the loop applies
+			// its answer-boundary surface, so it must know the plan surface
+			// this request will carry. Without these flags the block claimed
+			// no tool was available while prepare_answer or the reopened
+			// evidence tools were offered.
+			planGateArmed := l.cfg.AnswerPlanReview != nil && !correcting && !planPassed &&
+				planAttempts < MaxAnswerPlanAttempts &&
+				toolNamed(tools, AnswerPlanToolName) != nil
+			planEvidenceOpen := l.cfg.AnswerPlanReview != nil && !correcting && len(planGaps) > 0
 			projected := l.cfg.Project(ProjectionRequest{
 				Messages:         copyMessages(live),
 				Turns:            append([]Turn(nil), turns...),
@@ -1752,6 +1761,8 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				ForceAnswer:      forceAnswer && !correcting,
 				Correcting:       correcting,
 				CorrectionBudget: l.remainingCorrectionCalls(),
+				PlanGateArmed:    planGateArmed,
+				PlanEvidenceOpen: planEvidenceOpen,
 			})
 			emptyProjection := false
 			if projected.Messages != nil {

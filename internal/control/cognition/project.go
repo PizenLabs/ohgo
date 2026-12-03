@@ -428,7 +428,22 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		p.verifyTurns = 0
 	}
 	failures := p.Evidence.FailureState()
-	candidates := Candidates(shape, p.Evidence, execution, req.Tools, p.Facts, suff)
+	// The pre-prose plan is a control observation, not evidence. Remove it
+	// from the set handed to the evidence-complete closure and add it back
+	// after, so the withheld notice counts only the tools that stay withheld.
+	answerPlanTool := agent.Tool(nil)
+	if req.PlanGateArmed && !req.Correcting &&
+		(req.ForceAnswer || informationalEvidenceBoundary(shape, suff) ||
+			suff.Stage == StageComplete ||
+			(shape.Kind == contract.ObjectiveInformational && suff.Kind == BlockCapabilityFailure)) &&
+		suff.Kind != BlockCapabilityFailure && suff.Kind != BlockProgressStalled {
+		answerPlanTool = toolNamed(req.Tools, agent.AnswerPlanToolName)
+	}
+	toolSet := req.Tools
+	if answerPlanTool != nil {
+		toolSet = withoutTool(req.Tools, answerPlanTool.Name())
+	}
+	candidates := Candidates(shape, p.Evidence, execution, toolSet, p.Facts, suff)
 	// At the end of the conclusion window, make the transition enforceable
 	// rather than advisory. A provider may ignore tool_choice; narrowing the
 	// surface means a continued read is refused by the loop instead of
@@ -537,6 +552,44 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		suff.Next = nil
 	}
 
+	// The answer-boundary verdict is derived once, before the runtime block is
+	// rendered: the block, the plan surface, and the report must not disagree
+	// about whether this request is still gathering evidence.
+	answerEligible := req.ForceAnswer || informationalEvidenceBoundary(shape, suff) ||
+		suff.Stage == StageComplete ||
+		(shape.Kind == contract.ObjectiveInformational && suff.Kind == BlockCapabilityFailure)
+	if correcting {
+		answerEligible = false
+	}
+	if correctionSpent {
+		answerEligible = true
+	}
+	terminalNow := suff.Kind == BlockCapabilityFailure || suff.Kind == BlockProgressStalled
+
+	// A refused answer plan reopens the evidence surface for one request. The
+	// loop performs the same reopen after the projection; doing it here keeps
+	// the runtime block from claiming "no tool is available" beside a live
+	// evidence block.
+	if req.PlanEvidenceOpen && !correctionSpent {
+		offered, excluded := correctionCandidates(shape, execution, req.Tools, p.Facts, suff)
+		offered = evidenceTools(offered)
+		if len(offered) > 0 {
+			candidates.Tools = offered
+			candidates.Excluded = excluded
+			candidates.Notices = nil
+			candidates.AnswerOnly = false
+			answerEligible = false
+		}
+	}
+
+	// The pre-prose plan is a control observation, not evidence, so the
+	// evidence-complete closure would hide it and leave the runtime block
+	// saying no tool is available while the loop offers prepare_answer.
+	if req.PlanGateArmed && answerEligible && !terminalNow && answerPlanTool != nil {
+		candidates.Tools = prependTool(candidates.Tools, answerPlanTool)
+		candidates.AnswerOnly = false
+	}
+
 	messages, report := projectMessages(req.Messages, p.Evidence, options)
 	// A correction suppresses the generic evidence frontier for the same
 	// reason the candidate surface is bounded: the review already named the
@@ -604,20 +657,10 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// the closure explicit: a completed objective is answer-only by definition,
 	// so a continuation call can never be dispatched even if some future
 	// narrowing leaves a tool behind.
-	report.AnswerEligible = req.ForceAnswer || informationalEvidenceBoundary(shape, suff) ||
-		suff.Stage == StageComplete ||
-		(shape.Kind == contract.ObjectiveInformational && suff.Kind == BlockCapabilityFailure)
-	if correcting {
-		// A tool call during the correction request is evidence gathering,
-		// not continuation after a finished answer.
-		report.AnswerEligible = false
-	}
-	if correctionSpent {
-		// No action remains, so the next visible text is the candidate answer,
-		// not narration preceding a call the loop would refuse.
-		report.AnswerEligible = true
-	}
-	report.Terminal = suff.Kind == BlockCapabilityFailure || suff.Kind == BlockProgressStalled
+	// The verdict computed above already accounts for a correction request
+	// (evidence gathering, not continuation) and a spent window (answer-only).
+	report.AnswerEligible = answerEligible
+	report.Terminal = terminalNow
 	report.ObjectiveComplete = suff.Stage == StageComplete
 	report.Missing = append([]string(nil), suff.Missing...)
 	report.Unresolved = append([]string(nil), suff.Unresolved...)
@@ -684,6 +727,47 @@ func toolNamed(tools []agent.Tool, name string) agent.Tool {
 		}
 	}
 	return nil
+}
+
+// evidenceTools drops the plan capabilities from a reopened surface. A refused
+// plan must not be replaced by the plan tool or by task-plan bookkeeping: both
+// are control observations, not observations of the subject.
+func evidenceTools(tools []agent.Tool) []agent.Tool {
+	out := make([]agent.Tool, 0, len(tools))
+	for _, tool := range tools {
+		if tool == nil || tool.Name() == agent.AnswerPlanToolName ||
+			agent.HasActionClass(tool, agent.ActionPlan) {
+			continue
+		}
+		out = append(out, tool)
+	}
+	return out
+}
+
+// prependTool puts the answer-plan tool first in the projected surface, the
+// same order the loop's plan gate uses.
+func prependTool(tools []agent.Tool, first agent.Tool) []agent.Tool {
+	out := make([]agent.Tool, 0, len(tools)+1)
+	out = append(out, first)
+	for _, tool := range tools {
+		if tool.Name() == first.Name() {
+			continue
+		}
+		out = append(out, tool)
+	}
+	return out
+}
+
+// withoutTool returns the capabilities except the one named.
+func withoutTool(tools []agent.Tool, name string) []agent.Tool {
+	out := make([]agent.Tool, 0, len(tools))
+	for _, tool := range tools {
+		if tool != nil && tool.Name() == name {
+			continue
+		}
+		out = append(out, tool)
+	}
+	return out
 }
 
 // preferredToolHint renders an advisor preference as one advisory line, or ""
