@@ -6161,14 +6161,17 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	// coding prompt and its tool schemas would overstate a greeting by the
 	// entire stable prefix. The predicate runs on the final intent, because a
 	// continuation replaces the user's text with the persisted contract above.
-	conversationalTurn := cognition.ConversationalIntent(intent, activeAuthority, facts)
+	conversationalTurn := false
+	if p.task.Ephemeral != nil {
+		conversationalTurn = p.task.Ephemeral(intent, activeAuthority, facts)
+	}
 
 	// A turn is a task boundary: record (or resume) the durable task before
 	// any provider call, so an interruption during this turn has something to
 	// checkpoint. Bookkeeping only — it neither gates nor authorizes the turn.
 	taskID := ""
 	taskObjectiveState := ""
-	if p.task.Begin != nil {
+	if p.task.Begin != nil && !conversationalTurn {
 		projection := p.task.Begin(intent, targetSnapshot)
 		taskID = projection.ID
 		taskObjectiveState = projection.ObjectiveState
@@ -6193,6 +6196,10 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 			p.loop.SetBudget(runBudget)
 		}
 	}
+
+	// A turn that opened no task is ephemeral: it has no lifecycle transition
+	// and no verified footer to claim.
+	ephemeral := conversationalTurn && taskID == ""
 
 	// The task shape and evidence state are the runtime's own model of what
 	// this turn needs. They narrow the action surface and build a smaller
@@ -6614,7 +6621,7 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	// Record what this run consumed before any lifecycle transition persists
 	// it. The ledger is cumulative across resumes; the run grant itself is
 	// never reused for another turn.
-	if runBudget != nil && p.task.RecordBudget != nil {
+	if !ephemeral && runBudget != nil && p.task.RecordBudget != nil {
 		p.task.RecordBudget(runBudget.Snapshot())
 	}
 
@@ -6700,29 +6707,34 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 			}
 		}
 	}
-	action, reason, reviewIssues := turnTaskOutcomeForAuthority(err, turns, intent, targetSnapshot, p.completionResolver, evidenceReview, priorChange, provenance, mutations, activeAuthority, limit)
+	var action = taskActionNone
+	var reason string
+	var reviewIssues []contract.GroundingIssue
+	if !ephemeral {
+		action, reason, reviewIssues = turnTaskOutcomeForAuthority(err, turns, intent, targetSnapshot, p.completionResolver, evidenceReview, priorChange, provenance, mutations, activeAuthority, limit)
+	}
 	// The turn boundary is also the evidence boundary. The loop projects
 	// before each request, but a run that stopped on a deadline, a turn limit,
 	// or its final answer may have an unobserved last turn. Folding it here
 	// keeps the checkpoint truthful without a second observation store.
-	if p.task.ObserveTurns != nil {
+	if !ephemeral && p.task.ObserveTurns != nil {
 		p.task.ObserveTurns(turns)
 	}
 	// The journal diff is the durable counterpart of a shell mutation whose
 	// command text names no paths. It is recorded at the mutating batch's run
 	// position so a later check remains ordered after the change.
-	if p.task.ObserveJournal != nil && mutations.Captured {
+	if !ephemeral && p.task.ObserveJournal != nil && mutations.Captured {
 		p.task.ObserveJournal(mutations, agent.MutationTurnPosition(turns, mutations.Turn))
 	}
 	// Artifacts are captured on the tool goroutine during the run. Project
 	// them at this boundary, where task state has one writer, so a FUZZ finding
 	// is durable before the next BUILD turn can consume it.
-	if p.task.RecordArtifacts != nil {
+	if !ephemeral && p.task.RecordArtifacts != nil {
 		if err := p.task.RecordArtifacts(); err != nil {
 			p.publish(Notice{Text: "task artifact: " + err.Error()})
 		}
 	}
-	if p.beforeTaskTransition != nil {
+	if !ephemeral && p.beforeTaskTransition != nil {
 		p.beforeTaskTransition()
 	}
 	// Cancellation can land after Run returned but while post-run evidence is
@@ -7021,7 +7033,7 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	// The terminal transition has landed. Record the structured run outcome for
 	// the optional experience layer. It is advisory only and cannot change the
 	// transition that just committed, the task's proof, or the workspace.
-	if p.experience.Observe != nil {
+	if !ephemeral && p.experience.Observe != nil {
 		report := agent.ProjectionReport{}
 		if p.task.LastProjection != nil {
 			if last, ok := p.task.LastProjection(); ok {
@@ -7055,7 +7067,7 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	// A Gym question is post-task: the turn has already committed its
 	// verdict, so this surface never gates execution. It stays quiet when
 	// another modal already owns the screen.
-	if p.autonomy.Gym != nil {
+	if !ephemeral && p.autonomy.Gym != nil {
 		if prompt := p.autonomy.Gym(); prompt != nil {
 			p.publish(GymProposed{Prompt: *prompt})
 		}
