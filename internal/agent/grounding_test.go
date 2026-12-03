@@ -416,6 +416,26 @@ func TestAssessGroundingSeparatesChangeReportsFromAbsenceClaims(t *testing.T) {
 	}
 }
 
+// A file-absence refusal must name the enumeration that can prove it. The
+// generic "without evidence covering the claim" detail left the model
+// repeating a static inventory that can never establish a file's absence.
+func TestFileAbsenceRefusalNamesThePermittedEnumeration(t *testing.T) {
+	assessment := AssessGrounding(
+		informationalContract(actionlessGrounding()), nil,
+		"The repository contains no package.json.",
+	)
+	for _, issue := range assessment.Issues {
+		if issue.Code != "unsupported_negative_conclusion" {
+			continue
+		}
+		if !strings.Contains(issue.Detail, "root listing (ls)") {
+			t.Fatalf("file-absence detail is not actionable: %q", issue.Detail)
+		}
+		return
+	}
+	t.Fatalf("a root-file absence produced no issue: %+v", assessment.Issues)
+}
+
 // Entity loss is reviewed even when the answer is otherwise non-empty.
 func TestEvaluateTaskCompletionRejectsMissingNamedEntity(t *testing.T) {
 	intent := informationalContract(actionlessGrounding())

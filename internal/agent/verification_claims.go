@@ -20,10 +20,12 @@ import (
 
 // runtimeRenderingPattern names an observation a live HTTP or browser check
 // can support: the page rendered, served, loaded, or displayed the content the
-// check asserted.
+// check asserted. "shows" is deliberately absent: it also names the git
+// subcommand and a markup attribute, and the page-subject form is handled by
+// runtimePagePattern.
 var runtimeRenderingPattern = regexp.MustCompile(
 	`(?i)\b(?:renders?|rendered|rendering|serves?|served|responding|responds|` +
-		`loads?|loaded|shows?|shown|displayed\s+as|displays\s+as)\b`)
+		`loads?|loaded|displayed\s+as|displays\s+as)\b`)
 
 // performanceClaimPattern names a claim about timing or resource use. No
 // verification class measures frame timing, latency, or load cost, so these
@@ -270,26 +272,30 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 			claimIsDocumentationAttributed(sentence) || claimIsRetraction(sentence) {
 			continue
 		}
-		rendering := runtimeRenderingPattern.MatchString(sentence)
-		motion := motionClaim(sentence)
-		coverage := gapClaimPattern.MatchString(sentence)
-		loop := loopClaimPattern.MatchString(sentence) ||
-			(motion && seamClaimPattern.MatchString(sentence))
-		performance := performanceClaimPattern.MatchString(sentence) ||
-			smoothPerformancePattern.MatchString(sentence)
-		page := runtimePagePattern.MatchString(sentence)
+		// A command or symbol quoted inline is literal text, not a prose
+		// claim. Without this, "`git show v0.1.4:internal/update/changelog.json`"
+		// is read as a rendered-page observation.
+		prose := stripInlineCode(sentence)
+		rendering := runtimeRenderingPattern.MatchString(prose)
+		motion := motionClaim(prose)
+		coverage := gapClaimPattern.MatchString(prose)
+		loop := loopClaimPattern.MatchString(prose) ||
+			(motion && seamClaimPattern.MatchString(prose))
+		performance := performanceClaimPattern.MatchString(prose) ||
+			smoothPerformancePattern.MatchString(prose)
+		page := runtimePagePattern.MatchString(prose)
 		// A hedged or causative sentence states the implementation's intent,
 		// and a restatement of the request is not a result. Neither is an
 		// appearance observation, so they are excluded from the visual half
 		// without weakening the motion and performance checks.
-		visual := visualAppearanceClaim(sentence) &&
-			!visualClaimRestatesRequest(sentence) &&
-			!visualHedgePattern.MatchString(sentence) &&
-			!visualCausativePattern.MatchString(sentence)
+		visual := visualAppearanceClaim(prose) &&
+			!visualClaimRestatesRequest(prose) &&
+			!visualHedgePattern.MatchString(prose) &&
+			!visualCausativePattern.MatchString(prose)
 		if !rendering && !motion && !loop && !coverage && !performance && !page && !visual {
 			continue
 		}
-		if runtimeObserved && runtimeStatePattern.MatchString(sentence) &&
+		if runtimeObserved && runtimeStatePattern.MatchString(prose) &&
 			!rendering && !motion && !loop && !coverage && !performance && !visual {
 			// "The service is running" is exactly what a live runtime
 			// observation proves, even without an HTTP/browser assertion.
@@ -346,7 +352,7 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 					"or state that the appearance was not directly observed"
 				detail = "the answer claims an observed rendered appearance (%q) but no appearance check followed the last change; " +
 					"a behavioral or static check proves the page ran, not how the surface looked"
-			} else if aestheticQualifierPattern.MatchString(sentence) {
+			} else if aestheticQualifierPattern.MatchString(prose) {
 				code = "unmeasured_visual_qualifier"
 				requirement = "a measurement of the claimed aesthetic quality"
 				action = "state the measured property (fade width, symmetry, opacity) instead, " +

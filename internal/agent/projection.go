@@ -45,6 +45,17 @@ type ProjectionRequest struct {
 	// and never narrates the remaining count, so the model reasons about the
 	// evidence instead of the scheduler.
 	CorrectionBudget int
+	// PlanGateArmed reports that the pre-prose answer-plan gate is still open:
+	// the loop will offer the answer-plan tool when this projection reaches
+	// the answer boundary. Without the flag the projector closes the surface
+	// and tells the model no tool is available while the request still offers
+	// prepare_answer.
+	PlanGateArmed bool
+	// PlanEvidenceOpen reports that the loop reopened the evidence surface
+	// after a refused plan. The runtime block must describe those evidence
+	// tools instead of the closed answer boundary the projector would
+	// otherwise render beside a live tool block.
+	PlanEvidenceOpen bool
 }
 
 // ProjectionResult is the view of the next request a projector returns.

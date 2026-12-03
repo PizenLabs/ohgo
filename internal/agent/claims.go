@@ -1874,6 +1874,29 @@ func stripFencedCode(answer string) string {
 	return out.String()
 }
 
+// stripInlineCode removes single-line backticked spans so a command, a flag,
+// or an identifier quoted as literal text is not read as a prose claim. Fenced
+// blocks are removed earlier by stripFencedCode; this covers the inline form a
+// model uses for a command such as `git show v0.1.4:CHANGELOG.md`.
+func stripInlineCode(sentence string) string {
+	if !strings.Contains(sentence, "`") {
+		return sentence
+	}
+	var out strings.Builder
+	inCode := false
+	for i := range len(sentence) {
+		if sentence[i] == '`' {
+			inCode = !inCode
+			out.WriteByte(' ')
+			continue
+		}
+		if !inCode {
+			out.WriteByte(sentence[i])
+		}
+	}
+	return out.String()
+}
+
 // dedupeClaimIssues preserves the first occurrence of each issue.
 func dedupeClaimIssues(issues []claimIssue) []claimIssue {
 	seen := map[string]bool{}

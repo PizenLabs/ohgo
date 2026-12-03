@@ -313,3 +313,98 @@ func TestCorrectionSuppressesTheGenericEvidenceFrontier(t *testing.T) {
 		t.Fatalf("correction leaked a control-plane allowance:\n%s", runtime)
 	}
 }
+
+// boundaryEvidence is the read set that closes an informational survey's
+// evidence phase. It is the fixture for the plan-surface tests.
+func boundaryEvidence(state *EvidenceState, shape TaskShape) {
+	observeReads(state, shape,
+		readEvidenceForTest("read-1", "README.md", "# Project\n\nA coding agent."),
+		readEvidenceForTest("read-2", "main.go", "package main\n"),
+		readEvidenceForTest("read-3", "go.mod", "module example.com/project\n"),
+	)
+}
+
+func toolNamesOf(tools []agent.Tool) string {
+	names := make([]string, 0, len(tools))
+	for _, tool := range tools {
+		names = append(names, tool.Name())
+	}
+	return strings.Join(names, ",")
+}
+
+// The pre-prose plan is a control observation, not evidence. Keeping it out of
+// the projected surface made the runtime block say no tool was available while
+// the loop offered prepare_answer: the model read the block, not the tool block.
+func TestArmedPlanGateIsNamedInTheRuntimeState(t *testing.T) {
+	shape := broadShape(RepositoryFacts{Go: true})
+	state := NewEvidenceState()
+	boundaryEvidence(state, shape)
+	tools := []agent.Tool{
+		testTool{name: agent.AnswerPlanToolName, tier: agent.TierRead},
+		testTool{name: "read", tier: agent.TierRead},
+	}
+
+	closed := NewProjector(shape, state.Clone(), RepositoryFacts{Go: true}).Project(agent.ProjectionRequest{
+		Tools: tools,
+	})
+	closedRuntime := strings.Join(closed.Runtime, "\n")
+	if !strings.Contains(closedRuntime, "No tool is available") {
+		t.Fatalf("precondition: the answer boundary did not close the surface:\n%s", closedRuntime)
+	}
+
+	projected := NewProjector(shape, state.Clone(), RepositoryFacts{Go: true}).Project(agent.ProjectionRequest{
+		Tools: tools, PlanGateArmed: true,
+	})
+	runtime := strings.Join(projected.Runtime, "\n")
+	if strings.Contains(runtime, "No tool is available") {
+		t.Fatalf("armed plan gate still claims no tool is available:\n%s", runtime)
+	}
+	if !strings.Contains(runtime, "Available actions: "+agent.AnswerPlanToolName) {
+		t.Fatalf("armed plan gate does not name prepare_answer:\n%s", runtime)
+	}
+	if !projected.Report.AnswerEligible {
+		t.Fatal("keeping the plan tool stopped reporting the answer boundary as eligible")
+	}
+}
+
+// A refused plan reopens the evidence surface for the next request. The loop
+// does this after projection, so the projector must render the same surface;
+// otherwise the block says no tool is available beside live evidence tools.
+func TestRefusedPlanProjectsTheReopenedEvidenceSurface(t *testing.T) {
+	shape := broadShape(RepositoryFacts{Go: true})
+	state := NewEvidenceState()
+	boundaryEvidence(state, shape)
+	tools := []agent.Tool{
+		testTool{name: agent.AnswerPlanToolName, tier: agent.TierRead},
+		testTool{name: "read", tier: agent.TierRead},
+		testTool{name: "ls", tier: agent.TierRead},
+	}
+
+	closed := NewProjector(shape, state.Clone(), RepositoryFacts{Go: true}).Project(agent.ProjectionRequest{
+		Tools: tools,
+	})
+	if !strings.Contains(strings.Join(closed.Runtime, "\n"), "No tool is available") {
+		t.Fatalf("precondition: the answer boundary did not close the surface:\n%s",
+			strings.Join(closed.Runtime, "\n"))
+	}
+
+	projected := NewProjector(shape, state.Clone(), RepositoryFacts{Go: true}).Project(agent.ProjectionRequest{
+		Tools: tools, PlanEvidenceOpen: true,
+	})
+	runtime := strings.Join(projected.Runtime, "\n")
+	if strings.Contains(runtime, "No tool is available") {
+		t.Fatalf("reopened evidence surface still claims no tool is available:\n%s", runtime)
+	}
+	if !strings.Contains(runtime, "Available actions: read") {
+		t.Fatalf("reopened evidence surface is not named:\n%s", runtime)
+	}
+	if projected.Report.AnswerEligible {
+		t.Fatal("a reopened evidence request was reported answer-eligible")
+	}
+	if got := toolNamesOf(projected.Tools); strings.Contains(got, agent.AnswerPlanToolName) {
+		t.Fatalf("reopened surface offered the plan tool: %s", got)
+	}
+	if !strings.Contains(toolNamesOf(projected.Tools), "read") {
+		t.Fatalf("reopened surface dropped the evidence tools: %s", toolNamesOf(projected.Tools))
+	}
+}
