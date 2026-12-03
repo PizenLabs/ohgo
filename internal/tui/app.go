@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/commit"
+	"github.com/PizenLabs/ohgo/internal/config"
 	"github.com/PizenLabs/ohgo/internal/continuity/recovery"
 	"github.com/PizenLabs/ohgo/internal/continuity/session"
 	"github.com/PizenLabs/ohgo/internal/control/budget"
@@ -23,6 +25,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/execution/exec"
 	"github.com/PizenLabs/ohgo/internal/prompt"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
+	"github.com/PizenLabs/ohgo/internal/suggest"
 	"github.com/PizenLabs/ohgo/internal/tokens"
 	"github.com/charmbracelet/bubbles/cursor"
 	tea "github.com/charmbracelet/bubbletea"
@@ -79,7 +82,27 @@ type approvalPrompt struct{ request approvalRequest }
 // the update goroutine: the turn runs off-goroutine, but only the update
 // goroutine may mutate state. Draining from the turn goroutine would race the
 // renderer; draining here serialises it.
-type turnFinishedMsg struct{}
+type turnFinishedMsg struct {
+	// suggestion is the sliced post-turn context, or nil when the turn
+	// produced none. It is computed off the UI goroutine, where the turn
+	// already has the committed answer and the tool outcomes.
+	suggestion *suggest.Input
+	// seq is the turn the context belongs to; a late reply for another turn is
+	// dropped by the state reducer.
+	seq int
+	// executed reports the turn invoked at least one tool, which is what the
+	// "auto" policy waits for.
+	executed bool
+}
+
+// suggestionReadyMsg carries one settled post-turn suggestion back to the
+// update goroutine. It is a message rather than a state event because the
+// request lifecycle (cancellation, loss) belongs to the program.
+type suggestionReadyMsg struct {
+	seq        int
+	suggestion suggest.Suggestion
+	err        error
+}
 
 // tickMsg advances the spinner and the thinking shimmer.
 type tickMsg time.Time
@@ -435,9 +458,28 @@ type Program struct {
 	// mu like cancelTurn.
 	supportCancel context.CancelFunc
 
+	// suggest requests one post-turn next-step suggestion from the SUP
+	// worker. Nil means the feature is unavailable and the ordinary history
+	// completion remains. It runs off the update goroutine and keeps no
+	// conversation.
+	suggest func(ctx context.Context, input suggest.Input) (suggest.Suggestion, error)
+	// suggestionCancel aborts the in-flight suggestion request. It is
+	// cancelled when the user submits a prompt, clears the session, or
+	// invokes the support surface, so a background request never outlives the
+	// user's direct action. Guarded by mu.
+	suggestionCancel context.CancelFunc
+	// onSuggestionModeChanged persists the adaptive-suggestion policy. Nil
+	// keeps the setting session-only for tests and embedded hosts.
+	onSuggestionModeChanged func(mode string)
+
 	// turnSeq issues turn identities. Guarded by mu: runTurn increments it
 	// off the update goroutine while cancelTurnNow reads state on it.
 	turnSeq int
+	// turnSuggestion and turnExecuted carry the settled turn's sliced context
+	// from runTurn (off the UI goroutine) to the turnFinishedMsg handler, which
+	// owns the decision to request. Guarded by mu.
+	turnSuggestion *suggest.Input
+	turnExecuted   bool
 
 	// workspace hooks route /ask, /fuzz, /build through the CLI-owned
 	// authority seam. The TUI never changes authority itself: it calls
@@ -1110,7 +1152,29 @@ func (p *Program) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// The turn the confirmation guarded is over. Disarm before draining so
 		// a queued prompt cannot inherit a stale double-tap warning.
 		p.state.resetInterruptConfirm()
-		return p.drainQueue()
+		// A queued prompt starts the next execution phase, so the previous
+		// turn's context is no longer the one an action would continue. Only
+		// the last prompt of a burst earns a suggestion.
+		var suggestionCmd tea.Cmd
+		if len(p.state.Queued) == 0 {
+			suggestionCmd = p.requestSuggestion(m)
+		}
+		model, queueCmd := p.drainQueue()
+		return model, tea.Batch(suggestionCmd, queueCmd)
+
+	case suggestionReadyMsg:
+		p.trace(fmt.Sprintf("suggest.result seq=%d turn=%d busy=%v decision=%q command=%q err=%v",
+			m.seq, p.state.TurnSeq, p.state.Status.Busy, m.suggestion.Decision, m.suggestion.Command, m.err))
+		if m.err != nil {
+			// A timeout, transport failure, or malformed reply reverts to the
+			// ordinary suggestions. It is not an error the user must handle.
+			return p, nil
+		}
+		if !m.suggestion.Active() {
+			return p, nil
+		}
+		p.state.Apply(SuggestionProposed{Text: m.suggestion.Command, Seq: m.seq})
+		return p, nil
 
 	case cursor.BlinkMsg:
 		// The wizard's inputs blink through the same message the
@@ -1835,9 +1899,9 @@ func (p *Program) handleKeyCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return p, nil
 
 	case "right", "ctrl+f":
-		// Right arrow at the end of the input accepts a visible history
-		// completion; ctrl+f stays a pure cursor movement so the emacs-style
-		// binding never rewrites the line.
+		// Right arrow at the end of the input accepts the visible completion
+		// (adaptive next step or history); ctrl+f stays a pure cursor
+		// movement so the emacs-style binding never rewrites the line.
 		if msg.String() == "right" && p.acceptInlineSuggestion() {
 			return p, nil
 		}
@@ -1950,6 +2014,12 @@ func (p *Program) handleKeyCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return p, nil
 
 	case "tab":
+		// Tab stays the local-completion key. It never accepts the adaptive
+		// next-step ghost: that binding is the right arrow, so a kept promise
+		// to reserve Tab for history/command completion survives.
+		if p.state.intelligentSuggestion() != "" {
+			return p, nil
+		}
 		// Tab accepts an inline history completion before it considers any
 		// other meaning. A visible ghost is the most specific available
 		// action, so it wins over command discovery; the palette path below
@@ -2146,6 +2216,7 @@ func (p *Program) runCommand(command Command) tea.Cmd {
 		return nil
 
 	case "clear":
+		p.cancelSuggestion()
 		p.state.Apply(Cleared{})
 		if p.live != nil {
 			// The scrollback keeps the lines that were there; the painter
@@ -4334,6 +4405,10 @@ func (p *Program) resumeSessionByID(id int64) tea.Cmd {
 // session), whole-session tool approvals are cleared (authority never leaks),
 // and the transcript is replaced, never merged.
 func (p *Program) adoptSession(sess *session.Session, opened OpenedSession) {
+	// The old session's ghost and any request still answering for it must not
+	// surface in the session the user just adopted.
+	p.cancelSuggestion()
+	p.state.Apply(SuggestionCleared{})
 	if p.pending != nil {
 		p.answer(false, "superseded by a new session")
 	}
@@ -4885,6 +4960,13 @@ func (p *Program) closeDone() {
 		if p.catalogCancel != nil {
 			p.catalogCancel()
 		}
+		p.mu.Lock()
+		cancel := p.suggestionCancel
+		p.suggestionCancel = nil
+		p.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
 		if p.promptScratch != nil {
 			_ = p.promptScratch.ReleaseAll()
 		}
@@ -5066,6 +5148,10 @@ func proposalSystemBlock(res *ProposalResolution) string {
 // which is the race this queue exists to prevent. When the turn ends, the
 // returned message drains the queue on the update goroutine.
 func (p *Program) submit(text string) tea.Cmd {
+	// Submitting is the user's direct action for this composer: it cancels a
+	// background suggestion request so no stale decision can surface over the
+	// turn the user just started.
+	p.cancelSuggestion()
 	// $sup is routed to the ephemeral overlay before it can become a turn:
 	// it must never persist, never touch history, and never reach the store
 	// (§10.2). A bare "$sup" opens the panel with input focus and starts
@@ -5220,7 +5306,13 @@ func (p *Program) startTurn(text string) tea.Cmd {
 func (p *Program) startTurnWithChoice(text string, choice workspace.Workspace) tea.Cmd {
 	return func() tea.Msg {
 		p.runTurnWithChoice(text, choice)
-		return turnFinishedMsg{}
+		p.mu.Lock()
+		suggestion := p.turnSuggestion
+		executed := p.turnExecuted
+		seq := p.turnSeq
+		p.turnSuggestion = nil
+		p.mu.Unlock()
+		return turnFinishedMsg{suggestion: suggestion, seq: seq, executed: executed}
 	}
 }
 
@@ -5412,6 +5504,7 @@ func (p *Program) supportIdentity() (model, effort string) {
 // composer: it belongs to the support input now, never to the next
 // workspace turn.
 func (p *Program) openSupport(question string) {
+	p.cancelSuggestion()
 	model, effort := p.supportIdentity()
 	p.state.Apply(SupportOpened{Model: model, Effort: effort})
 	p.state.Apply(InputChanged{Text: ""})
@@ -5836,6 +5929,8 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	p.mu.Lock()
 	p.turnSeq++
 	seq := p.turnSeq
+	p.turnSuggestion = nil
+	p.turnExecuted = false
 	p.mu.Unlock()
 
 	// The submitted prompt names the session before anything else runs. The
@@ -7089,11 +7184,95 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	// The terminal verdict is the single footer of the turn. The decision is
 	// derived from the runtime's own action, never from the model's closing
 	// sentence; a cancelled turn is closed by TurnCancelled in the same slot.
+	footer := turnFooterForOutcome(action, reason, reviewNotice, loopErr, turns, activeAuthority)
 	p.publishCritical(AssistantDone{
 		Seq:    seq,
 		At:     time.Now(),
-		Footer: turnFooterForOutcome(action, reason, reviewNotice, loopErr, turns, activeAuthority),
+		Footer: footer,
 	})
+
+	// Slice the post-turn context here, where the committed answer and the
+	// tool outcomes are already settled. The update goroutine decides whether
+	// to ask and owns the result, so no UI state is read off-goroutine.
+	if !errors.Is(loopErr, context.Canceled) && p.turnTerminal.Load() != turnTerminalCancelled {
+		executed := turnExecuted(turns)
+		// The persisted task objective is the goal the whole execution was
+		// started for; the immediate prompt is the goal for an unattached
+		// turn. Neither is inferred from the model's answer.
+		goal := text
+		if taskOwned && strings.TrimSpace(taskCurrent.Objective) != "" {
+			goal = taskCurrent.Objective
+		}
+		p.mu.Lock()
+		p.turnSuggestion = &suggest.Input{
+			Goal:        goal,
+			Conclusion:  tailRunes(committedAnswer, 1600),
+			Limitations: suggestionLimitations(action, reason, reviewNotice, footer, loopErr, turns),
+		}
+		p.turnExecuted = executed
+		p.mu.Unlock()
+	}
+}
+
+// turnExecuted reports whether the turn invoked at least one tool. The "auto"
+// suggestion policy triggers on this: a pure answer has no execution boundary
+// to anticipate, while any tool call is a state-changing or observational
+// action whose next step can matter.
+func turnExecuted(turns []agent.Turn) bool {
+	for _, turn := range turns {
+		if len(turn.Results) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// suggestionLimitations folds the run's own limitation signals into one
+// bounded field. It never invents a limitation: the review reason, the footer
+// detail, a real transport error, and the absence of a verification check are
+// each measured facts.
+func suggestionLimitations(action taskAction, reason, reviewNotice string, footer *TurnFooter, loopErr error, turns []agent.Turn) string {
+	var parts []string
+	add := func(text string) {
+		text = strings.TrimSpace(text)
+		if text == "" {
+			return
+		}
+		for _, existing := range parts {
+			if existing == text {
+				return
+			}
+		}
+		parts = append(parts, text)
+	}
+	add(reason)
+	add(reviewNotice)
+	if footer != nil {
+		// The footer detail is measured telemetry: the review reason for a
+		// stopped run, or the counts a verified run actually observed.
+		add(footer.Detail)
+	}
+	if loopErr != nil && !errors.Is(loopErr, context.Canceled) {
+		add("error: " + loopErr.Error())
+	}
+	if action != taskActionComplete && action != taskActionNone && turnExecuted(turns) && collectTurnFacts(turns).checks == 0 {
+		add("no verification checks ran")
+	}
+	return strings.Join(parts, "\n")
+}
+
+// tailRunes returns the last max runes of text, so a long answer contributes
+// its conclusion rather than its opening.
+func tailRunes(text string, max int) string {
+	text = strings.TrimSpace(text)
+	if max <= 0 {
+		return ""
+	}
+	runes := []rune(text)
+	if len(runes) <= max {
+		return text
+	}
+	return strings.TrimSpace(string(runes[len(runes)-max:]))
 }
 
 // setLocalSessionTitle persists the deterministic label derived from prompt
@@ -7331,6 +7510,81 @@ func (p *Program) SetSupportStreamFunc(support func(ctx context.Context, questio
 // the canonical configuration authority, so the display never goes stale.
 func (p *Program) SetSupportInfo(info func() (model, effort string)) {
 	p.supportInfo = info
+}
+
+// SetSuggestionProvider installs the SUP-role next-step worker.
+//
+// The handler is called off the update goroutine after a settled turn and must
+// not persist anything: the shared SUP surface's history is deliberately not
+// used, so each call is one stateless decision. A nil handler disables the
+// feature and leaves the ordinary history completion in place.
+func (p *Program) SetSuggestionProvider(provider func(ctx context.Context, input suggest.Input) (suggest.Suggestion, error)) {
+	p.suggest = provider
+}
+
+// SetSuggestionMode applies the saved policy at startup. It does not call the
+// persistence handler: loading a value must not write it back.
+func (p *Program) SetSuggestionMode(mode string) {
+	p.state.Apply(SuggestionModeChanged{Mode: mode})
+}
+
+// SetSuggestionModeChangedHandler installs persistence behind /settings. Nil
+// keeps the choice session-only, which is the safe default for tests and
+// embedded hosts.
+func (p *Program) SetSuggestionModeChangedHandler(onChange func(mode string)) {
+	p.onSuggestionModeChanged = onChange
+}
+
+// requestSuggestion starts one background suggestion request for a settled
+// turn, or returns nil when the policy, wiring, or turn facts do not call for
+// one.
+func (p *Program) requestSuggestion(m turnFinishedMsg) tea.Cmd {
+	p.trace(fmt.Sprintf("suggest.request mode=%q seq=%d executed=%v has_context=%v has_provider=%v",
+		p.state.SuggestionMode, m.seq, m.executed, m.suggestion != nil, p.suggest != nil))
+	if p.suggest == nil || m.suggestion == nil || m.seq == 0 {
+		p.trace("suggest.skip: unavailable or no turn context")
+		return nil
+	}
+	switch config.NormalizeSuggestionMode(p.state.SuggestionMode) {
+	case config.SuggestionOff:
+		p.trace("suggest.skip: mode off")
+		return nil
+	case config.SuggestionAuto:
+		if !m.executed {
+			p.trace("suggest.skip: auto without execution")
+			return nil
+		}
+	}
+	// A new request supersedes an older one: only the latest turn's context
+	// can describe where the user is now.
+	p.cancelSuggestion()
+	ctx, cancel := context.WithCancel(p.Context())
+	p.mu.Lock()
+	p.suggestionCancel = cancel
+	p.mu.Unlock()
+	input := *m.suggestion
+	seq := m.seq
+	p.trace(fmt.Sprintf("suggest.dispatch seq=%d goal_len=%d conclusion_len=%d limitations_len=%d",
+		seq, len(input.Goal), len(input.Conclusion), len(input.Limitations)))
+	return func() tea.Msg {
+		p.trace("suggest.start seq=" + strconv.Itoa(seq))
+		defer cancel()
+		result, err := p.suggest(ctx, input)
+		p.trace(fmt.Sprintf("suggest.done seq=%d decision=%q command=%q err=%v", seq, result.Decision, result.Command, err))
+		return suggestionReadyMsg{seq: seq, suggestion: result, err: err}
+	}
+}
+
+// cancelSuggestion aborts the in-flight suggestion request, if any. It is
+// idempotent and safe to call from the update goroutine.
+func (p *Program) cancelSuggestion() {
+	p.mu.Lock()
+	cancel := p.suggestionCancel
+	p.suggestionCancel = nil
+	p.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 // SetMentionLister installs the workspace path source behind the "@" trigger.

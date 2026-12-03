@@ -682,6 +682,7 @@ is verification evidence.
   "maxTokens": 32000,
   "theme": "auto",
   "taskRail": true,
+  "intelligentSuggestions": "auto",
   "approvals": { "bash": "deny", "write": "allow" }
 }
 ```
@@ -691,7 +692,11 @@ each time. `ohgo init` writes `model` and `theme`; `/theme` updates `theme` in
 place. `theme` is a preference: `auto` (the default) follows the host
 appearance, while `dark` and `light` force one and are never rewritten. `taskRail` controls the contextual task rail: it defaults to enabled,
 appears only while an execution task has open todos, and `/settings` toggles it
-in place.
+in place. `intelligentSuggestions` selects the post-turn ghost text: `off`
+leaves only history completion, `auto` (the default) asks after a turn that
+executed an action, and `always` asks after every settled turn. The request runs
+on the SUP role, keeps no conversation, and the right arrow accepts the ghost
+while Tab stays the local-completion key.
 
 Precedence for the model: `--model` flag, then settings, then `OHGO_MODEL`,
 then the catalog default (`anthropic/claude-sonnet-4-5`). An unknown name is an

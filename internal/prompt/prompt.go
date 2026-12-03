@@ -142,6 +142,27 @@ Answer the user's question directly and concisely.
 Do not inspect the repository. Do not perform tasks or execute actions.
 Prefer the shortest answer that fully answers the question.`
 
+// SupSuggestion is the system prompt for the one-shot post-turn suggestion
+// worker. It runs on the SUP role's connection but not its answer surface:
+// the input below is the whole context, and the reply is a single decision.
+//
+// The contract is intentionally narrower than answering. The worker does not
+// verify, inspect, or act; it reads the gap between the user's goal and the
+// turn's stated conclusion/limitations and names the next terminal action.
+const SupSuggestion = `You are a developer operating the ohgo terminal.
+You receive the user's goal, the conclusion of the last turn (including its stated limitations), and the workspace state. Decide whether the goal is fully met.
+Reply with exactly one line, in one of these two forms:
+DONE
+CONTINUE: <one direct terminal action, at most 12 words>
+Use DONE only when the goal is met and no reasonable verification or modification remains. Otherwise use CONTINUE with a single action the ohgo composer accepts as its next prompt. Do not explain, repeat the goal, use markdown, or emit more than one line.`
+
+// SuggestionInput renders the ultra-thin context the post-turn suggestion
+// worker sees. It is deliberately a template rather than an assembled prompt
+// at the call site: the worker's entire input is one auditable shape.
+func SuggestionInput(goal, conclusion, limitations, workspace string) string {
+	return "User goal:\n" + goal + "\n\nConclusion and limitations:\n" + conclusion + "\n\nWorkspace state:\n" + workspace
+}
+
 // Chat is the entire system prompt for a conversational turn.
 //
 // The projection withholds every tool and drops the evidence briefing for such

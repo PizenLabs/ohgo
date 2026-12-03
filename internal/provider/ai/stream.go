@@ -369,6 +369,10 @@ type Request struct {
 	ToolChoice ToolChoice
 	// MaxTokens caps the completion length.
 	MaxTokens int
+	// Stop requests provider-side stop sequences. Generation ends once the
+	// model emits one, so a bounded single-line protocol does not pay for a
+	// completion budget it never needs.
+	Stop []string
 	// Temperature is the sampling temperature; nil leaves the provider default.
 	Temperature *float64
 	// Reasoning enables extended thinking when the model supports it.

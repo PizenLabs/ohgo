@@ -444,6 +444,18 @@ func runSession(cmd *cobra.Command, args []string) error {
 			return surface.ask(ctx, question, onDelta)
 		})
 		program.SetSupportInfo(held.SupportInfo)
+		// Adaptive next steps reuse the SUP role per request and keep no
+		// conversation; the setting decides whether a settled turn asks.
+		program.SetSuggestionMode(opts.settings.SuggestionMode())
+		gitBranch, gitStatus := boot.Git.BranchStatus()
+		program.SetSuggestionProvider(suggestionRunner(&opts.settings, registry,
+			gitWorkspaceState(gitBranch, gitStatus), func() string { return loop.Model().Ref() }))
+		program.SetSuggestionModeChangedHandler(func(mode string) {
+			opts.settings.IntelligentSuggestions = config.NormalizeSuggestionMode(mode)
+			if err := config.Save(opts.settings); err != nil {
+				fmt.Fprintf(os.Stderr, "ohgo: could not save suggestion preference: %v\n", err)
+			}
+		})
 		program.SetMentionLister(mentionLister(opts.root))
 		program.SetMentionReader(mentionReader(opts.root))
 		program.SetMentionImageReader(mentionImageReader(opts.root))

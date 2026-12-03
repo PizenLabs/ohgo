@@ -207,6 +207,47 @@ type Settings struct {
 	// Update controls automatic release observation. Absence means enabled:
 	// the check is local-first, background, and never installs anything.
 	Update *UpdateSettings `json:"update,omitempty"`
+	// IntelligentSuggestions selects the adaptive next-step suggestion mode:
+	// "off", "auto" (default; turns that executed something), or "always".
+	// Any other value behaves as auto, so a typo does not silently disable a
+	// feature whose cost the user also controls through the SUP role.
+	IntelligentSuggestions string `json:"intelligentSuggestions,omitempty"`
+}
+
+// Suggestion modes. They select when a post-turn suggestion may be requested;
+// the SUP role supplies the model and the TUI owns the presentation.
+const (
+	// SuggestionOff disables the adaptive suggestion request entirely, leaving
+	// the ordinary history completion in place.
+	SuggestionOff = "off"
+	// SuggestionAuto requests a suggestion only after a turn that executed a
+	// tool, so a pure answer spends no extra request.
+	SuggestionAuto = "auto"
+	// SuggestionAlways requests a suggestion after every settled turn.
+	SuggestionAlways = "always"
+)
+
+// DefaultSuggestionMode is the mode an omitted or unrecognised value resolves
+// to. Auto keeps the feature useful without taxing conversational turns.
+const DefaultSuggestionMode = SuggestionAuto
+
+// NormalizeSuggestionMode maps a stored value to a known mode.
+func NormalizeSuggestionMode(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case SuggestionOff:
+		return SuggestionOff
+	case SuggestionAlways:
+		return SuggestionAlways
+	case SuggestionAuto:
+		return SuggestionAuto
+	default:
+		return DefaultSuggestionMode
+	}
+}
+
+// SuggestionMode resolves the configured adaptive suggestion mode.
+func (s Settings) SuggestionMode() string {
+	return NormalizeSuggestionMode(s.IntelligentSuggestions)
 }
 
 // UpdateSettings configures the background release observation.
@@ -421,14 +462,15 @@ func Default() Settings {
 		// here would silently cap every model at that value, which truncates a
 		// large file write mid-tool-call before the model can split it. The
 		// resolved budget is computed per run in cmd/ohgo/resolveMaxTokens.
-		MaxTokens:       0,
-		Reasoning:       false,
-		ReasoningEffort: "medium",
-		Approvals:       map[string]string{},
-		Roles:           map[string]Profile{},
-		Theme:           DefaultThemePreference,
-		Compaction:      defaultCompaction(),
-		Cleanup:         defaultCleanup(),
+		MaxTokens:              0,
+		Reasoning:              false,
+		ReasoningEffort:        "medium",
+		Approvals:              map[string]string{},
+		Roles:                  map[string]Profile{},
+		Theme:                  DefaultThemePreference,
+		Compaction:             defaultCompaction(),
+		Cleanup:                defaultCleanup(),
+		IntelligentSuggestions: DefaultSuggestionMode,
 	}
 }
 
