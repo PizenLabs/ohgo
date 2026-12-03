@@ -1,9 +1,11 @@
 name: release
 
 # CD only. The portable artifacts are cross-compiled on ubuntu-latest. The
-# multi-language artifacts compile C grammars, so they are built on a native
-# runner for each platform (darwin on macOS, linux/arm64 with the cross
-# toolchain); cgo has no portable cross-compiler.
+# multi-language artifacts compile C grammars, so they are built on a runner
+# whose architecture is the target's: cgo has no portable cross-compiler, and a
+# cross-linked artifact cannot be smoke-tested on the build host. Every
+# multi-language entry therefore runs on a native runner and executes the
+# binary it just archived.
 on:
   push:
     tags: ["v*"]
@@ -34,6 +36,16 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' || !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # A tag push may be the only release action a maintainer takes. When the
+    # tag's tree still carries the previous version, this job writes a release
+    # commit and moves the tag to it, so the source tree, the tag, and the
+    # artifacts name the same version. That needs a writable token.
+    permissions:
+      contents: write
+    outputs:
+      # The commit the build jobs check out: the tag's own commit, or the
+      # release commit this job creates when the tag was pushed stale.
+      sha: ${{ steps.release_commit.outputs.sha || steps.release_sha.outputs.sha }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -43,18 +55,80 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Record the release commit
+        id: release_sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Apply the tag version to the checked-out tree
+        # Dispatch rebuilds an existing tag that is already consistent; only a
+        # tag push may be ahead of the tree. Prereleases cannot be represented
+        # in VERSION (MAJOR.MINOR.PATCH), so their markers stay on the stable
+        # line and the tag supplies the binary version.
+        if: ${{ github.event_name == 'push' && !contains(github.ref_name, '-') }}
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -eu
+          base=${VERSION#v}
+          if grep -q "^## \[v${base}\] " CHANGELOG.md; then
+            ./scripts/update-version.sh "$base"
+          elif awk '
+            /^## \[Unreleased\]/ { unreleased = 1; next }
+            /^## / { unreleased = 0 }
+            unreleased && /^- / { found = 1 }
+            END { exit(found ? 0 : 1) }
+          ' CHANGELOG.md; then
+            # The tag has no section yet but Unreleased has entries: cut the
+            # release record from them instead of publishing an empty card.
+            ./scripts/update-version.sh "$base" --release
+          else
+            ./scripts/update-version.sh "$base"
+          fi
       - name: Verify tag, version files, formatting, and tests
         env:
           VERSION: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           set -eu
-          test "v$(cat VERSION)" = "${VERSION}"
+          # VERSION carries a stable MAJOR.MINOR.PATCH only; a prerelease tag
+          # supplies its version through the build's ldflags instead.
+          case "$VERSION" in
+            *-*) ;;
+            *) test "v$(cat VERSION)" = "${VERSION}" ;;
+          esac
           test -z "$(gofmt -l .)"
           ./scripts/update-version.sh --check
           go build ./...
           # The release is the last place a regression is cheap to stop: CI
           # gated main, but the tag may point somewhere CI never saw.
           go test ./...
+      - name: Commit the release version and move the tag
+        id: release_commit
+        # Only after the stamped tree is green, so a failing release never
+        # rewrites main or the tag.
+        if: ${{ github.event_name == 'push' && !contains(github.ref_name, '-') }}
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -eu
+          paths="VERSION CHANGELOG.md cmd/ohgo/main.go internal/tui/infoview.go .github/ISSUE_TEMPLATE/bug_report.yml internal/update/changelog.json"
+          if [ -z "$(git status --porcelain -- $paths)" ]; then
+            echo "the tag tree already names ${VERSION}; nothing to commit"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- $paths
+          git commit -m "chore(release): ${VERSION}"
+          sha=$(git rev-parse HEAD)
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          # The tag must name the tree that produced the artifacts. A tag push
+          # that raced ahead of the version bump is corrected here, before any
+          # artifact is built or published. The ref update is atomic, so a
+          # rerun after a partial failure starts from an unchanged tag and main.
+          git tag -f -a "$VERSION" -m "ohgo $VERSION"
+          git push --atomic origin \
+            "$sha:refs/heads/main" \
+            "+refs/tags/$VERSION:refs/tags/$VERSION"
+          echo "::warning::${VERSION} pointed at a stale tree; the release commit ${sha} now carries the version"
 
   build:
     name: build ${{ matrix.goos }}/${{ matrix.goarch }}
@@ -79,7 +153,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          # The verified commit, not the tag ref: a stale tag push is moved to
+          # the release commit in `verify`, and this job must build that tree.
+          ref: ${{ needs.verify.outputs.sha }}
           fetch-depth: 0
       - uses: actions/setup-go@v7
         with:
@@ -106,43 +182,38 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # cgo needs a native target compiler. The darwin entries cross-build
-        # between the two macOS architectures with the universal SDK; the
-        # linux arm64 entry uses the distro cross toolchain.
+        # Every entry builds and executes on the target architecture. A
+        # cross-linked artifact cannot be smoke-tested, and executing an arm64
+        # binary on an x86 runner fails before doctor can name an adapter.
         include:
           - goos: linux
             goarch: amd64
             runner: ubuntu-latest
           - goos: linux
             goarch: arm64
-            runner: ubuntu-latest
-            cc: aarch64-linux-gnu-gcc
+            runner: ubuntu-24.04-arm
           - goos: darwin
             goarch: amd64
-            runner: macos-14
+            runner: macos-15-intel
           - goos: darwin
             goarch: arm64
-            runner: macos-14
+            runner: macos-15
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          # Build the commit `verify` stamped, including a release commit it
+          # created for a tag pushed ahead of the version files.
+          ref: ${{ needs.verify.outputs.sha }}
           fetch-depth: 0
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
-      - name: Install the linux arm64 cross compiler
-        if: matrix.cc
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-aarch64-linux-gnu
       - name: Build archive
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
-          CC: ${{ matrix.cc || 'cc' }}
           VARIANT: multilang
           VERSION: ${{ github.event.inputs.tag || github.ref_name }}
         run: ./scripts/release-target.sh
@@ -156,7 +227,13 @@ jobs:
           # the adapter row is the fact this job must prove before publishing.
           # The compact summary only counts adapters, so the expanded row is
           # what names the tree-sitter backends compiled into this artifact.
-          "$binary" doctor --verbose 2>&1 | grep -q "tree-sitter-typescript"
+          # Keep the output so a missing row explains itself in the log.
+          "$binary" doctor --verbose > "$dir/doctor.txt" 2>&1 || true
+          if ! grep -Fq "tree-sitter-typescript" "$dir/doctor.txt"; then
+            cat "$dir/doctor.txt"
+            echo "artifact does not name tree-sitter-typescript" >&2
+            exit 1
+          fi
           "$binary" version
       - name: Upload archive
         uses: actions/upload-artifact@v7

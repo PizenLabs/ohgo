@@ -270,17 +270,32 @@ git push origin main
 git push origin vX.Y.Z
 ```
 
-The tag starts `.github/workflows/release.yml`. Its verification job checks the
-tag against `VERSION`, the version markers, formatting, and the full test
-suite; then the portable matrix runs `scripts/release-target.sh` on
-`ubuntu-latest` with `CGO_ENABLED=0` and native `GOOS`/`GOARCH`
-cross-compilation, while the multi-language matrix runs the same script with
-`VARIANT=multilang` on a native runner per platform (linux arm64 uses
-`aarch64-linux-gnu-gcc`, darwin builds on macOS). The multi-language job
-smoke-tests the built artifact's adapter set before upload. The final job
+The tag starts `.github/workflows/release.yml`. Its verification job checks
+formatting and the full test suite, applies the tag's version to a tree that
+still names the previous release, and then checks the version markers and
+release records. A tag pushed with stale version files is not rejected: after
+the tests pass, the job commits the stamped tree as `chore(release): vX.Y.Z`,
+fast-forwards `main` to that commit, and moves the tag to it before anything is
+built. The tag, the repository, and the artifacts therefore name the same
+version. Preparing the records before tagging is still preferred, so the
+release commit carries your wording instead of a generated section.
+
+The portable matrix runs `scripts/release-target.sh` on `ubuntu-latest` with
+`CGO_ENABLED=0` and native `GOOS`/`GOARCH` cross-compilation. The
+multi-language matrix runs the same script with `VARIANT=multilang` on a runner
+whose architecture equals the target's: `ubuntu-latest` (linux/amd64),
+`ubuntu-24.04-arm` (linux/arm64), `macos-15-intel` (darwin/amd64), and
+`macos-15` (darwin/arm64). Each multi-language job executes the artifact it
+built and requires `doctor --verbose` to name the tree-sitter backends before
+upload; a cross-linked artifact cannot be smoke-tested that way. The final job
 writes one `sha256sums.txt` and publishes both tarball sets with generated
 GitHub release notes. Only the portable matrix is cross-compiled; cgo has no
 portable cross-compiler.
+
+The build jobs check out the commit `verify` produced rather than the tag ref,
+so a release commit created for a stale tag is the exact tree that gets built.
+A tag push that rewrites `main` or the tag only does so after the tests pass; a
+`workflow_dispatch` rebuild never moves an existing tag.
 
 Only a stable tag publishes itself. A suffixed tag (for example
 `v1.0.0-rc1`) does not start the workflow on push: the verify job's condition
