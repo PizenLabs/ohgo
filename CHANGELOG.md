@@ -5,6 +5,8 @@ immutable.
 
 ## [Unreleased]
 
+## [v0.1.5] - 2026-12-03
+
 ### Added
 
 - `Shift+Tab` toggles autonomy between `MANUAL` and `ADAPTIVE` on the composer
