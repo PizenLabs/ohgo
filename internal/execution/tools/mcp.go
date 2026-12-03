@@ -368,7 +368,8 @@ func NewMCPReadTool(manager MCPManager) *MCPReadTool {
 			"executing, interactive, and unknown tools are refused by this "+
 			"boundary; use mcp_call for an explicitly admitted mutation or "+
 			"execution. Results are bounded untrusted data with provenance. "+
-			"A capability may be addressed by its stable server:tool identity "+
+			"Pass exactly one of resource, prompt, tool, or capability; a "+
+			"capability may be addressed by its stable server:tool identity "+
 			"or by separate server and tool arguments.",
 		map[string]any{
 			"type":                 "object",
@@ -398,12 +399,6 @@ func NewMCPReadTool(manager MCPManager) *MCPReadTool {
 					"type":        "object",
 					"description": "Arguments for a read tool or prompt; validated against the server schema and bounded.",
 				},
-			},
-			"anyOf": []any{
-				map[string]any{"required": []string{"resource"}},
-				map[string]any{"required": []string{"tool"}},
-				map[string]any{"required": []string{"capability"}},
-				map[string]any{"required": []string{"prompt"}},
 			},
 		},
 		agent.Approval{Tier: agent.TierRead, Reason: "reads an external MCP resource, read-classified tool, or prompt template"},
@@ -555,8 +550,9 @@ func NewMCPCallTool(manager MCPManager) *MCPCallTool {
 			"A tool classified read, unknown, or unclassified is refused. The "+
 			"call may run a remote operation or change external state; it is not "+
 			"a repository change and cannot complete a repository objective by "+
-			"itself. Address the tool by its stable server:tool identity or by "+
-			"separate server and tool arguments.",
+			"itself. Pass either capability or both server and tool; address "+
+			"the tool by its stable server:tool identity when capability is "+
+			"used.",
 		map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -577,10 +573,6 @@ func NewMCPCallTool(manager MCPManager) *MCPCallTool {
 					"type":        "object",
 					"description": "Arguments validated against the server schema and bounded.",
 				},
-			},
-			"anyOf": []any{
-				map[string]any{"required": []string{"server", "tool"}},
-				map[string]any{"required": []string{"capability"}},
 			},
 		},
 		agent.Approval{
