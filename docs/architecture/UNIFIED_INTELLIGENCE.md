@@ -578,7 +578,9 @@ or external requirement, the projection offers no tools, omits the runtime
 briefing, and reports the turn as conversational. The loop sends the minimal
 chat prompt instead of the coding prompt and omits reasoning for that request;
 the coding prompt, tool block, and evidence surface return as soon as the next
-request has work to do.
+request has work to do. The task lifecycle treats such a turn as ephemeral:
+the composition installs the predicate as the task layer's policy, so the turn
+is not begun, checkpointed, transitioned, or closed with a verification footer.
 
 Evidence depth is part of the survey contract, not a second publication gate.
 When a broad repository analysis observes test files, the overview count is
