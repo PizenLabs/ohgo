@@ -106,6 +106,14 @@ func correctionCandidates(shape TaskShape, execution ExecutionState, tools []age
 // never adds one. A tool that declares no metadata falls back to its approval
 // tier, so an unrecognised tool remains available.
 func Candidates(shape TaskShape, evidence *EvidenceState, execution ExecutionState, tools []agent.Tool, facts RepositoryFacts, suff Sufficiency) CandidateSet {
+	// A conversation needs no capability. Offering the still-narrowed read
+	// surface billed its schemas on every greeting and left the model to
+	// decide, from prose, whether a tool was needed; an empty surface makes
+	// the same decision structurally.
+	if shape.Conversational() {
+		// Non-nil: nil means "leave the loop's tool set unchanged".
+		return CandidateSet{Tools: []agent.Tool{}}
+	}
 	var set CandidateSet
 	set.Tools = make([]agent.Tool, 0, len(tools))
 	counts := map[string]int{}

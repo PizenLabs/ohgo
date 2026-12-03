@@ -621,6 +621,39 @@ func BuildShape(intent contract.IntentContract, params ShapeParams) TaskShape {
 	return shape
 }
 
+// Conversational reports that the request is ordinary conversation rather than
+// work on the workspace: an informational objective with no repository scope,
+// no required knowledge, no execution or verification, and no mutation or
+// external evidence.
+//
+// Such a turn needs no capability, no runtime briefing, and no reasoning
+// budget. Offering the narrowed read surface anyway billed its schemas and let
+// a model call a tool it did not need; the predicate exists so the projection,
+// the host's task lifecycle, and the prompt selection cannot disagree about
+// what the turn is.
+func (s TaskShape) Conversational() bool {
+	return s.Kind == contract.ObjectiveInformational &&
+		!s.RepositoryScope &&
+		len(s.RequiredKnowledge) == 0 &&
+		!s.NeedsCodeNavigation &&
+		!s.NeedsRelationshipNavigation &&
+		!s.NeedsExecution &&
+		!s.Mutation.Allowed &&
+		len(s.Verification) == 0 &&
+		!s.External.Required &&
+		s.StructuralDepth == StructuralNone
+}
+
+// ConversationalIntent reports whether an intent is ordinary conversation when
+// no projection exists yet.
+//
+// Hosts that must decide before the first projection — the task lifecycle, the
+// provisional telemetry seed — use this instead of re-deriving the predicate
+// from the request text, so one place owns what counts as a conversation.
+func ConversationalIntent(intent contract.IntentContract, authority string, facts RepositoryFacts) bool {
+	return BuildShape(intent, ShapeParams{Authority: authority, Facts: facts}).Conversational()
+}
+
 // Summary renders one bounded line for audit and projection.
 func (s TaskShape) Summary() string {
 	var parts []string

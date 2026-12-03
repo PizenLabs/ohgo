@@ -120,6 +120,12 @@ type ProjectionReport struct {
 	Sufficiency string `json:"sufficiency,omitempty"`
 	// Stage is the projected task stage.
 	Stage string `json:"stage,omitempty"`
+	// Conversational reports that the request needs no capability because it
+	// is ordinary conversation: the projection has withheld every tool and
+	// omitted the evidence briefing. The loop swaps in its configured chat
+	// prompt and omits reasoning for that request; a host may use the fact to
+	// keep the turn out of work-oriented lifecycle state.
+	Conversational bool `json:"conversational,omitempty"`
 	// Progress classifies how the last completed turn changed the task:
 	// "advancing", "stalled", or empty when the run has not been judged yet.
 	// It is audit data for the semantic no-progress bound, never authority.

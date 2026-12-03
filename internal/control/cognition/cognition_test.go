@@ -1333,7 +1333,7 @@ func TestProjectorSeparatesBudgetFromEvidenceSufficiency(t *testing.T) {
 	// A spent grant withholds tools, but it is not an evidence conflict that
 	// should veto a completion already proven by the run.
 	shape := BuildShape(contract.IntentContract{
-		Objective: "Explain this.",
+		Objective: "Explain this project.",
 		Kind:      contract.ObjectiveInformational,
 	}, ShapeParams{Authority: "ask"})
 	shape.Budget = BudgetShape{MaxTurns: 1, TurnsUsed: 1}

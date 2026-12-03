@@ -279,6 +279,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	}
 	options := p.Options.normalized()
 	shape := p.Shape
+	conversational := shape.Conversational()
 	// The grant snapshot was taken at the turn boundary. Fold the run's own
 	// consumption into it so a near-exhausted grant narrows the surface before
 	// the loop has to refuse a call.
@@ -556,6 +557,12 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	if len(advice.Hints) > 0 {
 		state = appendExperienceHints(state, advice.Hints, options.StateBlockBytes)
 	}
+	// A conversation has no evidence frontier, no offered action, and no plan
+	// to reconcile. The briefing would be pure overhead on a turn whose whole
+	// request is a minimal prompt and the user's message.
+	if conversational {
+		state = ""
+	}
 
 	report.Turn = req.Turn
 	report.Messages = len(messages)
@@ -578,6 +585,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	}
 	report.Sufficiency = string(suff.State)
 	report.Stage = string(suff.Stage)
+	report.Conversational = conversational
 	report.Progress = "advancing"
 	if p.progress.stalled > 0 {
 		report.Progress = "stalled"

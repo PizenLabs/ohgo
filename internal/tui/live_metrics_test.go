@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	exectools "github.com/PizenLabs/ohgo/internal/execution/tools"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
 
@@ -112,24 +113,64 @@ func TestLiveStatusLineShowsGitStatus(t *testing.T) {
 	}
 }
 
-// estimateTurnInput must approximate the request so the provisional upload
-// is visible at Responding start; measured totals correct it at the boundary.
+// estimateTurnInput must approximate every billed component it can know so
+// the provisional upload is visible at Responding start; measured totals
+// correct it at the boundary.
 func TestEstimateTurnInputCountsRequest(t *testing.T) {
 	req := []agent.Message{
 		agent.UserMessage{Text: strings.Repeat("hello ", 100)},
 	}
-	if got := estimateTurnInput(req, nil); got <= 0 {
+	if got := estimateTurnInput(req, nil, nil, nil); got <= 0 {
 		t.Fatalf("estimate = %d, want positive for non-empty request", got)
 	}
-	empty := estimateTurnInput(nil, nil)
-	base := estimateTurnInput(req, nil)
+	empty := estimateTurnInput(nil, nil, nil, nil)
+	base := estimateTurnInput(req, nil, nil, nil)
 	if base <= empty {
 		t.Fatalf("estimate non-empty = %d, want > empty %d", base, empty)
 	}
 	blocks := []string{strings.Repeat("sys ", 100)}
-	withSys := estimateTurnInput(req, blocks)
-	if withSys <= base {
-		t.Fatalf("estimate with runtime context = %d, want > base %d", withSys, base)
+	withContext := estimateTurnInput(req, blocks, nil, nil)
+	if withContext <= base {
+		t.Fatalf("estimate with runtime context = %d, want > base %d", withContext, base)
+	}
+	system := []ai.SystemPromptBlock{{Text: strings.Repeat("stable ", 100), Cache: true}}
+	withSystem := estimateTurnInput(req, nil, system, nil)
+	if withSystem <= base {
+		t.Fatalf("estimate with system prompt = %d, want > base %d", withSystem, base)
+	}
+	tools := []agent.Tool{exectools.NewReadTool(t.TempDir())}
+	withTools := estimateTurnInput(req, nil, nil, tools)
+	if withTools <= base {
+		t.Fatalf("estimate with offered tools = %d, want > base %d", withTools, base)
+	}
+}
+
+// The seed must count the surface the last projection offered, not the fully
+// constructed set: the projection narrows tools per request, and a seed built
+// from everything overstates a request the loop will trim. Before any
+// projection exists the offered surface is unknown and is omitted.
+func TestEstimatedToolsFollowsLastProjection(t *testing.T) {
+	root := t.TempDir()
+	loop, err := agent.New(agent.Config{
+		Model:  ai.Model{ID: "m", Provider: "p"},
+		Stream: func(context.Context, ai.Request) (*ai.Stream, error) { return nil, nil },
+		Tools:  []agent.Tool{exectools.NewReadTool(root), exectools.NewGlobTool(root)},
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	p := NewProgram(loop, "p/m", 200_000)
+	defer p.catalogCancel()
+
+	if got := p.estimatedTools(); len(got) != 0 {
+		t.Fatalf("seed tools before a projection = %d, want none", len(got))
+	}
+	p.task.LastProjection = func() (agent.ProjectionReport, bool) {
+		return agent.ProjectionReport{ToolNames: []string{"read"}}, true
+	}
+	got := p.estimatedTools()
+	if len(got) != 1 || got[0].Name() != "read" {
+		t.Fatalf("seed tools = %+v, want the last projection's read tool", got)
 	}
 }
 

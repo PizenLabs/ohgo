@@ -69,20 +69,16 @@ func NewVerifyTool(root string) *VerifyTool {
 	tool := &VerifyTool{Root: root, Now: time.Now}
 	tool.Base = NewBase("verify",
 		"Execute a verification plan with deterministic lifecycle ownership: "+
-			"start a long-running service, wait for HTTP/TCP/output readiness, run "+
-			"HTTP, command, and optional headless-browser checks, then stop the "+
-			"service and return compact structured evidence. Use this instead of "+
-			"starting a server with bash and manually polling, finding a port, "+
-			"opening pages, and killing the process. Browser checks are optional "+
-			"and report unsupported when no headless browser is available. A browser "+
-			"check can also measure DOM bounding boxes across viewport widths, so a "+
-			"layout alignment or containment requirement is verified as pixels, not prose; "+
-			"motion sampling measures an animation across one cycle, so movement and loop "+
-			"continuity are observed instead of asserted; appearance measures the resolved "+
-			"edge fade or solid surface a visitor sees, so a soft edge is visual evidence "+
-			"rather than prose; measure reports box values "+
-			"without asserting, so reading a width never requires a deliberately "+
-			"failing bound. Browser checks emulate the default motion preference.",
+			"start a long-running service, wait for HTTP/TCP/output/process "+
+			"readiness, run HTTP, command, and optional headless-browser checks, "+
+			"then stop the service and return compact structured evidence. Use "+
+			"this instead of starting a server and polling it by hand. Browser "+
+			"checks are optional and report unsupported when no headless browser "+
+			"is available; they can measure DOM geometry across viewports, sample "+
+			"motion over one cycle, and measure the resolved appearance, so "+
+			"geometry, movement, and surfaces are evidence rather than prose. "+
+			"measure reports box values without asserting. Browser checks emulate "+
+			"the default motion preference.",
 		map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,

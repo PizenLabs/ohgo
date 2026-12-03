@@ -178,6 +178,11 @@ func newSessionHarness(tb testing.TB, root string, script []ai.AssistantMessage)
 		Authority: "ask",
 		Facts:     cognition.RepositoryFacts{Go: true, Markers: []string{"go.mod"}},
 	})
+	// The cache contract is about request append-only behaviour, not this
+	// turn's sufficiency. A code-navigation question keeps the read surface
+	// open for the scripted session; a conversational shape would withdraw it
+	// before the first call.
+	shape.NeedsCodeNavigation = true
 	projector := cognition.NewProjector(shape, cognition.NewEvidenceState(), cognition.RepositoryFacts{
 		Go: true, Markers: []string{"go.mod"},
 	})

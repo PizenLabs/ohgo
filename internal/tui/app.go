@@ -6031,6 +6031,8 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 		}
 	}
 
+	facts := cognition.ProbeFacts(p.completionRoot)
+
 	// A persisted task is resumable, never mandatory. An explicit continuation
 	// reuses the persisted contract and its pre-run target baseline; any other
 	// prompt is a new intent and starts a new current-session task. The previous
@@ -6154,6 +6156,13 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 		targetSnapshot = agent.CaptureTargetsContext(ctx, p.completionRoot, intent, p.completionResolver)
 	}
 
+	// The projection will withhold every capability and the evidence briefing
+	// for a conversation. The seed must describe that same request: the
+	// coding prompt and its tool schemas would overstate a greeting by the
+	// entire stable prefix. The predicate runs on the final intent, because a
+	// continuation replaces the user's text with the persisted contract above.
+	conversationalTurn := cognition.ConversationalIntent(intent, activeAuthority, facts)
+
 	// A turn is a task boundary: record (or resume) the durable task before
 	// any provider call, so an interruption during this turn has something to
 	// checkpoint. Bookkeeping only — it neither gates nor authorizes the turn.
@@ -6192,7 +6201,6 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	// evidence the runtime observed. The shape is built after the fresh run
 	// grant is installed so an exhausted prior turn cannot poison this one.
 	authorityLabel := activeAuthority
-	facts := cognition.ProbeFacts(p.completionRoot)
 	// The projector describes what this turn can actually observe. When the
 	// persisted objective needs a higher authority, judging the turn against
 	// requirements the authority can never satisfy would turn a legitimate
@@ -6521,13 +6529,20 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	// Live statusline seeding: the provider only reports measured usage at
 	// turn completion, so without a provisional the upload count and the
 	// context budget would sit stale for the whole streaming phase and jump
-	// only when the turn ends. Seeding the cumulative input estimate now
-	// makes ↑ visible while Responding; the in-flight output estimate folds
-	// in through liveSessionOut/livePercent on every AssistantDelta (see
+	// only when the turn ends. The seed counts the stable system prefix and the
+	// offered tools of the last projection beside the messages; the
+	// constructed tool set is not a request, because the projection narrows
+	// it. Seeding the cumulative input estimate now makes ↑ visible while
+	// Responding; the in-flight output estimate folds in through
+	// liveSessionOut/livePercent on every AssistantDelta (see
 	// session_bar.go), so ↓ and % grow incrementally without an extra event
 	// per chunk — which is what keeps high-frequency streams flicker-free.
 	// Measured totals correct the estimate at each turn boundary below.
-	estimatedInput := estimateTurnInput(request, blocks)
+	seedSystem, seedTools := p.loop.SystemBlocks(), p.estimatedTools()
+	if conversationalTurn {
+		seedSystem, seedTools = prompt.ChatBlocks(), nil
+	}
+	estimatedInput := estimateTurnInput(request, blocks, seedSystem, seedTools)
 	var turnBaselineIn, turnBaselineOut int
 	var turnSessionStart time.Time
 	p.mu.Lock()
@@ -7142,15 +7157,43 @@ func (p *Program) resetSessionTelemetryLocked() {
 	p.sessionOut = 0
 }
 
+// estimatedTools returns the offered surface of the last projection, so the
+// provisional upload count reflects the tools the runtime actually sends.
+//
+// The projection narrows the constructed set, and counting the whole set would
+// overstate a request the projection trims. Before any projection exists the
+// offered surface is unknown; the seed then omits it rather than reporting a
+// surface the loop will not send.
+func (p *Program) estimatedTools() []agent.Tool {
+	if p.task.LastProjection == nil {
+		return nil
+	}
+	report, ok := p.task.LastProjection()
+	if !ok || len(report.ToolNames) == 0 {
+		return nil
+	}
+	wanted := make(map[string]struct{}, len(report.ToolNames))
+	for _, name := range report.ToolNames {
+		wanted[name] = struct{}{}
+	}
+	offered := make([]agent.Tool, 0, len(report.ToolNames))
+	for _, tool := range p.loop.Tools() {
+		if _, ok := wanted[tool.Name()]; ok {
+			offered = append(offered, tool)
+		}
+	}
+	return offered
+}
+
 // estimateTurnInput approximates the input tokens for one turn's request so
 // the statusline can seed the upload count while the stream is still open.
 //
-// It counts what the loop will actually send — the agent messages via the
-// loop's own estimator plus any per-turn system blocks — in estimate mode,
-// matching the compaction trigger's own counting rather than inventing a
-// second tokenizer. The provider's measured usage corrects it at each turn
-// boundary, so a heuristic miss never survives the turn.
-func estimateTurnInput(request []agent.Message, blocks []string) int {
+// It counts every billed component it can know before the first projection:
+// the agent messages via the loop's own estimator, the per-turn runtime
+// blocks, the stable system prompt, and the offered tool surface of the last
+// projection. The provider's measured usage corrects it at each turn boundary,
+// so a heuristic miss never survives the turn.
+func estimateTurnInput(request []agent.Message, blocks []string, system []ai.SystemPromptBlock, tools []agent.Tool) int {
 	estimate := agent.EstimateMessages(request)
 	if len(blocks) > 0 {
 		texts := make([]string, 0, len(blocks))
@@ -7161,6 +7204,8 @@ func estimateTurnInput(request []agent.Message, blocks []string) int {
 		}
 		estimate += tokens.CountBlocks(texts, tokens.ModeEstimate)
 	}
+	estimate += agent.EstimateSystemTokens(system)
+	estimate += agent.EstimateToolTokens(tools)
 	if estimate < 0 {
 		return 0
 	}

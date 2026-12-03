@@ -464,3 +464,50 @@ func TestAcceptedPlanConstrainsFinalAnswerWording(t *testing.T) {
 		t.Fatalf("final answer = %q, want %q", got, accepted)
 	}
 }
+
+// A conversational answer has no evidence boundary to declare. The pre-prose
+// plan audit is a boundary gate, not an informational-turn tax: withholding
+// the greeting's prose for a plan spent a provider request before the model
+// could answer. The turn is published directly when the projection has not
+// reported the answer boundary.
+func TestAnswerPlanGatePublishesProseOutsideAnswerBoundary(t *testing.T) {
+	var requests atomic.Int64
+	loop, err := agent.New(agent.Config{
+		Model: ai.Model{ID: "m", Provider: "p"},
+		Stream: func(context.Context, ai.Request) (*ai.Stream, error) {
+			requests.Add(1)
+			return ai.NewCompletedStream(ai.AssistantMessage{
+				Content:    []ai.ContentBlock{ai.TextContent{Text: "Hello."}},
+				StopReason: ai.StopEndTurn,
+			}), nil
+		},
+		// The plan tool is offered, so the gate is skipped by the missing
+		// boundary, not by a missing capability.
+		Tools: []agent.Tool{exectools.NewPrepareAnswerTool()},
+		Project: func(agent.ProjectionRequest) agent.ProjectionResult {
+			return agent.ProjectionResult{Report: agent.ProjectionReport{Stage: "answer"}}
+		},
+		Authorize:         allowRead{},
+		MaxTurns:          4,
+		AnswerPlanRequest: "Call prepare_answer before writing the answer.",
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	loop.SetAnswerPlanReview(func([]agent.Turn, agent.AnswerPlan) []contract.GroundingIssue { return nil })
+	loop.SetAnswerReview(func([]agent.Turn, string) string { return "" })
+
+	turns, err := loop.Run(context.Background(), []agent.Message{agent.UserMessage{Text: "hi"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("provider requests = %d, want the answer published from the first turn", got)
+	}
+	if len(turns) != 1 || turns[0].Answer != agent.AnswerCommitted {
+		t.Fatalf("turns = %+v, want one committed answer", turns)
+	}
+	if got := turns[0].Assistant.Text(); got != "Hello." {
+		t.Fatalf("answer = %q, want Hello.", got)
+	}
+}

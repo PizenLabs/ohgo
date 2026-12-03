@@ -493,7 +493,7 @@ func TestRepeatedExplicitSwitchIsIdempotentAndReadOnly(t *testing.T) {
 	h := routedHarness(gate, newRoutedLoop(t, stream.fn(), gate, read, write), "BUILD")
 
 	var out strings.Builder
-	input := "/ask\n/ask\nwhy does this work?\n/quit\n"
+	input := "/ask\n/ask\nwhy does this project's code work?\n/quit\n"
 	if err := repl(h, &out, strings.NewReader(input), nil); err != nil {
 		t.Fatalf("repl: %v", err)
 	}
