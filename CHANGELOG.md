@@ -5,6 +5,19 @@ immutable.
 
 ## [Unreleased]
 
+### Fixed
+
+- A bare file target (`update changelog.json`) now resolves to the unique
+  observed file with that basename, so its pre-change state can be established
+  and the completed change is attributed to it. Two files with the same
+  basename stay unresolved rather than guessed.
+- A passing `check` result is now recorded as verification evidence, so a
+  successful test, build, or vet run after a change satisfies the contract's
+  verification requirement instead of leaving the task in review.
+- An answer that quotes a version-control command (`git show …`) is no longer
+  classified as a runtime rendering claim, so a correct, verified answer is not
+  withdrawn for a behavioral observation it never made.
+
 ## [v0.1.5] - 2026-12-03
 
 ### Added
