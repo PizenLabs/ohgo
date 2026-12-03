@@ -9,6 +9,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/continuity/task"
 	"github.com/PizenLabs/ohgo/internal/control/budget"
+	"github.com/PizenLabs/ohgo/internal/control/cognition"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/execution/tools"
@@ -49,6 +50,12 @@ func installTaskContinuity(program *tui.Program, root string, toolSet []agent.To
 		controller.SetBudgetLimits(holder.Get().Limits())
 	}
 	hooks := tui.TaskHooks{
+		// A conversation is not task work: no lifecycle, no checkpoint, no
+		// resumable entry. The predicate is the control plane's, not a second
+		// copy of the text heuristics.
+		Ephemeral: func(intent contract.IntentContract, authority string, facts cognition.RepositoryFacts) bool {
+			return cognition.ConversationalIntent(intent, authority, facts)
+		},
 		Begin: func(intent contract.IntentContract, snapshot *agent.TargetSnapshot) tui.TaskProjection {
 			recorded, err := controller.Begin(intent, snapshot)
 			return taskProjection(recorded, err)

@@ -43,7 +43,7 @@ func TestPreferredToolsBecomeAdviceWithoutReordering(t *testing.T) {
 	if strings.Contains(line, "missing") {
 		t.Fatalf("hint = %q, want only offered names", line)
 	}
-	preferred := BuildShape(contract.IntentContract{Objective: "inspect", Kind: contract.ObjectiveInformational}, ShapeParams{Authority: "ask", Intent: "read"})
+	preferred := BuildShape(contract.IntentContract{Objective: "inspect this project", Kind: contract.ObjectiveInformational}, ShapeParams{Authority: "ask", Intent: "read"})
 	projector := NewProjector(preferred, NewEvidenceState(), RepositoryFacts{})
 	projector.Advisor = &fakeAdvisor{advice: Advice{PreferredTools: []string{"write", "read"}}}
 	result := projector.Project(agent.ProjectionRequest{
@@ -69,7 +69,7 @@ func TestPreferredToolsBecomeAdviceWithoutReordering(t *testing.T) {
 
 func TestProjectorAppliesExperienceWithoutWideningTheSurface(t *testing.T) {
 	shape := BuildShape(contract.IntentContract{
-		Objective: "inspect the parser",
+		Objective: "inspect this project's parser",
 		Kind:      contract.ObjectiveInformational,
 	}, ShapeParams{Authority: "ask", Intent: "read"})
 	evidence := NewEvidenceState()
@@ -123,7 +123,7 @@ func (panicAdvisor) Advise(AdviceRequest) Advice { panic("advisor failure") }
 
 func TestExperienceAdviceIsBounded(t *testing.T) {
 	shape := BuildShape(contract.IntentContract{
-		Objective: "inspect the parser",
+		Objective: "inspect this project's parser",
 		Kind:      contract.ObjectiveInformational,
 	}, ShapeParams{Authority: "ask", Intent: "read"})
 	projector := NewProjector(shape, NewEvidenceState(), RepositoryFacts{})
@@ -161,7 +161,7 @@ func TestExperienceAdviceIsBounded(t *testing.T) {
 
 func TestPanickingAdvisorDegradesToColdStart(t *testing.T) {
 	shape := BuildShape(contract.IntentContract{
-		Objective: "inspect the parser",
+		Objective: "inspect this project's parser",
 		Kind:      contract.ObjectiveInformational,
 	}, ShapeParams{Authority: "ask", Intent: "read"})
 	projector := NewProjector(shape, NewEvidenceState(), RepositoryFacts{})
@@ -185,7 +185,7 @@ func TestPanickingAdvisorDegradesToColdStart(t *testing.T) {
 
 func TestProjectorWithoutAdvisorIsUnchanged(t *testing.T) {
 	shape := BuildShape(contract.IntentContract{
-		Objective: "inspect the parser",
+		Objective: "inspect this project's parser",
 		Kind:      contract.ObjectiveInformational,
 	}, ShapeParams{Authority: "ask", Intent: "read"})
 	projector := NewProjector(shape, NewEvidenceState(), RepositoryFacts{})

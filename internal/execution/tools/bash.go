@@ -535,7 +535,7 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 	// The timeout is a kill-after, not a wait bound: the call already
 	// returned, so there is nothing to stop waiting on.
 	time.AfterFunc(timeout, func() {
-		if jobs.kill(id) {
+		if jobs.killForTimeout(id) {
 			jobs.finish(id, -1, true)
 		}
 	})

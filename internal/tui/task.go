@@ -203,6 +203,14 @@ type HandoffView struct {
 // program never imports the task domain and the task domain never reaches into
 // the UI.
 type TaskHooks struct {
+	// Ephemeral reports whether a turn is conversation rather than task work.
+	// A true turn is not begun, transitioned, or footed as a task. Nil keeps
+	// every turn task-scoped, which preserves the behaviour of a host that has
+	// not adopted the conversational fast path.
+	//
+	// The composition installs the control-plane predicate; the program does
+	// not decide task policy from the prompt text.
+	Ephemeral func(intent contract.IntentContract, authority string, facts cognition.RepositoryFacts) bool
 	// Begin records that a turn is starting with this contract and pre-run
 	// snapshot, creating or resuming the task, and returns its projection.
 	Begin func(contract.IntentContract, *agent.TargetSnapshot) TaskProjection

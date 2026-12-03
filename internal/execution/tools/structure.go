@@ -60,37 +60,23 @@ func NewStructureTool(source *StructuralSource) *StructureTool {
 	}
 	tool := &StructureTool{Root: root, source: source}
 	tool.Base = NewBase("structure",
-		"Answer project-structure inventory questions over the shared "+
-			"repository snapshot: languages, files, packages, tests, configs, "+
-			"entrypoints, explicit relations, and bounded static impact. Select "+
-			"a view and optionally scope it with path, package, or symbol. "+
-			"Overview is metadata-first and does not parse source; targeted and "+
-			"impact views parse the pending supported files on demand. A targeted "+
-			"files view with path parses only that path; source outside it stays "+
-			"PENDING and the snapshot reports it. Every "+
-			"result names its snapshot id, generation, activation, and four "+
-			"independent completeness axes: scope, inventory, structural, and "+
-			"result. Scope reports excluded_roots and nested repository "+
-			"boundaries; a nested repository is included in the same snapshot "+
-			"and governed by its own ignore files. A zero tests or files count "+
-			"is not proof of absence unless scope, inventory, and structural are "+
-			"all COMPLETE and the result is not truncated. Test associations are "+
-			"static and are not coverage. An entrypoint is verified only when an "+
-			"adapter proved an executable entry; a framework route module found "+
-			"by path convention is a discovery, not proof that it runs. "+
-			"Structural inventory and coordinates "+
-			"are not source content: read the component's source before making "+
-			"an implementation-status or dependency-use claim. For a "+
-			"task-dependent analysis use view=analysis with an intent; it "+
-			"returns a plan, a multi-resolution summary, evidence states, "+
-			"coverage, and explicit issues, and view=expand returns one "+
-			"node's direct children. Intent drift compares documented paths with "+
-			"the indexed inventory and reports missing or unverifiable targets; "+
-			"it never treats a README claim as proof of implementation. "+
-			"Semantic activation is outside this tool: it uses AST facts, and "+
-			"language-server evidence is requested through investigate. For "+
-			"exact or regex source text use grep; for path discovery use glob. "+
-			"Do not shell out to grep, rg, or find.",
+		"Inventory the shared repository snapshot: languages, files, packages, "+
+			"tests, configs, entrypoints, explicit relations, and bounded static "+
+			"impact. Scope a view with path, package, or symbol. overview is "+
+			"metadata-first; targeted and impact views parse supported files on "+
+			"demand, and a targeted files view with path parses only that path "+
+			"(source outside it stays PENDING). Every result names its snapshot, "+
+			"generation, activation, and four completeness axes: scope, "+
+			"inventory, structural, and result. A zero count is not proof of "+
+			"absence unless those axes are COMPLETE and the result is not "+
+			"truncated. Test associations are static, not coverage; an entrypoint "+
+			"is verified only when an adapter proved it runs. Coordinates are not "+
+			"source: read the component before claiming implementation status. "+
+			"view=analysis with an intent returns a plan, a multi-resolution "+
+			"summary, evidence states, coverage, and issues; view=expand returns "+
+			"one node's direct children. Intent drift reports documented paths "+
+			"the inventory cannot verify and never treats a README claim as proof. "+
+			"Semantic evidence is outside this tool.",
 		map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,

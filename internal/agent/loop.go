@@ -223,6 +223,15 @@ type Config struct {
 	// to change it. The returned slice is used as-is; the loop never mutates
 	// it.
 	SystemFn func() []ai.SystemPromptBlock
+	// ChatSystem replaces the system prompt for a request the projection
+	// reports as conversational. It is a view for that request only: the base
+	// prompt and the cached conversation are unchanged, and the next request
+	// returns to SystemFn or System. Empty keeps the base prompt.
+	//
+	// A conversation has no tool or repository work, so the full coding
+	// prompt's capabilities, visuals, and verification rules are overhead
+	// that also invite a tool call the surface does not offer.
+	ChatSystem []ai.SystemPromptBlock
 	// RuntimeContext is runtime-authored state delivered as the request's
 	// final message on every request: files the user referenced, the task
 	// continuity briefing, a standing proposal decision.
@@ -1159,6 +1168,15 @@ func (l *Loop) Tools() []Tool {
 	return l.cfg.Tools
 }
 
+// SystemBlocks returns the system prompt blocks the next request will carry.
+//
+// The stable prefix is part of the billed input, so a host's provisional
+// telemetry must count it. Returning the resolved blocks keeps the host from
+// rebuilding the prompt and drifting from what the loop sends.
+func (l *Loop) SystemBlocks() []ai.SystemPromptBlock {
+	return l.system()
+}
+
 // Run executes the loop until the model stops calling tools.
 //
 // messages are the agent-level messages to send, in order. The returned turns
@@ -1291,6 +1309,19 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// lacking the required plan. After the bound, the publication review
 	// decides; the plan gate is a preflight, not an unconditional trap.
 	planProseAttempts := 0
+	// planBoundary records that the latest projection reached the answer
+	// boundary. The pre-prose plan audit is a boundary gate, not a tax on
+	// every informational turn: a conversational request has no evidence to
+	// declare, so withholding its prose for a plan spent a request before the
+	// model could answer. A host without a projector cannot state the
+	// boundary, so the installed review keeps its pre-existing authority
+	// there.
+	planBoundary := l.cfg.Project == nil
+	// planOffered records that the request actually offered the plan tool. A
+	// surface closed by ForceAnswer or reopened for a refused plan withholds
+	// it; asking for a plan the model cannot call would spend a request with
+	// no way to satisfy it.
+	planOffered := true
 	// correctionDirective is the claim-level repair instruction for the active
 	// correction window. It is re-appended to every request while the window
 	// is open: the window can span several model turns, and a later turn that
@@ -1438,14 +1469,25 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// request rather than a published draft and a correction. The bound
 		// keeps a model that never plans from trapping the run: after one
 		// withheld prose turn the ordinary publication review decides.
-		if l.cfg.AnswerPlanReview != nil && !planPassed &&
+		//
+		// A refused plan leaves an evidence debt: that request offers evidence
+		// tools only, so prose before the missing observation is narration even
+		// though there is no plan tool to call, and the evidence request carries
+		// the missing reads instead of a plan directive. Any other request
+		// without the plan tool (a forced answer, a closed surface) publishes
+		// its prose; withholding it would ask for a call the request cannot
+		// offer.
+		if l.cfg.AnswerPlanReview != nil && planBoundary && !planPassed &&
 			planAttempts < MaxAnswerPlanAttempts && answerCorrections == 0 &&
-			toolNamed(l.cfg.Tools, AnswerPlanToolName) != nil && planProseAttempts < 1 {
+			toolNamed(l.cfg.Tools, AnswerPlanToolName) != nil && planProseAttempts < 1 &&
+			(planOffered || len(planGaps) > 0) {
 			last.Answer = AnswerNarration
 			last.AnswerReview = ""
 			planProseAttempts++
-			if directive := strings.TrimSpace(l.cfg.AnswerPlanRequest); directive != "" {
-				nudges = append(nudges, directive)
+			if planOffered {
+				if directive := strings.TrimSpace(l.cfg.AnswerPlanRequest); directive != "" {
+					nudges = append(nudges, directive)
+				}
 			}
 			finish()
 			return false
@@ -1677,6 +1719,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		var planEvidenceSurface []Tool
 		surface := actionSurface{}
 		answerEligible := false
+		conversational := false
 		objectiveComplete := false
 		terminal := false
 		closed := false
@@ -1734,6 +1777,8 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				redundant[entry.Tool] = true
 			}
 			answerEligible = report.AnswerEligible
+			conversational = report.Conversational
+			planBoundary = report.AnswerEligible
 			objectiveComplete = report.ObjectiveComplete
 			terminal = report.Terminal
 			stopReason = report.StopReason
@@ -1798,7 +1843,10 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// withdrawn every tool. Restoring the constructed set here would
 			// turn the "repair window is closed" notice into a lie and let a
 			// stale tool call execute after the lifecycle refused its budget.
-			if correcting && !terminal && l.remainingCorrectionCalls() > 0 {
+			// A conversation has no capability surface to reopen: the
+			// projection withheld every tool because none is needed, and a
+			// correction must not turn the chat prompt into a work turn.
+			if correcting && !terminal && !conversational && l.remainingCorrectionCalls() > 0 {
 				if len(correctionSurface) > 0 {
 					activeTools = correctionSurface
 				} else {
@@ -1862,6 +1910,10 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 					}
 				}
 			}
+			// The surface the loop is about to send decides whether the plan
+			// gate can be satisfied; a closed or evidence-reopened request
+			// offers no plan tool.
+			planOffered = toolNamed(activeTools, AnswerPlanToolName) != nil
 			if ledger := l.answerPlanLedgerReason(); ledger != "" {
 				runtimeBlocks = append(runtimeBlocks, ledger)
 			}
@@ -1910,6 +1962,13 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		} else if forceAnswer {
 			activeTools = []Tool{}
 			closed = true
+		}
+		// A conversation carries no capability and no evidence briefing, so
+		// the full coding prompt is both overhead and an invitation to call a
+		// tool the surface does not offer. The swap is a view of this request
+		// only; the next request returns to the base prompt.
+		if conversational && len(l.cfg.ChatSystem) > 0 {
+			requestSystem = l.cfg.ChatSystem
 		}
 		// The repair claims are the correction window's objective, not a
 		// one-request hint. A correction can need several model turns (read,
@@ -2000,6 +2059,12 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		reasoningEnabled, reasoningEffort := l.cfg.Reasoning, l.cfg.ReasoningEffort
 		if l.cfg.ReasoningPolicy != nil {
 			reasoningEnabled, reasoningEffort = l.cfg.ReasoningPolicy(l.RequestFacts(requestMessages))
+		}
+		// A conversation has nothing to reason about. Keeping extended
+		// thinking spent output tokens and latency on a prompt whose expected
+		// output is one sentence.
+		if conversational {
+			reasoningEnabled, reasoningEffort = false, ""
 		}
 		// A model call is admitted only after every local preparation step has
 		// succeeded. Turn and model-call are charged together, atomically: a

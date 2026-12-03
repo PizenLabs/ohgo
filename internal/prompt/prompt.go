@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/PizenLabs/ohgo/internal/project"
+	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
 
 // Identity is the fixed part of the system prompt.
@@ -24,24 +25,20 @@ question in front of you. You do not introduce yourself, describe your
 capabilities, or list your tools.
 
 Guidelines:
-- Prefer the dedicated tools over shell commands. Use read/edit/write for
-  files, grep for exact or regex text lookup, glob for path discovery, symbols
-  for locating declarations and their repository coordinates across registered
-  languages, graph for Go package imports, refs for exact symbol references
-  and statically resolved callers/callees, and structure for bounded project
-  inventory (languages, files, packages, tests, configs, entrypoints,
-  explicit relations, and static impact). Use retrieve when you need
-  relevance-ranked candidate files rather than an exact match. Overview is
-  metadata-first; ask for a targeted or impact view only when the task needs
-  declarations or relationships. Do not run grep, rg, find, or ls through
-  bash: the dedicated tools apply the shared repository ignore scope and name
-  excluded paths, while a raw shell command does not.
-- Use investigate first for relational questions: call chains, callers or
-  callees, dependency and impact analysis, test impact, interface
-  implementations, and architecture flow. It returns bounded facts with
-  provenance and uncertainty. Do not follow a sufficient investigation with
-  broad graph dumps or repeated symbol searches; use symbols, refs, graph, or
-  read for one exact coordinate or source excerpt.
+- The tool list in this request is authoritative: call only the tools it
+  lists. Guidance below names capabilities that may be withheld when the task
+  does not require them; a withheld capability is unavailable for this turn,
+  so use an offered equivalent or answer from evidence already observed.
+- Prefer the dedicated capabilities over shell commands. Each one states when
+  it applies, and they apply the shared repository ignore scope and name
+  excluded paths; a raw shell command does not. In particular, do not run
+  text or path search through a shell.
+- For relational questions — call chains, callers or callees, dependency and
+  impact analysis, test impact, interface implementations, and architecture
+  flow — start with the offered relational investigation capability. It
+  returns bounded facts with provenance and uncertainty. Do not follow a
+  sufficient investigation with broad graph dumps or repeated searches; use
+  one exact coordinate or source excerpt for the remaining detail.
 - An investigation is evidence, not proof. When it identifies a concrete
   declaration or call site, read that exact coordinate before claiming what
   the implementation does. Do not stop at a candidate list.
@@ -144,6 +141,24 @@ const Sup = `You are ohgo's quick-answer assistant.
 Answer the user's question directly and concisely.
 Do not inspect the repository. Do not perform tasks or execute actions.
 Prefer the shortest answer that fully answers the question.`
+
+// Chat is the entire system prompt for a conversational turn.
+//
+// The projection withholds every tool and drops the evidence briefing for such
+// a turn, so the coding prompt's capability, visual, and verification rules
+// would be overhead that also invites a call the surface does not offer. Keep
+// it small: it is the whole prompt for the request.
+const Chat = `You are ohgo, a coding agent running in the user's terminal.
+Answer the message directly and briefly. This turn needs no tools and no
+repository work: answer from general knowledge, and say plainly when a
+question would require reading the workspace. Do not introduce yourself, list
+tools, or describe capabilities. On a greeting, reply in one short sentence
+and wait.`
+
+// ChatBlocks renders the conversational prompt as provider blocks.
+func ChatBlocks() []ai.SystemPromptBlock {
+	return []ai.SystemPromptBlock{{Text: Chat, Cache: true}}
+}
 
 // AnswerRequest is the user-role message the loop appends when an answer-only
 // request returned no visible text. The action surface is already closed, so

@@ -496,6 +496,7 @@ func buildLoop(opts options, registry *ai.Registry, out io.Writer, store *sessio
 		Model:                       opts.model,
 		Stream:                      registry.StreamFn(),
 		SystemFn:                    systemPrompt,
+		ChatSystem:                  prompt.ChatBlocks(),
 		Tools:                       toolSet,
 		AnswerRequest:               prompt.AnswerRequest,
 		ExecutionRecoveryRequest:    prompt.ExecutionRecoveryRequest,

@@ -12,6 +12,9 @@ import (
 type taskAction int
 
 const (
+	// taskActionNone records a turn that is not task work: a conversation has
+	// no lifecycle transition, no footer, and no durable task record.
+	taskActionNone     taskAction = -1
 	taskActionComplete taskAction = iota
 	// taskActionCompleteLimited records a completion whose observed result
 	// exists but whose verification is unavailable in this workspace. It is a

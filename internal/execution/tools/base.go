@@ -79,6 +79,7 @@ type Base struct {
 // NewBase builds a Base. A nil schema yields a schema that accepts any value,
 // which is the correct default for a tool taking no parameters.
 func NewBase(name, description string, schema map[string]any, approval agent.Approval) Base {
+	assertProviderPortableSchema(name, schema)
 	compiled, err := jsonschema.CompileMap(schema)
 	if err != nil {
 		// A malformed schema is a programming error at the call site, so it
@@ -86,6 +87,25 @@ func NewBase(name, description string, schema map[string]any, approval agent.App
 		panic(fmt.Sprintf("tools: compile schema for %q: %v", name, err))
 	}
 	return Base{name: name, description: description, parameters: compiled, approval: approval}
+}
+
+// assertProviderPortableSchema fails construction for a schema the provider
+// tool API cannot represent. Function parameters must be a top-level object
+// with no composition or scalar constraint keyword: opencode-go and the other
+// Chat Completions gateways reject the whole request with HTTP 400 otherwise,
+// before the model ever sees the tools. Nested use of those keywords is fine.
+func assertProviderPortableSchema(name string, schema map[string]any) {
+	if len(schema) == 0 {
+		return
+	}
+	if typ, _ := schema["type"].(string); typ != "object" {
+		panic(fmt.Sprintf("tools: schema for %q is not provider-portable: type must be \"object\", got %v", name, schema["type"]))
+	}
+	for _, keyword := range []string{"anyOf", "oneOf", "allOf", "not", "enum", "const"} {
+		if _, ok := schema[keyword]; ok {
+			panic(fmt.Sprintf("tools: schema for %q is not provider-portable: top-level %q is rejected by provider tool APIs", name, keyword))
+		}
+	}
 }
 
 // Name implements agent.Tool.

@@ -228,6 +228,13 @@ func (t *BackgroundJobs) finish(id string, exitCode int, timedOut bool) {
 	if !ok || job.done {
 		return
 	}
+	if !timedOut {
+		// killForTimeout marks the cause before the process exit can be
+		// recorded, so the reaper must not overwrite it with the natural
+		// exit it sees: a killed job ending in a signal is not a job that
+		// failed on its own.
+		timedOut = job.timedOut
+	}
 	job.done = true
 	job.finishedAt = time.Now()
 	job.exitCode = exitCode
@@ -257,26 +264,33 @@ func (t *BackgroundJobs) StopAll() int {
 	return len(cmds)
 }
 
-// kill stops a running job. It reports whether anything was running: a kill
-// against an already-finished job is a no-op, not an error, because the
-// timeout timer and natural exit race by construction.
-func (t *BackgroundJobs) kill(id string) bool {
+// killForTimeout stops a running job and records the timeout as the cause of
+// its exit. It reports whether anything was running: a kill against an
+// already-finished job is a no-op, not an error, because the timeout timer and
+// natural exit race by construction.
+//
+// The cause is decided under the same lock as the liveness check, before the
+// kill, because the kill is what makes the process exit: the reaper can record
+// that exit as soon as Wait returns, and a cause decided afterwards would lose
+// the race and report a killed job as a natural failure.
+func (t *BackgroundJobs) killForTimeout(id string) bool {
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	job, ok := t.jobs[id]
 	if !ok || job.done {
-		t.mu.Unlock()
 		return false
 	}
-	cmd := job.cmd
-	t.mu.Unlock()
-
-	if cmd == nil || cmd.Process == nil {
+	if job.cmd == nil || job.cmd.Process == nil {
 		return false
 	}
 	// Kill the process group: the shell's children may still be writing when
 	// only the shell is killed, and a background job that outlives its timeout
 	// is exactly the leak the timeout exists to prevent.
-	return sandbox.Kill(cmd) == nil
+	if sandbox.Kill(job.cmd) != nil {
+		return false
+	}
+	job.timedOut = true
+	return true
 }
 
 // jobSnapshot is what one locked inspection of a job yields.

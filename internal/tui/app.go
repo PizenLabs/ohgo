@@ -6031,6 +6031,8 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 		}
 	}
 
+	facts := cognition.ProbeFacts(p.completionRoot)
+
 	// A persisted task is resumable, never mandatory. An explicit continuation
 	// reuses the persisted contract and its pre-run target baseline; any other
 	// prompt is a new intent and starts a new current-session task. The previous
@@ -6154,12 +6156,22 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 		targetSnapshot = agent.CaptureTargetsContext(ctx, p.completionRoot, intent, p.completionResolver)
 	}
 
+	// The projection will withhold every capability and the evidence briefing
+	// for a conversation. The seed must describe that same request: the
+	// coding prompt and its tool schemas would overstate a greeting by the
+	// entire stable prefix. The predicate runs on the final intent, because a
+	// continuation replaces the user's text with the persisted contract above.
+	conversationalTurn := false
+	if p.task.Ephemeral != nil {
+		conversationalTurn = p.task.Ephemeral(intent, activeAuthority, facts)
+	}
+
 	// A turn is a task boundary: record (or resume) the durable task before
 	// any provider call, so an interruption during this turn has something to
 	// checkpoint. Bookkeeping only — it neither gates nor authorizes the turn.
 	taskID := ""
 	taskObjectiveState := ""
-	if p.task.Begin != nil {
+	if p.task.Begin != nil && !conversationalTurn {
 		projection := p.task.Begin(intent, targetSnapshot)
 		taskID = projection.ID
 		taskObjectiveState = projection.ObjectiveState
@@ -6185,6 +6197,10 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 		}
 	}
 
+	// A turn that opened no task is ephemeral: it has no lifecycle transition
+	// and no verified footer to claim.
+	ephemeral := conversationalTurn && taskID == ""
+
 	// The task shape and evidence state are the runtime's own model of what
 	// this turn needs. They narrow the action surface and build a smaller
 	// context view; they never authorize a call. The security boundary still
@@ -6192,7 +6208,6 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	// evidence the runtime observed. The shape is built after the fresh run
 	// grant is installed so an exhausted prior turn cannot poison this one.
 	authorityLabel := activeAuthority
-	facts := cognition.ProbeFacts(p.completionRoot)
 	// The projector describes what this turn can actually observe. When the
 	// persisted objective needs a higher authority, judging the turn against
 	// requirements the authority can never satisfy would turn a legitimate
@@ -6521,13 +6536,20 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	// Live statusline seeding: the provider only reports measured usage at
 	// turn completion, so without a provisional the upload count and the
 	// context budget would sit stale for the whole streaming phase and jump
-	// only when the turn ends. Seeding the cumulative input estimate now
-	// makes ↑ visible while Responding; the in-flight output estimate folds
-	// in through liveSessionOut/livePercent on every AssistantDelta (see
+	// only when the turn ends. The seed counts the stable system prefix and the
+	// offered tools of the last projection beside the messages; the
+	// constructed tool set is not a request, because the projection narrows
+	// it. Seeding the cumulative input estimate now makes ↑ visible while
+	// Responding; the in-flight output estimate folds in through
+	// liveSessionOut/livePercent on every AssistantDelta (see
 	// session_bar.go), so ↓ and % grow incrementally without an extra event
 	// per chunk — which is what keeps high-frequency streams flicker-free.
 	// Measured totals correct the estimate at each turn boundary below.
-	estimatedInput := estimateTurnInput(request, blocks)
+	seedSystem, seedTools := p.loop.SystemBlocks(), p.estimatedTools()
+	if conversationalTurn {
+		seedSystem, seedTools = prompt.ChatBlocks(), nil
+	}
+	estimatedInput := estimateTurnInput(request, blocks, seedSystem, seedTools)
 	var turnBaselineIn, turnBaselineOut int
 	var turnSessionStart time.Time
 	p.mu.Lock()
@@ -6599,7 +6621,7 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	// Record what this run consumed before any lifecycle transition persists
 	// it. The ledger is cumulative across resumes; the run grant itself is
 	// never reused for another turn.
-	if runBudget != nil && p.task.RecordBudget != nil {
+	if !ephemeral && runBudget != nil && p.task.RecordBudget != nil {
 		p.task.RecordBudget(runBudget.Snapshot())
 	}
 
@@ -6685,29 +6707,34 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 			}
 		}
 	}
-	action, reason, reviewIssues := turnTaskOutcomeForAuthority(err, turns, intent, targetSnapshot, p.completionResolver, evidenceReview, priorChange, provenance, mutations, activeAuthority, limit)
+	var action = taskActionNone
+	var reason string
+	var reviewIssues []contract.GroundingIssue
+	if !ephemeral {
+		action, reason, reviewIssues = turnTaskOutcomeForAuthority(err, turns, intent, targetSnapshot, p.completionResolver, evidenceReview, priorChange, provenance, mutations, activeAuthority, limit)
+	}
 	// The turn boundary is also the evidence boundary. The loop projects
 	// before each request, but a run that stopped on a deadline, a turn limit,
 	// or its final answer may have an unobserved last turn. Folding it here
 	// keeps the checkpoint truthful without a second observation store.
-	if p.task.ObserveTurns != nil {
+	if !ephemeral && p.task.ObserveTurns != nil {
 		p.task.ObserveTurns(turns)
 	}
 	// The journal diff is the durable counterpart of a shell mutation whose
 	// command text names no paths. It is recorded at the mutating batch's run
 	// position so a later check remains ordered after the change.
-	if p.task.ObserveJournal != nil && mutations.Captured {
+	if !ephemeral && p.task.ObserveJournal != nil && mutations.Captured {
 		p.task.ObserveJournal(mutations, agent.MutationTurnPosition(turns, mutations.Turn))
 	}
 	// Artifacts are captured on the tool goroutine during the run. Project
 	// them at this boundary, where task state has one writer, so a FUZZ finding
 	// is durable before the next BUILD turn can consume it.
-	if p.task.RecordArtifacts != nil {
+	if !ephemeral && p.task.RecordArtifacts != nil {
 		if err := p.task.RecordArtifacts(); err != nil {
 			p.publish(Notice{Text: "task artifact: " + err.Error()})
 		}
 	}
-	if p.beforeTaskTransition != nil {
+	if !ephemeral && p.beforeTaskTransition != nil {
 		p.beforeTaskTransition()
 	}
 	// Cancellation can land after Run returned but while post-run evidence is
@@ -7006,7 +7033,7 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	// The terminal transition has landed. Record the structured run outcome for
 	// the optional experience layer. It is advisory only and cannot change the
 	// transition that just committed, the task's proof, or the workspace.
-	if p.experience.Observe != nil {
+	if !ephemeral && p.experience.Observe != nil {
 		report := agent.ProjectionReport{}
 		if p.task.LastProjection != nil {
 			if last, ok := p.task.LastProjection(); ok {
@@ -7040,7 +7067,7 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	// A Gym question is post-task: the turn has already committed its
 	// verdict, so this surface never gates execution. It stays quiet when
 	// another modal already owns the screen.
-	if p.autonomy.Gym != nil {
+	if !ephemeral && p.autonomy.Gym != nil {
 		if prompt := p.autonomy.Gym(); prompt != nil {
 			p.publish(GymProposed{Prompt: *prompt})
 		}
@@ -7142,15 +7169,43 @@ func (p *Program) resetSessionTelemetryLocked() {
 	p.sessionOut = 0
 }
 
+// estimatedTools returns the offered surface of the last projection, so the
+// provisional upload count reflects the tools the runtime actually sends.
+//
+// The projection narrows the constructed set, and counting the whole set would
+// overstate a request the projection trims. Before any projection exists the
+// offered surface is unknown; the seed then omits it rather than reporting a
+// surface the loop will not send.
+func (p *Program) estimatedTools() []agent.Tool {
+	if p.task.LastProjection == nil {
+		return nil
+	}
+	report, ok := p.task.LastProjection()
+	if !ok || len(report.ToolNames) == 0 {
+		return nil
+	}
+	wanted := make(map[string]struct{}, len(report.ToolNames))
+	for _, name := range report.ToolNames {
+		wanted[name] = struct{}{}
+	}
+	offered := make([]agent.Tool, 0, len(report.ToolNames))
+	for _, tool := range p.loop.Tools() {
+		if _, ok := wanted[tool.Name()]; ok {
+			offered = append(offered, tool)
+		}
+	}
+	return offered
+}
+
 // estimateTurnInput approximates the input tokens for one turn's request so
 // the statusline can seed the upload count while the stream is still open.
 //
-// It counts what the loop will actually send — the agent messages via the
-// loop's own estimator plus any per-turn system blocks — in estimate mode,
-// matching the compaction trigger's own counting rather than inventing a
-// second tokenizer. The provider's measured usage corrects it at each turn
-// boundary, so a heuristic miss never survives the turn.
-func estimateTurnInput(request []agent.Message, blocks []string) int {
+// It counts every billed component it can know before the first projection:
+// the agent messages via the loop's own estimator, the per-turn runtime
+// blocks, the stable system prompt, and the offered tool surface of the last
+// projection. The provider's measured usage corrects it at each turn boundary,
+// so a heuristic miss never survives the turn.
+func estimateTurnInput(request []agent.Message, blocks []string, system []ai.SystemPromptBlock, tools []agent.Tool) int {
 	estimate := agent.EstimateMessages(request)
 	if len(blocks) > 0 {
 		texts := make([]string, 0, len(blocks))
@@ -7161,6 +7216,8 @@ func estimateTurnInput(request []agent.Message, blocks []string) int {
 		}
 		estimate += tokens.CountBlocks(texts, tokens.ModeEstimate)
 	}
+	estimate += agent.EstimateSystemTokens(system)
+	estimate += agent.EstimateToolTokens(tools)
 	if estimate < 0 {
 		return 0
 	}
