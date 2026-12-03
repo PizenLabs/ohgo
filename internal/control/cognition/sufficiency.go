@@ -894,7 +894,7 @@ func EvaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 			return result
 		}
 		for _, path := range execution.MutatedPaths {
-			if !containsString(shape.Mutation.Paths, path) {
+			if !targetsTargetPath(shape.Mutation.Paths, path) {
 				result.State = Blocked
 				result.Stage = StageBlocked
 				result.Kind = BlockScopeViolation
@@ -1470,7 +1470,7 @@ func mutationTargetsDone(shape TaskShape, execution ExecutionState) bool {
 		return execution.Mutated
 	}
 	for _, path := range shape.Mutation.Paths {
-		if !containsString(execution.MutatedPaths, path) {
+		if _, ok := resolveTargetPath(path, execution.MutatedPaths); !ok {
 			return false
 		}
 	}

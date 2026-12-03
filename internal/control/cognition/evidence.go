@@ -1044,9 +1044,9 @@ var bareDocumentNames = map[string]bool{
 // conventionally README.md. The read observation records the real path, so
 // matching only "file:README" would leave the requirement unsatisfied forever
 // and keep offering read tools to a model that had already read the document.
-// Only a documentation-class file can resolve a bare name; a root document
-// wins over one in a subdirectory, and an ambiguous non-root set stays
-// unresolved rather than guessed.
+// A documentation name prefers a root document over one in a subdirectory.
+// Any other bare filename resolves only when exactly one observed file carries
+// it, so an ambiguous set stays unresolved rather than guessed.
 func (s *EvidenceState) targetFile(path string) (EvidenceItem, bool) {
 	path = cleanPath(path)
 	if path == "" {
@@ -1055,46 +1055,110 @@ func (s *EvidenceState) targetFile(path string) (EvidenceItem, bool) {
 	if item, ok := s.Find("file:" + path); ok {
 		return item, true
 	}
-	if strings.Contains(path, "/") || filepath.Ext(path) != "" {
+	if strings.Contains(path, "/") {
 		return EvidenceItem{}, false
 	}
-	stem := strings.ToLower(path)
-	if !bareDocumentNames[stem] {
-		return EvidenceItem{}, false
-	}
-	var root, nested *EvidenceItem
-	nestedCount := 0
-	for i := range s.Items {
-		item := &s.Items[i]
-		if !strings.HasPrefix(item.ID, "file:") {
-			continue
-		}
-		observed := cleanPath(item.Source.Path)
-		if observed == "" || agent.ClassifyPath(observed) != agent.PathDocumentation {
-			continue
-		}
-		if documentStem(observed) != stem {
-			continue
-		}
-		if strings.Contains(observed, "/") {
-			nested = item
-			nestedCount++
-			continue
+	if filepath.Ext(path) == "" && bareDocumentNames[strings.ToLower(path)] {
+		stem := strings.ToLower(path)
+		var root, nested *EvidenceItem
+		nestedCount := 0
+		for i := range s.Items {
+			item := &s.Items[i]
+			if !strings.HasPrefix(item.ID, "file:") {
+				continue
+			}
+			observed := cleanPath(item.Source.Path)
+			if observed == "" || agent.ClassifyPath(observed) != agent.PathDocumentation {
+				continue
+			}
+			if documentStem(observed) != stem {
+				continue
+			}
+			if strings.Contains(observed, "/") {
+				nested = item
+				nestedCount++
+				continue
+			}
+			if root != nil {
+				// Two root documents with the same stem is not a name to guess
+				// between.
+				return EvidenceItem{}, false
+			}
+			root = item
 		}
 		if root != nil {
-			// Two root documents with the same stem is not a name to guess
-			// between.
-			return EvidenceItem{}, false
+			return *root, true
 		}
-		root = item
+		if nested != nil && nestedCount == 1 {
+			return *nested, true
+		}
 	}
-	if root != nil {
-		return *root, true
+	// A bare filename that the run observed at exactly one path is the file
+	// the request named. The requirement carries the request's literal token
+	// ("changelog.json"), while the read carries the repository path
+	// ("internal/update/changelog.json"); without this bridge, target_state
+	// could never be established by reading the only file that can answer it.
+	return s.preReadByBasename(path)
+}
+
+// resolveTargetPath maps a requirement path to the observed path that names
+// it. An exact path wins. A bare basename resolves only when exactly one
+// observed path carries it; two candidates stay unresolved rather than
+// guessed. The shape carries the request's literal token ("changelog.json"),
+// while evidence and journal entries carry the repository path
+// ("internal/update/changelog.json"); this is the bridge between them.
+func resolveTargetPath(target string, observed []string) (string, bool) {
+	target = cleanPath(target)
+	if target == "" {
+		return "", false
 	}
-	if nested != nil && nestedCount == 1 {
-		return *nested, true
+	for _, path := range observed {
+		if cleanPath(path) == target {
+			return target, true
+		}
 	}
-	return EvidenceItem{}, false
+	if strings.Contains(target, "/") {
+		return "", false
+	}
+	match := ""
+	for _, path := range observed {
+		path = cleanPath(path)
+		if path == "" || filepath.Base(filepath.ToSlash(path)) != target {
+			continue
+		}
+		if match != "" && match != path {
+			return "", false
+		}
+		match = path
+	}
+	return match, match != ""
+}
+
+// matchesTargetPath reports whether one observed path names the target. It
+// is the single-path form of resolveTargetPath, used where every observed path
+// is judged individually (the mutation-scope boundary).
+func matchesTargetPath(target, observed string) bool {
+	target = cleanPath(target)
+	observed = cleanPath(observed)
+	if target == "" || observed == "" {
+		return false
+	}
+	if target == observed {
+		return true
+	}
+	return !strings.Contains(target, "/") && filepath.Base(filepath.ToSlash(observed)) == target
+}
+
+// targetsTargetPath reports whether any target names the observed path. It is
+// the scope boundary's form: each mutation is judged against every requested
+// target, so a bare name does not turn an in-scope change into a violation.
+func targetsTargetPath(targets []string, observed string) bool {
+	for _, target := range targets {
+		if matchesTargetPath(target, observed) {
+			return true
+		}
+	}
+	return false
 }
 
 // documentStem returns the name a documentation file shares with a bare
@@ -1341,7 +1405,7 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 		fact, changed = true, s.addConclusion(outcome, details, seq)
 	case "write", "edit", "delete":
 		fact, changed = true, s.addMutation(outcome, path, details, seq)
-	case "bash", "verify":
+	case "bash", "check", "verify":
 		fact, changed = true, s.addBash(outcome, details, seq)
 	case "web_fetch", "search", "browser", "mcp_list", "mcp_read", "mcp_call":
 		fact, changed = true, s.addExternal(outcome, details, seq)
@@ -2102,22 +2166,32 @@ func (s *EvidenceState) dropPreReadPathTargets(targets []string) []string {
 	return out
 }
 
-// preReadByBasename finds a complete file observation whose basename equals
-// name. It is used only for legacy conclusions that named a bare file name.
+// preReadByBasename finds the complete file observation whose basename equals
+// name. A bare name resolves only when exactly one observed path carries it;
+// two candidates stay unresolved rather than guessed. It answers legacy
+// conclusions that named a bare file and bare path targets.
 func (s *EvidenceState) preReadByBasename(name string) (EvidenceItem, bool) {
 	if s == nil || name == "" {
 		return EvidenceItem{}, false
 	}
+	var found EvidenceItem
+	foundPath := ""
 	for _, item := range s.Items {
 		if !strings.HasPrefix(item.ID, "file:") || !item.Complete ||
 			item.Status == StatusConflicting || item.Status == StatusUnknown {
 			continue
 		}
-		if filepath.Base(filepath.ToSlash(item.Source.Path)) == name {
-			return item, true
+		path := cleanPath(item.Source.Path)
+		if path == "" || filepath.Base(filepath.ToSlash(path)) != name {
+			continue
 		}
+		if foundPath != "" && foundPath != path {
+			return EvidenceItem{}, false
+		}
+		foundPath = path
+		found = item
 	}
-	return EvidenceItem{}, false
+	return found, foundPath != ""
 }
 
 // addInvestigation records one bounded investigation as structural evidence.
@@ -2564,7 +2638,7 @@ func (s *EvidenceState) addBash(outcome agent.ToolOutcome, details map[string]an
 	text := bound(outcome.Result.Text, MaxEvidenceValueBytes)
 	exit := detailInt(details, "exitCode")
 	summary := "$ " + bound(command, 160)
-	if outcome.ToolName == "verify" {
+	if outcome.ToolName == "verify" || outcome.ToolName == "check" {
 		summary = "verification " + bound(command, 160)
 	}
 	if exit != 0 {

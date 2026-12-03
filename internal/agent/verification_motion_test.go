@@ -53,6 +53,22 @@ func TestMotionClaimRequiresSampledTimeline(t *testing.T) {
 	}
 }
 
+// A version-control command quoted inline is not an observed page behavior.
+// "git show" contains a verb the rendering classifier would otherwise read as
+// a runtime claim, and withdrawing a correct answer for it is a false
+// negative. The page-subject form must still be treated as runtime behavior.
+func TestGitShowCommandIsNotARenderingClaim(t *testing.T) {
+	intent := behavioralMutationContract()
+	turns := []Turn{mutationTurn(), classedVerification(VerificationStatic, contract.CheckAny)}
+	answer := "The diff against the prior commit (`git diff` / `git show v0.1.4:internal/update/changelog.json`) is the version record."
+	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("a git command was read as a rendering claim: %+v", assessment)
+	}
+	if assessment := AssessVerificationClaims(intent, turns, "The page shows the project cards."); assessment.Pass() {
+		t.Fatal("the page-subject show claim was not treated as runtime behavior")
+	}
+}
+
 // A loop sample proves continuity, not speed. Performance wording must still be
 // refused, so the two claim classes cannot be collapsed into one another.
 func TestPerformanceClaimNeedsItsOwnMeasurement(t *testing.T) {
