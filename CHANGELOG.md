@@ -45,6 +45,16 @@ immutable.
 
 ### Fixed
 
+- A layout request framed as a desired state ("I would like the main screen …
+  to occupy its own dedicated space") is now a mutation objective. It
+  previously classified as informational, so BUILD exposed only observation
+  tools and the agent could see the regions but had no capability to change
+  them. A request that merely discusses a layout stays informational.
+- A settled turn whose durable task is waiting for review no longer reports
+  `idle`. The resting header (and the output-first status row) names
+  `⚠ needs review` until the task leaves `NEEDS_REVIEW`, so a review stop stays
+  visible after the transcript scrolls and on a task with no open todos, where
+  the task rail closes.
 - The action ledger is now proven end to end: the production loop constructor
   installs the store, a real tool call records a joinable decision/result pair,
   and a human refusal shows the effective `DENY` in `/activity`. A successful
