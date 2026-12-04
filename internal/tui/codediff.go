@@ -49,6 +49,21 @@ type codeDiffView struct {
 // standard semantics.
 func parseCodeDiff(text string) codeDiffView {
 	text = sanitizeBlock(text)
+	if sections := splitDiffSections(text); len(sections) > 1 {
+		// A shell edit can change several files in one call. The formal parser
+		// sees only hunks, so without the section name a reader cannot tell
+		// which file a row belongs to. Render one labeled block per file and
+		// keep the aggregate counts.
+		view := codeDiffView{path: sections[0].path}
+		for _, section := range sections {
+			parsed := parseCodeDiff(section.body)
+			view.lines = append(view.lines, codeDiffLine{kind: codeDiffMeta, text: section.path})
+			view.lines = append(view.lines, parsed.lines...)
+			view.add += parsed.add
+			view.del += parsed.del
+		}
+		return view
+	}
 	view := codeDiffView{path: diffPathFromHeader(text)}
 	if hunks, err := diffview.ParseUnifiedString(text); err == nil && len(hunks) > 0 {
 		for _, hunk := range hunks {
@@ -120,6 +135,53 @@ func hasRawDiffChanges(text string) bool {
 		}
 	}
 	return false
+}
+
+// diffSection is one file section of a multi-file unified diff.
+type diffSection struct {
+	path string
+	body string
+}
+
+// splitDiffSections splits a canonical multi-file diff at its `diff --git`
+// headers. A diff with fewer than two sections is returned whole, so the
+// ordinary parse path is unchanged.
+func splitDiffSections(text string) []diffSection {
+	if strings.Count(text, "diff --git ") < 1 {
+		return nil
+	}
+	lines := strings.SplitAfter(text, "\n")
+	var sections []diffSection
+	path := ""
+	var body strings.Builder
+	flush := func() {
+		if body.Len() == 0 {
+			return
+		}
+		sections = append(sections, diffSection{path: path, body: body.String()})
+		body.Reset()
+	}
+	for _, line := range lines {
+		trimmed := strings.TrimRight(line, "\r\n")
+		if strings.HasPrefix(trimmed, "diff --git ") {
+			flush()
+			path = diffPathFromGitHeader(trimmed)
+			continue
+		}
+		body.WriteString(line)
+	}
+	flush()
+	return sections
+}
+
+// diffPathFromGitHeader reads the target path from a `diff --git a/x b/x`
+// line. The b/ side is the post-change path, which is what the reader needs.
+func diffPathFromGitHeader(line string) string {
+	fields := strings.Fields(line)
+	if len(fields) >= 4 {
+		return strings.TrimPrefix(fields[3], "b/")
+	}
+	return ""
 }
 
 // diffPathFromHeader extracts the target path from a unified diff header when
