@@ -107,6 +107,16 @@ func TestLiveSessionInsideTmux(t *testing.T) {
 		}
 		t.Fatalf("timed out waiting for %q in the tmux pane:\n%s", needle, pane(80))
 	}
+	waitSettled := func(marker string) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); {
+			if footerLandedAfter(pane(80), marker) {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatalf("the turn after %q never settled (no footer):\n%s", marker, pane(80))
+	}
 
 	// The session starts: a live region with a composer is the first thing.
 	waitFor("? help", 20*time.Second)
@@ -156,9 +166,13 @@ func TestLiveSessionInsideTmux(t *testing.T) {
 	waitFor("Do you want to proceed?", 20*time.Second)
 	send("y")
 	waitFor("demo tool finished", 20*time.Second)
-	// The outcome line precedes the follow-up answer; assertNothingPaintedTwice
-	// below requires that answer to have landed, so wait for it here.
+	// The outcome line precedes the follow-up answer, but answer text alone can
+	// still be the live stream: a status card opened before the turn settled
+	// draws over it and the transcript never shows it. The turn footer is the
+	// boundary that seals the answer into scrollback, so wait for it before
+	// opening an overlay that assertNothingPaintedTwice must see through.
 	waitFor("tool ran and the answer", 20*time.Second)
+	waitSettled("demo tool finished")
 
 	send("/status")
 	send("Enter")
@@ -198,4 +212,26 @@ func waitServer(t *testing.T, tmuxPath, sock, attachOut string) {
 	}
 	t.Fatalf("the tmux server never came up (sock=%s, %d chars); client output:\n%q",
 		sock, len(sock), attachOut)
+}
+
+// footerLandedAfter reports whether one settled turn's footer sits below
+// marker in a captured pane. The footer is written by the turn boundary that
+// seals the answer above it into scrollback, so a visible footer proves the
+// transcript — not just the live stream — now holds that answer.
+func footerLandedAfter(paneText, marker string) bool {
+	at := strings.LastIndex(paneText, marker)
+	if at < 0 {
+		return false
+	}
+	rest := paneText[at:]
+	for _, footer := range []string{
+		footerVerifiedGlyph + " verified",
+		footerReviewGlyph + " " + footerReviewLabel,
+		footerCancelledGlyph + " " + footerCancelledLabel,
+	} {
+		if strings.Contains(rest, footer) {
+			return true
+		}
+	}
+	return false
 }
