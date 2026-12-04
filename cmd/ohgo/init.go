@@ -101,9 +101,14 @@ func providersWithCredentials() []string {
 	registry := ai.NewRegistry()
 	var out []string
 	for _, provider := range catalog.ProviderNames() {
-		if _, err := registry.ResolveAPIKey(provider); err == nil {
-			out = append(out, provider)
+		key, err := registry.ResolveAPIKey(provider)
+		if err != nil || strings.TrimSpace(key) == "" {
+			// A keyless local server is usable but is not a credential: listing
+			// it here made a machine with no provider key report "credentials:
+			// ollama" while the selected cloud model could not run.
+			continue
 		}
+		out = append(out, provider)
 	}
 	sort.Strings(out)
 	return out
@@ -145,6 +150,13 @@ func runInit(cmd *cobra.Command, opts initOptions) error {
 	if err != nil {
 		return err
 	}
+	// Writing a model the machine cannot call made init look successful and
+	// left the very next run to explain the failure. The setup's contract is a
+	// working model, so a missing credential stops here, before the file is
+	// created.
+	if plan.keyHint != "" {
+		return fmt.Errorf("init: no credential for %s: %s", plan.model, plan.keyHint)
+	}
 
 	settings := config.Default()
 	settings.Model = plan.model
@@ -160,11 +172,7 @@ func runInit(cmd *cobra.Command, opts initOptions) error {
 	} else {
 		_, _ = fmt.Fprintf(out, "credentials: %s\n", strings.Join(plan.providers, ", "))
 	}
-	if plan.keyHint != "" {
-		_, _ = fmt.Fprintf(out, "missing credential for %s: %s\n", plan.model, plan.keyHint)
-	} else {
-		_, _ = fmt.Fprintln(out, "run `ohgo doctor` to verify, then `ohgo` to start.")
-	}
+	_, _ = fmt.Fprintln(out, "run `ohgo doctor` to verify, then `ohgo` to start.")
 	return nil
 }
 

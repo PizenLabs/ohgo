@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -377,6 +378,32 @@ func buildCheckPlan(root string, inventory ast.Inventory, scope *checkScope, kin
 			add(checkCommand{kind: checkTest, name: "go test", argv: []string{"go", "test", target}, dir: dir, scope: target})
 			add(checkCommand{kind: checkStatic, name: "go vet", argv: []string{"go", "vet", target}, dir: dir, scope: target})
 			add(checkCommand{kind: checkBuild, name: "go build", argv: []string{"go", "build", target}, dir: dir, scope: target})
+		}
+	}
+
+	// A repository can be a frontend whose service lives behind an ignored
+	// directory, so the inventory reports only the root manifest. Without a
+	// nested look the plan claims no supported command for a change that lives
+	// entirely in that service. Only the absence of a root module triggers the
+	// walk, so an ordinary Go repository keeps its single-module plan.
+	if !paths["go.mod"] && inventory.Snapshot.Module == "" {
+		if modules := nestedGoModules(root, 3); len(modules) > 0 {
+			ecosystem("go")
+			for i, dir := range modules {
+				if i == 2 {
+					plan.Notes = appendUnique(plan.Notes,
+						"nested Go modules are bounded to 2; further modules were omitted")
+					break
+				}
+				target, scoped := goCheckTarget(dir, scope)
+				if scope != nil && !scoped {
+					plan.Notes = appendUnique(plan.Notes,
+						"path scope is outside the nested Go module; commands use the module root")
+				}
+				add(checkCommand{kind: checkTest, name: "go test", argv: []string{"go", "test", target}, dir: dir, scope: target})
+				add(checkCommand{kind: checkStatic, name: "go vet", argv: []string{"go", "vet", target}, dir: dir, scope: target})
+				add(checkCommand{kind: checkBuild, name: "go build", argv: []string{"go", "build", target}, dir: dir, scope: target})
+			}
 		}
 	}
 
@@ -1216,6 +1243,45 @@ func checkDisplayDir(root, dir string) string {
 		return "."
 	}
 	return rel
+}
+
+// nestedGoModules returns module roots below root, sorted for a deterministic
+// plan.
+//
+// It is a bounded filesystem fact, not an inventory: the structural snapshot
+// intentionally excludes ignored paths, and the service this plan must cover
+// is often exactly such a directory. Symlinks are not followed, and the walk
+// never enters heavy or VCS-owned trees.
+func nestedGoModules(root string, maxDepth int) []string {
+	var modules []string
+	_ = filepath.WalkDir(root, func(p string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if p == root {
+			return nil
+		}
+		if entry.IsDir() {
+			switch entry.Name() {
+			case ".git", ".ohgo", "node_modules", "vendor", "dist", "build", "target", ".cache":
+				return filepath.SkipDir
+			}
+			rel, relErr := filepath.Rel(root, p)
+			if relErr != nil {
+				return filepath.SkipDir
+			}
+			if len(strings.Split(filepath.ToSlash(rel), "/")) >= maxDepth {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.Name() == "go.mod" {
+			modules = append(modules, filepath.Dir(p))
+		}
+		return nil
+	})
+	sort.Strings(modules)
+	return modules
 }
 
 // checkDirWithin re-checks the execution directory after symlink resolution.
