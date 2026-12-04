@@ -345,12 +345,27 @@ Set one provider credential and start working:
 ```sh
 export ANTHROPIC_API_KEY=sk-...
 ohgo doctor                       # check the setup first
-ohgo run "summarise this repository"
+ohgo run --init "summarise this repository"
 ohgo                              # interactive session
 ```
 
+`ohgo run` never creates project state as a side effect. A fresh checkout
+needs `--init` once, or the interactive `ohgo` setup; after that the flag is
+unnecessary. The same shape works in CI:
+
+```sh
+ohgo run --init --yes --plain "fix the failing test"
+```
+
+`--init` records the project name from the directory and the worker name from
+settings or the OS account. `--yes` is required for a non-interactive run that
+executes or mutates; without it, an approval prompt has no reader and the call
+is denied.
+
 A missing credential is the most common first-run failure; `ohgo doctor`
-reports which source won without ever printing the secret.
+reports which source won without ever printing the secret. `ohgo init` now
+exits non-zero and writes nothing when the selected model has no credential,
+so setup cannot report success for a run that would immediately fail.
 
 ### Doctor drill-downs
 
@@ -390,6 +405,7 @@ ohgo version
 | `--plain` | No colour, no full-screen UI |
 | `--no-tools` | Run without any tools |
 | `-y, --yes` | Auto-approve every tool call |
+| `--adaptive` | Autonomy: run eligible workspace-scoped actions without a prompt; authority is unchanged |
 | `--reasoning` | Enable extended thinking |
 | `--effort level` | Reasoning effort for this run (`minimal`, `low`, `medium`, `high`); demand is the default without a flag |
 | `--max-depth n` | Subagent nesting depth, counting this agent (1 disables delegation) |

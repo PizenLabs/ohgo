@@ -5,8 +5,36 @@ immutable.
 
 ## [Unreleased]
 
+### Added
+
+- `ohgo run --init` creates `.ohgo/project.yml` with deterministic defaults,
+  then runs the prompt. This is the explicit non-interactive bootstrap for CI;
+  plain `ohgo run` still refuses to create project state on its own.
+- `ohgo doctor` compares the selected model with the provider's live model
+  list and reports a warning when the bundled id is no longer served.
+
+### Changed
+
+- A wall-clock `--deadline` now bounds the in-flight provider request, not only
+  the gap between turns. A provider that accepts the connection and never
+  answers is cancelled at the deadline and the run reports `PAUSED`.
+- `--no-tools` runs a tool-free conversation instead of failing construction
+  with `agent: no tools registered`.
+- Tracing an existing flow is classified as a read. `ohgo run` may narrow a
+  read request to the read-only ASK workspace without a confirmation it cannot
+  collect, so a one-shot read no longer fails on a workspace switch.
+- `check` discovers a nested Go module when the workspace root has no Go
+  manifest, so a service behind an ignored directory still gets a plan.
+- `ohgo init` exits non-zero and writes nothing when the selected model has no
+  credential, instead of leaving a setup that the first run cannot use.
+
 ### Fixed
 
+- A source read that shows an ORM operation (`Transaction`, `Create`, `Save`)
+  now satisfies the matching dependency claim, so a correct transaction
+  description is not refused twice by the answer-plan audit.
+- The decommissioned Groq `deepseek-r1-distill-llama-70b` entry is removed from
+  the bundled catalog.
 - A bare file target (`update changelog.json`) now resolves to the unique
   observed file with that basename, so its pre-change state can be established
   and the completed change is attributed to it. Two files with the same

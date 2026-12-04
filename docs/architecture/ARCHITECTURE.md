@@ -362,7 +362,9 @@ One `Loop.Run` call is one turn:
    constant. Compaction runs first when the *projected* request (messages,
    system blocks, tool definitions, durable projection, expected output, and a
    safety margin) crosses the policy band.
-2. Stream the assistant message; reassemble tool calls in emission order.
+2. Stream the assistant message; reassemble tool calls in emission order. The
+   request context carries the run deadline, so a provider that accepts the
+   connection and never answers is cancelled at the same wall-clock bound.
 3. Approve each call (settings policy → hook → default deny; `--yes`
    skips), run approved calls with bounded concurrency, exclusive tools
    draining the batch on both sides.
@@ -1599,7 +1601,7 @@ observation. Discovery reports `TierRead`; execution reports `TierExec`.
 | Tool outcome | `agent.Result{IsError}`, model retries | bad path, failing command |
 | Schema violation | error `Result`, never raised | missing required argument |
 | Misconfiguration | fail at construction | compaction without a summarizer |
-| Spent budget | `nil` error, turns returned | wall-clock deadline expiry |
+| Spent budget | `nil` error at a turn boundary; `context.DeadlineExceeded` when it cancels an in-flight request | wall-clock deadline expiry |
 
 Protocol/lifecycle failures are classified before a generic verdict:
 `NO_MODEL_OUTPUT`, `OUTPUT_TRUNCATED`, `EXECUTION_INTENT_WITHOUT_TOOL`, and
