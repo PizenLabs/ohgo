@@ -129,6 +129,11 @@ func Classify(text string) Intent { return ClassifyPrediction(text).Intent }
 // corroborating phrase as moderate, and no match at all as ambiguous — the
 // READ fallback is a safety default, not a reading of the request.
 func ClassifyPrediction(text string) Prediction {
+	// A command line is an execution request regardless of prose verb
+	// vocabulary: its first token is a program, not a request head.
+	if IsShellCommand(text) {
+		return Prediction{Intent: IntentExecute, Strength: StrengthStrong}
+	}
 	request := stripPoliteness(normalizeRequest(text))
 	if request == "" {
 		return Prediction{Intent: IntentRead, Strength: StrengthAmbiguous}

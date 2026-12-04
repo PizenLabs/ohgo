@@ -55,6 +55,12 @@ func buildGrounding(text string, intent contract.IntentContract) *contract.Inten
 		Action:         contract.GroundingUnknown,
 	}
 	actions := groundingActions(text)
+	if IsShellCommand(text) {
+		// The command line is the action. Treating it as an actionless request
+		// marked the execution as ungrounded observation and let a correct
+		// command narrative be refused by the answer audit.
+		actions = []contract.GroundingAction{contract.GroundingExecute}
+	}
 	if len(actions) == 0 && grounding.MutationIntent {
 		actions = append(actions, contract.GroundingMutate)
 	}

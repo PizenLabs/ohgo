@@ -282,7 +282,10 @@ Authority is a runtime property, not a construction-time constant. Each turn
 is classified by a deterministic, model-free classifier
 (`workspace.Classify` → `READ` / `EXECUTE` / `INVESTIGATE`) and analysed for the
 capability it needs (`workspace.AnalyzeRequest` → `READ` / `EXECUTE` /
-`INVESTIGATE` / `MUTATE`). `workspace.RouteTurn` is the capability guard and
+`INVESTIGATE` / `MUTATE`). A single-line shell command is classified
+`EXECUTE` even when it opens with a program name rather than a verb; its URL
+and path arguments are program inputs, not external knowledge or repository
+targets the answer must inspect. `workspace.RouteTurn` is the capability guard and
 `workspace.DecideTransition` is the transition policy. The `authorityGate` in
 `cmd/ohgo` is the single live authority that both the loop's admission hook
 and any subagent read at call time:

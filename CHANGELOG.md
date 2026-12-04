@@ -30,6 +30,11 @@ immutable.
 
 ### Fixed
 
+- A single-line shell command entered as a prompt is now an execution
+  objective, so the execution surface is offered instead of being withheld as
+  an unrelated read. Its URL and file arguments no longer become repository
+  targets, and a URL no longer turns the command into an external-knowledge
+  request. The command still crosses the approval and security gates.
 - A source read that shows an ORM operation (`Transaction`, `Create`, `Save`)
   now satisfies the matching dependency claim, so a correct transaction
   description is not refused twice by the answer-plan audit.

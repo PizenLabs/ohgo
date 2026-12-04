@@ -113,8 +113,9 @@ const (
 // the completion evaluator can return NEEDS_REVIEW instead of guessing.
 func BuildIntentContract(text string) IntentContract {
 	objective := strings.TrimSpace(text)
+	directCommand := IsShellCommand(objective)
 	noMutation := contract.NoMutationRequested(objective)
-	contract := IntentContract{Objective: objective}
+	contract := IntentContract{Objective: objective, DirectCommand: directCommand}
 
 	if objective == "" {
 		contract.Kind = ObjectiveInformational
@@ -141,6 +142,12 @@ func BuildIntentContract(text string) IntentContract {
 	switch {
 	case mutation:
 		contract.Kind = ObjectiveMutation
+	case directCommand:
+		// A command line asks for the program's observed result, even when its
+		// text contains no natural-language execution verb. The completion
+		// contract must require execution or the projection withholds the
+		// very surface the request needs.
+		contract.Kind = ObjectiveExecution
 	case intent == IntentRead:
 		contract.Kind = ObjectiveInformational
 	case RequestsServiceExecution(objective):
@@ -188,6 +195,13 @@ func BuildIntentContract(text string) IntentContract {
 	// attachment name out of the mutation target set while an ordinary
 	// unquoted "@path" still names a file.
 	targetText := maskQuotedMentions(objective)
+	if directCommand {
+		// A command's arguments are program inputs, not repository
+		// coordinates. "http://127.0.0.1:8765/" used to yield a directory
+		// target "8765", which then demanded target content the request never
+		// named.
+		targetText = strings.Repeat(" ", len(targetText))
+	}
 	semantic := extractSemanticTargets(targetText)
 	paths := extractPathTargets(targetText, commandSpans, semantic.values())
 	symbols := extractSymbolTargets(targetText)
@@ -993,6 +1007,11 @@ func createsVerifiableArtifact(text string) bool {
 // dotfile (".gitignore", ".env") one token instead of matching only its stem.
 var pathToken = regexp.MustCompile(`\.?[A-Za-z0-9_][A-Za-z0-9_./-]*`)
 
+// urlToken matches a URL as one unit. Its port and trailing slash are URL
+// syntax, not a repository path: "http://127.0.0.1:8765/" must not yield a
+// directory target "8765".
+var urlToken = regexp.MustCompile(`(?i)\b(?:https?|ftp)://[^\s"'<>()]+`)
+
 // extensionToken matches a filename extension with at least one letter.
 var extensionToken = regexp.MustCompile(`\.([A-Za-z][A-Za-z0-9]{0,7})$`)
 
@@ -1291,8 +1310,13 @@ func maskQuotedMentions(text string) string {
 // concept is answered from the implementing files.
 func extractPathTargets(text string, commandSpans [][2]int, semantic map[string]bool) []pathTarget {
 	var out []pathTarget
+	urlMatches := urlToken.FindAllStringIndex(text, -1)
+	urls := make([][2]int, len(urlMatches))
+	for i, span := range urlMatches {
+		urls[i] = [2]int{span[0], span[1]}
+	}
 	for _, match := range pathToken.FindAllStringIndex(text, -1) {
-		if insideAnySpan(match[0], commandSpans) {
+		if insideAnySpan(match[0], commandSpans) || insideAnySpan(match[0], urls) {
 			continue
 		}
 		value := strings.TrimRight(text[match[0]:match[1]], ".-")
