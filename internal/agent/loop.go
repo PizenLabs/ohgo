@@ -191,7 +191,19 @@ func (o ToolOutcome) Refused() bool {
 	if o.Result.Refused || o.Result.CandidateRejected || o.Result.FailureRejected {
 		return true
 	}
-	return o.Authorization != nil && o.Authorization.Outcome == security.OutcomeDeny
+	return o.Authorization != nil && o.Authorization.Terminal()
+}
+
+// Guarded reports whether the live workspace held the call back to protect its
+// boundary. It is distinct from a human decline and from an execution failure.
+func (o ToolOutcome) Guarded() bool {
+	return o.Authorization != nil && o.Authorization.Guarded()
+}
+
+// Declined reports whether the human refused the call at the approval
+// boundary. It is not an execution failure.
+func (o ToolOutcome) Declined() bool {
+	return o.Authorization != nil && o.Authorization.Declined()
 }
 
 // ReadOnly reports whether the call ran behind a read-only workspace boundary.
@@ -3552,7 +3564,7 @@ func (l *Loop) execute(
 				CallID:        call.ID,
 				ToolName:      call.Name,
 				Args:          args,
-				Result:        Result{Text: failure, IsError: true, FailureClass: ToolFailureAuthorization},
+				Result:        refusalResult(resolved, failure),
 				Authorization: &resolved,
 			}
 		}
@@ -3724,6 +3736,8 @@ func (l *Loop) authorize(call ai.ToolCall, tool Tool) (security.Decision, string
 	switch decision.Outcome {
 	case security.OutcomeAuto:
 		return decision, "", true
+	case security.OutcomeGuarded:
+		return decision, guardDirective(decision), false
 	case security.OutcomeDeny:
 		return decision, refusalText("authorization denied", decision), false
 	case security.OutcomeApprove:
@@ -3733,7 +3747,7 @@ func (l *Loop) authorize(call ai.ToolCall, tool Tool) (security.Decision, string
 			// outstanding tool failure while leaving the audit truthful.
 			denied := decision
 			denied.Outcome = security.OutcomeDeny
-			denied.Rule = "approval_rejected"
+			denied.Rule = security.RuleApprovalRejected
 			denied.Reason = "the operation was not approved"
 			return denied, refusalText("approval rejected", decision), false
 		}
@@ -3753,6 +3767,60 @@ func (l *Loop) authorize(call ai.ToolCall, tool Tool) (security.Decision, string
 		return confirmed, "", true
 	default:
 		return decision, "authorization denied: unknown security outcome", false
+	}
+}
+
+// GuardDirectivePrefix marks a tool result the live workspace held back. It is
+// a wire contract between the runtime and presentation: a resumed transcript
+// can recognise a guarded call without guessing from prose.
+const GuardDirectivePrefix = "policy_guard:"
+
+// guardDirective renders the model-facing policy guard.
+//
+// It is a tool result, not an error: the call never ran because the workspace
+// protects its boundary. The directive names the held capability and tells the
+// model what to do instead, so it does not retry the same call in a loop.
+func guardDirective(decision security.Decision) string {
+	authority := strings.ToUpper(strings.TrimSpace(decision.Authority))
+	switch authority {
+	case "ASK":
+		return GuardDirectivePrefix + " workspace=ASK allows read-only inspection only; execution and mutation are held. Answer or propose diffs without executing."
+	case "FUZZ":
+		return GuardDirectivePrefix + " workspace=FUZZ permits execution but protects the working tree; mutation is held. Report the finding or propose a diff without changing the repository."
+	}
+	if authority == "" {
+		return GuardDirectivePrefix + " the live workspace holds the requested capability. Answer or propose a diff without executing it."
+	}
+	return GuardDirectivePrefix + " workspace=" + authority + " holds the requested capability. Answer or propose a diff without executing it."
+}
+
+// refusalResult builds the tool result for a call the security boundary did
+// not admit.
+//
+// A workspace guard or a human decline is a control refusal, not a failed
+// execution: nothing ran, so the model receives a non-error refusal and the
+// transcript can present it as protection rather than failure. A policy denial
+// for an unknown capability or an out-of-scope target remains an error.
+func refusalResult(decision security.Decision, failure string) Result {
+	switch {
+	case decision.Guarded():
+		return Result{
+			Text:         guardDirective(decision),
+			Refused:      true,
+			FailureClass: ToolFailureGuarded,
+		}
+	case decision.Declined():
+		return Result{
+			Text:         failure,
+			Refused:      true,
+			FailureClass: ToolFailureAuthorization,
+		}
+	default:
+		return Result{
+			Text:         failure,
+			IsError:      true,
+			FailureClass: ToolFailureAuthorization,
+		}
 	}
 }
 

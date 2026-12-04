@@ -191,7 +191,7 @@ type Request struct {
 // Outcome is the authorization decision.
 type Outcome string
 
-// The three outcomes.
+// The four outcomes.
 const (
 	// OutcomeAuto authorizes execution with no human interaction.
 	OutcomeAuto Outcome = "AUTO"
@@ -199,7 +199,18 @@ const (
 	OutcomeApprove Outcome = "APPROVE"
 	// OutcomeDeny refuses the operation. It is terminal for this attempt.
 	OutcomeDeny Outcome = "DENY"
+	// OutcomeGuarded refuses the operation because the live workspace protects
+	// a capability it does not hold. It is terminal like DENY, but it is not an
+	// execution failure: nothing ran, and the refusal is the workspace policy
+	// working as intended rather than an error the model should retry.
+	OutcomeGuarded Outcome = "GUARDED"
 )
+
+// Terminal reports whether the outcome ends this attempt without execution.
+func (o Outcome) Terminal() bool { return o == OutcomeDeny || o == OutcomeGuarded }
+
+// Terminal reports whether the decision ends this attempt without execution.
+func (d Decision) Terminal() bool { return d.Outcome.Terminal() }
 
 // Decision is the structured, explainable result of policy evaluation.
 type Decision struct {
@@ -226,6 +237,9 @@ type Decision struct {
 	// the command text: an authority that cannot write cannot be trusted to
 	// recognise every mutating command.
 	ReadOnly bool
+	// Authority is the name of the authority that produced the decision. It is
+	// audit and explanation evidence; it grants nothing.
+	Authority string
 	// Reason is the human-readable explanation.
 	Reason string
 	// Rule is the machine-readable policy rule that produced the outcome.
@@ -234,6 +248,15 @@ type Decision struct {
 
 // Allowed reports whether the decision authorizes execution outright.
 func (d Decision) Allowed() bool { return d.Outcome == OutcomeAuto }
+
+// Guarded reports whether the workspace held the requested capability.
+func (d Decision) Guarded() bool { return d.Outcome == OutcomeGuarded }
+
+// Declined reports whether a human refused the operation at the approval
+// boundary. It is distinct from a workspace guard and from execution failure.
+func (d Decision) Declined() bool {
+	return d.Outcome == OutcomeDeny && d.Rule == RuleApprovalRejected
+}
 
 // Grant is authority that has already been established by a trusted approval.
 //

@@ -44,7 +44,7 @@ func attachShellEscape(program *tui.Program, root string, gate *securityGate) {
 		hooks.Authorize = func(command string) (bool, bool, string) {
 			decision := gate.EvaluateCommand(command)
 			switch decision.Outcome {
-			case security.OutcomeDeny:
+			case security.OutcomeDeny, security.OutcomeGuarded:
 				return false, false, decision.Reason
 			case security.OutcomeApprove:
 				return true, true, ""

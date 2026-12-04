@@ -96,8 +96,8 @@ func TestMCPExecuteSecurityRequestIsNotWorkspaceMutation(t *testing.T) {
 		t.Fatalf("capability = %s, want external.mcp.mutate", mutation.Capability)
 	}
 	decision = (security.Policy{}).Evaluate(mutation, workspaceAuthority{workspace.Fuzz}, nil)
-	if decision.Outcome != security.OutcomeDeny {
-		t.Fatalf("FUZZ mutation decision = %+v, want DENY", decision)
+	if !decision.Guarded() {
+		t.Fatalf("FUZZ mutation decision = %+v, want GUARDED", decision)
 	}
 }
 

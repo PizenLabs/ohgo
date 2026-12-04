@@ -46,6 +46,11 @@ type Requirement struct {
 	// Strength is the classifier's evidence level. It is a level, never a
 	// probability.
 	Strength Strength
+	// Inspection marks a read whose words are a concrete inspection command
+	// ("cat .gitignore", "git status") rather than a request for an
+	// explanation. A capable execution workspace keeps such a turn; only an
+	// explanation request asks to narrow into ASK.
+	Inspection bool
 	// Reason explains the requirement in user-facing terms.
 	Reason string
 }
@@ -75,6 +80,20 @@ func AnalyzeRequest(text string) Requirement {
 			Intent:     IntentInvestigate,
 			Strength:   StrengthStrong,
 			Reason:     "the request starts by investigating before any conditional change",
+		}
+	}
+	// A command line whose own syntax only observes the repository is a read
+	// request. Routing it as execution asked ASK for a BUILD handoff that the
+	// read capability already covered; the command still never runs through
+	// bash under ASK, because the shell tool is held there and the model uses
+	// the native read tools instead.
+	if IsReadOnlyShellCommand(text) {
+		return Requirement{
+			Capability: CapabilityRead,
+			Intent:     IntentRead,
+			Strength:   StrengthStrong,
+			Inspection: true,
+			Reason:     "the request is a read-only inspection command",
 		}
 	}
 	prediction := ClassifyPrediction(text)
@@ -267,7 +286,7 @@ func DecideTransition(active Workspace, contract ExecutionContract, requirement 
 	target := preferredWorkspace(requirement.Capability)
 	switch {
 	case requirement.Capability == CapabilityMutate && active == Fuzz:
-		if contract.Permits(CapabilityMutate) {
+		if CanAutoTransition(active, Build, contract) {
 			return automaticDecision(active, Build, requirement,
 				"The task is authorized to change the repository; BUILD is the only mutation authority.")
 		}
@@ -275,10 +294,14 @@ func DecideTransition(active Workspace, contract ExecutionContract, requirement 
 			"This task has no repository mutation authority; approve BUILD to make the change.")
 	case requirement.Capability == CapabilityInvestigate && active == Build &&
 		requirement.Strength == StrengthStrong:
-		return automaticDecision(active, Fuzz, requirement,
-			"The request needs autonomous investigation; FUZZ can reproduce and execute without changing source.")
+		if CanAutoTransition(active, Fuzz, contract) {
+			return automaticDecision(active, Fuzz, requirement,
+				"The request needs autonomous investigation; FUZZ can reproduce and execute without changing source.")
+		}
+		return confirmDecision(active, Fuzz, requirement,
+			"The task is not authorized for autonomous investigation; approve FUZZ to begin it.")
 	case requirement.Capability == CapabilityRead && (active == Build || active == Fuzz) &&
-		requirement.Strength == StrengthStrong:
+		requirement.Strength == StrengthStrong && !requirement.Inspection:
 		return confirmDecision(active, Ask, requirement,
 			"This request asks for a human-facing explanation; ASK keeps the session read-only.")
 	}
@@ -294,7 +317,7 @@ func DecideTransition(active Workspace, contract ExecutionContract, requirement 
 	if active == Ask || target == Ask {
 		return confirmDecision(active, target, requirement, confirmationReason(target))
 	}
-	if !contract.Permits(requirement.Capability) {
+	if !contract.Permits(requirement.Capability) || !CanAutoTransition(active, target, contract) {
 		return confirmDecision(active, target, requirement,
 			"This task has not been authorized for "+requirement.Capability.Label()+"; approve "+target.Label()+" to authorize it.")
 	}

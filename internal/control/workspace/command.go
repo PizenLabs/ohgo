@@ -118,6 +118,182 @@ func goSubcommand(args []string) bool {
 	}
 }
 
+// readOnlyShellPrograms are programs whose normal operation only observes the
+// repository. The list is deliberately finite and conservative: an unknown
+// program is not a read, so a request that runs one keeps its execution
+// requirement instead of being routed to ASK.
+var readOnlyShellPrograms = map[string]bool{
+	"ag": true, "ack": true, "awk": true, "basename": true, "bat": true,
+	"cat": true, "cmp": true, "column": true, "comm": true, "cut": true,
+	"df": true, "diff": true, "dirname": true, "du": true, "echo": true,
+	"egrep": true, "fd": true, "fdfind": true, "fgrep": true, "file": true,
+	"git":  true,
+	"find": true, "grep": true, "head": true, "hexdump": true, "jq": true,
+	"join": true, "less": true, "ls": true, "md5sum": true, "more": true,
+	"nl": true, "od": true, "paste": true, "printf": true, "pwd": true,
+	"readlink": true, "realpath": true, "rg": true, "sed": true,
+	"sha1sum": true, "sha256sum": true, "sha512sum": true, "shasum": true,
+	"sort": true, "stat": true, "strings": true, "tail": true, "tree": true,
+	"tr": true, "type": true, "uniq": true, "wc": true, "whereis": true,
+	"which": true, "xxd": true, "yq": true,
+}
+
+// readOnlyGitSubcommands are git subcommands that only observe the
+// repository. Branch, tag, remote, and config need an extra flag check
+// because each also carries a mutation form.
+var readOnlyGitSubcommands = map[string]bool{
+	"blame": true, "cat-file": true, "check-ignore": true, "describe": true,
+	"diff": true, "diff-tree": true, "for-each-ref": true, "grep": true,
+	"log": true, "ls-files": true, "ls-tree": true, "merge-base": true,
+	"name-rev": true, "rev-parse": true, "shortlog": true, "show": true,
+	"show-ref": true, "status": true, "whatchanged": true,
+}
+
+// IsReadOnlyShellCommand reports whether a request is a shell command whose
+// own syntax only observes the repository.
+//
+// This is routing evidence, not the security boundary: it lets an ASK turn
+// recognise "cat .gitignore" or "git status" as a read so the runtime does not
+// offer a BUILD handoff for work the read capability already covers. The
+// command still never runs through bash under ASK; the model uses the native
+// read tools, and the security gate refuses any shell call there. The
+// predicate is conservative: redirects, unknown programs, and git subcommands
+// with a mutation form are execution requests.
+func IsReadOnlyShellCommand(text string) bool {
+	if !IsShellCommand(text) {
+		return false
+	}
+	raw := strings.TrimSpace(text)
+	if strings.HasPrefix(raw, "$ ") {
+		raw = strings.TrimSpace(raw[2:])
+	}
+	if strings.HasPrefix(raw, "! ") {
+		raw = strings.TrimSpace(raw[2:])
+	}
+	if raw == "" || strings.ContainsAny(raw, "><`") || strings.Contains(raw, "$(") {
+		return false
+	}
+	for _, segment := range splitShellSegments(raw) {
+		fields := strings.Fields(segment)
+		if len(fields) == 0 {
+			return false
+		}
+		program := strings.Trim(fields[0], `"'`)
+		base := path.Base(strings.ReplaceAll(program, `\`, "/"))
+		if !readOnlyShellPrograms[base] {
+			return false
+		}
+		args := fields[1:]
+		switch base {
+		case "find":
+			if findMutates(args) {
+				return false
+			}
+		case "sed":
+			if sedMutates(args) {
+				return false
+			}
+		}
+		if base == "git" && !gitObservation(args) {
+			return false
+		}
+	}
+	return true
+}
+
+// splitShellSegments splits a command line on its sequencing and pipe
+// operators. It is a routing split, not a shell parser: quoting is not
+// interpreted, which can only make the predicate more conservative because
+// the resulting program name must still be in readOnlyShellPrograms.
+func splitShellSegments(raw string) []string {
+	replacer := strings.NewReplacer("&&", ";", "||", ";", "|", ";")
+	return strings.Split(replacer.Replace(raw), ";")
+}
+
+// findMutates reports whether a find invocation names a write/exec action.
+func findMutates(args []string) bool {
+	for _, arg := range args {
+		switch strings.Trim(arg, `"'`) {
+		case "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint",
+			"-fprint0", "-fprintf", "-fls":
+			return true
+		}
+	}
+	return false
+}
+
+// sedMutates reports whether a sed invocation edits a file in place.
+func sedMutates(args []string) bool {
+	for _, arg := range args {
+		value := strings.Trim(arg, `"'`)
+		if value == "-i" || strings.HasPrefix(value, "-i") || value == "--in-place" {
+			return true
+		}
+	}
+	return false
+}
+
+// gitObservation reports whether a git invocation only observes state.
+func gitObservation(args []string) bool {
+	sub, rest := gitSubcommand(args)
+	switch sub {
+	case "branch":
+		return !hasAnyFlag(rest, "-d", "-D", "-m", "-M", "-c", "-C",
+			"--delete", "--move", "--copy", "--set-upstream",
+			"--unset-upstream", "--edit-description", "-f", "--force")
+	case "tag":
+		return !hasAnyFlag(rest, "-d", "-a", "-s", "-f", "-m", "-F",
+			"--delete", "--annotate", "--sign", "--force", "--message")
+	case "remote":
+		if len(rest) == 0 {
+			return true
+		}
+		switch strings.Trim(rest[0], `"'`) {
+		case "-v", "--verbose", "show", "get-url":
+			return true
+		}
+		return false
+	case "config":
+		return hasAnyFlag(rest, "--get", "--get-all", "--get-regexp",
+			"--list", "-l", "--show-origin")
+	}
+	return readOnlyGitSubcommands[sub]
+}
+
+// gitSubcommand returns git's subcommand, skipping the global options that
+// precede it and the value they consume.
+func gitSubcommand(args []string) (string, []string) {
+	for i := 0; i < len(args); i++ {
+		value := strings.Trim(args[i], `"'`)
+		switch value {
+		case "-C", "-c", "--git-dir", "--work-tree", "--namespace":
+			i++
+			continue
+		case "--no-pager", "--paginate", "--bare", "--literal-pathspecs":
+			continue
+		}
+		if strings.HasPrefix(value, "-") {
+			continue
+		}
+		return value, args[i+1:]
+	}
+	return "", nil
+}
+
+// hasAnyFlag reports whether args names any of the supplied options, also
+// matching a joined short option such as -Dfoo.
+func hasAnyFlag(args []string, flags ...string) bool {
+	for _, arg := range args {
+		value := strings.Trim(arg, `"'`)
+		for _, flag := range flags {
+			if value == flag || (len(flag) == 2 && strings.HasPrefix(value, flag)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // shellArgumentSignal reports syntax that distinguishes a command's arguments
 // from English prose: an option, a path, a URL, or a shell operator.
 func shellArgumentSignal(raw string, args []string) bool {

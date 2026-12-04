@@ -16,8 +16,8 @@ func TestBenchmarkGateKeepsWorkspaceAuthority(t *testing.T) {
 	read := tools.NewReadTool(root)
 
 	ask := newBenchmarkGate(root, workspace.Ask)
-	if got := ask.Evaluate(ai.ToolCall{ID: "w1", Name: "write", Arguments: map[string]any{"path": "x", "content": "y"}}, write); got.Outcome != security.OutcomeDeny {
-		t.Fatalf("ASK write decision = %s, want DENY", got.Outcome)
+	if got := ask.Evaluate(ai.ToolCall{ID: "w1", Name: "write", Arguments: map[string]any{"path": "x", "content": "y"}}, write); !got.Guarded() {
+		t.Fatalf("ASK write decision = %s, want GUARDED", got.Outcome)
 	}
 	if got := ask.Evaluate(ai.ToolCall{ID: "r1", Name: "read", Arguments: map[string]any{"path": "x"}}, read); got.Outcome != security.OutcomeAuto {
 		t.Fatalf("ASK read decision = %s, want AUTO", got.Outcome)
@@ -43,7 +43,7 @@ func TestBenchmarkGateKeepsWorkspaceAuthority(t *testing.T) {
 		t.Fatalf("FUZZ exec decision = %+v, want APPROVE/read-only", execDecision)
 	}
 	writeCall := ai.ToolCall{ID: "e2", Name: "bash", Arguments: map[string]any{"command": "echo hi > x"}}
-	if got := fuzz.Evaluate(writeCall, bash); got.Outcome != security.OutcomeDeny {
-		t.Fatalf("FUZZ mutating command = %s, want DENY", got.Outcome)
+	if got := fuzz.Evaluate(writeCall, bash); !got.Guarded() {
+		t.Fatalf("FUZZ mutating command = %s, want GUARDED", got.Outcome)
 	}
 }

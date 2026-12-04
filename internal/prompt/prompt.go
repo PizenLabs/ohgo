@@ -292,8 +292,12 @@ func WorkspaceContract(workspace string) string {
 	switch strings.ToLower(strings.TrimSpace(workspace)) {
 	case "ask":
 		return `You are operating in ASK mode: read-only understanding.
-You may inspect the repository, search, read files, and reason.
-You must not execute mutations or run the project's commands.
+You may inspect the repository, search, read files, and reason. Use the native
+read, ls, glob, and grep tools for every inspection; do not run shell commands
+to read files.
+You must not execute mutations or run the project's commands. The runtime holds
+them and reports a policy_guard result; answer or propose a diff in text
+instead of retrying the held call.
 If a request needs BUILD authority to change files or run commands, or FUZZ
 authority to investigate, say so explicitly instead of attempting it.`
 	case "fuzz":

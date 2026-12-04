@@ -84,9 +84,12 @@ func TestSecurityDeniesWriteInAsk(t *testing.T) {
 	if len(turns) == 0 || len(turns[0].Results) == 0 {
 		t.Fatal("no outcome recorded")
 	}
-	result := turns[0].Results[0].Result
-	if !result.IsError || !strings.Contains(result.Text, "authorization denied") {
-		t.Errorf("result = %q, want an authorization denial", result.Text)
+	outcome := turns[0].Results[0]
+	if !outcome.Guarded() || !outcome.Refused() || outcome.Result.IsError {
+		t.Fatalf("ASK write was not guarded: %+v", outcome)
+	}
+	if !strings.Contains(outcome.Result.Text, "policy_guard: workspace=ASK") {
+		t.Errorf("result = %q, want the ASK guard directive", outcome.Result.Text)
 	}
 }
 

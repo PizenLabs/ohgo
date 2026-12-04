@@ -49,6 +49,15 @@ func TestReflectTriggersOnDenialFailureOrRepeatedHighRisk(t *testing.T) {
 		t.Fatalf("high-risk reflection = %+v", r)
 	}
 
+	guarded := append([]Observation{}, base...)
+	guarded = append(guarded, obs(Verify, "bash", security.OutcomeGuarded, false))
+	if r := Reflect(guarded); !r.Value || r.Guarded != 1 {
+		t.Fatalf("guarded reflection = %+v", r)
+	}
+	if msg := Reflect(guarded).Message(); !strings.Contains(msg, "1 guarded · 0 failed") {
+		t.Fatalf("guarded message = %q, want the protected count without a failure", msg)
+	}
+
 	if msg := Reflect(denied).Message(); !strings.Contains(msg, "non-blocking") {
 		t.Fatalf("message = %q", msg)
 	}

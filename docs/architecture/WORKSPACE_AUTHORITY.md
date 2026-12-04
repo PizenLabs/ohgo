@@ -321,7 +321,29 @@ An automatic or confirmed target is applied only through
 `harness.SwitchWorkspace`, which moves the live gate, resolves the target role's
 model, and records the transition on the same task. A rejected BUILD/FUZZ → ASK
 decision keeps the capable current workspace and runs the turn there. A rejected
-ASK → BUILD/FUZZ decision never runs the request with insufficient authority.
+ASK → BUILD/FUZZ decision **keeps ASK and continues the turn read-only**: the
+prompt is not cancelled or restored, the turn is pinned to ASK, and the agent
+answers or proposes a diff in text. Every execution or mutation call in that
+turn is returned to the model as a structured `policy_guard` refusal and rendered
+as `guarded`, not as an execution failure. No second escalation prompt can appear
+inside the same turn.
+
+The automatic handoff predicate is exactly
+`workspace.CanAutoTransition(from, to, contract)`: neither endpoint is ASK and
+`RequiredCapabilities(to)` is covered by the task's persisted
+`ExecutionContract`. `ExecutionContract` stores the immutable `Origin` plus the
+authorized `Execute`/`Mutate` capabilities; `AuthorizedCapabilities` derives the
+full vocabulary (read is implicit). The same predicate is consulted at the turn
+boundary and at the tool boundary, so a BUILD-origin task cycles BUILD → FUZZ →
+BUILD without a prompt, while a standalone FUZZ task asks once before mutation is
+first granted.
+
+`AnalyzeRequest` treats a command line whose own syntax only observes the
+repository (`cat`, `ls`, `grep`, `git status`, `git diff`, `git check-ignore`, …)
+as READ, not EXECUTE. That prevents a BUILD/FUZZ handoff offer for work an
+inspection already covers. The classification is routing evidence only: the
+`bash` tool is still held in ASK by admission, and the native read, ls, glob, and
+grep tools perform the inspection.
 
 `workspace.RouteTurn` is the capability guard, not the transition policy:
 
@@ -338,6 +360,21 @@ BUILD MUTATE                         allowed
 The guard prevents an authority from performing work outside its contract. It
 does not force a workspace move when the authority already holds the
 capability.
+
+Admission distinguishes three refusal outcomes, and the UI must not collapse
+them:
+
+| Outcome | Meaning | Model-facing | TUI |
+| --- | --- | --- | --- |
+| `guarded` | the live workspace withholds execution or mutation | `policy_guard: workspace=…` directive; no execution | neutral/amber `◈`, protective copy |
+| `declined` | the human refused an `APPROVE` call | refusal text, no execution | neutral `◇` |
+| `failed` | a permitted call ran and failed | error result | `✗` |
+
+`security.OutcomeGuarded` is terminal like `DENY`, but it is not an execution
+failure: nothing ran, so completion does not owe a repair and the transcript
+must not render it as one. `DENY` remains for an unknown capability, an
+out-of-scope target, or an unresolved authority. The learning checkpoint counts
+guarded calls separately (`X decisions · Y guarded · Z failed`).
 
 A **task-local continuation** (`continue`, `verify the fix`, `run the
 verification`, …) is not a new capability request. It runs under the active
@@ -752,6 +789,21 @@ SwitchWorkspace -> FUZZ          (same session/task, recorded handoff)
 turn runs under FUZZ             (execute, no mutation)
   ↓
 idle: FUZZ
+```
+
+```text
+idle
+  ↓  user: "fix the checkout bug" (activeWorkspace = ASK)
+request analysed: MUTATE
+decision: confirm BUILD
+  ↓
+human keeps ASK (Esc / Keep ASK)
+  ↓
+turn stays ASK, pinned read-only; composer cleared
+  ↓
+model answers or proposes a diff; execution calls return policy_guard
+  ↓
+idle: ASK
 ```
 
 > The UI must never represent an automatic handoff as an implicit silent

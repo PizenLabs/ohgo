@@ -146,8 +146,16 @@ func toolEntryFor(call ai.ToolCall, result agent.ToolResultMessage) Entry {
 		entry.Tool.Text = "(earlier result not shown)"
 		return entry
 	}
-	entry.Tool.Status = errorOrDone(result.IsError)
 	entry.Tool.Text = result.Text()
+	if !result.IsError && strings.HasPrefix(strings.TrimSpace(entry.Tool.Text), agent.GuardDirectivePrefix) {
+		// A guarded refusal is published as a non-error tool result. Replaying
+		// it as a success would claim an execution that never happened, so the
+		// stable directive prefix restores the protected state.
+		entry.Tool.Status = ToolGuarded
+		entry.Tool.Summary = "guarded · workspace policy held the capability"
+		return entry
+	}
+	entry.Tool.Status = errorOrDone(result.IsError)
 	entry.Tool.Summary = CompactResultSummary(result.Text(), result.IsError)
 	return entry
 }

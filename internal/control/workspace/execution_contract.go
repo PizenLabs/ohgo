@@ -77,6 +77,66 @@ func (c ExecutionContract) Permits(capability Capability) bool {
 	return false
 }
 
+// RequiredCapabilities returns the capabilities a workspace role exercises.
+//
+// It is the role side of CanAutoTransition: a move is automatic only when the
+// task contract already authorizes every capability the target role can use.
+// ASK is included for completeness; no automatic move may target it.
+func RequiredCapabilities(w Workspace) []Capability {
+	switch w {
+	case Ask:
+		return []Capability{CapabilityRead}
+	case Fuzz:
+		return []Capability{CapabilityRead, CapabilityExecute, CapabilityInvestigate}
+	case Build:
+		return []Capability{CapabilityRead, CapabilityExecute, CapabilityInvestigate, CapabilityMutate}
+	}
+	return nil
+}
+
+// AuthorizedCapabilities returns the capabilities the contract authorizes.
+//
+// Read is implicit in a valid origin; execution admits investigation because
+// both exercise the same authority. The result is derived, not another stored
+// grant, so the persisted contract stays the single source.
+func (c ExecutionContract) AuthorizedCapabilities() []Capability {
+	c = c.Normalize()
+	if !c.Valid() {
+		return nil
+	}
+	out := []Capability{CapabilityRead}
+	if c.Execute {
+		out = append(out, CapabilityExecute, CapabilityInvestigate)
+	}
+	if c.Mutate {
+		out = append(out, CapabilityMutate)
+	}
+	return out
+}
+
+// CanAutoTransition reports whether the control plane may move from one
+// execution workspace to another without a human decision.
+//
+// Both ends must be on the execution side, and the target role must already be
+// covered by the task contract. ASK is always a human boundary. This is the
+// single rule behind the automatic BUILD <-> FUZZ handoff, so the turn and tool
+// boundaries cannot disagree about when a move is free.
+func CanAutoTransition(from, to Workspace, contract ExecutionContract) bool {
+	if !from.Valid() || !to.Valid() || from == Ask || to == Ask {
+		return false
+	}
+	contract = contract.Normalize()
+	if !contract.Valid() {
+		return false
+	}
+	for _, capability := range RequiredCapabilities(to) {
+		if !contract.Permits(capability) {
+			return false
+		}
+	}
+	return true
+}
+
 // PermitsRole reports whether the contract authorizes the capability a role
 // exercises: ASK reads, FUZZ executes, BUILD mutates.
 //

@@ -245,6 +245,7 @@ func (g *securityGate) Evaluate(call ai.ToolCall, tool agent.Tool) (decision sec
 					Scope:      req.Scope,
 					Risk:       req.Risk,
 					Mutates:    req.Mutates,
+					Authority:  securityAuthorityName(g.authorityInForce()),
 					Reason:     outsideWorkspaceReason(target),
 					Rule:       security.RuleOutsideWorkspace,
 				}
@@ -258,7 +259,7 @@ func (g *securityGate) Evaluate(call ai.ToolCall, tool agent.Tool) (decision sec
 	if g.settings != nil {
 		if policy, ok := g.settings.ApprovalFor(call.Name); ok {
 			base := g.policy.Evaluate(req, g.authorityInForce(), nil)
-			if base.Outcome == security.OutcomeDeny {
+			if base.Terminal() {
 				return base
 			}
 			switch policy {
@@ -743,7 +744,12 @@ type escapeAuthority struct {
 }
 
 // Name implements security.Authority.
-func (a escapeAuthority) Name() string { return a.ws.String() + "+escape" }
+func (a escapeAuthority) Name() string {
+	if !a.ws.Valid() {
+		return ""
+	}
+	return a.ws.String() + "+escape"
+}
 
 // Permits implements security.Authority.
 func (a escapeAuthority) Permits(cap security.Capability) bool {
@@ -786,6 +792,7 @@ func (g *securityGate) EvaluateCommand(command string) security.Decision {
 			Scope:      req.Scope,
 			Risk:       req.Risk,
 			Mutates:    req.Mutates,
+			Authority:  securityAuthorityName(g.authorityInForce()),
 			Reason:     outsideWorkspaceReason(target),
 			Rule:       security.RuleOutsideWorkspace,
 		}
@@ -793,6 +800,15 @@ func (g *securityGate) EvaluateCommand(command string) security.Decision {
 	req.TaskID, req.SessionID = g.identity()
 	ws := g.authorityInForce()
 	return g.policy.Evaluate(req, escapeAuthority{ws: workspaceOf(ws)}, nil)
+}
+
+// securityAuthorityName names an authority for a decision record, tolerating
+// the unresolved case.
+func securityAuthorityName(authority security.Authority) string {
+	if authority == nil {
+		return ""
+	}
+	return authority.Name()
 }
 
 // outsideWorkspaceReason renders the recovery path for a command that named a

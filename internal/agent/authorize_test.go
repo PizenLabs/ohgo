@@ -142,6 +142,37 @@ func TestAuthorizeDenyNeverExecutes(t *testing.T) {
 	}
 }
 
+// A workspace guard is terminal and produces a model-facing directive, not an
+// execution failure. The call must not run, and the result must not be an
+// error the transcript would paint red.
+func TestAuthorizeGuardedNeverExecutesAndReturnsDirective(t *testing.T) {
+	tool := newScriptedTool("bash", "ran")
+	authorizer := &scriptedAuthorizer{decisions: []security.Decision{{
+		Outcome:   security.OutcomeGuarded,
+		Authority: "ask",
+		Rule:      security.RuleWorkspaceGuarded,
+		Reason:    "process.exec is held by the ask authority",
+	}}}
+	turns, scripted := runWithAuthorizer(t, tool, authorizer)
+
+	if got := len(scripted.invoked()); got != 0 {
+		t.Fatalf("a guarded tool executed %d times", got)
+	}
+	outcome := turns[0].Results[0]
+	if !outcome.Guarded() || !outcome.Refused() {
+		t.Fatalf("outcome = %+v, want a guarded refusal", outcome)
+	}
+	if outcome.Result.IsError {
+		t.Error("a workspace guard was reported as an execution error")
+	}
+	if !strings.Contains(outcome.Result.Text, "policy_guard: workspace=ASK") {
+		t.Errorf("guard text = %q, want the ASK directive", outcome.Result.Text)
+	}
+	if !strings.Contains(outcome.Result.Text, "read-only inspection only") {
+		t.Errorf("guard text = %q, want the held-capability explanation", outcome.Result.Text)
+	}
+}
+
 func TestAuthorizeApproveThenGrantExecutes(t *testing.T) {
 	tool := newScriptedTool("write", "wrote")
 	authorizer := &scriptedAuthorizer{

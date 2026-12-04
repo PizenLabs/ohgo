@@ -44,6 +44,12 @@ const (
 	// the operation never produced a result, so presenting it as an error
 	// would be false.
 	ToolCancelled ToolStatus = "cancelled"
+	// ToolGuarded means the live workspace held the call back to protect its
+	// boundary. Nothing ran; this is policy working, not an execution failure.
+	ToolGuarded ToolStatus = "guarded"
+	// ToolDeclined means the human refused the call at the approval boundary.
+	// Nothing ran, and the refusal is a decision rather than an error.
+	ToolDeclined ToolStatus = "declined"
 )
 
 // Entry is one line in the transcript.
@@ -1533,9 +1539,14 @@ func (s *State) Apply(event Event) {
 			// Expansion remains presentation-only and never re-executes.
 			tool.Expanded = true
 		}
-		if e.IsError {
+		switch {
+		case e.Guarded:
+			tool.Status = ToolGuarded
+		case e.Declined:
+			tool.Status = ToolDeclined
+		case e.IsError:
 			tool.Status = ToolError
-		} else {
+		default:
 			tool.Status = ToolDone
 		}
 		if tool.run != nil {
@@ -4383,6 +4394,11 @@ type ToolFinished struct {
 	Path      string
 	Operation string
 	IsError   bool
+	// Guarded marks a call the workspace policy held back. It is a refusal,
+	// never an execution failure, so the renderer must not use the error role.
+	Guarded bool
+	// Declined marks a call the human refused at the approval boundary.
+	Declined  bool
 	Truncated bool
 	// Chart is the UI-only structured input a chart capability produced. The
 	// model-facing Text remains the compact acknowledgement.
@@ -5250,6 +5266,19 @@ func CompactResultSummary(text string, isError bool) string {
 	}
 	lines := strings.Count(trimmed, "\n") + 1
 	return fmt.Sprintf("%d lines", lines)
+}
+
+// guardedToolSummary names the workspace boundary that held a call. The copy
+// is protective, not punitive: the call was never attempted, so the summary
+// must never read as an execution failure.
+func guardedToolSummary(authority string) string {
+	switch strings.ToUpper(strings.TrimSpace(authority)) {
+	case "ASK":
+		return "guarded · ASK stays read-only (execution held)"
+	case "FUZZ":
+		return "guarded · FUZZ protects working tree (write held)"
+	}
+	return "guarded · workspace policy held the capability"
 }
 
 // oneLine collapses whitespace and truncates a value for a summary line.

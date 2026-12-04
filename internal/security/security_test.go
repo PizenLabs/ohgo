@@ -29,6 +29,79 @@ func buildAuthority() fakeAuthority {
 	}}
 }
 
+// askAuthority permits reads only, standing in for ASK.
+func askAuthority() fakeAuthority {
+	return fakeAuthority{name: "ask", caps: map[Capability]bool{CapabilityRead: true, CapabilityNetwork: true}}
+}
+
+// fuzzAuthority permits reads and execution but not workspace mutation.
+func fuzzAuthority() fakeAuthority {
+	return fakeAuthority{name: "fuzz", caps: map[Capability]bool{
+		CapabilityRead: true, CapabilityExec: true, CapabilityNetwork: true,
+	}}
+}
+
+// A capability the live workspace withholds is guarded, not failed. The
+// decision must name the authority and stay terminal, so the loop cannot
+// execute and the transcript cannot present protection as an error.
+func TestPolicyGuardsWorkspaceCapabilityBoundaries(t *testing.T) {
+	inside := Scope{Class: ScopeInside, Path: "/w/f"}
+	cases := []struct {
+		name string
+		auth Authority
+		req  Request
+		rule string
+	}{
+		{"ask execution", askAuthority(), Request{Capability: CapabilityExec, Scope: inside, Risk: RiskMedium}, RuleWorkspaceGuarded},
+		{"ask mutation", askAuthority(), Request{Capability: CapabilityWrite, Scope: inside, Risk: RiskMedium, Mutates: true}, RuleWorkspaceGuarded},
+		{"fuzz mutation", fuzzAuthority(), Request{Capability: CapabilityWrite, Scope: inside, Risk: RiskMedium, Mutates: true}, RuleWorkspaceGuarded},
+		{"fuzz mutating exec", fuzzAuthority(), Request{Capability: CapabilityExec, Scope: inside, Risk: RiskMedium, Mutates: true}, RuleMutationNotPermitted},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			decision := Policy{}.Evaluate(tc.req, tc.auth, nil)
+			if !decision.Guarded() {
+				t.Fatalf("decision = %+v, want a workspace guard", decision)
+			}
+			if !decision.Terminal() {
+				t.Fatal("a guarded decision was not terminal")
+			}
+			if decision.Rule != tc.rule {
+				t.Fatalf("rule = %q, want %q", decision.Rule, tc.rule)
+			}
+			if decision.Authority != tc.auth.Name() {
+				t.Fatalf("authority = %q, want %q", decision.Authority, tc.auth.Name())
+			}
+			if decision.Allowed() {
+				t.Fatal("a guarded decision authorized execution")
+			}
+		})
+	}
+}
+
+// Not every refusal is workspace protection. An unknown capability and a
+// target outside the workspace remain ordinary denials so the UI does not
+// disguise a policy error as a boundary the user can respect.
+func TestPolicyKeepsNonBoundaryRefusalsAsDenials(t *testing.T) {
+	inside := Scope{Class: ScopeInside, Path: "/w/f"}
+	outside := Scope{Class: ScopeOutside, Path: "/other/f"}
+	cases := map[string]Request{
+		"unknown capability": {Capability: Capability("future"), Scope: inside, Risk: RiskHigh},
+		"outside workspace":  {Capability: CapabilityRead, Scope: outside, Risk: RiskHigh},
+	}
+	for name, req := range cases {
+		t.Run(name, func(t *testing.T) {
+			decision := Policy{}.Evaluate(req, buildAuthority(), nil)
+			if decision.Outcome != OutcomeDeny {
+				t.Fatalf("outcome = %s, want DENY", decision.Outcome)
+			}
+			if decision.Guarded() {
+				t.Fatal("a non-boundary refusal was reported as guarded")
+			}
+		})
+	}
+}
+
 func TestCapabilityKnown(t *testing.T) {
 	if !CapabilityRead.Known() || !CapabilityExec.Known() {
 		t.Fatal("a defined capability was reported unknown")
@@ -192,12 +265,14 @@ func TestPolicyDeniesUnknownCapability(t *testing.T) {
 }
 
 func TestPolicyDeniesUnpermittedCapability(t *testing.T) {
+	// Network is read authority, not a protected execution or mutation
+	// boundary. An authority that withholds it produces a plain denial rather
+	// than a workspace guard.
 	ask := fakeAuthority{name: "ask", caps: map[Capability]bool{CapabilityRead: true}}
 	req := Request{
-		Capability: CapabilityWrite,
-		Scope:      Scope{Class: ScopeInside, Path: "/w/a.go"},
+		Capability: CapabilityNetwork,
+		Scope:      Scope{Class: ScopeExternal},
 		Risk:       RiskMedium,
-		Mutates:    true,
 	}
 	d := (Policy{}).Evaluate(req, ask, nil)
 	if d.Outcome != OutcomeDeny || d.Rule != RuleCapabilityNotPermitted {
@@ -216,8 +291,8 @@ func TestPolicyDeniesMutationWithoutWriteAuthority(t *testing.T) {
 		Mutates:    true,
 	}
 	d := (Policy{}).Evaluate(req, fuzz, nil)
-	if d.Outcome != OutcomeDeny || d.Rule != RuleMutationNotPermitted {
-		t.Fatalf("decision = %+v, want DENY/%s", d, RuleMutationNotPermitted)
+	if !d.Guarded() || d.Rule != RuleMutationNotPermitted {
+		t.Fatalf("decision = %+v, want GUARDED/%s", d, RuleMutationNotPermitted)
 	}
 }
 
@@ -409,8 +484,8 @@ func TestExternalMutationStillRequiresWriteAuthority(t *testing.T) {
 		Mutates:    true,
 	}
 	d := (Policy{}).Evaluate(req, ask, nil)
-	if d.Outcome != OutcomeDeny {
-		t.Fatalf("outcome = %s, want DENY", d.Outcome)
+	if !d.Guarded() {
+		t.Fatalf("outcome = %s, want GUARDED", d.Outcome)
 	}
 	if d.Rule != RuleMutationNotPermitted {
 		t.Fatalf("rule = %s, want %s", d.Rule, RuleMutationNotPermitted)

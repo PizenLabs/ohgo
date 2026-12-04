@@ -297,6 +297,10 @@ func FormatActivityReportScoped(records []ActionRecord, scope string) string {
 		switch {
 		case r.Failed:
 			sb.WriteString("failed")
+		case strings.EqualFold(strings.TrimSpace(r.Outcome), "GUARDED"):
+			// A guarded call never ran. Reporting it as "executed" would
+			// claim an action the workspace held back.
+			sb.WriteString("guarded")
 		case r.Verified:
 			sb.WriteString("verified")
 		default:

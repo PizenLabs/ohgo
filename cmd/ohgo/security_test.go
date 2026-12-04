@@ -166,8 +166,8 @@ func TestGateDeniesMutationOutsideAuthority(t *testing.T) {
 	// is exec by capability and must still be refused before approval.
 	gate, root := gateFor(t, workspace.Fuzz, nil)
 	d := gate.Evaluate(secBashCall("rm -rf internal"), tools.NewBashTool(root))
-	if d.Outcome != security.OutcomeDeny || d.Rule != security.RuleMutationNotPermitted {
-		t.Fatalf("decision = %+v, want DENY/%s", d, security.RuleMutationNotPermitted)
+	if !d.Guarded() || d.Rule != security.RuleMutationNotPermitted {
+		t.Fatalf("decision = %+v, want GUARDED/%s", d, security.RuleMutationNotPermitted)
 	}
 }
 
@@ -279,7 +279,7 @@ func TestGateSettingsCannotWidenAuthority(t *testing.T) {
 	opts.settings.Approvals = map[string]string{"bash": "allow"}
 	gate := opts.newSecurityGate(nil)
 	d := gate.Evaluate(secBashCall("rm -rf internal"), tools.NewBashTool(root))
-	if d.Outcome != security.OutcomeDeny {
+	if !d.Guarded() {
 		t.Fatalf("settings allow widened authority: %+v", d)
 	}
 }
@@ -311,7 +311,7 @@ func TestGateAutoApproveStillDenies(t *testing.T) {
 	opts := options{root: root, settings: config.Default(), autoApprove: true}
 	opts.setAuthority(workspace.Fuzz)
 	gate := opts.newSecurityGate(nil)
-	if d := gate.Evaluate(secBashCall("rm -rf internal"), tools.NewBashTool(root)); d.Outcome != security.OutcomeDeny {
+	if d := gate.Evaluate(secBashCall("rm -rf internal"), tools.NewBashTool(root)); !d.Guarded() {
 		t.Fatalf("auto-approve bypassed policy: %+v", d)
 	}
 
@@ -331,19 +331,19 @@ func TestGateEscapeCommandFollowsPolicy(t *testing.T) {
 	}
 
 	fuzz, _ := gateFor(t, workspace.Fuzz, nil)
-	if d := fuzz.EvaluateCommand("rm -rf internal"); d.Outcome != security.OutcomeDeny {
-		t.Errorf("mutating escape in FUZZ outcome = %s, want DENY", d.Outcome)
+	if d := fuzz.EvaluateCommand("rm -rf internal"); !d.Guarded() {
+		t.Errorf("mutating escape in FUZZ outcome = %s, want GUARDED", d.Outcome)
 	}
-	if d := fuzz.EvaluateCommand("go test ./..."); d.Outcome == security.OutcomeDeny {
-		t.Errorf("read-only escape in FUZZ was denied: %+v", d)
+	if d := fuzz.EvaluateCommand("go test ./..."); d.Terminal() {
+		t.Errorf("read-only escape in FUZZ was refused: %+v", d)
 	}
 
 	ask, _ := gateFor(t, workspace.Ask, nil)
-	if d := ask.EvaluateCommand("ls -la"); d.Outcome == security.OutcomeDeny {
-		t.Errorf("read-only escape in ASK was denied: %+v", d)
+	if d := ask.EvaluateCommand("ls -la"); d.Terminal() {
+		t.Errorf("read-only escape in ASK was refused: %+v", d)
 	}
-	if d := ask.EvaluateCommand("rm -rf internal"); d.Outcome != security.OutcomeDeny {
-		t.Errorf("mutating escape in ASK outcome = %s, want DENY", d.Outcome)
+	if d := ask.EvaluateCommand("rm -rf internal"); !d.Guarded() {
+		t.Errorf("mutating escape in ASK outcome = %s, want GUARDED", d.Outcome)
 	}
 }
 
