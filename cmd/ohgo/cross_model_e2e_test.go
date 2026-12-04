@@ -182,7 +182,20 @@ func runCrossModelPathAt(t *testing.T, root, motionSelector string, mutation ai.
 	}
 	// Verification: the motion check is real evidence, not prose.
 	verifyOutcome, ok := outcomeForTool(turns, "verify")
-	if !ok || !verifyOutcome.Result.Verifies || verifyOutcome.Result.Verification == nil {
+	if !ok {
+		t.Fatalf("verify outcome not found in %d turns", len(turns))
+	}
+	// The browser probe is optional. A host can carry a browser binary it
+	// still cannot launch (a container without the namespaces Chrome's zygote
+	// needs), and the tool reports that as an absent capability, not a failed
+	// assertion. This scenario needs real geometry, so it skips there instead
+	// of pinning the environment's inability; a genuine assertion failure has
+	// a different class and still fails below.
+	if !verifyOutcome.Result.Verifies && verifyOutcome.Result.FailureClass == agent.ToolFailureInsufficient {
+		reason := strings.SplitN(strings.TrimSpace(verifyOutcome.Result.Text), "\n", 2)[0]
+		t.Skipf("browser motion check unavailable on this host: %s", reason)
+	}
+	if !verifyOutcome.Result.Verifies || verifyOutcome.Result.Verification == nil {
 		t.Fatalf("verify outcome = %+v, want a successful motion check", verifyOutcome.Result)
 	}
 	if verifyOutcome.Result.Verification.Class != agent.VerificationMotion {
