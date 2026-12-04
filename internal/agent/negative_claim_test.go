@@ -116,6 +116,29 @@ func TestUnreadObservedPathIsNamedInTheReview(t *testing.T) {
 	}
 }
 
+// A command the runtime cannot run is not a repository absence. The check
+// tool reports discovery only; "no supported test/build command" describes what
+// the runtime can execute, not what the project contains. Treating it as an
+// absence claim blocked the answer even though the discovery was observed.
+func TestSupportedCommandDiscoveryIsNotARepositoryAbsence(t *testing.T) {
+	answer := "Done. Updated .gitignore. No supported test/build command exists in this workspace, so verification is limited to git check-ignore."
+	if claims := negativeClaims(answer); len(claims) != 0 {
+		t.Fatalf("claims = %+v, want the discovery result excluded", claims)
+	}
+	assessment := AssessGrounding(claimContractFor("update gitignore in this project"), nil, answer)
+	for _, issue := range assessment.Issues {
+		if issue.Code == "unsupported_negative_conclusion" {
+			t.Fatalf("issue = %+v, want no absence review for a discovery result", issue)
+		}
+	}
+	// The same noun list with a repository predicate remains an absence claim:
+	// the exemption must not swallow "no supported tests exist".
+	claims := negativeClaims("There are no supported tests in this project.")
+	if len(claims) == 0 {
+		t.Fatal("repository-wide test absence was swallowed by the discovery exemption")
+	}
+}
+
 // An explicit evidence gap is not a repository absence. The answer says the
 // run did not observe runtime or configuration evidence; it does not claim the
 // project has no runtime or configuration.

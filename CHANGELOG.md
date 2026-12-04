@@ -38,6 +38,10 @@ immutable.
 - "Add smooth motion effects" is classified as a motion change, not as a
   demand to measure frame timing. Smoothness remains a performance requirement
   when it describes how a process runs ("scrolls smoothly", "runs smoothly").
+- A check-discovery statement such as "no supported test/build command exists"
+  is treated as a runtime capability limitation, not as a claim that the
+  repository has no tests. A file inventory cannot prove what the checker can
+  run, so the answer is no longer withheld for it.
 - A single-line shell command entered as a prompt is now an execution
   objective, so the execution surface is offered instead of being withheld as
   an unrelated read. Its URL and file arguments no longer become repository

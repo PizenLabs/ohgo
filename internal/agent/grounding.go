@@ -33,6 +33,14 @@ var (
 		`(?i)\b([a-z0-9][a-z0-9_./-]{1,60})\s+(?:is|are)\s+(?:not\s+present|absent)\b`)
 	negativeMissingPattern = regexp.MustCompile(
 		`(?i)\b([a-z0-9][a-z0-9_./-]{1,60})\s+(?:is|was|are|were)\s+(?:missing|not\s+found)\b`)
+	// A discovery result is not a repository inventory. "No supported test
+	// command" reports what the runtime can run, not that the project has no
+	// tests; the check tool observes it, and no file enumeration can prove it.
+	// The pattern requires the noun list to end in "command", so "no supported
+	// tests exist for command parsing" stays a repository absence.
+	supportedCommandAbsencePattern = regexp.MustCompile(
+		`(?i)\bno\s+supported\s+(?:tests?|builds?|checks?|static[- ]analysis)` +
+			`(?:\s*(?:[/,&]|or|and)\s*(?:tests?|builds?|checks?|static[- ]analysis))*\s+commands?\b`)
 	// conditionalAbsencePattern marks the condition of a behavior rule. "It
 	// redirects to /cart when the cart is missing" describes a branch, not a
 	// repository absence.
@@ -555,6 +563,12 @@ func negativeClaims(answer string) []negativeClaim {
 				// answer for being explicit about what it did not observe.
 				continue
 			}
+			if supportedCommandAbsence(answer, match[0], match[1]) {
+				// "No supported test command exists" reports the check tool's
+				// discovery, not the project's contents. The tool observed the
+				// absence of a runnable check; a file inventory cannot.
+				continue
+			}
 			// "No test scripts declared" is a statement about a manifest's
 			// declaration list, not a repository-wide absence. The observed
 			// package.json is its evidence; asking for source coverage here
@@ -687,6 +701,25 @@ var (
 	manifestDeclarationLeadPattern = regexp.MustCompile(
 		`(?:\b(?:package\.json|manifest|scripts?\s+(?:field|section|entry))\b|scripts?\s*:)[^.;\n]{0,60}$`)
 )
+
+// supportedCommandAbsence reports whether a negative is the check tool's
+// discovery result: no supported command of a given kind is available in this
+// workspace. It is a limitation of the runtime's supported checks, not a claim
+// that the repository lacks tests, builds, or their files.
+func supportedCommandAbsence(answer string, start, end int) bool {
+	if start < 0 || end < start || end > len(answer) {
+		return false
+	}
+	limit := end + 96
+	if limit > len(answer) {
+		limit = len(answer)
+	}
+	window := answer[start:limit]
+	if cut := strings.IndexAny(window, ".;\n"); cut >= 0 {
+		window = window[:cut]
+	}
+	return supportedCommandAbsencePattern.MatchString(window)
+}
 
 // runReportFollowsNegative reports a coordinated run report whose passive verb
 // follows the negative noun span: "no build, test, or runtime session was
