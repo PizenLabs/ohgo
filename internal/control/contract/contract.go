@@ -376,6 +376,13 @@ type IntentContract struct {
 	// It is set from the request's own defect wording and never grants
 	// authority. A feature request ("add a carousel") is not a diagnosis.
 	DiagnosisRequired bool `json:"diagnosisRequired,omitempty"`
+	// DirectCommand reports that the objective is a shell command line, not
+	// prose. Its completion evidence is the command's observed result; URL
+	// arguments are endpoints, not external knowledge, and file-shaped
+	// arguments are command targets, not repository coordinates the answer
+	// must inspect. The field never grants authority: the security boundary
+	// still evaluates the command.
+	DirectCommand bool `json:"directCommand,omitempty"`
 	// ConditionalMutation reports that the request stages an investigation or
 	// understanding phase before a conditional future change ("investigate
 	// first; if the issue is confirmed, fix it"). Kind remains Mutation so the

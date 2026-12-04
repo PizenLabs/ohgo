@@ -305,6 +305,32 @@ func TestCheckToolDiscoversNodeScripts(t *testing.T) {
 	}
 }
 
+// A frontend root manifest must not hide the service that owns the change.
+// The nested module is intentionally ignored so the structural inventory
+// cannot see it; discovery has to cover it from the filesystem.
+func TestCheckToolDiscoversIgnoredNestedGoModule(t *testing.T) {
+	root := symbolsFixture(t, map[string]string{
+		".gitignore":      "backend/\nnode_modules/\n",
+		"package.json":    `{"scripts": {"test": "vitest run"}}`,
+		"src/app.ts":      "export const app = 1;\n",
+		"backend/go.mod":  "module example.com/service\n\ngo 1.27\n",
+		"backend/main.go": "package main\n\nfunc main() {}\n",
+	})
+	tool := NewCheckTool(NewStructuralSource(root))
+	result := tool.Execute(testContext(), map[string]any{"mode": "discover"})
+	if result.IsError {
+		t.Fatalf("discover: %s", result.Text)
+	}
+	for _, want := range []string{"ecosystems: go, node", "go test ./..."} {
+		if !strings.Contains(result.Text, want) {
+			t.Fatalf("plan = %s\nmissing %q", result.Text, want)
+		}
+	}
+	if !strings.Contains(result.Text, "in backend") {
+		t.Fatalf("nested module command did not run in backend:\n%s", result.Text)
+	}
+}
+
 // A cancelled check is an aborted run, not a failing check. Reporting FAIL
 // would let an interrupted command become a pre-change diagnosis of the
 // project, which is the opposite of what cancellation means.

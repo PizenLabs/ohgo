@@ -433,7 +433,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// after, so the withheld notice counts only the tools that stay withheld.
 	answerPlanTool := agent.Tool(nil)
 	if req.PlanGateArmed && !req.Correcting &&
-		(req.ForceAnswer || informationalEvidenceBoundary(shape, suff) ||
+		(req.ForceAnswer || actionAnswerBoundary(shape, suff) || informationalEvidenceBoundary(shape, suff) ||
 			suff.Stage == StageComplete ||
 			(shape.Kind == contract.ObjectiveInformational && suff.Kind == BlockCapabilityFailure)) &&
 		suff.Kind != BlockCapabilityFailure && suff.Kind != BlockProgressStalled {
@@ -555,8 +555,8 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// The answer-boundary verdict is derived once, before the runtime block is
 	// rendered: the block, the plan surface, and the report must not disagree
 	// about whether this request is still gathering evidence.
-	answerEligible := req.ForceAnswer || informationalEvidenceBoundary(shape, suff) ||
-		suff.Stage == StageComplete ||
+	answerEligible := req.ForceAnswer || actionAnswerBoundary(shape, suff) ||
+		informationalEvidenceBoundary(shape, suff) || suff.Stage == StageComplete ||
 		(shape.Kind == contract.ObjectiveInformational && suff.Kind == BlockCapabilityFailure)
 	if correcting {
 		answerEligible = false

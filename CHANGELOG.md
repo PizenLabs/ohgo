@@ -5,8 +5,53 @@ immutable.
 
 ## [Unreleased]
 
+### Added
+
+- `ohgo run --init` creates `.ohgo/project.yml` with deterministic defaults,
+  then runs the prompt. This is the explicit non-interactive bootstrap for CI;
+  plain `ohgo run` still refuses to create project state on its own.
+- `ohgo doctor` compares the selected model with the provider's live model
+  list and reports a warning when the bundled id is no longer served.
+
+### Changed
+
+- A wall-clock `--deadline` now bounds the in-flight provider request, not only
+  the gap between turns. A provider that accepts the connection and never
+  answers is cancelled at the deadline and the run reports `PAUSED`.
+- `--no-tools` runs a tool-free conversation instead of failing construction
+  with `agent: no tools registered`.
+- Tracing an existing flow is classified as a read. `ohgo run` may narrow a
+  read request to the read-only ASK workspace without a confirmation it cannot
+  collect, so a one-shot read no longer fails on a workspace switch.
+- `check` discovers a nested Go module when the workspace root has no Go
+  manifest, so a service behind an ignored directory still gets a plan.
+- `ohgo init` exits non-zero and writes nothing when the selected model has no
+  credential, instead of leaving a setup that the first run cannot use.
+
 ### Fixed
 
+- A performance requirement the runtime cannot measure now becomes an
+  answer-only boundary for a mutation or execution task. Observation and
+  execution tools are withheld (an open plan stays reconcilable), so the model
+  reports the limitation instead of exploring until the no-progress breaker
+  ends the run in review.
+- "Add smooth motion effects" is classified as a motion change, not as a
+  demand to measure frame timing. Smoothness remains a performance requirement
+  when it describes how a process runs ("scrolls smoothly", "runs smoothly").
+- A check-discovery statement such as "no supported test/build command exists"
+  is treated as a runtime capability limitation, not as a claim that the
+  repository has no tests. A file inventory cannot prove what the checker can
+  run, so the answer is no longer withheld for it.
+- A single-line shell command entered as a prompt is now an execution
+  objective, so the execution surface is offered instead of being withheld as
+  an unrelated read. Its URL and file arguments no longer become repository
+  targets, and a URL no longer turns the command into an external-knowledge
+  request. The command still crosses the approval and security gates.
+- A source read that shows an ORM operation (`Transaction`, `Create`, `Save`)
+  now satisfies the matching dependency claim, so a correct transaction
+  description is not refused twice by the answer-plan audit.
+- The decommissioned Groq `deepseek-r1-distill-llama-70b` entry is removed from
+  the bundled catalog.
 - A bare file target (`update changelog.json`) now resolves to the unique
   observed file with that basename, so its pre-change state can be established
   and the completed change is attributed to it. Two files with the same

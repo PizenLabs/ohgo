@@ -538,6 +538,24 @@ func TestParseDoctorViewArgs(t *testing.T) {
 	}
 }
 
+// A selected model that disappeared from the provider's live list is the
+// first-run failure doctor must name; the bundled catalog alone cannot see it.
+func TestLiveModelListed(t *testing.T) {
+	ids := []string{"models/claude-sonnet-4-5", "gpt-4.1", ""}
+	if !liveModelListed(ids, "claude-sonnet-4-5") {
+		t.Error("prefixed live id was not matched")
+	}
+	if !liveModelListed(ids, "gpt-4.1") {
+		t.Error("exact live id was not matched")
+	}
+	if liveModelListed(ids, "decommissioned-model") {
+		t.Error("absent model was reported as listed")
+	}
+	if liveModelListed(ids, "") {
+		t.Error("empty selection was reported as listed")
+	}
+}
+
 func contains(values []string, want string) bool {
 	for _, value := range values {
 		if value == want {

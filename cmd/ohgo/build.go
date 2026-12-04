@@ -425,9 +425,8 @@ func buildLoop(opts options, registry *ai.Registry, out io.Writer, store *sessio
 		}
 		toolSet = filtered
 	}
-	if len(toolSet) == 0 {
-		return nil, agent.ErrNoTools
-	}
+	// An empty set is deliberate for --no-tools; the loop answers without
+	// capabilities. A benchmark filter that selects nothing is still valid.
 
 	// The artifact tool is added only when there is somewhere to record to.
 	// Its authority is the workspace's: a FUZZ session can file a Finding but

@@ -65,6 +65,36 @@ func TestReviewAnswerPlanDistinguishesStackFromBehavior(t *testing.T) {
 	}
 }
 
+// A source read that shows the ORM operation is evidence for the operation
+// claim. Requiring a constructor call first refused "writes inside a GORM
+// transaction" even when the read contained Transaction and Create.
+func TestReviewAnswerPlanAcceptsObservedORMTransaction(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{
+		claimRead("backend/internal/order/repository/repository.go", `package repository
+
+import "gorm.io/gorm"
+
+type repository struct{ db *gorm.DB }
+
+func (r *repository) Create(ctx context.Context, order *domain.Order) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(order).Error; err != nil {
+			return err
+		}
+		return nil
+	})
+}
+`, 47),
+	}}}
+	plan := AnswerPlan{Claims: []string{
+		"The repository writes the order and its items inside a single GORM transaction.",
+	}}
+	issues := ReviewAnswerPlan(claimContract(), turns, plan, EvidenceProvenance{})
+	if planIssueCodes(issues)["unsupported_dependency_claim"] {
+		t.Fatalf("an observed GORM transaction was refused: %+v", issues)
+	}
+}
+
 // Limitations are honest scope statements, not assertions. A plan that leaves
 // an inspected-window detail open is not refused for it.
 func TestReviewAnswerPlanDoesNotAuditLimitationsAsClaims(t *testing.T) {

@@ -129,6 +129,11 @@ func Classify(text string) Intent { return ClassifyPrediction(text).Intent }
 // corroborating phrase as moderate, and no match at all as ambiguous — the
 // READ fallback is a safety default, not a reading of the request.
 func ClassifyPrediction(text string) Prediction {
+	// A command line is an execution request regardless of prose verb
+	// vocabulary: its first token is a program, not a request head.
+	if IsShellCommand(text) {
+		return Prediction{Intent: IntentExecute, Strength: StrengthStrong}
+	}
 	request := stripPoliteness(normalizeRequest(text))
 	if request == "" {
 		return Prediction{Intent: IntentRead, Strength: StrengthAmbiguous}
@@ -864,6 +869,10 @@ var readHeads = map[string]bool{
 	"outline": true, "review": true, "analyze": true, "analyse": true,
 	"inspect": true, "check": true, "discuss": true, "elaborate": true,
 	"understand": true, "read": true, "give": true, "help": true,
+	// "Trace the request flow" asks for an account of existing structure, not
+	// for a reproduction or a probe. Treating it as investigation refused a
+	// pure read under ASK and forced a workspace switch.
+	"trace": true,
 }
 
 // ambiguousReadHeads are verbs whose meaning depends on whether the user
@@ -910,10 +919,11 @@ var investigateHeads = map[string]bool{
 	// Diagnostic and discovery verbs. "Investigate why this fails" asks for
 	// exploration, not for a repository change; mapping it to READ would let
 	// the runtime answer from configuration without ever observing the
-	// failure. "Trace" and "explore" ask for the same active evidence
-	// gathering rather than a summary of what is already known.
+	// failure. "Explore" asks for the same active evidence gathering rather
+	// than a summary of what is already known. "Trace" is deliberately not
+	// here: tracing a flow is a read of existing structure.
 	"investigate": true, "diagnose": true, "troubleshoot": true,
-	"trace": true, "explore": true,
+	"explore": true,
 }
 
 // investigativeHeadPhrases open a clause with an inquiry whose object is a

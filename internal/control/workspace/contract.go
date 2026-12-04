@@ -113,8 +113,9 @@ const (
 // the completion evaluator can return NEEDS_REVIEW instead of guessing.
 func BuildIntentContract(text string) IntentContract {
 	objective := strings.TrimSpace(text)
+	directCommand := IsShellCommand(objective)
 	noMutation := contract.NoMutationRequested(objective)
-	contract := IntentContract{Objective: objective}
+	contract := IntentContract{Objective: objective, DirectCommand: directCommand}
 
 	if objective == "" {
 		contract.Kind = ObjectiveInformational
@@ -141,6 +142,12 @@ func BuildIntentContract(text string) IntentContract {
 	switch {
 	case mutation:
 		contract.Kind = ObjectiveMutation
+	case directCommand:
+		// A command line asks for the program's observed result, even when its
+		// text contains no natural-language execution verb. The completion
+		// contract must require execution or the projection withholds the
+		// very surface the request needs.
+		contract.Kind = ObjectiveExecution
 	case intent == IntentRead:
 		contract.Kind = ObjectiveInformational
 	case RequestsServiceExecution(objective):
@@ -188,6 +195,13 @@ func BuildIntentContract(text string) IntentContract {
 	// attachment name out of the mutation target set while an ordinary
 	// unquoted "@path" still names a file.
 	targetText := maskQuotedMentions(objective)
+	if directCommand {
+		// A command's arguments are program inputs, not repository
+		// coordinates. "http://127.0.0.1:8765/" used to yield a directory
+		// target "8765", which then demanded target content the request never
+		// named.
+		targetText = strings.Repeat(" ", len(targetText))
+	}
 	semantic := extractSemanticTargets(targetText)
 	paths := extractPathTargets(targetText, commandSpans, semantic.values())
 	symbols := extractSymbolTargets(targetText)
@@ -857,8 +871,8 @@ var expectedOutcomePatterns = []expectedOutcomePattern{
 	// the desire frame keep "remove the animation" and "debug the animation"
 	// from becoming motion obligations.
 	{contract.ObserveMotion, regexp.MustCompile(`(?i)\b(?:make|add|create|implement|apply|keep|fix|` +
-		`display|show|render)\b[^.]{0,50}\b(?:animation|animated|animates?|animating|marquee|` +
-		`scroll(?:ing)?\s+(?:effect|animation)|slides?|sliding)\b`)},
+		`display|show|render)\b[^.]{0,50}\b(?:animation|animated|animates?|animating|marquee|motion(?:\s+effects?)?|` +
+		`movement|scroll(?:ing)?\s+(?:effect|animation)|slides?|sliding)\b`)},
 	{contract.ObserveMotion, regexp.MustCompile(`(?i)\b(?:want|need|like)\s+(?:it|them|this|that|the\s+[a-z0-9_-]+)\s+to\s+[^.]{0,40}\b(?:animation|animated|animate|animating|marquee|scroll|slide|sliding)\b`)},
 	// Responsiveness is a rendered-layout property: the same page must adapt
 	// across viewport widths. Geometry measured in a live browser establishes
@@ -874,10 +888,13 @@ var expectedOutcomePatterns = []expectedOutcomePattern{
 	// this class satisfiable.
 	{contract.ObservePerformance, regexp.MustCompile(`(?i)\b(?:no|without|instead\s+of|never|always|does\s+not|doesn't|must\s+not|should\s+not)\b[^.]{0,80}\b(?:lag(?:gy)?|` +
 		`jank(?:y)?|jankiness|fps|frame\s+rate|latency|smooth(?:ly)?|performance|fast(?:er)?|slow(?:er)?)\b`)},
-	// Smoothness named as the desired result is a timing property. It is not
-	// established by a rendered frame, so it stays with the unmeasurable class.
-	{contract.ObservePerformance, regexp.MustCompile(`(?i)\b(?:smooth(?:ly)?|fps|frame\s+rate|latency|` +
-		`jank(?:y|iness)?|lag[- ]free|fast(?:er)?|slow(?:er)?|performance)\b`)},
+	// Smoothness is a timing property only when it describes the result of a
+	// moving or running process ("scrolls smoothly"). "Smooth motion effects"
+	// is an adjective on the requested motion, not a demand for a frame-time
+	// measurement this runtime cannot take.
+	{contract.ObservePerformance, regexp.MustCompile(`(?i)\b(?:scroll(?:s|ed|ing)?|run(?:s|ning)?|` +
+		`mov(?:e|es|ed|ing)|animat(?:e|es|ed|ing)|load(?:s|ed|ing)?)\b[^.]{0,20}\bsmooth(?:ly)?\b|` +
+		`\b(?:fps|frame\s+rate|latency|jank(?:y|iness)?|lag[- ]free|fast(?:er)?|slow(?:er)?|performance)\b`)},
 	// A spatial defect is a rendered-layout property: the row must fill, the
 	// cards must not overlap, and the seam must not show. Geometry measured in
 	// a live browser is the observation that establishes it.
@@ -992,6 +1009,11 @@ func createsVerifiableArtifact(text string) bool {
 // a sentence comma is not part of the path. The optional leading dot keeps a
 // dotfile (".gitignore", ".env") one token instead of matching only its stem.
 var pathToken = regexp.MustCompile(`\.?[A-Za-z0-9_][A-Za-z0-9_./-]*`)
+
+// urlToken matches a URL as one unit. Its port and trailing slash are URL
+// syntax, not a repository path: "http://127.0.0.1:8765/" must not yield a
+// directory target "8765".
+var urlToken = regexp.MustCompile(`(?i)\b(?:https?|ftp)://[^\s"'<>()]+`)
 
 // extensionToken matches a filename extension with at least one letter.
 var extensionToken = regexp.MustCompile(`\.([A-Za-z][A-Za-z0-9]{0,7})$`)
@@ -1291,8 +1313,13 @@ func maskQuotedMentions(text string) string {
 // concept is answered from the implementing files.
 func extractPathTargets(text string, commandSpans [][2]int, semantic map[string]bool) []pathTarget {
 	var out []pathTarget
+	urlMatches := urlToken.FindAllStringIndex(text, -1)
+	urls := make([][2]int, len(urlMatches))
+	for i, span := range urlMatches {
+		urls[i] = [2]int{span[0], span[1]}
+	}
 	for _, match := range pathToken.FindAllStringIndex(text, -1) {
-		if insideAnySpan(match[0], commandSpans) {
+		if insideAnySpan(match[0], commandSpans) || insideAnySpan(match[0], urls) {
 			continue
 		}
 		value := strings.TrimRight(text[match[0]:match[1]], ".-")

@@ -2,11 +2,13 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"github.com/PizenLabs/ohgo/internal/jsonschema"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 	"github.com/PizenLabs/ohgo/internal/provider/catalog"
 	"sync"
 	"testing"
+	"time"
 )
 
 // scriptedTool is a test tool that records its invocations.
@@ -323,6 +325,36 @@ func TestLoopStopsOnContextCancellation(t *testing.T) {
 	}
 }
 
+func TestLoopStopsOnConfiguredDeadline(t *testing.T) {
+	tool := newScriptedTool("read", "contents")
+	// A provider that accepts the request and never answers is the shape the
+	// turn-boundary deadline check could not stop; the request context must
+	// carry the run deadline too.
+	hang := func(ctx context.Context, req ai.Request) (*ai.Stream, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	loop, err := New(Config{
+		Model:    catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream:   hang,
+		Tools:    []Tool{tool},
+		Deadline: time.Now().Add(100 * time.Millisecond),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	started := time.Now()
+	_, err = loop.Run(context.Background(), []Message{UserMessage{Text: "go"}})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("deadline took %v, want the 100ms bound", elapsed)
+	}
+}
+
 func TestLoopReturnsResultsInModelEmissionOrder(t *testing.T) {
 	tool := newScriptedTool("read", "contents")
 	first := ai.AssistantMessage{
@@ -399,10 +431,25 @@ func TestLoopBlocksCallWhenBeforeToolCallBlocks(t *testing.T) {
 	}
 }
 
-func TestLoopRejectsAnEmptyToolSet(t *testing.T) {
-	_, err := New(Config{Model: catalog.MustResolve("anthropic/claude-sonnet-4-5"), Stream: completedStreamFn(ai.AssistantMessage{}), Tools: nil})
-	if err == nil {
-		t.Fatal("expected an error for a loop with no tools")
+func TestLoopRunsWithoutTools(t *testing.T) {
+	streamFn, _ := scriptedStream(ai.AssistantMessage{
+		Content:    []ai.ContentBlock{ai.TextContent{Text: "ok"}},
+		StopReason: ai.StopEndTurn,
+	})
+	loop, err := New(Config{
+		Model:  catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream: streamFn,
+		Tools:  nil,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "say ok"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(turns) != 1 || turns[0].Assistant.Text() != "ok" {
+		t.Fatalf("turns = %+v, want one text answer", turns)
 	}
 }
 

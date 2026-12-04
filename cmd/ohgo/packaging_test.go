@@ -164,9 +164,10 @@ func TestRunInitRefusesToClobber(t *testing.T) {
 	}
 }
 
-// TestRunInitNamesTheMissingCredential proves the output tells a keyless
-// machine exactly what to do, not just what is wrong.
-func TestRunInitNamesTheMissingCredential(t *testing.T) {
+// TestRunInitRefusesWithoutCredential proves setup does not claim success for
+// a model the machine cannot call: the failure belongs here, not in the next
+// run, and no unusable settings file is left behind.
+func TestRunInitRefusesWithoutCredential(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	clearProviderKeys(t)
@@ -175,11 +176,16 @@ func TestRunInitNamesTheMissingCredential(t *testing.T) {
 	var out strings.Builder
 	cmd.SetOut(&out)
 	cmd.SetArgs([]string{"init"})
-	if err := cmd.Execute(); err != nil {
-		t.Fatalf("init: %v", err)
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("init succeeded without a provider credential")
 	}
-	if !strings.Contains(out.String(), "ANTHROPIC_API_KEY") {
-		t.Errorf("output = %q, want the missing variable named", out.String())
+	message := err.Error()
+	if !strings.Contains(message, "ANTHROPIC_API_KEY") || !strings.Contains(message, "no credential") {
+		t.Errorf("error = %q, want the missing variable and the reason", message)
+	}
+	if _, statErr := os.Stat(filepath.Join(home, ".ohgo", "settings.json")); !os.IsNotExist(statErr) {
+		t.Errorf("init wrote settings without a credential: %v", statErr)
 	}
 }
 

@@ -17,7 +17,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/tokens"
 )
 
-// ErrNoTools means the loop was started with an empty tool set.
+// ErrNoTools means a subagent was started with no tools it could use.
 var ErrNoTools = errors.New("agent: no tools registered")
 
 // ErrTurnLimit means the run reached its model-turn budget before the model
@@ -819,12 +819,13 @@ func (l *Loop) VerifiedTree() string {
 	return l.lastVerifiedTree
 }
 
-// New returns a Loop. It returns ErrNoTools when the config has no tools,
-// because such a loop can never do anything the user asked for.
+// New returns a Loop.
+//
+// An explicit empty tool set is valid: `--no-tools` asks for a conversation
+// without capabilities, and the loop can answer from the supplied context.
+// Subagents still require a tool set because delegation with nothing to do is
+// a construction error, but the top-level loop has no such obligation.
 func New(cfg Config) (*Loop, error) {
-	if len(cfg.Tools) == 0 {
-		return nil, ErrNoTools
-	}
 	if cfg.Stream == nil {
 		return nil, errors.New("agent: Stream is required")
 	}
@@ -2088,7 +2089,13 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// The request owns a cancellable context so the idle watchdog can abort
 		// a transport that has gone silent. Without the cancel, a stalled HTTP
 		// response would keep its goroutine alive after the run stopped waiting.
+		// The run deadline is a hard bound on the same request: without it a
+		// provider that accepts the connection and never answers would outlive
+		// the budget, because the deadline was only checked between turns.
 		requestCtx, requestCancel := context.WithCancel(ctx)
+		if deadline := l.deadline(); !deadline.IsZero() {
+			requestCtx, requestCancel = context.WithDeadline(ctx, deadline)
+		}
 		stream, err := l.openStream(requestCtx, ai.Request{
 			Model:           l.model(),
 			Messages:        converted,

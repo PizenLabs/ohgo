@@ -314,6 +314,23 @@ func TestClassifyUsesTheWholeRequestForMutationIntent(t *testing.T) {
 	}
 }
 
+// Tracing an existing flow is a read, not a probe. Classifying it as
+// investigation forced ASK sessions to switch to FUZZ before they could
+// answer a purely structural question.
+func TestTraceFlowIsRead(t *testing.T) {
+	text := "Trace the end-to-end order creation request flow: route -> handler -> service -> repository."
+	prediction := ClassifyPrediction(text)
+	if prediction.Intent != IntentRead || prediction.Strength != StrengthStrong {
+		t.Fatalf("prediction = %+v, want a strong READ signal", prediction)
+	}
+	if got := AnalyzeRequest(text).Capability; got != CapabilityRead {
+		t.Fatalf("capability = %s, want %s", got, CapabilityRead)
+	}
+	if route := RouteTurn(Ask, text); !route.Allowed() {
+		t.Fatalf("ASK refused a read: %+v", route)
+	}
+}
+
 // The exact product regression: a project-analysis request opened with the
 // ambiguous verb "check" and a later explicit "analyze" clause. The later read
 // verb is the request's objective, so the turn must reach the ASK authority
@@ -338,7 +355,6 @@ func TestInvestigativeObjectiveSurvivesAnExplanatoryClause(t *testing.T) {
 	cases := []string{
 		"investigate this project",
 		"investigate this project and analyze what this project is about?",
-		"trace how authentication works",
 		"explore how authentication works",
 		"diagnose why checkout fails",
 		"analyze how this subsystem is connected",

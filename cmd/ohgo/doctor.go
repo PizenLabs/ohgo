@@ -225,6 +225,23 @@ type doctorHost struct {
 	Lookup lookPathFunc
 }
 
+// liveModelListed reports whether discovery named the selected model. Some
+// providers prefix ids with "models/"; the catalog never does, so both forms
+// name the same model.
+func liveModelListed(ids []string, id string) bool {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	for _, candidate := range ids {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == id || strings.TrimPrefix(candidate, "models/") == id {
+			return true
+		}
+	}
+	return false
+}
+
 // defaultDoctorHost uses the real OS and the shared binary resolver.
 func defaultDoctorHost() doctorHost {
 	return doctorHost{GOOS: runtime.GOOS, Lookup: tools.LookPath}
@@ -465,6 +482,14 @@ func collectDiagnosis(modelFlag string, registry *ai.Registry) doctorDiagnosis {
 			status = doctorStatusError
 		}
 		add(doctorSectionProvider, "endpoint", status, probe.Detail, "")
+		// Reachability and credential acceptance do not prove the selected
+		// model still exists. A decommissioned id is the common first-run
+		// failure, so the live list is compared when discovery produced one.
+		if probe.Authenticated && len(probe.ModelIDs) > 0 && !liveModelListed(probe.ModelIDs, model.ID) {
+			add(doctorSectionProvider, "model-live", doctorStatusWarn,
+				fmt.Sprintf("%s/%s is not in the provider's live model list (%d listed)", model.Provider, model.ID, len(probe.ModelIDs)),
+				"choose a listed model; `ohgo models` shows the bundled ids")
+		}
 	} else {
 		add(doctorSectionProvider, "endpoint", doctorStatusError, "skipped: no model resolved", "")
 	}

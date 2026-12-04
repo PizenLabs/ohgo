@@ -536,7 +536,7 @@ func BuildShape(intent contract.IntentContract, params ShapeParams) TaskShape {
 	}
 	shape.NeedsExecution = shape.Kind == contract.ObjectiveExecution ||
 		len(shape.Verification) > 0 || needsExecution(shape.Objective)
-	shape.External = externalRequirement(shape.Objective)
+	shape.External = externalRequirement(shape.Objective, intent.DirectCommand)
 	shape.Constraints = constraintVocabulary(shape.Objective)
 	if intent.ConditionalMutation {
 		// A staged request scopes its no-change wording to the investigation
@@ -1013,7 +1013,13 @@ func needsExecution(objective string) bool {
 // externalRequirement reports whether the request explicitly needs external
 // knowledge. The classification is conservative: an implicit "maybe docs would
 // help" is not a requirement.
-func externalRequirement(objective string) ExternalRequirement {
+func externalRequirement(objective string, directCommand bool) ExternalRequirement {
+	if directCommand {
+		// A URL or path in a command line is an argument the program consumes,
+		// not a request for knowledge outside the workspace. Fetching it with
+		// the command is execution evidence, not a web-research gap.
+		return ExternalRequirement{Required: false, Reason: "the request is a command line; URLs and paths are arguments"}
+	}
 	normalized := " " + normalizeWords(objective) + " "
 	if hasURL(objective) {
 		return ExternalRequirement{Required: true, Reason: "the request names a URL"}

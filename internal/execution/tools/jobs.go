@@ -360,28 +360,24 @@ func (t *BackgroundJobs) consumeLocked(job *backgroundJob) jobSnapshot {
 	return snap
 }
 
-// completion reports a job's exit fields without consuming its output.
+// settle reports a job's exit together with whatever output is still unread,
+// under one lock.
 //
-// It lets a waiter upgrade a snapshot taken moments before the reaper recorded
-// the exit, so output and completion can be reported in the same result. The
-// second return is false when the job is unknown or still running.
-func (t *BackgroundJobs) completion(id string) (jobSnapshot, bool) {
+// It is the upgrade path for a wait that received output before the reaper
+// recorded the exit: os/exec copies the final bytes before Wait returns, and
+// the reaper records the exit after, so those final bytes can arrive between
+// the caller's consume and the exit. Reporting the exit without them would
+// end the wait at a job with unread output, and the caller, seeing completion,
+// would never ask again. The second return is false when the job is unknown or
+// still running.
+func (t *BackgroundJobs) settle(id string) (jobSnapshot, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	job, ok := t.jobs[id]
 	if !ok || !job.done {
 		return jobSnapshot{}, false
 	}
-	return jobSnapshot{
-		ok:       true,
-		done:     true,
-		exitCode: job.exitCode,
-		timedOut: job.timedOut,
-		command:  job.command,
-		root:     job.root,
-		mutates:  job.mutates,
-		elapsed:  job.finishedAt.Sub(job.startedAt),
-	}, true
+	return t.consumeLocked(job), true
 }
 
 // anySnapshot describes the oldest job worth reporting on: the oldest with
