@@ -30,6 +30,49 @@ immutable.
 
 ### Fixed
 
+- An opaque shell edit is now attributed to the call that made it, while the
+  run is still in progress. The journal opens before the first batch that can
+  change the workspace — including a write-capable execution whose command text
+  proves nothing (`python3 - <<'PY'`, a formatter, a generator) — and the loop
+  observes the workspace again after that batch. The changed paths, the mutation
+  flag, and a unified diff land on the tool result, so the projection moves to
+  verification instead of staying at the action boundary and the transcript
+  shows what changed. The recorded runs wrote the stylesheet from a python
+  heredoc, then were closed as "a change was not observed" / "was not performed"
+  after the files had already been rewritten; the same runs left the user with
+  no diff to review.
+- A mutation's diff is visible when the call finishes. It used to render only
+  after `ctrl+o`, which hid the artifact the transcript exists to show. A
+  multi-file diff keeps its file sections, and only observation turns spend the
+  pre-action window (a command is an action attempt, not an observation).
+- A run that applies its change through a shell command is no longer closed at
+  the action boundary as `no meaningful task progress`. The recorded color/
+  motion run wrote its stylesheet from a python heredoc; the journal did not
+  cover the batch, so the shell observations that confirmed the change counted
+  as no progress and the task ended mid-plan ("no change … advanced the task")
+  while the model was moving to its next item. At an action boundary a finished
+  command is progress (a completed non-zero command is a usable negative
+  observation), and the shape's pre-action window remains the bound for that
+  phase.
+- A turn that ran a command no longer spends the pre-action observation window.
+  The recorded follow-up run was closed at 34 turns with "the requested change
+  was not performed in 34 observation turns" after its stylesheet had already
+  been rewritten by a python heredoc; only turns that did nothing but observe
+  count now, and when a command did run the closure says the change was not
+  observed instead of claiming it was never applied. The window still bounds a
+  read-only survey, and the turn grant bounds execution-only loops.
+- A verification check may name the served page as a path (`index.html`, not
+  only `{url}/index.html`): the runtime joins it to the declared service origin.
+  The recorded color/motion run wrote the page path, the browser path reported
+  the missing scheme as `UNSUPPORTED`, and the model read that as "no browser is
+  available" and stopped attempting page checks — so the required motion
+  observation was never acquired and the verification window closed. A malformed
+  browser target is now a request-level plan error that names the accepted forms
+  (`{url}/path` or an absolute loopback URL), not a capability limitation.
+- When a motion, loop, coverage, or appearance check is the remaining
+  verification, the runtime's next action now names a selector from the
+  candidates the run already enumerated instead of leaving the model to guess
+  one.
 - A `verify` plan that declares a service for an endpoint another process
   already serves is now a control refusal, not a capability failure. The
   recorded run served the page by hand, declared a service for the same port,
