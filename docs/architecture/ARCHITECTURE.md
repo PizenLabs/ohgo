@@ -1494,7 +1494,14 @@ buffer its startup line when its output is not a TTY (Python's `http.server`
 does), so an explicit `readiness.url` remains the direct path and the port
 named by the service command is the deterministic fallback. The fallback probes
 loopback only; it never treats a port mention as ownership of a process the
-plan did not start.
+plan did not start. A plan whose readiness endpoint was already accepting
+connections before its service started, and whose service never advertises that
+endpoint, is refused: the checks would observe a process this plan does not own,
+and a stale server would become a false pass. That refusal is a control
+decision about the plan, not a failed capability, so the ownership probe runs
+again on the next call and the text names both recoveries (stop the process
+holding the endpoint, or omit the service block and name the running URL in each
+check).
 
 HTTP targets are loopback-only. The browser check is optional: it discovers a
 headless Chromium/Chrome binary (`OHGO_CHROMIUM`/`OHGO_BROWSER` may override),

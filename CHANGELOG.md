@@ -30,6 +30,16 @@ immutable.
 
 ### Fixed
 
+- A `verify` plan that declares a service for an endpoint another process
+  already serves is now a control refusal, not a capability failure. The
+  recorded run served the page by hand, declared a service for the same port,
+  and was refused as `tool_start_failed`; the failure ledger then refused the
+  identical plan even after the model stopped the holder, and the verification
+  window closed with the change unverified. The refusal names both recoveries
+  (stop the process, or omit the service block and name the running URL in each
+  check), the capability description states that a served page needs no service
+  block, and the ownership probe runs again on the next call instead of the
+  invocation being remembered as unavailable.
 - A performance requirement the runtime cannot measure now becomes an
   answer-only boundary for a mutation or execution task. Observation and
   execution tools are withheld (an open plan stays reconcilable), so the model
