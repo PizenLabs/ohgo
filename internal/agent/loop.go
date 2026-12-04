@@ -191,7 +191,19 @@ func (o ToolOutcome) Refused() bool {
 	if o.Result.Refused || o.Result.CandidateRejected || o.Result.FailureRejected {
 		return true
 	}
-	return o.Authorization != nil && o.Authorization.Outcome == security.OutcomeDeny
+	return o.Authorization != nil && o.Authorization.Terminal()
+}
+
+// Guarded reports whether the live workspace held the call back to protect its
+// boundary. It is distinct from a human decline and from an execution failure.
+func (o ToolOutcome) Guarded() bool {
+	return o.Authorization != nil && o.Authorization.Guarded()
+}
+
+// Declined reports whether the human refused the call at the approval
+// boundary. It is not an execution failure.
+func (o ToolOutcome) Declined() bool {
+	return o.Authorization != nil && o.Authorization.Declined()
 }
 
 // ReadOnly reports whether the call ran behind a read-only workspace boundary.
@@ -3046,8 +3058,10 @@ func (l *Loop) dispatch(
 	// The recovery point is captured before the first batch that can change the
 	// workspace, and before any call in it is authorized. A journal failure
 	// refuses the batch outright: executing a mutation we cannot undo would
-	// trade a recoverable mistake for an unrecoverable one.
-	if edit != nil && edit.txn == nil && edit.journal != nil && batchMayMutate(byName, calls) {
+	// trade a recoverable mistake for an unrecoverable one. A write-capable
+	// process counts: an opaque interpreter names no path, and only the
+	// captured boundary can attribute what it changed.
+	if edit != nil && edit.txn == nil && edit.journal != nil && l.journalCovers(byName, calls) {
 		txn, err := edit.journal.BeginEdit(ctx, EditBoundary{
 			Turn:  turnIndex,
 			Tools: batchToolNames(calls),
@@ -3135,6 +3149,13 @@ func (l *Loop) dispatch(
 	for _, entry := range collected {
 		out[entry.position] = entry.outcome
 	}
+	// An execution the runtime could not attribute may still have changed the
+	// workspace. Ask the journal that already captured the pre-batch state what
+	// changed, and put that evidence on the call that ran it. Without this a
+	// python heredoc's edit stayed invisible: the projection stayed at the
+	// action boundary and the task closed as "a change was not observed" while
+	// the files had already been rewritten.
+	l.observeWorkspace(ctx, edit, out)
 	return out, l.takeAdmissionFailure()
 }
 
@@ -3182,6 +3203,137 @@ func batchMayMutate(byName map[string]Tool, calls []ai.ToolCall) bool {
 		}
 	}
 	return false
+}
+
+// journalCovers reports whether a batch needs a recovery point and a workspace
+// observation.
+//
+// A mutating call always does. So does an executing call in a repository-change
+// run: the runtime classifies a shell command by its syntax, and an opaque
+// interpreter (a python heredoc, a formatter, a generator) changes files
+// without naming one. Only the captured boundary can attribute what it did, so
+// the transaction must open before the batch and be asked what changed after
+// it.
+func (l *Loop) journalCovers(byName map[string]Tool, calls []ai.ToolCall) bool {
+	if batchMayMutate(byName, calls) {
+		return true
+	}
+	if l.cfg.Grounding == nil || !l.cfg.Grounding.MutationIntent {
+		return false
+	}
+	for _, call := range calls {
+		tool, ok := byName[call.Name]
+		if !ok {
+			continue
+		}
+		if invocationExecutes(tool, call.Arguments) {
+			return true
+		}
+	}
+	return false
+}
+
+// observeWorkspace attributes a batch's observed workspace change to the
+// execution that made it.
+//
+// The transaction works from the boundary it captured before the batch, so the
+// observation is a fact about this batch, not a reconstruction from the
+// command text. The changes are attached to the result the transcript and the
+// projection read: Mutates moves the task to verification, AffectedPaths give
+// the completion classifier the paths, and the diff makes the edit visible in
+// the transcript. An execution that already reported its own mutation needs no
+// attribution, but the baseline still advances so a later opaque call is not
+// charged for an earlier structured edit.
+func (l *Loop) observeWorkspace(ctx context.Context, edit *runEdit, outcomes []ToolOutcome) {
+	if l == nil || edit == nil || edit.txn == nil || len(outcomes) == 0 {
+		return
+	}
+	observer, ok := edit.txn.(WorkspaceObserver)
+	if !ok {
+		return
+	}
+	target := -1
+	observed := false
+	for index := range outcomes {
+		outcome := &outcomes[index]
+		if outcome.Refused() {
+			continue
+		}
+		if !outcome.Result.Executes && !outcome.Result.Mutates {
+			continue
+		}
+		observed = true
+		if outcome.Result.Mutates {
+			continue
+		}
+		target = index
+	}
+	if !observed {
+		return
+	}
+	observation, err := observer.Observe(ctx)
+	if err != nil || len(observation.Changes) == 0 {
+		return
+	}
+	if target < 0 {
+		return
+	}
+	outcome := &outcomes[target]
+	outcome.Result.Mutates = true
+	for _, change := range observation.Changes {
+		if change.Path != "" {
+			outcome.Result.AffectedPaths = appendUniquePath(outcome.Result.AffectedPaths, change.Path)
+		}
+	}
+	details, _ := outcome.Result.Details.(map[string]any)
+	if details == nil {
+		details = map[string]any{}
+	}
+	details["path"] = observation.Changes[0].Path
+	details["operation"] = mutationOperationForStatus(observation.Changes[0].Status)
+	details["diff"] = observation.Diff
+	outcome.Result.Details = details
+	// The tool's own final report ran before this observation existed, so a UI
+	// has already rendered the command without its diff. Publish the enriched
+	// outcome again against the same call id: the transcript updates that
+	// block in place. Without this, the model sees the change and the task
+	// moves to verification, but the user never sees what was rewritten.
+	if l.cfg.OnToolProgress != nil {
+		l.cfg.OnToolProgress(ToolProgress{
+			CallID:   outcome.CallID,
+			ToolName: outcome.ToolName,
+			Args:     outcome.Args,
+			Result:   outcome.Result,
+			Final:    true,
+		})
+	}
+	// The outcome ran before this observation, so it was already counted as a
+	// command. Recording the change now keeps a check that followed it in the
+	// same run ordered after the change it verifies.
+	l.noteEvidence(Result{Mutates: true})
+}
+
+// appendUniquePath adds path unless it is already listed.
+func appendUniquePath(paths []string, path string) []string {
+	for _, existing := range paths {
+		if existing == path {
+			return paths
+		}
+	}
+	return append(paths, path)
+}
+
+// mutationOperationForStatus maps a journal change status to the operation
+// name the mutation preview vocabulary uses.
+func mutationOperationForStatus(status string) string {
+	switch status {
+	case "A":
+		return string(MutationCreate)
+	case "D":
+		return string(MutationDelete)
+	default:
+		return string(MutationModify)
+	}
 }
 
 // answerWithoutToolCalls returns the answer-shaped projection of a final
@@ -3552,7 +3704,7 @@ func (l *Loop) execute(
 				CallID:        call.ID,
 				ToolName:      call.Name,
 				Args:          args,
-				Result:        Result{Text: failure, IsError: true, FailureClass: ToolFailureAuthorization},
+				Result:        refusalResult(resolved, failure),
 				Authorization: &resolved,
 			}
 		}
@@ -3724,6 +3876,8 @@ func (l *Loop) authorize(call ai.ToolCall, tool Tool) (security.Decision, string
 	switch decision.Outcome {
 	case security.OutcomeAuto:
 		return decision, "", true
+	case security.OutcomeGuarded:
+		return decision, guardDirective(decision), false
 	case security.OutcomeDeny:
 		return decision, refusalText("authorization denied", decision), false
 	case security.OutcomeApprove:
@@ -3733,7 +3887,7 @@ func (l *Loop) authorize(call ai.ToolCall, tool Tool) (security.Decision, string
 			// outstanding tool failure while leaving the audit truthful.
 			denied := decision
 			denied.Outcome = security.OutcomeDeny
-			denied.Rule = "approval_rejected"
+			denied.Rule = security.RuleApprovalRejected
 			denied.Reason = "the operation was not approved"
 			return denied, refusalText("approval rejected", decision), false
 		}
@@ -3753,6 +3907,60 @@ func (l *Loop) authorize(call ai.ToolCall, tool Tool) (security.Decision, string
 		return confirmed, "", true
 	default:
 		return decision, "authorization denied: unknown security outcome", false
+	}
+}
+
+// GuardDirectivePrefix marks a tool result the live workspace held back. It is
+// a wire contract between the runtime and presentation: a resumed transcript
+// can recognise a guarded call without guessing from prose.
+const GuardDirectivePrefix = "policy_guard:"
+
+// guardDirective renders the model-facing policy guard.
+//
+// It is a tool result, not an error: the call never ran because the workspace
+// protects its boundary. The directive names the held capability and tells the
+// model what to do instead, so it does not retry the same call in a loop.
+func guardDirective(decision security.Decision) string {
+	authority := strings.ToUpper(strings.TrimSpace(decision.Authority))
+	switch authority {
+	case "ASK":
+		return GuardDirectivePrefix + " workspace=ASK allows read-only inspection only; execution and mutation are held. Use the native read, ls, glob, or grep tools; do not run shell commands. Answer or propose diffs without executing."
+	case "FUZZ":
+		return GuardDirectivePrefix + " workspace=FUZZ permits execution but protects the working tree; mutation is held. Report the finding or propose a diff without changing the repository."
+	}
+	if authority == "" {
+		return GuardDirectivePrefix + " the live workspace holds the requested capability. Answer or propose a diff without executing it."
+	}
+	return GuardDirectivePrefix + " workspace=" + authority + " holds the requested capability. Answer or propose a diff without executing it."
+}
+
+// refusalResult builds the tool result for a call the security boundary did
+// not admit.
+//
+// A workspace guard or a human decline is a control refusal, not a failed
+// execution: nothing ran, so the model receives a non-error refusal and the
+// transcript can present it as protection rather than failure. A policy denial
+// for an unknown capability or an out-of-scope target remains an error.
+func refusalResult(decision security.Decision, failure string) Result {
+	switch {
+	case decision.Guarded():
+		return Result{
+			Text:         guardDirective(decision),
+			Refused:      true,
+			FailureClass: ToolFailureGuarded,
+		}
+	case decision.Declined():
+		return Result{
+			Text:         failure,
+			Refused:      true,
+			FailureClass: ToolFailureAuthorization,
+		}
+	default:
+		return Result{
+			Text:         failure,
+			IsError:      true,
+			FailureClass: ToolFailureAuthorization,
+		}
 	}
 }
 

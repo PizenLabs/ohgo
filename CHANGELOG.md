@@ -15,6 +15,11 @@ immutable.
 
 ### Changed
 
+- A selector verification now carries an action contract. When the runtime
+  names an enumerated candidate, the guidance says to run the check or change
+  the target, and a separate convergence window stops a survey loop before the
+  verification budget is spent. A real check or change resets the window; a
+  run that keeps observing ends `UNRESOLVED` with the verification conclusion.
 - A wall-clock `--deadline` now bounds the in-flight provider request, not only
   the gap between turns. A provider that accepts the connection and never
   answers is cancelled at the deadline and the run reports `PAUSED`.
@@ -30,6 +35,79 @@ immutable.
 
 ### Fixed
 
+- An opaque shell mutation's diff now updates its transcript block in place.
+  The tool's own final report ran before the workspace journal was scanned, so
+  the block had no diff and the post-run pass skipped the already-published
+  call. The observed outcome is republished against the same call id; the
+  transcript expands the existing block with the changed paths and unified
+  diff.
+- A refused `verify` service plan no longer consumes the verification window,
+  and its refusal includes the same checks as a service-less retry plan. The
+  endpoint was already accepting connections, so the plan observed nothing; the
+  model can retry against the running URL without losing a verification turn.
+- A review boundary no longer reports verified work as unchecked. The run
+  classification (`agent.ClassifyRunOutcome`) now carries the evidence proof
+  next to the verdict, and a terminal review stores it durably on
+  `Task.ReviewProof`. When the implementation and its behavior check passed but
+  the publication gate refused the answer, the footer renders
+  `⚠ verified work · <reason>` and `/task status` shows
+  `work: verified work ...`. The lifecycle stays `NEEDS_REVIEW` and no
+  completion is claimed; a later review without work evidence clears the proof,
+  and a resume paints the same projection. A model that overclaims now looks
+  like a verified fix with a withheld answer, not an unchecked task.
+- An opaque shell edit is now attributed to the call that made it, while the
+  run is still in progress. The journal opens before the first batch that can
+  change the workspace — including a write-capable execution whose command text
+  proves nothing (`python3 - <<'PY'`, a formatter, a generator) — and the loop
+  observes the workspace again after that batch. The changed paths, the mutation
+  flag, and a unified diff land on the tool result, so the projection moves to
+  verification instead of staying at the action boundary and the transcript
+  shows what changed. The recorded runs wrote the stylesheet from a python
+  heredoc, then were closed as "a change was not observed" / "was not performed"
+  after the files had already been rewritten; the same runs left the user with
+  no diff to review.
+- A mutation's diff is visible when the call finishes. It used to render only
+  after `ctrl+o`, which hid the artifact the transcript exists to show. A
+  multi-file diff keeps its file sections, and only observation turns spend the
+  pre-action window (a command is an action attempt, not an observation).
+- A run that applies its change through a shell command is no longer closed at
+  the action boundary as `no meaningful task progress`. The recorded color/
+  motion run wrote its stylesheet from a python heredoc; the journal did not
+  cover the batch, so the shell observations that confirmed the change counted
+  as no progress and the task ended mid-plan ("no change … advanced the task")
+  while the model was moving to its next item. At an action boundary a finished
+  command is progress (a completed non-zero command is a usable negative
+  observation), and the shape's pre-action window remains the bound for that
+  phase.
+- A turn that ran a command no longer spends the pre-action observation window.
+  The recorded follow-up run was closed at 34 turns with "the requested change
+  was not performed in 34 observation turns" after its stylesheet had already
+  been rewritten by a python heredoc; only turns that did nothing but observe
+  count now, and when a command did run the closure says the change was not
+  observed instead of claiming it was never applied. The window still bounds a
+  read-only survey, and the turn grant bounds execution-only loops.
+- A verification check may name the served page as a path (`index.html`, not
+  only `{url}/index.html`): the runtime joins it to the declared service origin.
+  The recorded color/motion run wrote the page path, the browser path reported
+  the missing scheme as `UNSUPPORTED`, and the model read that as "no browser is
+  available" and stopped attempting page checks — so the required motion
+  observation was never acquired and the verification window closed. A malformed
+  browser target is now a request-level plan error that names the accepted forms
+  (`{url}/path` or an absolute loopback URL), not a capability limitation.
+- When a motion, loop, coverage, or appearance check is the remaining
+  verification, the runtime's next action now names a selector from the
+  candidates the run already enumerated instead of leaving the model to guess
+  one.
+- A `verify` plan that declares a service for an endpoint another process
+  already serves is now a control refusal, not a capability failure. The
+  recorded run served the page by hand, declared a service for the same port,
+  and was refused as `tool_start_failed`; the failure ledger then refused the
+  identical plan even after the model stopped the holder, and the verification
+  window closed with the change unverified. The refusal names both recoveries
+  (stop the process, or omit the service block and name the running URL in each
+  check), the capability description states that a served page needs no service
+  block, and the ownership probe runs again on the next call instead of the
+  invocation being remembered as unavailable.
 - A performance requirement the runtime cannot measure now becomes an
   answer-only boundary for a mutation or execution task. Observation and
   execution tools are withheld (an open plan stays reconcilable), so the model

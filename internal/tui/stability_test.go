@@ -149,7 +149,6 @@ func TestExpandedDiffShowsFullPath(t *testing.T) {
 		At:        now,
 	})
 	s.Apply(FrameTick{At: now.Add(toolMinDwell)})
-	s.Apply(ToolToggled{ID: "c1"})
 
 	out := ansi.Strip(Render(s))
 	if strings.Contains(out, "…") {

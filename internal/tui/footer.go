@@ -119,7 +119,24 @@ func collectTurnFacts(turns []agent.Turn) turnFacts {
 // A cancelled turn is closed by TurnCancelled, which owns the same slot, so
 // the boundary event returns no footer for it. A hard failure already
 // published its error line and likewise leaves the slot to that report.
-func turnFooterForOutcome(action taskAction, reason, reviewNotice string, loopErr error, turns []agent.Turn, authority string) *TurnFooter {
+func turnFooterForOutcome(action taskAction, reason, reviewNotice string, loopErr error, turns []agent.Turn, authority string, proof agent.Proof) *TurnFooter {
+	// A review is not necessarily an unverified result. When the publication
+	// gate refused the answer, the work may still be implemented and verified;
+	// the footer must say so instead of presenting the answer refusal as
+	// unchecked work. The prefix comes from the proof tiers, never from the
+	// reason text.
+	if action == taskActionReview {
+		if prefix := reviewWorkPrefix(proof); prefix != "" {
+			detail := strings.TrimSpace(reviewNotice)
+			if detail == "" {
+				detail = strings.TrimSpace(reason)
+			}
+			if detail == "" {
+				detail = "the answer was not published"
+			}
+			return &TurnFooter{Kind: FooterReview, Detail: prefix + " · " + detail}
+		}
+	}
 	if notice := strings.TrimSpace(reviewNotice); notice != "" {
 		return &TurnFooter{Kind: FooterReview, Detail: notice}
 	}
@@ -129,12 +146,40 @@ func turnFooterForOutcome(action taskAction, reason, reviewNotice string, loopEr
 	switch action {
 	case taskActionComplete, taskActionCompleteLimited, taskActionPhaseComplete:
 		return verifiedFooter(turns, authority)
+	case taskActionReview:
+		// A review with no separate notice still owes the terminal line; the
+		// reason is the runtime's evidence boundary, never model prose.
+		if detail := strings.TrimSpace(reason); detail != "" {
+			return &TurnFooter{Kind: FooterReview, Detail: detail}
+		}
 	case taskActionPause, taskActionFail:
 		if detail := strings.TrimSpace(reason); detail != "" {
 			return &TurnFooter{Kind: FooterReview, Detail: detail}
 		}
 	}
 	return nil
+}
+
+// reviewWorkPrefix names what the work established when a review withheld the
+// answer.
+//
+// Only a rejected answer carries this prefix: a review for an unresolved work
+// gap must not borrow the verified label from an earlier run. The tier is the
+// same evidence completion read; this function only renders it.
+func reviewWorkPrefix(proof agent.Proof) string {
+	if proof.Answer != agent.AnswerRejected {
+		return ""
+	}
+	switch proof.Tier {
+	case agent.ProofVisualVerified:
+		return "visual work verified"
+	case agent.ProofBehaviorVerified:
+		return "verified work"
+	case agent.ProofImplemented:
+		return "work implemented, verification missing"
+	default:
+		return ""
+	}
 }
 
 // verifiedFooter derives the clean-turn footer from the run's own evidence.

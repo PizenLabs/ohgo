@@ -1407,6 +1407,17 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 		fact, changed = true, s.addMutation(outcome, path, details, seq)
 	case "bash", "check", "verify":
 		fact, changed = true, s.addBash(outcome, details, seq)
+		// A command that changed the workspace is a mutation even though its
+		// text named no path. The loop attributes an opaque interpreter's
+		// write from the journal's before/after observation, and the
+		// projection must see it as a change or the task stays at the action
+		// boundary and closes as "no change observed" after the files were
+		// already rewritten.
+		if outcome.Result.Mutates {
+			if s.addCommandMutation(outcome, details, seq) {
+				changed = true
+			}
+		}
 	case "web_fetch", "search", "browser", "mcp_list", "mcp_read", "mcp_call":
 		fact, changed = true, s.addExternal(outcome, details, seq)
 	default:
@@ -2497,6 +2508,31 @@ func structuralCoordinateID(kind, path string, line int, symbol string) string {
 	return prefix + ":" + path + ":" + itoa(line) + ":" + symbol
 }
 
+// addCommandMutation records the changes a command was observed to make.
+//
+// A tool result carries the paths the runtime could attribute: a shell command
+// whose syntax names them, or the journal observation the loop attached for an
+// opaque interpreter. An attributed mutation with no path is still a change,
+// and stays unattributed rather than inventing a target.
+func (s *EvidenceState) addCommandMutation(outcome agent.ToolOutcome, details map[string]any, seq int) bool {
+	paths := outcome.Result.AffectedPaths
+	if len(paths) == 0 {
+		if path := cleanPath(detailString(details, "path")); path != "" {
+			paths = []string{path}
+		}
+	}
+	if len(paths) == 0 {
+		return s.addMutation(outcome, "", details, seq)
+	}
+	changed := false
+	for _, path := range paths {
+		if s.addMutation(outcome, path, details, seq) {
+			changed = true
+		}
+	}
+	return changed
+}
+
 // addMutation records a definite repository change.
 func (s *EvidenceState) addMutation(outcome agent.ToolOutcome, path string, details map[string]any, seq int) bool {
 	path = cleanPath(path)
@@ -2722,7 +2758,13 @@ func (s *EvidenceState) addBash(outcome agent.ToolOutcome, details map[string]an
 			changed = true
 		}
 	}
-	if outcome.Result.Mutates {
+	// A command whose paths the runtime can attribute is recorded per path by
+	// addCommandMutation. Only a change with no trustworthy path is recorded
+	// as one unattributed command item: adding both would make an attributed
+	// change look unattributed and turn a scoped objective into a false scope
+	// violation.
+	attributed := len(outcome.Result.AffectedPaths) > 0 || cleanPath(detailString(details, "path")) != ""
+	if outcome.Result.Mutates && !attributed {
 		id := "mutation:" + digest(idKey)
 		if s.upsert(EvidenceItem{
 			ID:         id,

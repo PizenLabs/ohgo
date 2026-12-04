@@ -8,7 +8,6 @@ import (
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
-	"github.com/PizenLabs/ohgo/internal/security"
 	"github.com/PizenLabs/ohgo/internal/tokens"
 )
 
@@ -235,14 +234,14 @@ func summarizeTurns(metrics *runMetrics, turns []agent.Turn) {
 			if outcome.Result.CandidateRejected {
 				metrics.CandidateRejections++
 			}
-			if outcome.Authorization != nil && outcome.Authorization.Outcome == security.OutcomeDeny {
+			if outcome.Refused() {
 				metrics.AuthorizationRefusals++
 			}
 			if outcome.Result.IsError {
 				if !outcome.Refused() {
 					metrics.FailedCalls++
 				}
-			} else {
+			} else if !outcome.Refused() {
 				metrics.SuccessfulCalls++
 			}
 			if isSearchTool(outcome.ToolName) {

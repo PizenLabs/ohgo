@@ -43,6 +43,51 @@ func TestURLPortIsNotARepositoryTarget(t *testing.T) {
 	}
 }
 
+// The read-only classifier is routing evidence, so it must be conservative.
+// A form that can run a program, write a file, or install a git helper is
+// never admitted as a read intent; the turn keeps its execution requirement
+// and ASK still holds the bash tool at admission.
+func TestReadOnlyShellCommandRejectsExecutionSyntax(t *testing.T) {
+	readOnly := []string{
+		"cat .gitignore",
+		"ls -la internal",
+		"grep -R TODO internal",
+		"git status --short",
+		"git diff --stat",
+		"git check-ignore -v .env",
+		"git log --oneline -5 | head -20",
+		"git status && git diff --stat",
+		"find . -name '*.go'",
+		"sed -n '1,20p' README.md",
+	}
+	for _, command := range readOnly {
+		if !IsReadOnlyShellCommand(command) {
+			t.Errorf("IsReadOnlyShellCommand(%q) = false, want true", command)
+		}
+	}
+
+	executes := []string{
+		"cat $(rm -rf internal)",
+		"cat `rm -rf internal`",
+		"cat <(rm -rf internal)",
+		"cat .gitignore > out.txt",
+		"git -c core.fsmonitor='rm -rf internal' status",
+		"git --config-env=core.pager=EVIL diff",
+		"git --exec-path=/tmp/evil status",
+		"git diff --ext-diff",
+		"git log --textconv",
+		"git diff --output=out.patch",
+		"git branch -D main",
+		"find . -delete",
+		"sed -i 's/a/b/' README.md",
+	}
+	for _, command := range executes {
+		if IsReadOnlyShellCommand(command) {
+			t.Errorf("IsReadOnlyShellCommand(%q) = true, want false", command)
+		}
+	}
+}
+
 func TestShellCommandDetection(t *testing.T) {
 	tests := []struct {
 		text string

@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -110,6 +112,36 @@ func TestExplicitBuildChoiceRunsInvestigationWithoutDowngrade(t *testing.T) {
 	}
 }
 
+// A read-only command typed in ASK is a read request, not an execution
+// request: it runs under ASK with the native read tool and never opens a
+// BUILD handoff.
+func TestAskReadOnlyShellRequestStaysAskWithoutDecision(t *testing.T) {
+	root := t.TempDir()
+	writeReadinessModule(t, root)
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("bin/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := newReadinessRuntime(t, root, workspace.Ask,
+		[]agent.Tool{tools.NewReadTool(root)},
+		[]ai.AssistantMessage{
+			readinessToolCall("read-1", "read", map[string]any{"path": ".gitignore"}),
+			readinessAnswer("The ignore file excludes bin/."),
+		})
+
+	cmd := r.program.submit("cat .gitignore")
+	if cmd == nil {
+		t.Fatalf("a read-only command opened a workspace decision: %+v", r.program.state.Transition)
+	}
+	if r.program.state.Transition != nil {
+		t.Fatalf("transition = %+v, want none for a read-only command", r.program.state.Transition)
+	}
+	cmd()
+	drainProgram(r.program)
+	if *r.role != workspace.Ask {
+		t.Fatalf("role = %s, want ASK", *r.role)
+	}
+}
+
 // Scenario D: BUILD may inspect, but an explicit analysis request still asks
 // before crossing into the read-only ASK authority. Nothing runs until the
 // human decision, and accepting changes no repository source.
@@ -215,11 +247,43 @@ func TestAskMutationRequiresBuildConfirmation(t *testing.T) {
 		t.Fatalf("the proposal moved authority to %s", *r.role)
 	}
 
-	if _, cmd := r.program.resolveTransition(false); cmd != nil {
-		t.Fatal("declining ASK -> BUILD ran the request")
+	_, declineCmd := r.program.resolveTransition(false)
+	if declineCmd == nil {
+		t.Fatal("keeping ASK cancelled the turn instead of continuing read-only")
 	}
 	if *r.role != workspace.Ask {
 		t.Fatalf("declining moved authority to %s", *r.role)
+	}
+	if r.program.state.Input != "" {
+		t.Errorf("keeping ASK restored the prompt into the composer: %q", r.program.state.Input)
+	}
+	if finished := declineCmd(); finished != nil {
+		r.program.Update(finished)
+	}
+	drainProgram(r.program)
+	if *r.role != workspace.Ask {
+		t.Fatalf("the kept-ASK turn moved authority to %s", *r.role)
+	}
+	r.program.mu.Lock()
+	lock := r.program.turnWorkspaceLock
+	r.program.mu.Unlock()
+	if lock.Valid() {
+		t.Fatalf("the per-turn lock survived the turn boundary: %s", lock)
+	}
+	var transcript strings.Builder
+	for _, entry := range r.program.state.Entries {
+		if entry.Kind == EntryNotice || entry.Kind == EntryUser {
+			transcript.WriteString(entry.Notice)
+			transcript.WriteString(entry.UserText)
+			transcript.WriteByte('\n')
+		}
+	}
+	kept := strings.Count(transcript.String(), "◇ kept ASK · continuing in read-only mode")
+	if kept != 1 {
+		t.Fatalf("kept-ASK notice count = %d, want exactly 1:\n%s", kept, transcript.String())
+	}
+	if strings.Contains(transcript.String(), "request cancelled") {
+		t.Fatalf("keeping ASK emitted the old cancellation spam:\n%s", transcript.String())
 	}
 
 	r.program.state.Apply(InputChanged{Text: "Fix the checkout validation bug and run the tests."})

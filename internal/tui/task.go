@@ -81,6 +81,11 @@ type TaskResume struct {
 	Status       string
 	Objective    string
 	ReviewReason string
+	// WorkSummary describes what the work established at the last review
+	// boundary, in observed terms. It is separate from ReviewReason: a review
+	// may mean "work unresolved" or "verified work, answer not published". It is
+	// read-only evidence and never a completion claim.
+	WorkSummary string
 	// Conclusion is the terminal semantic outcome of the last review, when the
 	// runtime could not continue that run. It is read-only.
 	Conclusion *agent.RunConclusion
@@ -227,6 +232,11 @@ type TaskHooks struct {
 	// from the deterministic answer audits; they are empty for lifecycle
 	// reviews, which have no claim list.
 	NeedsReview func(reason string, issues []contract.GroundingIssue) TaskProjection
+	// NeedsReviewWithProof records the review with the work proof the runtime
+	// established. The lifecycle stays NEEDS_REVIEW; the proof is evidence for
+	// the terminal projection and the resume summary, never a completion claim.
+	// Nil falls back to NeedsReview without a durable proof.
+	NeedsReviewWithProof func(reason string, issues []contract.GroundingIssue, proof agent.Proof) TaskProjection
 	// ReviewUnresolved records a NEEDS_REVIEW transition whose run cannot
 	// continue and whose semantic outcome is UNRESOLVED. The task stays
 	// resumable; the conclusion is the terminal explanation this run owes the
@@ -661,6 +671,10 @@ func taskStatusText(task TaskResume, includeID bool) string {
 	if task.ReviewReason != "" && strings.EqualFold(task.Status, "NEEDS_REVIEW") {
 		sb.WriteString("\nneeds review: ")
 		sb.WriteString(task.ReviewReason)
+	}
+	if task.WorkSummary != "" && strings.EqualFold(task.Status, "NEEDS_REVIEW") {
+		sb.WriteString("\nwork: ")
+		sb.WriteString(task.WorkSummary)
 	}
 	if task.Conclusion != nil && strings.EqualFold(task.Status, "NEEDS_REVIEW") {
 		sb.WriteString("\nconclusion: ")

@@ -59,7 +59,12 @@ func printTurn(out io.Writer, turn agent.Turn) {
 	}
 	for _, outcome := range turn.Results {
 		status := "ok"
-		if outcome.Result.IsError {
+		switch {
+		case outcome.Guarded():
+			status = "guarded"
+		case outcome.Declined():
+			status = "declined"
+		case outcome.Result.IsError:
 			status = "error"
 		}
 		_, _ = fmt.Fprintf(out, "  %s %s [%s]\n", status, outcome.ToolName, outcome.CallID)

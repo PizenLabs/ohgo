@@ -6,10 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	linediff "github.com/PizenLabs/ohgo/internal/diff"
 )
 
 // Op names a recovery operation.
@@ -168,6 +172,16 @@ type editTransaction struct {
 	changes    []Change
 	published  bool
 	done       bool
+	// observed is the workspace tree the last Observe returned. It is
+	// separate from before: the checkpoint keeps the run-start state for its
+	// undo point, while an observation advances only the attribution
+	// baseline, so two opaque commands are not charged for the same change.
+	observed *Tree
+	// content caches the last text observed for a changed path, so a second
+	// change to the same file shows that batch's delta instead of a cumulative
+	// diff from the checkpoint.
+	content      map[string]string
+	contentBytes int
 }
 
 // Commit observes the post-mutation workspace and publishes the checkpoint.
@@ -218,6 +232,151 @@ func (t *editTransaction) Mutation() (agent.MutationProvenance, bool) {
 		FinalTree:    t.after.Hash(),
 		Changes:      changes,
 	}, true
+}
+
+// Limits for one workspace observation. The transcript truncates an expanded
+// diff at 64 KiB, so the observation never hands it more than that; a file
+// larger than one MiB is not rendered inline.
+const (
+	observeDiffLimit    = 64 << 10
+	observeContentLimit = 1 << 20
+	observeContentTotal = 4 << 20
+)
+
+// Observe reports the workspace changes since the last observation and
+// advances that baseline. It does not publish the checkpoint.
+//
+// The loop asks after a batch that ran a write-capable process. The captured
+// boundary is what makes an opaque interpreter's write attributable: the diff
+// is a fact about the workspace, not a reading of the command text. A failed
+// scan returns the error and leaves the baseline where it was, so the next
+// observation still reports the change instead of silently accepting it.
+func (t *editTransaction) Observe(ctx context.Context) (agent.WorkspaceObservation, error) {
+	if t == nil || t.done {
+		return agent.WorkspaceObservation{}, nil
+	}
+	c := t.controller
+	c.store.mu.Lock()
+	current, err := c.store.scannerFor(c.scope.Root).Scan(ctx, nil)
+	c.store.mu.Unlock()
+	if err != nil {
+		return agent.WorkspaceObservation{}, fmt.Errorf("recovery: observe workspace: %w", err)
+	}
+	baseline := t.observed
+	if baseline == nil {
+		baseline = t.before
+	}
+	changes := definitionStableDiff(baseline, current)
+	t.observed = current
+	if len(changes) == 0 {
+		return agent.WorkspaceObservation{}, nil
+	}
+	observation := agent.WorkspaceObservation{}
+	var rendered strings.Builder
+	for _, change := range changes {
+		observation.Changes = append(observation.Changes, agent.MutationChange{
+			Path:   change.Path,
+			Status: string(change.Status),
+		})
+		if rendered.Len() >= observeDiffLimit {
+			continue
+		}
+		rendered.WriteString(t.changeDiff(change))
+	}
+	observation.Diff = rendered.String()
+	if len(observation.Diff) > observeDiffLimit {
+		observation.Diff = observation.Diff[:observeDiffLimit]
+	}
+	return observation, nil
+}
+
+// changeDiff renders one observed change as a canonical unified diff.
+//
+// The before side is the text the previous observation ended with, falling
+// back to the checkpoint's blob. A binary, oversized, or symlinked path
+// produces no diff text; the change itself is still reported.
+func (t *editTransaction) changeDiff(change Change) string {
+	path := change.Path
+	var before, after string
+	if change.Status != ChangeAdded {
+		text, ok := t.beforeText(path)
+		if !ok {
+			return ""
+		}
+		before = text
+	}
+	if change.Status != ChangeDeleted {
+		text, ok := t.workspaceText(path)
+		if !ok {
+			return ""
+		}
+		after = text
+		t.rememberContent(path, after)
+	}
+	hunks := linediff.Unified(before, after, 3)
+	if strings.TrimSpace(hunks) == "" {
+		return ""
+	}
+	oldHeader, newHeader := "a/"+path, "b/"+path
+	if change.Status == ChangeAdded {
+		oldHeader = "/dev/null"
+	}
+	if change.Status == ChangeDeleted {
+		newHeader = "/dev/null"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "diff --git a/%s b/%s\n--- %s\n+++ %s\n", path, path, oldHeader, newHeader)
+	b.WriteString(hunks)
+	return b.String()
+}
+
+// beforeText returns the text the path had at the previous observation.
+func (t *editTransaction) beforeText(path string) (string, bool) {
+	if text, ok := t.content[path]; ok {
+		return text, true
+	}
+	entry, ok := t.before.Lookup(path)
+	if !ok || entry.Kind != KindFile || entry.Size > observeContentLimit {
+		return "", false
+	}
+	text, err := readBlobString(t.controller.store, entry.Hash)
+	if err != nil || len(text) > observeContentLimit || !utf8.ValidString(text) {
+		return "", false
+	}
+	return text, true
+}
+
+// workspaceText returns the path's current text, or false when it is not a
+// regular text file this observation can render.
+func (t *editTransaction) workspaceText(path string) (string, bool) {
+	full := filepath.Join(t.controller.scope.Root, filepath.FromSlash(path))
+	info, err := os.Stat(full)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > observeContentLimit {
+		return "", false
+	}
+	data, err := os.ReadFile(full)
+	if err != nil || !utf8.Valid(data) {
+		return "", false
+	}
+	return string(data), true
+}
+
+// rememberContent caches the text a change left behind. The cache is bounded;
+// a run that rewrites more than the bound falls back to the checkpoint blob,
+// which can make a repeated change's diff cumulative but never invent content.
+func (t *editTransaction) rememberContent(path, text string) {
+	if t.content == nil {
+		t.content = map[string]string{}
+	}
+	if previous, ok := t.content[path]; ok {
+		t.contentBytes -= len(previous)
+	}
+	if t.contentBytes+len(text) > observeContentTotal {
+		t.content = map[string]string{}
+		t.contentBytes = 0
+	}
+	t.content[path] = text
+	t.contentBytes += len(text)
 }
 
 // MarkVerification returns the workspace identity at a successful check.

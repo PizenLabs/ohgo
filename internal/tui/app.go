@@ -475,6 +475,11 @@ type Program struct {
 	// turnSeq issues turn identities. Guarded by mu: runTurn increments it
 	// off the update goroutine while cancelTurnNow reads state on it.
 	turnSeq int
+	// turnWorkspaceLock pins the in-flight turn to the authority the human
+	// chose, including a kept ASK decision that must stay read-only even when
+	// the open task's persisted contract grants more. Empty means the turn is
+	// not explicitly locked. Guarded by mu.
+	turnWorkspaceLock workspace.Workspace
 	// turnSuggestion and turnExecuted carry the settled turn's sliced context
 	// from runTurn (off the UI goroutine) to the turnFinishedMsg handler, which
 	// owns the decision to request. Guarded by mu.
@@ -1149,6 +1154,22 @@ func (p *Program) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return p, nil
 
 	case turnFinishedMsg:
+		// A completion from an older turn must not drain the current turn's
+		// queue, request its suggestion, or clear the current turn's lock.
+		// Compare against the identity allocated by beginTurn, not the state
+		// sequence: a new turn can be allocated before its UserSubmitted event
+		// reaches the reducer, and that window must not admit a late finish.
+		p.mu.Lock()
+		latest := p.turnSeq
+		p.mu.Unlock()
+		if m.seq != 0 && m.seq != latest {
+			return p, nil
+		}
+		if m.seq != 0 {
+			p.mu.Lock()
+			p.turnWorkspaceLock = ""
+			p.mu.Unlock()
+		}
 		// The turn the confirmation guarded is over. Disarm before draining so
 		// a queued prompt cannot inherit a stale double-tap warning.
 		p.state.resetInterruptConfirm()
@@ -5304,12 +5325,13 @@ func (p *Program) startTurn(text string) tea.Cmd {
 // the centered selector. The choice is captured by the command, not shared
 // state, so another input cannot consume or overwrite it before execution.
 func (p *Program) startTurnWithChoice(text string, choice workspace.Workspace) tea.Cmd {
+	p.resetTurnLock(choice)
+	seq := p.beginTurn()
 	return func() tea.Msg {
-		p.runTurnWithChoice(text, choice)
+		p.executeTurn(text, choice, seq)
 		p.mu.Lock()
 		suggestion := p.turnSuggestion
 		executed := p.turnExecuted
-		seq := p.turnSeq
 		p.turnSuggestion = nil
 		p.mu.Unlock()
 		return turnFinishedMsg{suggestion: suggestion, seq: seq, executed: executed}
@@ -5373,14 +5395,31 @@ func (p *Program) resolveTransition(accept bool) (tea.Model, tea.Cmd) {
 	}
 	p.state.Apply(TransitionResolved{})
 	if !accept {
-		// Declining a widening handoff must not run work the current ASK
-		// authority cannot perform. Declining a narrowing decision (BUILD or
-		// FUZZ -> ASK) simply keeps the capable current workspace; cancelling
-		// the request would make a harmless preference into a dead end.
+		// Declining a narrowing decision (BUILD or FUZZ -> ASK) keeps the
+		// capable current workspace; cancelling the request would make a
+		// harmless preference into a dead end.
 		if pending.Kind == TransitionKindWorkspace {
 			return p, p.startTurn(text)
 		}
-		p.state.Apply(Notice{Text: "request cancelled; choose its workspace explicitly, then resend"})
+		// Declining a widening handoff from ASK is the "Keep ASK" boundary: the
+		// session stays read-only and the turn continues under ASK. The agent
+		// answers or proposes diffs in text; every execution or mutation call
+		// is held by the gate as `guarded`, so no second escalation is needed
+		// and the turn is never cancelled.
+		current := strings.ToLower(strings.TrimSpace(pending.Current))
+		if p.workspace.Current != nil {
+			current = strings.ToLower(strings.TrimSpace(p.workspace.Current()))
+		}
+		if current == workspace.Ask.String() {
+			p.state.Apply(Notice{Text: "◇ kept ASK · continuing in read-only mode"})
+			// The prompt becomes the running turn, so it leaves the composer
+			// now rather than leaking back as a queued draft.
+			p.state.Apply(InputChanged{Text: ""})
+			return p, p.startTurnWithChoice(text, workspace.Ask)
+		}
+		// A widening prompt from a non-ASK workspace has no capable current
+		// authority to fall back on. Preserve the request rather than run it
+		// under authority the human declined.
 		p.restoreAuthorityRequest(text)
 		return p, nil
 	}
@@ -5922,17 +5961,53 @@ func (p *Program) releasePromptScratch(old, next *session.Session) {
 // It never touches the queue: shifting state off the update goroutine would
 // race the renderer, so the shift waits for turnFinishedMsg.
 func (p *Program) runTurn(text string) {
-	p.runTurnWithChoice(text, "")
+	p.resetTurnLock("")
+	seq := p.beginTurn()
+	p.executeTurn(text, "", seq)
 }
 
 func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
+	p.resetTurnLock(choice)
+	seq := p.beginTurn()
+	p.executeTurn(text, choice, seq)
+}
+
+// resetTurnLock binds the next turn to an explicit choice, or clears any lock
+// a previous turn carried. A new turn always supersedes the previous lock:
+// otherwise a dropped stale completion could leave a kept-ASK lock in force
+// for an unrelated objective.
+func (p *Program) resetTurnLock(choice workspace.Workspace) {
 	p.mu.Lock()
+	if choice.Valid() {
+		p.turnWorkspaceLock = choice
+	} else {
+		p.turnWorkspaceLock = ""
+	}
+	p.mu.Unlock()
+}
+
+// beginTurn allocates the turn identity before the turn's goroutine starts.
+// The identity is captured by the caller, so a late completion can never
+// re-label itself with a newer turn's sequence.
+func (p *Program) beginTurn() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.turnSeq++
-	seq := p.turnSeq
 	p.turnSuggestion = nil
 	p.turnExecuted = false
-	p.mu.Unlock()
+	return p.turnSeq
+}
 
+// executeTurn runs one turn under the identity captured by beginTurn.
+func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) {
+	// A kept-ASK decision pins the turn even when a caller starts it without
+	// an explicit per-turn choice. The lock is cleared at the turn boundary,
+	// so it can never narrow a later turn.
+	if !choice.Valid() {
+		p.mu.Lock()
+		choice = p.turnWorkspaceLock
+		p.mu.Unlock()
+	}
 	// The submitted prompt names the session before anything else runs. The
 	// label is derived locally, so it lands in the roster immediately and no
 	// title request can compete with the turn or spend tokens.
@@ -6805,8 +6880,13 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	var action = taskActionNone
 	var reason string
 	var reviewIssues []contract.GroundingIssue
+	// proof is what the work established, independent of the verdict. A review
+	// can mean "work unresolved" or "verified work, no publishable answer"; the
+	// footer and the durable task must not collapse those.
+	var proof agent.Proof
 	if !ephemeral {
-		action, reason, reviewIssues = turnTaskOutcomeForAuthority(err, turns, intent, targetSnapshot, p.completionResolver, evidenceReview, priorChange, provenance, mutations, activeAuthority, limit)
+		out := classifyTaskOutcomeForAuthority(err, turns, intent, targetSnapshot, p.completionResolver, evidenceReview, priorChange, provenance, mutations, activeAuthority, limit)
+		action, reason, reviewIssues, proof = out.Action, out.Reason, out.Issues, out.Proof
 	}
 	// The turn boundary is also the evidence boundary. The loop projects
 	// before each request, but a run that stopped on a deadline, a turn limit,
@@ -6959,14 +7039,23 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 			if !state.finished || !state.started {
 				text, truncated := TruncateForDisplay(outcome.Result.Text, toolOutputLimit)
 				path, operation, diff := MutationMetadata(outcome.Result.Details)
+				summary := CompactResultSummary(outcome.Result.Text, outcome.Result.IsError)
+				switch {
+				case outcome.Guarded():
+					summary = guardedToolSummary(outcome.Authorization.Authority)
+				case outcome.Declined():
+					summary = "declined · approval withheld"
+				}
 				p.publish(ToolFinished{
 					ID:        outcome.CallID,
 					Text:      text,
-					Summary:   CompactResultSummary(outcome.Result.Text, outcome.Result.IsError),
+					Summary:   summary,
 					Diff:      diff,
 					Path:      path,
 					Operation: operation,
 					IsError:   outcome.Result.IsError,
+					Guarded:   outcome.Guarded(),
+					Declined:  outcome.Declined(),
 					Truncated: truncated,
 					Chart:     chartInput(outcome.Result.Details),
 					At:        time.Now(),
@@ -7084,16 +7173,7 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 		// completion proof is recorded.
 		p.SyncTask()
 	case taskActionReview:
-		reviewed := false
-		if conclusion != nil && p.task.ReviewUnresolved != nil {
-			p.PublishTask(p.task.ReviewUnresolved(reason, reviewIssues, *conclusion))
-			reviewed = true
-		} else if p.task.NeedsReview != nil {
-			p.PublishTask(p.task.NeedsReview(reason, reviewIssues))
-			reviewed = true
-		} else if p.task.Pause != nil {
-			p.PublishTask(p.task.Pause(reason))
-		}
+		reviewed := p.publishReviewBoundary(reason, reviewIssues, conclusion, proof)
 		// A run that could not establish its verification and produced no
 		// committed answer owes the user an outcome, not only a review footer.
 		// The conclusion is runtime-authored and labelled; it is not a model
@@ -7184,7 +7264,7 @@ func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	// The terminal verdict is the single footer of the turn. The decision is
 	// derived from the runtime's own action, never from the model's closing
 	// sentence; a cancelled turn is closed by TurnCancelled in the same slot.
-	footer := turnFooterForOutcome(action, reason, reviewNotice, loopErr, turns, activeAuthority)
+	footer := turnFooterForOutcome(action, reason, reviewNotice, loopErr, turns, activeAuthority, proof)
 	p.publishCritical(AssistantDone{
 		Seq:    seq,
 		At:     time.Now(),
@@ -7223,6 +7303,33 @@ func turnExecuted(turns []agent.Turn) bool {
 		if len(turn.Results) > 0 {
 			return true
 		}
+	}
+	return false
+}
+
+// publishReviewBoundary records the one review transition and reports whether
+// a durable task accepted it.
+//
+// It is separate from the turn reconciler so the work proof is part of the
+// transition contract, not an optional decoration added later. A rejected
+// answer carries the proof when the host can store it; a conclusion review
+// keeps its UNRESOLVED outcome and never inherits a stale proof.
+func (p *Program) publishReviewBoundary(reason string, issues []contract.GroundingIssue, conclusion *agent.RunConclusion, proof agent.Proof) bool {
+	switch {
+	case conclusion != nil && p.task.ReviewUnresolved != nil:
+		p.PublishTask(p.task.ReviewUnresolved(reason, issues, *conclusion))
+		return true
+	case p.task.NeedsReviewWithProof != nil && proof.Answer == agent.AnswerRejected:
+		// The work proof is durable evidence, not a second verdict: the task
+		// stays NEEDS_REVIEW, while a resume can still say the fix was verified
+		// and only the answer was withheld.
+		p.PublishTask(p.task.NeedsReviewWithProof(reason, issues, proof))
+		return true
+	case p.task.NeedsReview != nil:
+		p.PublishTask(p.task.NeedsReview(reason, issues))
+		return true
+	case p.task.Pause != nil:
+		p.PublishTask(p.task.Pause(reason))
 	}
 	return false
 }

@@ -16,6 +16,9 @@ type Reflection struct {
 	Decisions int
 	// Denials is how many the human refused.
 	Denials int
+	// Guarded is how many calls the workspace policy protected by holding
+	// them back. It is not an execution failure and not a human denial.
+	Guarded int
 	// Failures is how many executed actions failed.
 	Failures int
 	// HighRisk is how many sensitive or destructive decisions the human saw.
@@ -36,6 +39,8 @@ func Reflect(observations []Observation) Reflection {
 	r := Reflection{Decisions: len(observations)}
 	for _, obs := range observations {
 		switch obs.Outcome {
+		case security.OutcomeGuarded:
+			r.Guarded++
 		case security.OutcomeDeny:
 			r.Denials++
 		case security.OutcomeApprove:
@@ -51,12 +56,12 @@ func Reflect(observations []Observation) Reflection {
 		r.Reason = "not enough decisions to reflect on"
 		return r
 	}
-	if r.Denials == 0 && r.Failures == 0 && r.HighRisk < 2 {
+	if r.Denials == 0 && r.Guarded == 0 && r.Failures == 0 && r.HighRisk < 2 {
 		r.Reason = "no consequential decision to reflect on"
 		return r
 	}
 	r.Value = true
-	r.Reason = "the task exercised judgment: denials, failures, or repeated high-risk decisions"
+	r.Reason = "the task exercised judgment: guarded calls, denials, failures, or repeated high-risk decisions"
 	return r
 }
 
@@ -68,7 +73,7 @@ func Reflect(observations []Observation) Reflection {
 func (r Reflection) Message() string {
 	return fmt.Sprintf(
 		"learning checkpoint (non-blocking)\n"+
-			"%d decisions · %d denied · %d failed · %d high-risk\n"+
+			"%d decisions · %d guarded · %d failed · %d high-risk\n"+
 			"Reflect: which evidence changed your call? /activity shows the trail.",
-		r.Decisions, r.Denials, r.Failures, r.HighRisk)
+		r.Decisions, r.Guarded, r.Failures, r.HighRisk)
 }

@@ -412,3 +412,77 @@ func TestExecutionFromEvidenceClearsFailureRecoveredByLaterCheck(t *testing.T) {
 		t.Fatalf("a failure after the last check was treated as recovered: %+v", execution.PendingFailures)
 	}
 }
+
+// A verification plan the control plane refuses did not observe anything: the
+// endpoint belonged to another process, so the runtime declined to attribute
+// it. Charging that control decision to the verification window can exhaust the
+// run before the model can retry the same assertions without the service block.
+func TestRefusedVerificationPlanDoesNotConsumeTheVerificationWindow(t *testing.T) {
+	shape := BuildShape(readContract("Write README.md."), ShapeParams{Authority: "build"})
+	evidence := NewEvidenceState()
+	evidence.ObserveOutcome(writeEvidence("write-1", "README.md"))
+	projector := NewProjector(shape, evidence, RepositoryFacts{Go: true})
+	tools := []agent.Tool{
+		testTool{name: "read", tier: agent.TierRead},
+		testTool{name: "write", tier: agent.TierWrite},
+		testTool{name: "bash", tier: agent.TierExec},
+	}
+	refused := func(id string) agent.Turn {
+		return agent.Turn{Results: []agent.ToolOutcome{{
+			CallID:   id,
+			ToolName: "verify",
+			Result: agent.Result{
+				Text:    "service refused: readiness endpoint 127.0.0.1:8765 was already accepting connections",
+				IsError: true, Refused: true,
+				Details: map[string]any{"verification": map[string]any{"status": "FAILED"}},
+			},
+		}}}
+	}
+	request := func(turns []agent.Turn) agent.ProjectionResult {
+		return projector.Project(agent.ProjectionRequest{
+			Messages: []agent.Message{agent.UserMessage{Text: shape.Objective}},
+			Turns:    turns,
+			Tools:    tools,
+			System:   []ai.SystemPromptBlock{{Text: "base"}},
+		})
+	}
+
+	var turns []agent.Turn
+	first := request(turns)
+	if first.Report.Stage != string(StageVerify) {
+		t.Fatalf("first projection stage = %s, want verify", first.Report.Stage)
+	}
+	baseline := first.Report.VerificationTurns
+
+	var projected agent.ProjectionResult
+	for turn := range MaxVerifyObservationTurns * 2 {
+		turns = append(turns, refused("refused-"+itoa(turn)))
+		projected = request(turns)
+		if projected.Report.Terminal {
+			t.Fatalf("a control refusal consumed the verification window: %+v", projected.Report)
+		}
+	}
+	if projected.Report.VerificationTurns != baseline {
+		t.Fatalf("refused plans advanced the verification window from %d to %d",
+			baseline, projected.Report.VerificationTurns)
+	}
+
+	// The same window still bounds genuine verification turns: a read observes
+	// the workspace and is not a control refusal.
+	terminal := false
+	for turn := range MaxVerifyObservationTurns + 1 {
+		turns = append(turns, readTurn("wait-"+itoa(turn), "README.md", "1\t# Project"))
+		projected = request(turns)
+		if projected.Report.Terminal {
+			terminal = true
+			break
+		}
+	}
+	if !terminal {
+		t.Fatalf("the verification window stopped bounding real turns: %+v", projected.Report)
+	}
+	if projected.Report.VerificationTurns <= MaxVerifyObservationTurns {
+		t.Fatalf("verification turns = %d, want more than %d",
+			projected.Report.VerificationTurns, MaxVerifyObservationTurns)
+	}
+}

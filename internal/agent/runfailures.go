@@ -58,9 +58,13 @@ var (
 const (
 	ToolFailureUnsupported   = "tool_unsupported"
 	ToolFailureAuthorization = "tool_authorization_denied"
-	ToolFailureDispatch      = "tool_dispatch_failed"
-	ToolFailureStart         = "tool_start_failed"
-	ToolFailureRuntime       = "tool_runtime_failed"
+	// ToolFailureGuarded is a call the live workspace held back to protect its
+	// boundary. Nothing ran and no capability failed; the model receives the
+	// guard directive as a refusal, not as an execution error.
+	ToolFailureGuarded  = "workspace_guarded"
+	ToolFailureDispatch = "tool_dispatch_failed"
+	ToolFailureStart    = "tool_start_failed"
+	ToolFailureRuntime  = "tool_runtime_failed"
 	// ToolFailureCommand is a command that ran to completion and returned a
 	// non-zero exit status. The process started, produced output, and reported
 	// a result; nothing about the runtime is broken. It is a negative

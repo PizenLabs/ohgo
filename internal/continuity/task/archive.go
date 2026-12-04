@@ -299,6 +299,8 @@ func sanitizeArchived(file *archivedFile) archiveRepairs {
 		file.Progress.ReviewReason = ""
 		file.Task.ReviewIssues = nil
 		file.Progress.ReviewIssues = nil
+		file.Task.ReviewProof = nil
+		file.Progress.ReviewProof = nil
 	}
 	// A conclusion is current state only at an open review boundary. Any
 	// other archived status, or a conclusion that no longer validates, is

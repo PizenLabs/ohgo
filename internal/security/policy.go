@@ -2,6 +2,7 @@ package security
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -28,6 +29,11 @@ const (
 	RuleCapabilityNotPermitted = "capability_not_permitted"
 	// RuleMutationNotPermitted marks a mutation the authority forbids.
 	RuleMutationNotPermitted = "mutation_not_permitted"
+	// RuleWorkspaceGuarded marks a capability the workspace holds back to
+	// protect its boundary. It is a refusal, not an execution failure.
+	RuleWorkspaceGuarded = "workspace_guarded"
+	// RuleApprovalRejected marks a human refusal at the approval boundary.
+	RuleApprovalRejected = "approval_rejected"
 	// RuleOutsideWorkspace marks a filesystem target outside the workspace.
 	RuleOutsideWorkspace = "outside_workspace"
 	// RuleGrant marks a decision satisfied by an existing grant.
@@ -64,19 +70,31 @@ func (Policy) Evaluate(req Request, auth Authority, grant *Grant) Decision {
 		Risk:             req.Risk,
 		Mutates:          req.Mutates && !req.Capability.External(),
 		ExternalMutation: req.Mutates && req.Capability.External(),
+		Authority:        authorityName(auth),
 	}
 
 	if !req.Capability.Known() {
 		return deny(decision, RuleUnknownCapability,
 			fmt.Sprintf("unknown capability %q", req.Capability))
 	}
-	if auth == nil || !auth.Permits(req.Capability) {
+	if auth == nil || strings.TrimSpace(auth.Name()) == "" {
+		return deny(decision, RuleCapabilityNotPermitted,
+			fmt.Sprintf("%s is not permitted by an unresolved authority", req.Capability))
+	}
+	if !auth.Permits(req.Capability) {
+		// A capability the workspace itself withholds is protection, not a
+		// failure. Unknown capabilities and an unresolved authority stay a
+		// plain denial: those are not the workspace boundary doing its job.
+		if guardedCapability(req.Capability) {
+			return guard(decision, RuleWorkspaceGuarded,
+				fmt.Sprintf("%s is held by the %s authority", req.Capability, authorityName(auth)))
+		}
 		return deny(decision, RuleCapabilityNotPermitted,
 			fmt.Sprintf("%s is not permitted by the %s authority", req.Capability, authorityName(auth)))
 	}
 	if req.Mutates && !auth.Permits(CapabilityWrite) {
-		return deny(decision, RuleMutationNotPermitted,
-			fmt.Sprintf("the %s authority cannot change the workspace", authorityName(auth)))
+		return guard(decision, RuleMutationNotPermitted,
+			fmt.Sprintf("the %s authority protects the working tree from mutation", authorityName(auth)))
 	}
 	if req.Capability.Filesystem() && req.Scope.Class == ScopeOutside {
 		return deny(decision, RuleOutsideWorkspace,
@@ -120,6 +138,25 @@ func deny(d Decision, rule, reason string) Decision {
 	d.Rule = rule
 	d.Reason = reason
 	return d
+}
+
+// guard fills a decision with a workspace-protection refusal.
+func guard(d Decision, rule, reason string) Decision {
+	d.Outcome = OutcomeGuarded
+	d.Rule = rule
+	d.Reason = reason
+	return d
+}
+
+// guardedCapability reports whether a capability is one a workspace protects
+// by holding it back, rather than one the policy cannot classify.
+func guardedCapability(c Capability) bool {
+	switch c {
+	case CapabilityWrite, CapabilityExec, CapabilityExternalMCPExecute,
+		CapabilityExternalMCPMutate, CapabilityExternalBrowserMutate:
+		return true
+	}
+	return false
 }
 
 // authorityName names the authority for a message, tolerating a nil authority.

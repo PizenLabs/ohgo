@@ -60,3 +60,27 @@ type VerificationMarker interface {
 	// state. It must not mutate the workspace.
 	MarkVerification(ctx context.Context) (string, error)
 }
+
+// WorkspaceObservation is the workspace change one tool batch made, as the
+// edit journal observed it.
+type WorkspaceObservation struct {
+	// Changes are the paths the batch added, modified, or deleted.
+	Changes []MutationChange
+	// Diff is the canonical unified diff for those paths. It is empty when the
+	// journal cannot render one (binary content or a non-text file).
+	Diff string
+}
+
+// WorkspaceObserver is an optional transaction capability: it reports the
+// workspace changes since the transaction last observed it, without publishing
+// the checkpoint.
+//
+// The loop asks after a batch that ran a write-capable process. The transaction
+// captured the workspace before the batch, so a difference is what the process
+// changed even though its command text never named a path: a python heredoc, a
+// formatter, or a code generator. This is how those edits become attributable
+// evidence — and, through the tool result the loop annotates, a visible diff —
+// instead of a change the runtime reports it cannot attribute.
+type WorkspaceObserver interface {
+	Observe(ctx context.Context) (WorkspaceObservation, error)
+}

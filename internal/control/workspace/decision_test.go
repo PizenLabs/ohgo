@@ -27,6 +27,12 @@ func TestAnalyzeRequestUsesCapabilityAndStagedStructure(t *testing.T) {
 		{"Reproduce the checkout failure.", CapabilityInvestigate, IntentInvestigate},
 		{"Investigate the project first. If you confirm a concrete issue, fix it.", CapabilityInvestigate, IntentInvestigate},
 		{stagedWorkflowPrompt, CapabilityInvestigate, IntentInvestigate},
+		{"cat .gitignore", CapabilityRead, IntentRead},
+		{"ls -la internal", CapabilityRead, IntentRead},
+		{"git status --short", CapabilityRead, IntentRead},
+		{"git diff --stat && git check-ignore -v .env", CapabilityRead, IntentRead},
+		{"cat .gitignore > out.txt", CapabilityExecute, IntentExecute},
+		{"git branch -D feature", CapabilityExecute, IntentExecute},
 	}
 	for _, tc := range cases {
 		requirement := AnalyzeRequest(tc.text)
@@ -50,6 +56,9 @@ func TestDecideTransitionMatrix(t *testing.T) {
 	}{
 		{"ask read", Ask, Ask, "Explain the checkout flow.", DecisionStay, Ask, false, false},
 		{"ask greeting", Ask, Ask, "hello", DecisionStay, Ask, false, false},
+		{"ask read-only shell", Ask, Ask, "cat .gitignore", DecisionStay, Ask, false, false},
+		{"ask git status", Ask, Ask, "git status --short", DecisionStay, Ask, false, false},
+		{"ask mutating shell", Ask, Ask, "cat .gitignore > out.txt", DecisionConfirm, Build, false, true},
 		{"ask execute", Ask, Ask, "Run the tests.", DecisionConfirm, Build, false, true},
 		{"ask mutation", Ask, Ask, "Fix the checkout bug.", DecisionConfirm, Build, false, true},
 		{"ask investigate", Ask, Ask, "Reproduce the checkout failure.", DecisionConfirm, Fuzz, false, true},
@@ -58,6 +67,7 @@ func TestDecideTransitionMatrix(t *testing.T) {
 		{"build mutation", Build, Build, "Fix the checkout bug.", DecisionStay, Build, false, false},
 		{"build execute", Build, Build, "Run the tests.", DecisionStay, Build, false, false},
 		{"build moderate read", Build, Build, "Check this project.", DecisionStay, Build, false, false},
+		{"build read-only shell", Build, Build, "cat .gitignore", DecisionStay, Build, false, false},
 		{"build strong question", Build, Build, "Why does this work?", DecisionConfirm, Ask, false, true},
 		{"build investigate", Build, Build, "Reproduce the failure under load.", DecisionAutomatic, Fuzz, true, false},
 		{"build staged", Build, Build, stagedWorkflowPrompt, DecisionAutomatic, Fuzz, true, false},
@@ -65,6 +75,7 @@ func TestDecideTransitionMatrix(t *testing.T) {
 		{"fuzz investigate", Fuzz, Fuzz, "Reproduce the failure.", DecisionStay, Fuzz, false, false},
 		{"fuzz execute", Fuzz, Fuzz, "Run the tests.", DecisionStay, Fuzz, false, false},
 		{"fuzz moderate read", Fuzz, Fuzz, "Check this project.", DecisionStay, Fuzz, false, false},
+		{"fuzz read-only shell", Fuzz, Fuzz, "git diff --stat", DecisionStay, Fuzz, false, false},
 		{"fuzz strong question", Fuzz, Fuzz, "Why does this work?", DecisionConfirm, Ask, false, true},
 		{"fuzz staged", Fuzz, Fuzz, stagedWorkflowPrompt, DecisionStay, Fuzz, false, false},
 		// A task authorized for mutation may hand off automatically. A

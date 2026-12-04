@@ -3,6 +3,7 @@ package tools
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -72,7 +73,9 @@ func NewVerifyTool(root string) *VerifyTool {
 			"start a long-running service, wait for HTTP/TCP/output/process "+
 			"readiness, run HTTP, command, and optional headless-browser checks, "+
 			"then stop the service and return compact structured evidence. Use "+
-			"this instead of starting a server and polling it by hand. Browser "+
+			"this instead of starting a server and polling it by hand. A page "+
+			"that is already served does not need a service block: omit it and "+
+			"give each check the URL that is already running. Browser "+
 			"checks are optional and report unsupported when no headless browser "+
 			"is available; they can measure DOM geometry across viewports, sample "+
 			"motion over one cycle, and measure the resolved appearance, so "+
@@ -397,12 +400,22 @@ func (t *VerifyTool) execute(ctx agent.Context, args map[string]any) agent.Resul
 				"status":  "FAILED",
 				"service": startErr.details,
 			}
+			class := agent.ToolFailureStart
+			if startErr.refused {
+				class = ""
+				if endpoint := detailText(startErr.details, "endpoint"); endpoint != "" {
+					if retry, ok := verifyRetryWithoutService(args, endpoint); ok {
+						startErr.text += "\nretry without the service block:\n" + retry
+					}
+				}
+			}
 			return agent.Result{
 				Text:         startErr.text,
 				IsError:      true,
 				Executes:     startErr.executed,
 				Finished:     startErr.executed,
-				FailureClass: agent.ToolFailureStart,
+				FailureClass: class,
+				Refused:      startErr.refused,
 				Details:      details,
 			}
 		}
@@ -487,6 +500,12 @@ type verifyStartError struct {
 	text     string
 	details  map[string]any
 	executed bool
+	// refused marks a control decision about this plan rather than a failed
+	// capability. The workspace cannot perform the invocation as written, and
+	// the capability re-probes the precondition on the next call, so the
+	// failure ledger must not remember the invocation and refuse an identical
+	// retry after the environment changed.
+	refused bool
 }
 
 func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*verifyService, *verifyStartError) {
@@ -587,15 +606,31 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 	service.mu.Unlock()
 	if endpointPreexisting && !waitServiceEndpoint(service, endpoint, verifyAdvertiseGrace) {
 		service.stop(verifyFailed)
+		endpointURL := "http://" + endpoint
 		return nil, &verifyStartError{
+			// The endpoint was already served when this plan started, so a
+			// PASS would observe a process this run does not own. Name both
+			// recoveries: a model that started that server itself (common when
+			// it serves a page by hand before checking it) otherwise cannot
+			// tell that a service block is optional or which process holds
+			// the port, and repeats the same plan until the run gives up.
 			text: fmt.Sprintf("service refused: readiness endpoint %s was already accepting connections before the service started "+
-				"and the service did not advertise it; refusing to observe a process this plan does not own", endpoint),
+				"and the service did not advertise it; refusing to observe a process this plan does not own. "+
+				"Stop the process on %s and retry, or omit the service block and name %s in each check to verify the endpoint that is already running.",
+				endpoint, endpointURL, endpointURL),
 			details: map[string]any{
 				"state":    string(verifyFailed),
 				"command":  plan.Command,
 				"endpoint": endpoint,
 			},
 			executed: true,
+			// The plan named an endpoint it cannot own. Nothing about the
+			// verify capability is unavailable, and the ownership probe runs
+			// again on the next call, so a model that stops the holder or
+			// drops the service block must be allowed to replay the same plan.
+			// Recording an execution failure would refuse that identical plan
+			// forever and leave the change unverifiable.
+			refused: true,
 		}
 	}
 	return service, nil
@@ -606,6 +641,67 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 // accepting connections before the service started, so the common case adds no
 // latency.
 const verifyAdvertiseGrace = time.Second
+
+// detailText returns a trimmed string detail from a start error.
+func detailText(details map[string]any, key string) string {
+	value, _ := details[key].(string)
+	return strings.TrimSpace(value)
+}
+
+// verifyRetryWithoutService converts a refused service plan into the checks it
+// already carried, targeting the endpoint that is already accepting. It never
+// claims the endpoint: the caller only suggests the same assertions without a
+// service block, which is the documented safe way to verify a server the plan
+// did not start.
+//
+// The JSON is returned only when it fits the compact evidence budget. A plan
+// with many checks already got the textual recovery in the refusal; repeating
+// a truncated JSON document would be less usable than the endpoint alone.
+func verifyRetryWithoutService(args map[string]any, endpoint string) (string, bool) {
+	raw, ok := args["checks"].([]any)
+	if !ok || len(raw) == 0 {
+		return "", false
+	}
+	base := "http://" + endpoint
+	checks := make([]any, 0, len(raw))
+	for _, item := range raw {
+		check, ok := item.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		copied := make(map[string]any, len(check))
+		for key, value := range check {
+			copied[key] = value
+		}
+		if kind, _ := copied["kind"].(string); kind != "command" {
+			url, _ := copied["url"].(string)
+			copied["url"] = absoluteVerifyRetryURL(url, base)
+		}
+		checks = append(checks, copied)
+	}
+	encoded, err := json.Marshal(map[string]any{"checks": checks})
+	if err != nil || len(encoded) > 1200 {
+		return "", false
+	}
+	return string(encoded), true
+}
+
+// absoluteVerifyRetryURL rewrites a service-relative check URL against the
+// endpoint that is already accepting. An absolute URL is left untouched; the
+// caller's assertions, not this rewrite, decide what the endpoint must serve.
+func absoluteVerifyRetryURL(raw, base string) string {
+	value := strings.TrimSpace(strings.ReplaceAll(raw, "{url}", base))
+	switch {
+	case value == "":
+		return base + "/"
+	case strings.HasPrefix(value, "http://"), strings.HasPrefix(value, "https://"):
+		return value
+	case strings.HasPrefix(value, "/"):
+		return base + value
+	default:
+		return base + "/" + value
+	}
+}
 
 // waitServiceEndpoint reports whether the service advertises endpoint within
 // timeout. A service that advertises the endpoint is asserting ownership; one
@@ -1107,6 +1203,13 @@ func (t *VerifyTool) runChecks(ctx agent.Context, plan verifyPlan, service *veri
 	run := func(index int) {
 		check := plan.Checks[index]
 		check.URL = expandVerifyURL(check.URL, baseURL, port)
+		if check.Kind != "command" && baseURL != "" {
+			// A page path is the natural way to name a check on the service the
+			// plan just started; it must not fail on a missing scheme after the
+			// runtime already knows the origin. Treat it as relative to the
+			// service, so "index.html" and "{url}/index.html" mean the same.
+			check.URL = resolveCheckURL(check.URL, baseURL)
+		}
 		if check.Kind != "command" && check.URL == "" && baseURL != "" {
 			check.URL = baseURL
 		}
@@ -1165,6 +1268,39 @@ func verifyOrigin(rawURL string) string {
 		return strings.TrimSuffix(strings.TrimSpace(rawURL), "/")
 	}
 	return parsed.Scheme + "://" + parsed.Host
+}
+
+// resolveCheckURL joins a scheme-less check target to the service origin.
+//
+// A model that names the page it just served as "index.html" or "/index.html"
+// means that page of the running service. Before this join the browser path
+// reported "URL scheme must be http or https" as an unsupported browser, which
+// read as "no browser is available" and taught the model not to try again.
+func resolveCheckURL(raw, baseURL string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || baseURL == "" {
+		return raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" {
+		return raw
+	}
+	origin := verifyOrigin(baseURL)
+	if origin == "" {
+		return raw
+	}
+	path := parsed.Path
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	out := origin + path
+	if parsed.RawQuery != "" {
+		out += "?" + parsed.RawQuery
+	}
+	if parsed.Fragment != "" {
+		out += "#" + parsed.Fragment
+	}
+	return out
 }
 
 type verifyCheckResult struct {
@@ -1252,6 +1388,16 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 			result.Status = "UNSUPPORTED"
 			result.FailureClass = agent.ToolFailureInsufficient
 			result.Detail = "browser check requires a URL or a service with a discovered URL"
+			return result
+		}
+		// A malformed target is a plan error, not an unavailable browser. The
+		// two used to share UNSUPPORTED, so a check on "index.html" made the
+		// browser look unsupported and the model stopped trying to measure the
+		// page at all. Keep the capability available for a corrected plan.
+		if _, urlErr := loopbackURL(check.URL); urlErr != nil {
+			result.Status = "FAIL"
+			result.FailureClass = agent.ToolFailureInvalidArgument
+			result.Detail = fmt.Sprintf("browser check target %q is not a loopback http(s) URL: %v; name an absolute URL or a path such as {url}/index.html with a declared service", check.URL, urlErr)
 			return result
 		}
 		if len(check.Geometry) > 0 || check.Motion != nil || len(check.Measure) > 0 || len(check.Appearance) > 0 {

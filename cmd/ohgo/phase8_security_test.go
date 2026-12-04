@@ -70,8 +70,8 @@ func TestSecurityRequestClassifiesMCPMutationAsExternal(t *testing.T) {
 
 	ask := phase6Gate(root, workspace.Ask).Evaluate(
 		externalTestCall("m1", "mcp_call", map[string]any{"server": "alpha", "tool": "send"}), callTool)
-	if ask.Outcome != security.OutcomeDeny {
-		t.Fatalf("ASK outcome = %s, want DENY", ask.Outcome)
+	if !ask.Guarded() {
+		t.Fatalf("ASK outcome = %s, want GUARDED", ask.Outcome)
 	}
 }
 

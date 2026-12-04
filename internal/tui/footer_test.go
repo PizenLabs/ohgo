@@ -336,7 +336,7 @@ func TestCancelledFooterStaysTerminalAfterLateProjection(t *testing.T) {
 // A turn that stopped without completing must never borrow the verified
 // verdict: its non-complete action is a review boundary.
 func TestPausedTurnDoesNotClaimVerification(t *testing.T) {
-	footer := turnFooterForOutcome(taskActionPause, "turn limit reached", "", nil, nil, "build")
+	footer := turnFooterForOutcome(taskActionPause, "turn limit reached", "", nil, nil, "build", agent.Proof{})
 	if footer == nil || footer.Kind != FooterReview {
 		t.Fatalf("footer = %+v, want the review verdict", footer)
 	}
@@ -347,7 +347,7 @@ func TestPausedTurnDoesNotClaimVerification(t *testing.T) {
 
 // A completed turn selects the deterministic verified summary.
 func TestCompletedTurnSelectsVerifiedFooter(t *testing.T) {
-	footer := turnFooterForOutcome(taskActionComplete, "", "", nil, nil, "ask")
+	footer := turnFooterForOutcome(taskActionComplete, "", "", nil, nil, "ask", agent.Proof{})
 	if footer == nil || footer.Kind != FooterVerified {
 		t.Fatalf("footer = %+v, want the verified verdict", footer)
 	}
@@ -355,7 +355,7 @@ func TestCompletedTurnSelectsVerifiedFooter(t *testing.T) {
 
 // A hard failure already published its error line; it owns no second footer.
 func TestFailedTurnLeavesTheSlotToItsErrorLine(t *testing.T) {
-	if footer := turnFooterForOutcome(taskActionFail, "boom", "", errors.New("boom"), nil, "build"); footer != nil {
+	if footer := turnFooterForOutcome(taskActionFail, "boom", "", errors.New("boom"), nil, "build", agent.Proof{}); footer != nil {
 		t.Fatalf("footer = %+v, want no second terminal line", footer)
 	}
 }

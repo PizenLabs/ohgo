@@ -2608,6 +2608,12 @@ func toolStatusStyle(tool *ToolEntry, status ToolStatus, pal *Palette, theme str
 		return pal.ToolDone
 	case ToolError:
 		return pal.ToolError
+	case ToolGuarded:
+		// Amber is the operational-attention role, not the error role: a
+		// workspace guard is intentional protection, not a failure.
+		return pal.Warning
+	case ToolDeclined:
+		return pal.Muted
 	default:
 		return pal.Muted
 	}
@@ -3156,9 +3162,13 @@ func transitionCardForTheme(prompt *TransitionPrompt, cardW int, theme string) s
 		"   ",
 		leftSwitch, transitionButtonForTheme(prompt.Proposed, proposedAccent, switchActive, theme), rightSwitch,
 	)
+	keepHint := "Enter to confirm · Esc keeps " + prompt.Current
+	if strings.EqualFold(prompt.Current, "ASK") {
+		keepHint += " · continue read-only"
+	}
 	hints := lipgloss.NewStyle().
 		Foreground(lipgloss.Color(t.TextSecondary)).
-		Render("Enter to confirm · Esc keeps " + prompt.Current)
+		Render(keepHint)
 	rows := []string{title, reason}
 	if prompt.Handoff != nil {
 		detail := lipgloss.NewStyle().

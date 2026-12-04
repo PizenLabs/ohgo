@@ -651,8 +651,9 @@ func RenderAudit(report agent.ProjectionReport) string {
 		fmt.Fprintf(&sb, "sufficiency: %s stage=%s\n", report.Sufficiency, report.Stage)
 	}
 	if report.Progress != "" {
-		fmt.Fprintf(&sb, "progress: %s stalled=%d exploration_turns=%d verification_turns=%d\n",
-			report.Progress, report.NoProgressTurns, report.ExplorationTurns, report.VerificationTurns)
+		fmt.Fprintf(&sb, "progress: %s stalled=%d exploration_turns=%d verification_turns=%d verification_action_turns=%d\n",
+			report.Progress, report.NoProgressTurns, report.ExplorationTurns,
+			report.VerificationTurns, report.VerificationActionTurns)
 	}
 	if report.Terminal {
 		fmt.Fprintf(&sb, "terminal: %s\n", report.StopReason)

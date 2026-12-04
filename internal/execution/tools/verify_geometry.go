@@ -455,8 +455,8 @@ func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, 
 	target, err := loopbackURL(check.URL)
 	if err != nil {
 		result.Status = "FAIL"
-		result.FailureClass = agent.ToolFailureVerification
-		result.Detail = err.Error()
+		result.FailureClass = agent.ToolFailureInvalidArgument
+		result.Detail = fmt.Sprintf("browser check target %q is not a loopback http(s) URL: %v; name an absolute URL or a path such as {url}/index.html with a declared service", check.URL, err)
 		return result
 	}
 	probe := t.GeometryProbe

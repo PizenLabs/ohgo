@@ -275,11 +275,11 @@ func TestMCPIntegrationMutationBoundaryAndCompletion(t *testing.T) {
 		t.Fatalf("ASK Run: %v", err)
 	}
 	outcome = turns[0].Results[0]
-	if !outcome.Result.IsError {
-		t.Fatalf("ASK executed an external mutation: %+v", outcome.Result)
+	if !outcome.Guarded() || !outcome.Refused() || outcome.Result.IsError {
+		t.Fatalf("ASK did not guard the external mutation: %+v", outcome)
 	}
-	if !strings.Contains(outcome.Result.Text, "authorization denied") {
-		t.Fatalf("ASK refusal = %q, want an authorization denial", outcome.Result.Text)
+	if !strings.Contains(outcome.Result.Text, "policy_guard: workspace=ASK") {
+		t.Fatalf("ASK refusal = %q, want the ASK guard directive", outcome.Result.Text)
 	}
 	if manager.calls != 0 {
 		t.Fatalf("ASK executed the MCP call %d times", manager.calls)

@@ -362,7 +362,6 @@ func TestExpandedToolRendersCodeDiff(t *testing.T) {
 	s.Apply(ToolStarted{ID: "c1", Name: "edit", Summary: "edit internal/parser.go", At: now})
 	s.Apply(ToolFinished{ID: "c1", Text: "", Summary: "", Diff: diff, Path: "internal/parser.go", Operation: "MODIFY", At: now})
 	s.Apply(FrameTick{At: now.Add(toolMinDwell)})
-	s.Apply(ToolToggled{ID: "c1"})
 
 	out := Render(s)
 	plain := ansi.Strip(out)
@@ -483,5 +482,59 @@ func TestProjectMCPIntegrationsKeepsTruthfulState(t *testing.T) {
 	}
 	if items[2].State != "error" {
 		t.Errorf("failed row = %+v, want error", items[2])
+	}
+}
+
+// A mutation's diff is the artifact of the call, so it is visible when the
+// call finishes. Requiring ctrl+o hid the one thing the transcript exists to
+// show: what the run rewrote.
+func TestMutationDiffIsVisibleWithoutExpanding(t *testing.T) {
+	prev := termenv.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(prev)
+
+	diff := "diff --git a/styles.css b/styles.css\n" +
+		"--- a/styles.css\n" +
+		"+++ b/styles.css\n" +
+		"@@ -1,1 +1,1 @@\n" +
+		"-body{color:green}\n" +
+		"+body{color:yellow}\n"
+	s := New()
+	s.Apply(TerminalResized{Width: 80, Height: 40})
+	now := time.Now()
+	s.Apply(ToolStarted{ID: "c1", Name: "bash", Summary: "bash python3 rewrite.py", At: now})
+	s.Apply(ToolFinished{ID: "c1", Text: "ok", Summary: "ok", Diff: diff, Path: "styles.css", Operation: "MODIFY", At: now})
+	s.Apply(FrameTick{At: now.Add(toolMinDwell)})
+
+	if tool := s.tool("c1"); tool == nil || !tool.Expanded {
+		t.Fatalf("a mutation diff was not expanded: %+v", tool)
+	}
+	plain := ansi.Strip(Render(s))
+	for _, want := range []string{"styles.css", "[+1, -1]", "+ body{color:yellow}"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("rendered mutation missing %q:\n%s", want, plain)
+		}
+	}
+}
+
+// One shell call can change several files. The diff rows must keep their file
+// identity, or a reader cannot tell which path a hunk belongs to.
+func TestMultiFileDiffKeepsFileSections(t *testing.T) {
+	diff := "diff --git a/styles.css b/styles.css\n" +
+		"--- a/styles.css\n+++ b/styles.css\n@@ -1 +1 @@\n-old-css\n+new-css\n" +
+		"diff --git a/script.js b/script.js\n" +
+		"--- a/script.js\n+++ b/script.js\n@@ -1 +1 @@\n-old-js\n+new-js\n"
+	view := parseCodeDiff(diff)
+	var names []string
+	for _, line := range view.lines {
+		if line.kind == codeDiffMeta {
+			names = append(names, line.text)
+		}
+	}
+	if len(names) != 2 || names[0] != "styles.css" || names[1] != "script.js" {
+		t.Fatalf("file sections = %v, want [styles.css script.js]", names)
+	}
+	if view.add != 2 || view.del != 2 {
+		t.Fatalf("counts = +%d -%d, want +2 -2", view.add, view.del)
 	}
 }

@@ -83,6 +83,10 @@ func installTaskContinuity(program *tui.Program, root string, toolSet []agent.To
 			recorded, err := controller.NeedsReview(reason, issues...)
 			return taskProjection(recorded, err)
 		},
+		NeedsReviewWithProof: func(reason string, issues []contract.GroundingIssue, proof agent.Proof) tui.TaskProjection {
+			recorded, err := controller.ReviewWithProof(reason, proof, issues...)
+			return taskProjection(recorded, err)
+		},
 		ReviewUnresolved: func(reason string, issues []contract.GroundingIssue, conclusion agent.RunConclusion) tui.TaskProjection {
 			recorded, err := controller.ReviewUnresolved(reason, conclusion, issues...)
 			return taskProjection(recorded, err)
@@ -390,6 +394,7 @@ func taskResume(recorded task.Task) tui.TaskResume {
 		Status:       string(recorded.Status),
 		Objective:    recorded.Objective,
 		ReviewReason: recorded.ReviewReason,
+		WorkSummary:  recorded.ReviewWorkSummary(),
 		Role:         string(recorded.LastRole()),
 	}
 	if recorded.Conclusion != nil {

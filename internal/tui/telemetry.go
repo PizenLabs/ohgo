@@ -243,6 +243,10 @@ func toolStatusGlyph(status ToolStatus, tick int) string {
 		return "✔"
 	case ToolError:
 		return "✗"
+	case ToolGuarded:
+		return "◈"
+	case ToolDeclined:
+		return "◇"
 	case ToolCancelled:
 		return "⊘"
 	default:

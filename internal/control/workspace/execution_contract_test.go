@@ -75,6 +75,50 @@ func TestExecutionContractNormalizeEnforcesExecutionForMutation(t *testing.T) {
 	}
 }
 
+// CanAutoTransition is the single rule behind the cooperative execution
+// handoff: only the execution side moves automatically, and only into a role
+// the task contract already authorizes.
+func TestCanAutoTransitionRequiresExecutionSideAndContractCoverage(t *testing.T) {
+	cases := []struct {
+		name     string
+		from, to Workspace
+		contract ExecutionContract
+		want     bool
+	}{
+		{"build origin downshift", Build, Fuzz, ContractFor(Build), true},
+		{"build origin upshift", Fuzz, Build, ContractFor(Build), true},
+		{"fuzz origin downshift", Build, Fuzz, ContractFor(Fuzz), true},
+		{"fuzz origin upshift without mutation", Fuzz, Build, ContractFor(Fuzz), false},
+		{"fuzz origin upshift after human grant", Fuzz, Build, ContractFor(Fuzz).Authorize(Build), true},
+		{"ask origin downshift", Build, Fuzz, ContractFor(Ask), false},
+		{"into ask", Build, Ask, ContractFor(Build), false},
+		{"from ask", Ask, Fuzz, ContractFor(Ask), false},
+		{"unresolved contract", Fuzz, Build, ExecutionContract{}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CanAutoTransition(tc.from, tc.to, tc.contract); got != tc.want {
+				t.Fatalf("CanAutoTransition(%s, %s, %s) = %v, want %v",
+					tc.from, tc.to, tc.contract, got, tc.want)
+			}
+		})
+	}
+}
+
+// A BUILD-origin task moves to FUZZ for autonomous investigation and back to
+// BUILD for the change without a human decision at either step.
+func TestBuildOriginTaskCyclesThroughFuzzAutomatically(t *testing.T) {
+	contract := ContractFor(Build)
+	down := DecideTransition(Build, contract, AnalyzeRequest("Reproduce the failure under load."))
+	if !down.Automatic() || down.Target != Fuzz {
+		t.Fatalf("discovery step = %+v, want an automatic BUILD -> FUZZ handoff", down)
+	}
+	up := DecideTransition(Fuzz, contract, AnalyzeRequest("Fix the checkout bug."))
+	if !up.Automatic() || up.Target != Build {
+		t.Fatalf("implementation step = %+v, want an automatic FUZZ -> BUILD handoff", up)
+	}
+}
+
 // A widened ASK-origin task still crosses the ASK boundary through the human
 // confirmation path. The contract records what the human granted; it never
 // turns the protected boundary into an automatic move.

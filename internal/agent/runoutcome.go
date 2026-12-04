@@ -77,6 +77,28 @@ func (v RunVerdict) String() string {
 	return "UNKNOWN"
 }
 
+// RunClassification is one run's terminal classification: why it stopped and
+// what the runtime actually established.
+//
+// Verdict and Proof are deliberately separate. A run whose change was
+// implemented and behaviorally verified can still end in NEEDS_REVIEW because
+// the publication gate refused the answer. Verdict answers "may this be called
+// complete?"; Proof answers "what did the work establish?". A host that
+// collapses the two reports verified work as unchecked, which is the exact
+// projection failure a review boundary must not create.
+type RunClassification struct {
+	// Verdict is the terminal run class.
+	Verdict RunVerdict
+	// Reason explains a non-completed verdict.
+	Reason string
+	// Issues are the machine-readable claims behind a review verdict.
+	Issues []contract.GroundingIssue
+	// Proof is the evidence the runtime observed, independent of the verdict.
+	// It is zero when the stop happened before any completion evaluation
+	// (cancellation, deadline, blocked capability).
+	Proof Proof
+}
+
 // ClassifyRun maps a finished run's error and evidence to one verdict, its
 // evidence reason, and the machine-readable claims behind a review.
 //
@@ -93,11 +115,19 @@ func (v RunVerdict) String() string {
 //
 // The issues are non-empty only when the verdict is a review produced by the
 // deterministic answer audits; every other review (lifecycle and resource
-// conditions) has no claim list to carry.
+// conditions) has no claim list to carry. Callers that need the work proof use
+// ClassifyRunOutcome; both share one implementation.
 func ClassifyRun(err error, input CompletionInput, deadlineExpired bool) (RunVerdict, string, []contract.GroundingIssue) {
+	out := ClassifyRunOutcome(err, input, deadlineExpired)
+	return out.Verdict, out.Reason, out.Issues
+}
+
+// ClassifyRunOutcome classifies a finished run and carries the evidence proof
+// alongside the verdict.
+func ClassifyRunOutcome(err error, input CompletionInput, deadlineExpired bool) RunClassification {
 	switch {
 	case errors.Is(err, context.Canceled):
-		return RunCancelled, "interrupted", nil
+		return RunClassification{Verdict: RunCancelled, Reason: "interrupted"}
 	case errors.Is(err, context.DeadlineExceeded):
 		return budgetVerdict(input, "deadline reached")
 	case errors.Is(err, budget.ErrExhausted):
@@ -108,13 +138,13 @@ func ClassifyRun(err error, input CompletionInput, deadlineExpired bool) (RunVer
 		}
 		return budgetVerdict(input, reason)
 	case errors.Is(err, ErrTurnLimit):
-		return RunPaused, "turn limit reached", nil
+		return RunClassification{Verdict: RunPaused, Reason: "turn limit reached"}
 	case errors.Is(err, ErrTaskBlocked):
 		reason := strings.TrimSpace(strings.TrimPrefix(err.Error(), ErrTaskBlocked.Error()+": "))
 		if reason == "" {
 			reason = "the runtime closed the task because no further action can make progress"
 		}
-		return RunNeedsReview, reason, nil
+		return RunClassification{Verdict: RunNeedsReview, Reason: reason}
 	case errors.Is(err, ErrCapabilityUnavailable):
 		// The control plane refused the turn before the provider was called.
 		// Nothing executed and no model output exists, so this is neither a
@@ -124,7 +154,7 @@ func ClassifyRun(err error, input CompletionInput, deadlineExpired bool) (RunVer
 		if reason == "" {
 			reason = "a required capability is unavailable in this runtime"
 		}
-		return RunBlocked, reason, nil
+		return RunClassification{Verdict: RunBlocked, Reason: reason}
 	case errors.Is(err, ErrContextOverflow):
 		// The task state is intact; the runtime could not construct a request
 		// that fits this model window. Report review rather than completion or
@@ -134,7 +164,7 @@ func ClassifyRun(err error, input CompletionInput, deadlineExpired bool) (RunVer
 		if reason == "" {
 			reason = "the context could not be reduced to fit the model window"
 		}
-		return RunNeedsReview, reason, nil
+		return RunClassification{Verdict: RunNeedsReview, Reason: reason}
 	case errors.Is(err, ErrNoModelOutput), errors.Is(err, ErrExecutionIntentWithoutTool),
 		errors.Is(err, ErrToolNormalizationFailed), errors.Is(err, ErrToolCallIncomplete),
 		errors.Is(err, ErrOutputTruncated),
@@ -145,7 +175,10 @@ func ClassifyRun(err error, input CompletionInput, deadlineExpired bool) (RunVer
 		// turn and earlier mutations stay authoritative. A stalled compaction
 		// summary reaches here wrapped by the compaction layer, which is why
 		// the provider-level sentinel is checked too.
-		return RunNeedsReview, strings.TrimPrefix(err.Error(), "agent: "), nil
+		return RunClassification{
+			Verdict: RunNeedsReview,
+			Reason:  strings.TrimPrefix(err.Error(), "agent: "),
+		}
 	case errors.Is(err, ErrProviderRequest), errors.Is(err, ErrProviderStream):
 		// A provider failure before any turn completed is the same terminal
 		// run failure the headless runner has always reported. After at least
@@ -154,35 +187,47 @@ func ClassifyRun(err error, input CompletionInput, deadlineExpired bool) (RunVer
 		// interruption look unrecoverable. Review preserves the checkpoint
 		// and the truthful reason.
 		if len(input.Turns) > 0 || input.Mutations.Captured {
-			return RunNeedsReview, strings.TrimPrefix(err.Error(), "agent: "), nil
+			return RunClassification{Verdict: RunNeedsReview, Reason: strings.TrimPrefix(err.Error(), "agent: ")}
 		}
-		return RunFailed, err.Error(), nil
+		return RunClassification{Verdict: RunFailed, Reason: err.Error()}
 	case err != nil:
-		return RunFailed, err.Error(), nil
+		return RunClassification{Verdict: RunFailed, Reason: err.Error()}
 	}
 	if deadlineExpired {
 		return budgetVerdict(input, "deadline reached")
 	}
 	completion := EvaluateTaskCompletion(input)
-	if completion.Complete() {
-		if completion.State == CompletionCompletedLimited {
-			return RunCompletedLimited, completion.Limitation, nil
-		}
-		return RunCompleted, completion.Limitation, nil
+	out := RunClassification{
+		Reason: completion.Reason,
+		Issues: completion.Issues,
+		Proof:  completion.Proof,
 	}
-	return RunNeedsReview, completion.Reason, completion.Issues
+	if completion.Complete() {
+		// A completion's reason is the limitation it declares, never a review
+		// reason: the verdict is complete and the text says what could not be
+		// observed.
+		out.Reason = completion.Limitation
+		if completion.State == CompletionCompletedLimited {
+			out.Verdict = RunCompletedLimited
+		} else {
+			out.Verdict = RunCompleted
+		}
+		return out
+	}
+	out.Verdict = RunNeedsReview
+	return out
 }
 
 // budgetVerdict applies the budget-completion rule to a resource stop: already
 // complete evidence remains authoritative, and everything else stays paused
 // under the caller's reason.
-func budgetVerdict(input CompletionInput, reason string) (RunVerdict, string, []contract.GroundingIssue) {
+func budgetVerdict(input CompletionInput, reason string) RunClassification {
 	completion := EvaluateBudgetCompletion(input, true)
 	if completion.Complete() {
 		if completion.State == CompletionCompletedLimited {
-			return RunCompletedLimited, completion.Limitation, nil
+			return RunClassification{Verdict: RunCompletedLimited, Reason: completion.Limitation, Proof: completion.Proof}
 		}
-		return RunCompleted, completion.Limitation, nil
+		return RunClassification{Verdict: RunCompleted, Reason: completion.Limitation, Proof: completion.Proof}
 	}
-	return RunPaused, reason, nil
+	return RunClassification{Verdict: RunPaused, Reason: reason}
 }
