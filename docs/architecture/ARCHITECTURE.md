@@ -228,11 +228,13 @@ execution`:
   decide, and `Authority` binds them to the agent loop.
 - Production installs `Config.Authorize` (`securityGate`) as the **only**
   admission path. The loop evaluates every call through it before execution:
-  DENY is terminal, APPROVE requires a fresh confirming evaluation, and AUTO
-  executes directly. The legacy `Admit`/`Approve` pair remains only for
-  embedders that supply no authorizer; it is not the production path. A
-  forbidden call is refused outright rather than offered to the user. The UI
-  may display the workspace; it cannot grant capability.
+  GUARDED and DENY are terminal, APPROVE requires a fresh confirming
+  evaluation, and AUTO executes directly. GUARDED is the workspace protecting
+  a capability it does not hold; it is not an execution failure and is returned
+  to the model as a `policy_guard` directive. The legacy `Admit`/`Approve` pair
+  remains only for embedders that supply no authorizer; it is not the
+  production path. A forbidden call is refused outright rather than offered to
+  the user. The UI may display the workspace; it cannot grant capability.
 - A tool may refine its capability per invocation through
   `agent.CapabilityReporter`; `bash` uses this to classify a shell command as a
   mutation (a redirect into the repository, a mutating program, a mutating git
