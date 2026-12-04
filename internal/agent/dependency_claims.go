@@ -318,7 +318,13 @@ func dependencyObservedLevel(turns []Turn, subject string, spec dependencySpec) 
 					level = dependencyInitializedLevel
 					coordinator = path
 				}
-				if dependencyOperationObserved(text) {
+			}
+			// A package-level API is used directly from a type (GORM's
+			// tx.Create/Transaction, pgx's Query, an ORM's Save). Requiring a
+			// constructor first missed those concrete operations and refused a
+			// claim the source plainly showed.
+			if dependencyOperationObserved(text) {
+				if dependencyUsed > level {
 					level = dependencyUsed
 					coordinator = path
 				}
@@ -397,6 +403,9 @@ func dependencyOperationObserved(text string) bool {
 		".query(", ".queryrow(", ".exec(", ".insert(", ".update(",
 		".delete(", ".find(", ".sign(", ".signedstring(", ".verify(",
 		".parse(", ".open(", ".dial(", ".do(", ".post(", ".put(",
+		// ORM/transaction APIs: a source read that shows the call is a
+		// concrete operation even when the type came from the package.
+		".transaction(", ".create(", ".save(", ".first(", ".where(", ".model(",
 	} {
 		if strings.Contains(text, marker) {
 			return true
