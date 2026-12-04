@@ -72,7 +72,9 @@ func NewVerifyTool(root string) *VerifyTool {
 			"start a long-running service, wait for HTTP/TCP/output/process "+
 			"readiness, run HTTP, command, and optional headless-browser checks, "+
 			"then stop the service and return compact structured evidence. Use "+
-			"this instead of starting a server and polling it by hand. Browser "+
+			"this instead of starting a server and polling it by hand. A page "+
+			"that is already served does not need a service block: omit it and "+
+			"give each check the URL that is already running. Browser "+
 			"checks are optional and report unsupported when no headless browser "+
 			"is available; they can measure DOM geometry across viewports, sample "+
 			"motion over one cycle, and measure the resolved appearance, so "+
@@ -397,12 +399,17 @@ func (t *VerifyTool) execute(ctx agent.Context, args map[string]any) agent.Resul
 				"status":  "FAILED",
 				"service": startErr.details,
 			}
+			class := agent.ToolFailureStart
+			if startErr.refused {
+				class = ""
+			}
 			return agent.Result{
 				Text:         startErr.text,
 				IsError:      true,
 				Executes:     startErr.executed,
 				Finished:     startErr.executed,
-				FailureClass: agent.ToolFailureStart,
+				FailureClass: class,
+				Refused:      startErr.refused,
 				Details:      details,
 			}
 		}
@@ -487,6 +494,12 @@ type verifyStartError struct {
 	text     string
 	details  map[string]any
 	executed bool
+	// refused marks a control decision about this plan rather than a failed
+	// capability. The workspace cannot perform the invocation as written, and
+	// the capability re-probes the precondition on the next call, so the
+	// failure ledger must not remember the invocation and refuse an identical
+	// retry after the environment changed.
+	refused bool
 }
 
 func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*verifyService, *verifyStartError) {
@@ -587,15 +600,31 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 	service.mu.Unlock()
 	if endpointPreexisting && !waitServiceEndpoint(service, endpoint, verifyAdvertiseGrace) {
 		service.stop(verifyFailed)
+		endpointURL := "http://" + endpoint
 		return nil, &verifyStartError{
+			// The endpoint was already served when this plan started, so a
+			// PASS would observe a process this run does not own. Name both
+			// recoveries: a model that started that server itself (common when
+			// it serves a page by hand before checking it) otherwise cannot
+			// tell that a service block is optional or which process holds
+			// the port, and repeats the same plan until the run gives up.
 			text: fmt.Sprintf("service refused: readiness endpoint %s was already accepting connections before the service started "+
-				"and the service did not advertise it; refusing to observe a process this plan does not own", endpoint),
+				"and the service did not advertise it; refusing to observe a process this plan does not own. "+
+				"Stop the process on %s and retry, or omit the service block and name %s in each check to verify the endpoint that is already running.",
+				endpoint, endpointURL, endpointURL),
 			details: map[string]any{
 				"state":    string(verifyFailed),
 				"command":  plan.Command,
 				"endpoint": endpoint,
 			},
 			executed: true,
+			// The plan named an endpoint it cannot own. Nothing about the
+			// verify capability is unavailable, and the ownership probe runs
+			// again on the next call, so a model that stops the holder or
+			// drops the service block must be allowed to replay the same plan.
+			// Recording an execution failure would refuse that identical plan
+			// forever and leave the change unverifiable.
+			refused: true,
 		}
 	}
 	return service, nil
