@@ -338,6 +338,21 @@ boundary and at the tool boundary, so a BUILD-origin task cycles BUILD → FUZZ 
 BUILD without a prompt, while a standalone FUZZ task asks once before mutation is
 first granted.
 
+FUZZ is a phase inside an authorized task, not a second mutation grant. When the
+task contract already holds `Mutate`, an implementation call under FUZZ is the
+contract being used: the handoff runs before admission and moves the live gate to
+BUILD, which is the only workspace allowed to write. When the contract does not
+hold `Mutate`, the same call gets no handoff; admission returns `guarded`, which
+is terminal for that attempt and never a trigger for an upshift. The working tree
+is protected in both cases: FUZZ never writes, and the guard is not a prompt
+bypass.
+
+The kept-ASK lock is per-turn. It is cleared at the turn boundary (including a
+stale completion from a cancelled turn), so the next request is routed normally:
+a new mutation asks again, while a continuation the open task owns may restore
+the task's persisted role. The status chrome continues to show ASK, so the user
+sees the authority in force when the next request is evaluated.
+
 `AnalyzeRequest` treats a command line whose own syntax only observes the
 repository (`cat`, `ls`, `grep`, `git status`, `git diff`, `git check-ignore`, …)
 as READ, not EXECUTE. That prevents a BUILD/FUZZ handoff offer for work an

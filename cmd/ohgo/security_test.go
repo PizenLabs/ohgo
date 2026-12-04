@@ -161,6 +161,24 @@ func TestGateDeniesHostProbeWithActionableLaunchHint(t *testing.T) {
 	}
 }
 
+// Route classification never becomes admission. Even a command the routing
+// layer reads as inspection (`cat`, `git status`) is execution at the tool
+// boundary, so ASK guards it and the model must use the native read tools.
+func TestGateGuardsBashInAskForReadOnlyCommands(t *testing.T) {
+	gate, root := gateFor(t, workspace.Ask, nil)
+	bash := tools.NewBashTool(root)
+	for _, command := range []string{"cat .gitignore", "ls -la", "git status --short", "git diff --stat"} {
+		decision := gate.Evaluate(secBashCall(command), bash)
+		if !decision.Guarded() {
+			t.Errorf("ASK bash %q = %+v, want GUARDED", command, decision)
+		}
+	}
+	read := gate.Evaluate(secReadCall(".gitignore"), tools.NewReadTool(root))
+	if read.Outcome != security.OutcomeAuto {
+		t.Fatalf("ASK native read = %+v, want AUTO", read)
+	}
+}
+
 func TestGateDeniesMutationOutsideAuthority(t *testing.T) {
 	// FUZZ may execute but not change the repository. A mutating shell command
 	// is exec by capability and must still be refused before approval.

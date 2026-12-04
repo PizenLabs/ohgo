@@ -171,6 +171,12 @@ func TestAuthorizeGuardedNeverExecutesAndReturnsDirective(t *testing.T) {
 	if !strings.Contains(outcome.Result.Text, "read-only inspection only") {
 		t.Errorf("guard text = %q, want the held-capability explanation", outcome.Result.Text)
 	}
+	if len(turns) < 2 {
+		t.Fatal("a guarded call halted the turn instead of letting the model continue")
+	}
+	if answer := turns[len(turns)-1].Assistant.Text(); !strings.Contains(answer, "done") {
+		t.Fatalf("final answer = %q, want the model to continue after the guard", answer)
+	}
 }
 
 func TestAuthorizeApproveThenGrantExecutes(t *testing.T) {

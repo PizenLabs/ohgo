@@ -234,8 +234,22 @@ func sedMutates(args []string) bool {
 }
 
 // gitObservation reports whether a git invocation only observes state.
+//
+// Git can execute helper programs through configuration and diff drivers, so
+// the global options that install a config or an external path are rejected
+// before the subcommand is considered. The subcommand's own execution hooks
+// (external diff, textconv, pager, output file) are rejected too. This is
+// routing evidence, not an execution sandbox: the bash tool remains held in
+// ASK, and FUZZ still runs behind the read-only OS sandbox.
 func gitObservation(args []string) bool {
+	if gitExecutesThroughGlobalOption(args) {
+		return false
+	}
 	sub, rest := gitSubcommand(args)
+	if hasAnyFlag(rest, "--ext-diff", "--textconv", "--open-files-in-pager",
+		"--output", "-O", "--output-indicator-new", "--output-indicator-old") {
+		return false
+	}
 	switch sub {
 	case "branch":
 		return !hasAnyFlag(rest, "-d", "-D", "-m", "-M", "-c", "-C",
@@ -258,6 +272,36 @@ func gitObservation(args []string) bool {
 			"--list", "-l", "--show-origin")
 	}
 	return readOnlyGitSubcommands[sub]
+}
+
+// gitExecutesThroughGlobalOption reports whether a git invocation installs a
+// configuration, external path, or transport program before its subcommand.
+// Any of those can turn an observation into arbitrary execution.
+func gitExecutesThroughGlobalOption(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		value := strings.Trim(args[i], `"'`)
+		switch {
+		case value == "-c" || strings.HasPrefix(value, "--config-env"):
+			return true
+		case strings.HasPrefix(value, "-c") && !strings.HasPrefix(value, "--"):
+			// Git also accepts a config assignment joined to -c
+			// (-cname=value); before the subcommand it is still global.
+			return true
+		case strings.HasPrefix(value, "--exec-path"),
+			strings.HasPrefix(value, "--upload-pack"),
+			strings.HasPrefix(value, "--receive-pack"):
+			return true
+		case value == "-C", value == "--git-dir", value == "--work-tree",
+			value == "--namespace":
+			// These take a value; skip it so the subcommand scan stays aligned.
+			i++
+		case strings.HasPrefix(value, "-"):
+			continue
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // gitSubcommand returns git's subcommand, skipping the global options that
@@ -286,7 +330,9 @@ func hasAnyFlag(args []string, flags ...string) bool {
 	for _, arg := range args {
 		value := strings.Trim(arg, `"'`)
 		for _, flag := range flags {
-			if value == flag || (len(flag) == 2 && strings.HasPrefix(value, flag)) {
+			if value == flag ||
+				(strings.HasPrefix(flag, "--") && strings.HasPrefix(value, flag+"=")) ||
+				(len(flag) == 2 && strings.HasPrefix(value, flag)) {
 				return true
 			}
 		}

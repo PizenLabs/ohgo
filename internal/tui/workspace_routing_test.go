@@ -257,10 +257,18 @@ func TestAskMutationRequiresBuildConfirmation(t *testing.T) {
 	if r.program.state.Input != "" {
 		t.Errorf("keeping ASK restored the prompt into the composer: %q", r.program.state.Input)
 	}
-	declineCmd()
+	if finished := declineCmd(); finished != nil {
+		r.program.Update(finished)
+	}
 	drainProgram(r.program)
 	if *r.role != workspace.Ask {
 		t.Fatalf("the kept-ASK turn moved authority to %s", *r.role)
+	}
+	r.program.mu.Lock()
+	lock := r.program.turnWorkspaceLock
+	r.program.mu.Unlock()
+	if lock.Valid() {
+		t.Fatalf("the per-turn lock survived the turn boundary: %s", lock)
 	}
 	var transcript strings.Builder
 	for _, entry := range r.program.state.Entries {

@@ -3784,7 +3784,7 @@ func guardDirective(decision security.Decision) string {
 	authority := strings.ToUpper(strings.TrimSpace(decision.Authority))
 	switch authority {
 	case "ASK":
-		return GuardDirectivePrefix + " workspace=ASK allows read-only inspection only; execution and mutation are held. Answer or propose diffs without executing."
+		return GuardDirectivePrefix + " workspace=ASK allows read-only inspection only; execution and mutation are held. Use the native read, ls, glob, or grep tools; do not run shell commands. Answer or propose diffs without executing."
 	case "FUZZ":
 		return GuardDirectivePrefix + " workspace=FUZZ permits execution but protects the working tree; mutation is held. Report the finding or propose a diff without changing the repository."
 	}

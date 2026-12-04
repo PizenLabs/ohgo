@@ -146,6 +146,16 @@ func TestAutomaticToolHandoffFollowsTheCapabilityBoundary(t *testing.T) {
 		t.Fatalf("write under FUZZ = %+v automatic=%v, want an automatic BUILD move", decision, ok)
 	}
 
+	// FUZZ is a phase inside a BUILD-authorized task, not a mutation grant. A
+	// standalone FUZZ task has no mutation authority, so the same write asks
+	// the human instead of quietly upshifting. The guard is terminal only
+	// after the contract has been checked; it never triggers an upshift.
+	if decision, ok := automaticToolHandoff(workspace.Fuzz, workspace.ContractFor(workspace.Fuzz), write, writeCall.Arguments); ok {
+		t.Fatalf("standalone FUZZ write auto-upshifted: %+v", decision)
+	} else if !decision.NeedsConfirmation() || decision.Target != workspace.Build {
+		t.Fatalf("standalone FUZZ write = %+v, want a BUILD confirmation", decision)
+	}
+
 	// Bash declares mutation as a possible action, but a read-only command is
 	// execution, not a repository change. It must not be forwarded to BUILD.
 	inspect := ai.ToolCall{Name: "bash", Arguments: map[string]any{"command": "ls /Applications"}}
