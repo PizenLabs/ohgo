@@ -3058,8 +3058,10 @@ func (l *Loop) dispatch(
 	// The recovery point is captured before the first batch that can change the
 	// workspace, and before any call in it is authorized. A journal failure
 	// refuses the batch outright: executing a mutation we cannot undo would
-	// trade a recoverable mistake for an unrecoverable one.
-	if edit != nil && edit.txn == nil && edit.journal != nil && batchMayMutate(byName, calls) {
+	// trade a recoverable mistake for an unrecoverable one. A write-capable
+	// process counts: an opaque interpreter names no path, and only the
+	// captured boundary can attribute what it changed.
+	if edit != nil && edit.txn == nil && edit.journal != nil && l.journalCovers(byName, calls) {
 		txn, err := edit.journal.BeginEdit(ctx, EditBoundary{
 			Turn:  turnIndex,
 			Tools: batchToolNames(calls),
@@ -3147,6 +3149,13 @@ func (l *Loop) dispatch(
 	for _, entry := range collected {
 		out[entry.position] = entry.outcome
 	}
+	// An execution the runtime could not attribute may still have changed the
+	// workspace. Ask the journal that already captured the pre-batch state what
+	// changed, and put that evidence on the call that ran it. Without this a
+	// python heredoc's edit stayed invisible: the projection stayed at the
+	// action boundary and the task closed as "a change was not observed" while
+	// the files had already been rewritten.
+	l.observeWorkspace(ctx, edit, out)
 	return out, l.takeAdmissionFailure()
 }
 
@@ -3194,6 +3203,123 @@ func batchMayMutate(byName map[string]Tool, calls []ai.ToolCall) bool {
 		}
 	}
 	return false
+}
+
+// journalCovers reports whether a batch needs a recovery point and a workspace
+// observation.
+//
+// A mutating call always does. So does an executing call in a repository-change
+// run: the runtime classifies a shell command by its syntax, and an opaque
+// interpreter (a python heredoc, a formatter, a generator) changes files
+// without naming one. Only the captured boundary can attribute what it did, so
+// the transaction must open before the batch and be asked what changed after
+// it.
+func (l *Loop) journalCovers(byName map[string]Tool, calls []ai.ToolCall) bool {
+	if batchMayMutate(byName, calls) {
+		return true
+	}
+	if l.cfg.Grounding == nil || !l.cfg.Grounding.MutationIntent {
+		return false
+	}
+	for _, call := range calls {
+		tool, ok := byName[call.Name]
+		if !ok {
+			continue
+		}
+		if invocationExecutes(tool, call.Arguments) {
+			return true
+		}
+	}
+	return false
+}
+
+// observeWorkspace attributes a batch's observed workspace change to the
+// execution that made it.
+//
+// The transaction works from the boundary it captured before the batch, so the
+// observation is a fact about this batch, not a reconstruction from the
+// command text. The changes are attached to the result the transcript and the
+// projection read: Mutates moves the task to verification, AffectedPaths give
+// the completion classifier the paths, and the diff makes the edit visible in
+// the transcript. An execution that already reported its own mutation needs no
+// attribution, but the baseline still advances so a later opaque call is not
+// charged for an earlier structured edit.
+func (l *Loop) observeWorkspace(ctx context.Context, edit *runEdit, outcomes []ToolOutcome) {
+	if l == nil || edit == nil || edit.txn == nil || len(outcomes) == 0 {
+		return
+	}
+	observer, ok := edit.txn.(WorkspaceObserver)
+	if !ok {
+		return
+	}
+	target := -1
+	observed := false
+	for index := range outcomes {
+		outcome := &outcomes[index]
+		if outcome.Refused() {
+			continue
+		}
+		if !outcome.Result.Executes && !outcome.Result.Mutates {
+			continue
+		}
+		observed = true
+		if outcome.Result.Mutates {
+			continue
+		}
+		target = index
+	}
+	if !observed {
+		return
+	}
+	observation, err := observer.Observe(ctx)
+	if err != nil || len(observation.Changes) == 0 {
+		return
+	}
+	if target < 0 {
+		return
+	}
+	outcome := &outcomes[target]
+	outcome.Result.Mutates = true
+	for _, change := range observation.Changes {
+		if change.Path != "" {
+			outcome.Result.AffectedPaths = appendUniquePath(outcome.Result.AffectedPaths, change.Path)
+		}
+	}
+	details, _ := outcome.Result.Details.(map[string]any)
+	if details == nil {
+		details = map[string]any{}
+	}
+	details["path"] = observation.Changes[0].Path
+	details["operation"] = mutationOperationForStatus(observation.Changes[0].Status)
+	details["diff"] = observation.Diff
+	outcome.Result.Details = details
+	// The outcome ran before this observation, so it was already counted as a
+	// command. Recording the change now keeps a check that followed it in the
+	// same run ordered after the change it verifies.
+	l.noteEvidence(Result{Mutates: true})
+}
+
+// appendUniquePath adds path unless it is already listed.
+func appendUniquePath(paths []string, path string) []string {
+	for _, existing := range paths {
+		if existing == path {
+			return paths
+		}
+	}
+	return append(paths, path)
+}
+
+// mutationOperationForStatus maps a journal change status to the operation
+// name the mutation preview vocabulary uses.
+func mutationOperationForStatus(status string) string {
+	switch status {
+	case "A":
+		return string(MutationCreate)
+	case "D":
+		return string(MutationDelete)
+	default:
+		return string(MutationModify)
+	}
 }
 
 // answerWithoutToolCalls returns the answer-shaped projection of a final

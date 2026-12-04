@@ -1136,6 +1136,13 @@ func (t *VerifyTool) runChecks(ctx agent.Context, plan verifyPlan, service *veri
 	run := func(index int) {
 		check := plan.Checks[index]
 		check.URL = expandVerifyURL(check.URL, baseURL, port)
+		if check.Kind != "command" && baseURL != "" {
+			// A page path is the natural way to name a check on the service the
+			// plan just started; it must not fail on a missing scheme after the
+			// runtime already knows the origin. Treat it as relative to the
+			// service, so "index.html" and "{url}/index.html" mean the same.
+			check.URL = resolveCheckURL(check.URL, baseURL)
+		}
 		if check.Kind != "command" && check.URL == "" && baseURL != "" {
 			check.URL = baseURL
 		}
@@ -1194,6 +1201,39 @@ func verifyOrigin(rawURL string) string {
 		return strings.TrimSuffix(strings.TrimSpace(rawURL), "/")
 	}
 	return parsed.Scheme + "://" + parsed.Host
+}
+
+// resolveCheckURL joins a scheme-less check target to the service origin.
+//
+// A model that names the page it just served as "index.html" or "/index.html"
+// means that page of the running service. Before this join the browser path
+// reported "URL scheme must be http or https" as an unsupported browser, which
+// read as "no browser is available" and taught the model not to try again.
+func resolveCheckURL(raw, baseURL string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || baseURL == "" {
+		return raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" {
+		return raw
+	}
+	origin := verifyOrigin(baseURL)
+	if origin == "" {
+		return raw
+	}
+	path := parsed.Path
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	out := origin + path
+	if parsed.RawQuery != "" {
+		out += "?" + parsed.RawQuery
+	}
+	if parsed.Fragment != "" {
+		out += "#" + parsed.Fragment
+	}
+	return out
 }
 
 type verifyCheckResult struct {
@@ -1281,6 +1321,16 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 			result.Status = "UNSUPPORTED"
 			result.FailureClass = agent.ToolFailureInsufficient
 			result.Detail = "browser check requires a URL or a service with a discovered URL"
+			return result
+		}
+		// A malformed target is a plan error, not an unavailable browser. The
+		// two used to share UNSUPPORTED, so a check on "index.html" made the
+		// browser look unsupported and the model stopped trying to measure the
+		// page at all. Keep the capability available for a corrected plan.
+		if _, urlErr := loopbackURL(check.URL); urlErr != nil {
+			result.Status = "FAIL"
+			result.FailureClass = agent.ToolFailureInvalidArgument
+			result.Detail = fmt.Sprintf("browser check target %q is not a loopback http(s) URL: %v; name an absolute URL or a path such as {url}/index.html with a declared service", check.URL, urlErr)
 			return result
 		}
 		if len(check.Geometry) > 0 || check.Motion != nil || len(check.Measure) > 0 || len(check.Appearance) > 0 {

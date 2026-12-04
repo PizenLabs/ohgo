@@ -770,18 +770,22 @@ user's request before execution and the evidence the runtime observed.
   objective, `paths` (files and directories) only when the request named a
   filesystem boundary.
 - **Mutation provenance.** A shell command can change paths its own text never
-  names. The host edit journal already captures the workspace before the first
-  mutating batch and diffs it after the run; `agent.MutationProvenance` carries
-  that diff, the checkpoint identity, and the mutating turn into completion.
-  Each change is classified `EXPECTED`, `UNEXPECTED`, `UNATTRIBUTED`, or
-  `OUTSIDE_WORKSPACE`. A tool's own `AffectedPaths` is direct evidence; the
-  journal diff attributes the rest. A mutation with neither remains
-  `UNATTRIBUTED` and `NEEDS_REVIEW`, never silently accepted. The same journal
-  diff is folded into the durable evidence state, so a shell-only mutation can
-  support the task's completion proof. The diff compares two captures under the
-  same workspace definition: a path that only became ignored (or visible)
-  because the run edited `.gitignore` is not reported as an edit, because its
-  content did not change.
+  names. The host edit journal captures the workspace before the first batch
+  that can change it — a mutating call, or a write-capable execution whose
+  command text cannot prove otherwise — and observes the workspace again after
+  that batch (`agent.WorkspaceObserver`), so an opaque interpreter's write is
+  attributed to the call that ran it while the run is still in progress, with
+  the changed paths and a unified diff on its tool result. `agent.MutationProvenance`
+  carries the run's diff, the checkpoint identity, and the mutating turn into
+  completion. Each change is classified `EXPECTED`, `UNEXPECTED`,
+  `UNATTRIBUTED`, or `OUTSIDE_WORKSPACE`. A tool's own `AffectedPaths` is direct
+  evidence; the journal observation attributes the rest. An execution the
+  journal did not cover leaves the change unattributed and `NEEDS_REVIEW`,
+  never silently accepted. The same journal diff is folded into the durable
+  evidence state, so a shell-only mutation can support the task's completion
+  proof. The diff compares two captures under the same workspace definition: a
+  path that only became ignored (or visible) because the run edited
+  `.gitignore` is not reported as an edit, because its content did not change.
 - **Evidence.** A mutation objective needs an observed target change and a
   successful verification after it. An execution authorized read-only is not a
   potential mutation, so an investigation probe cannot create a verification
@@ -1503,10 +1507,15 @@ again on the next call and the text names both recoveries (stop the process
 holding the endpoint, or omit the service block and name the running URL in each
 check).
 
-HTTP targets are loopback-only. The browser check is optional: it discovers a
-headless Chromium/Chrome binary (`OHGO_CHROMIUM`/`OHGO_BROWSER` may override),
-runs it against the already-ready local URL, and reports unsupported when none
-is available. Its `contains` assertions inspect extracted page text rather than
+HTTP targets are loopback-only. A check URL may be a page path when the plan
+declares a service: `index.html`, `/index.html`, and `{url}/index.html` all mean
+that page of the service origin, because the runtime already knows it. A target
+that is still not a loopback http(s) URL is a request-level plan error that
+names the accepted forms; it is not reported as an unavailable browser, which
+would tell the model to stop attempting page checks entirely. The browser check
+is optional: it discovers a headless Chromium/Chrome binary (`OHGO_CHROMIUM`/
+`OHGO_BROWSER` may override), runs it against the already-ready local URL, and
+reports unsupported when none is available. Its `contains` assertions inspect extracted page text rather than
 serialized markup, normalize whitespace, and treat adjacent element text as
 separated words; attributes and head/script/style content cannot satisfy them.
 The core plan never requires Chromium.

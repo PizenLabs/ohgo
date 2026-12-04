@@ -1539,6 +1539,12 @@ func (s *State) Apply(event Event) {
 			// Expansion remains presentation-only and never re-executes.
 			tool.Expanded = true
 		}
+		if strings.TrimSpace(e.Diff) != "" && !e.IsError {
+			// The diff is the artifact of a change: the user needs to see what
+			// was rewritten without hunting for a key. The renderer bounds the
+			// rows, so a large edit cannot flood the transcript.
+			tool.Expanded = true
+		}
 		switch {
 		case e.Guarded:
 			tool.Status = ToolGuarded

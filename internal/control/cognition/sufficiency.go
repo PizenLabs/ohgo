@@ -87,12 +87,17 @@ const (
 //
 // A turn is progress when it applies a change, observes a successful check,
 // changes the sufficiency stage or the unmet requirements, or establishes an
-// explicit blocker. During the verification stage, new evidence alone is not
-// progress: the task already has a change waiting for its check, and another
-// read cannot close that obligation. That wait is bounded by
-// MaxVerifyObservationTurns instead, which restarts on a new change; this
-// counter must not also count the same turns against a smaller bound. The bound
-// is deliberately independent of the model-turn budget; it stops the
+// explicit blocker. At an action boundary (a mutation or execution objective in
+// explore or act), a command that finished is also progress: an opaque
+// interpreter or a build can change the workspace without naming a target, so
+// the runtime cannot require attribution it does not have. The pre-action
+// window bounds that phase instead, the same way MaxVerifyObservationTurns owns
+// the verification wait. During the verification stage, new evidence alone is
+// not progress: the task already has a change waiting for its check, and
+// another read cannot close that obligation. That wait is bounded by
+// MaxVerifyObservationTurns, which restarts on a new change; this counter must
+// not also count the same turns against a smaller bound. The bound is
+// deliberately independent of the model-turn budget; it stops the
 // repeated-observation shape long before a resource cap would, while a task
 // that keeps changing state is never stopped by this counter.
 const MaxConsecutiveNoProgress = 4
@@ -118,6 +123,13 @@ const PreActionObservationFloor = 24
 // over a real project is not cut short by a constant unrelated to its size,
 // while the observation phase can never consume the whole grant. A grant too
 // tight to hold the floor is its own bound.
+//
+// Only a turn that did nothing but observe spends the window. A turn that ran a
+// command is an action attempt: the runtime cannot tell whether an opaque
+// program changed the workspace, so counting it as an observation would let it
+// claim the change was never applied after the file was already rewritten (a
+// recorded run was closed that way at 34 turns). Execution-only loops remain
+// bounded by the model-turn grant.
 func PreActionObservationAllowance(shape TaskShape) int {
 	remaining := shape.Budget.MaxTurns - shape.Budget.TurnsUsed
 	if remaining <= 0 {
@@ -996,7 +1008,7 @@ func EvaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 				result.Stage = StageVerify
 				key := "verification:" + string(required)
 				result.Missing = append(result.Missing, key)
-				result.Next = append(result.Next, nextEvidence(key))
+				result.Next = append(result.Next, nextEvidenceFor(execution, key))
 				if execution.VerifiedAfterMutation {
 					result.Reasons = append(result.Reasons,
 						"the successful check did not observe the requested "+string(required)+" result")
@@ -1117,7 +1129,7 @@ func EvaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 			result.Stage = StageVerify
 			key := "verification:" + string(required)
 			result.Missing = append(result.Missing, key)
-			result.Next = append(result.Next, nextEvidence(key))
+			result.Next = append(result.Next, nextEvidenceFor(execution, key))
 			if execution.VerifiedAfterExecution {
 				result.Reasons = append(result.Reasons,
 					"the successful check did not observe the requested "+string(required)+" result")
@@ -1508,6 +1520,35 @@ func refusalSuffix(record FailureRecord) string {
 
 // nextEvidence renders the highest-value next observation for a requirement.
 func nextEvidence(key string) string {
+	return nextEvidenceFor(ExecutionState{}, key)
+}
+
+// nextEvidenceFor is nextEvidence with the evidence the run already holds.
+//
+// A motion, loop, coverage, or appearance check needs a selector. When the run
+// has enumerated the animated components, naming one removes the guess: a
+// recorded run received the generic instruction, listed twenty candidates, and
+// never built the check. The candidate is advice, not a binding selection; the
+// completion contract still judges the target the check actually measured.
+func nextEvidenceFor(execution ExecutionState, key string) string {
+	base := nextEvidenceText(key)
+	if !strings.HasPrefix(key, "verification:") {
+		return base
+	}
+	switch contract.Observation(strings.TrimPrefix(key, "verification:")) {
+	case contract.ObserveMotion, contract.ObserveLoop, contract.ObserveCoverage, contract.ObserveVisual:
+	default:
+		return base
+	}
+	for _, candidate := range execution.Candidates {
+		if candidate.Selector != "" {
+			return base + fmt.Sprintf(`; an enumerated candidate is %q, and every check URL must be an absolute loopback URL or a {url}/path with a declared service`, candidate.Selector)
+		}
+	}
+	return base
+}
+
+func nextEvidenceText(key string) string {
 	switch {
 	case strings.HasPrefix(key, "target_state:"):
 		path := strings.TrimPrefix(key, "target_state:")
