@@ -38,6 +38,27 @@ const (
 	ProofVisualVerified ProofTier = "VISUAL_VERIFIED"
 )
 
+// Valid reports whether the tier is one this runtime can record.
+//
+// An unknown tier is refused rather than treated as the zero value: a
+// persisted proof that names no known evidence class must not silently become
+// "nothing was established".
+func (t ProofTier) Valid() bool {
+	switch t {
+	case ProofNone, ProofImplemented, ProofBehaviorVerified, ProofVisualVerified:
+		return true
+	default:
+		return false
+	}
+}
+
+// Clone returns a copy whose slices the caller may retain independently.
+func (p Proof) Clone() Proof {
+	out := p
+	out.Missing = append([]string(nil), p.Missing...)
+	return out
+}
+
 // Proof is the evidence the runtime actually established, independent of
 // whether the completion gate accepted the result.
 //

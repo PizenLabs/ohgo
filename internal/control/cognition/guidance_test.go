@@ -29,3 +29,27 @@ func TestNextEvidenceNamesAnEnumeratedCandidateForASelectorCheck(t *testing.T) {
 		t.Fatalf("guidance named a candidate the run never enumerated: %q", got)
 	}
 }
+
+// The candidate hint must survive the real path from a targets outcome to the
+// execution summary. A hand-built ExecutionState proves the formatter works,
+// but only the summary proves the enumeration is carried into the next
+// projection instead of dying with the tool result.
+func TestSummarizedTargetsCandidateReachesTheVerificationGuidance(t *testing.T) {
+	execution := SummarizeExecution([]agent.Turn{{Results: []agent.ToolOutcome{{
+		CallID:   "targets-1",
+		ToolName: "targets",
+		Result: agent.Result{
+			Text: "targets: 1 candidate",
+			Candidates: []agent.TargetCandidate{{
+				ID: "target-1", Selector: ".projects__track", Role: "animated row",
+			}},
+		},
+	}}}})
+	if len(execution.Candidates) != 1 {
+		t.Fatalf("summarized candidates = %+v, want the targets result", execution.Candidates)
+	}
+	got := nextEvidenceFor(execution, "verification:motion")
+	if !strings.Contains(got, ".projects__track") {
+		t.Fatalf("verification guidance did not name the summarized candidate: %q", got)
+	}
+}

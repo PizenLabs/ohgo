@@ -29,6 +29,21 @@ const (
 	taskActionPhaseComplete
 )
 
+// taskOutcome is the durable task transition plus the work proof the runtime
+// established.
+//
+// Action answers "what lifecycle transition?"; Proof answers "what did the
+// work establish?". They travel together because a review can mean either
+// "work unresolved" or "verified work, no publishable answer". Collapsing them
+// at this boundary makes the terminal footer and resume projection report a
+// verified fix as unchecked.
+type taskOutcome struct {
+	Action taskAction
+	Reason string
+	Issues []contract.GroundingIssue
+	Proof  agent.Proof
+}
+
 // turnTaskOutcome maps a run's result and evidence to a task transition.
 //
 // It is the single place the UI decides whether a turn completed, needs
@@ -36,7 +51,8 @@ const (
 // completion comes from agent.EvaluateTaskCompletion, which requires the
 // contract's target evidence and a verification that covers it.
 func turnTaskOutcome(err error, turns []agent.Turn, intent contract.IntentContract, snapshot *agent.TargetSnapshot, resolver agent.StructuralResolver) (taskAction, string, []contract.GroundingIssue) {
-	return turnTaskOutcomeWithReview(err, turns, intent, snapshot, resolver, "", false, agent.EvidenceProvenance{})
+	out := classifyTaskOutcome(err, turns, intent, snapshot, resolver, "", false, agent.EvidenceProvenance{})
+	return out.Action, out.Reason, out.Issues
 }
 
 // turnTaskOutcomeWithReview is turnTaskOutcome with the cognitive layer's
@@ -51,7 +67,8 @@ func turnTaskOutcome(err error, turns []agent.Turn, intent contract.IntentContra
 // The stop classification and the completion rules belong to agent.ClassifyRun;
 // this function only projects its verdict into the durable task lifecycle.
 func turnTaskOutcomeWithReview(err error, turns []agent.Turn, intent contract.IntentContract, snapshot *agent.TargetSnapshot, resolver agent.StructuralResolver, evidenceReview string, priorChange bool, provenance agent.EvidenceProvenance) (taskAction, string, []contract.GroundingIssue) {
-	return turnTaskOutcomeForAuthority(err, turns, intent, snapshot, resolver, evidenceReview, priorChange, provenance, agent.MutationProvenance{}, "", projectionLimit{})
+	out := classifyTaskOutcome(err, turns, intent, snapshot, resolver, evidenceReview, priorChange, provenance)
+	return out.Action, out.Reason, out.Issues
 }
 
 // projectionLimit is the control plane's reported limitation set for the turn.
@@ -68,7 +85,19 @@ type projectionLimit struct {
 	Verification string
 }
 
-// turnTaskOutcomeForAuthority is the completion boundary when the live
+// turnTaskOutcomeForAuthority is the compatibility projection of
+// classifyTaskOutcome. The proof-aware path is classifyTaskOutcome.
+func turnTaskOutcomeForAuthority(err error, turns []agent.Turn, intent contract.IntentContract, snapshot *agent.TargetSnapshot, resolver agent.StructuralResolver, evidenceReview string, priorChange bool, provenance agent.EvidenceProvenance, mutations agent.MutationProvenance, authority string, limit projectionLimit) (taskAction, string, []contract.GroundingIssue) {
+	out := classifyTaskOutcomeForAuthority(err, turns, intent, snapshot, resolver, evidenceReview, priorChange, provenance, mutations, authority, limit)
+	return out.Action, out.Reason, out.Issues
+}
+
+// classifyTaskOutcome is the completion boundary with the work proof.
+func classifyTaskOutcome(err error, turns []agent.Turn, intent contract.IntentContract, snapshot *agent.TargetSnapshot, resolver agent.StructuralResolver, evidenceReview string, priorChange bool, provenance agent.EvidenceProvenance) taskOutcome {
+	return classifyTaskOutcomeForAuthority(err, turns, intent, snapshot, resolver, evidenceReview, priorChange, provenance, agent.MutationProvenance{}, "", projectionLimit{})
+}
+
+// classifyTaskOutcomeForAuthority is the completion boundary when the live
 // authority is known. A task can carry a mutation objective while the current
 // turn runs under ASK or FUZZ, where a repository change is not permitted. The
 // run is then judged as the informational phase the authority can perform: a
@@ -78,11 +107,11 @@ type projectionLimit struct {
 // An empty or invalid authority disables the phase projection. The caller has
 // no trustworthy capability context, so the persisted objective is evaluated
 // unchanged.
-func turnTaskOutcomeForAuthority(err error, turns []agent.Turn, intent contract.IntentContract, snapshot *agent.TargetSnapshot, resolver agent.StructuralResolver, evidenceReview string, priorChange bool, provenance agent.EvidenceProvenance, mutations agent.MutationProvenance, authority string, limit projectionLimit) (taskAction, string, []contract.GroundingIssue) {
+func classifyTaskOutcomeForAuthority(err error, turns []agent.Turn, intent contract.IntentContract, snapshot *agent.TargetSnapshot, resolver agent.StructuralResolver, evidenceReview string, priorChange bool, provenance agent.EvidenceProvenance, mutations agent.MutationProvenance, authority string, limit projectionLimit) taskOutcome {
 	if err == nil {
 		if active, parseErr := workspace.Parse(authority); parseErr == nil {
 			if phase, deferred := workspace.PhaseContract(intent, active); deferred {
-				verdict, reason, issues := agent.ClassifyRun(nil, agent.CompletionInput{
+				classified := agent.ClassifyRunOutcome(nil, agent.CompletionInput{
 					Turns:                  turns,
 					Contract:               phase,
 					Snapshot:               snapshot,
@@ -94,11 +123,11 @@ func turnTaskOutcomeForAuthority(err error, turns []agent.Turn, intent contract.
 					UnresolvedTargets:      limit.Unresolved,
 					VerificationLimitation: limit.Verification,
 				}, false)
-				return projectTaskVerdict(verdict, reason, issues, true)
+				return projectTaskVerdict(classified, true)
 			}
 		}
 	}
-	verdict, reason, issues := agent.ClassifyRun(err, agent.CompletionInput{
+	classified := agent.ClassifyRunOutcome(err, agent.CompletionInput{
 		Turns:                  turns,
 		Contract:               intent,
 		Snapshot:               snapshot,
@@ -110,57 +139,75 @@ func turnTaskOutcomeForAuthority(err error, turns []agent.Turn, intent contract.
 		UnresolvedTargets:      limit.Unresolved,
 		VerificationLimitation: limit.Verification,
 	}, false)
+	out := projectTaskVerdict(classified, false)
 	// A conditional mutation that has not entered its change branch completed
 	// the investigation phase, not the persisted objective. The mutation is
 	// still deferred, so the task keeps its identity and stays ACTIVE rather
 	// than recording a proof the change branch never earned.
-	if verdict == agent.RunCompleted && err == nil && intent.Kind == workspace.ObjectiveMutation &&
+	if classified.Verdict == agent.RunCompleted && err == nil && intent.Kind == workspace.ObjectiveMutation &&
 		intent.ConditionalMutation && !priorChange {
 		if mutated, _ := agent.CompletionEvidence(turns, true); !mutated {
-			return taskActionPhaseComplete, "", nil
+			return taskOutcome{Action: taskActionPhaseComplete}
 		}
 	}
-	return projectTaskVerdict(verdict, reason, issues, false)
+	return out
 }
 
-// projectTaskVerdict maps the shared run verdict into the durable task
+// projectTaskVerdict maps the shared run classification into the durable task
 // lifecycle. phase distinguishes a completed authority phase from completion
 // of the persisted objective; only the latter may record a proof. The issues
 // travel only with a review verdict: every other action has no claim list.
-func projectTaskVerdict(verdict agent.RunVerdict, reason string, issues []contract.GroundingIssue, phase bool) (taskAction, string, []contract.GroundingIssue) {
-	switch verdict {
+func projectTaskVerdict(classified agent.RunClassification, phase bool) taskOutcome {
+	out := taskOutcome{Proof: classified.Proof}
+	switch classified.Verdict {
 	case agent.RunCompleted:
 		if phase {
-			return taskActionPhaseComplete, "", nil
+			out.Action = taskActionPhaseComplete
+			return out
 		}
-		return taskActionComplete, "", nil
+		out.Action = taskActionComplete
+		return out
 	case agent.RunCompletedLimited:
 		// The observed result exists and the workspace cannot verify it. The
 		// durable task records a completion with the stated limitation; a
 		// review here would keep a finished objective open forever.
 		if phase {
-			return taskActionPhaseComplete, "", nil
+			out.Action = taskActionPhaseComplete
+			return out
 		}
-		if reason == "" {
-			reason = "verification is unavailable in this workspace"
+		out.Action = taskActionCompleteLimited
+		out.Reason = classified.Reason
+		if out.Reason == "" {
+			out.Reason = "verification is unavailable in this workspace"
 		}
-		return taskActionCompleteLimited, reason, nil
+		return out
 	case agent.RunNeedsReview:
-		return taskActionReview, reason, issues
+		out.Action = taskActionReview
+		out.Reason = classified.Reason
+		out.Issues = classified.Issues
+		return out
 	case agent.RunCancelled:
 		// Cancellation is a pause, not a failure verdict: the human's stop
 		// is the more truthful transition for a non-terminal run.
-		return taskActionPause, reason, nil
+		out.Action = taskActionPause
+		out.Reason = classified.Reason
+		return out
 	case agent.RunBlocked:
 		// The objective needs a capability this runtime cannot provide. The
 		// task becomes BLOCKED (a failed lifecycle, never a review of work
 		// that did not happen), and the reason carries the machine-readable
 		// class so a diagnostic path can distinguish it from a model failure.
-		return taskActionFail, agent.RunBlocked.String() + ": " + reason, nil
+		out.Action = taskActionFail
+		out.Reason = agent.RunBlocked.String() + ": " + classified.Reason
+		return out
 	case agent.RunFailed:
-		return taskActionFail, reason, nil
+		out.Action = taskActionFail
+		out.Reason = classified.Reason
+		return out
 	default: // agent.RunPaused
-		return taskActionPause, reason, nil
+		out.Action = taskActionPause
+		out.Reason = classified.Reason
+		return out
 	}
 }
 

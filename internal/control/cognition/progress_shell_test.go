@@ -244,3 +244,216 @@ func TestShellMutationScopeFollowsTheObservedPaths(t *testing.T) {
 			unattributed.Report.Stage, block)
 	}
 }
+
+// observedShellMutation is the journal-attributed form of the recorded opaque
+// write: the command ran, the runtime observed the changed paths, and the
+// change is attributable mutation evidence rather than an unknown execution.
+func observedShellMutation(id string) agent.Turn {
+	return agent.Turn{Results: []agent.ToolOutcome{{
+		CallID:   id,
+		ToolName: "bash",
+		Args:     map[string]any{"command": "python3 rewrite.py"},
+		Result: agent.Result{
+			Text: "ok", Executes: true, Finished: true, Mutates: true,
+			AffectedPaths: []string{"styles.css"},
+			Details: map[string]any{
+				"path":      "styles.css",
+				"operation": "MODIFY",
+				"diff":      "diff --git a/styles.css b/styles.css\n--- a/styles.css\n+++ b/styles.css\n@@ -1 +1 @@\n-body{}\n+body{color:#ffd60a}\n",
+			},
+		},
+	}}}
+}
+
+func verificationCandidateTurn(id, selector string) agent.Turn {
+	return agent.Turn{Results: []agent.ToolOutcome{{
+		CallID:   id,
+		ToolName: "targets",
+		Args:     map[string]any{"path": "."},
+		Result: agent.Result{
+			Text: "targets: 1 candidate",
+			Candidates: []agent.TargetCandidate{{
+				ID: "target-projects", Selector: selector, Role: "animated row",
+				Animation: "project-scroll", Source: "styles.css:1207",
+			}},
+		},
+	}}}
+}
+
+func motionVerificationTurn(id string) agent.Turn {
+	return agent.Turn{Results: []agent.ToolOutcome{{
+		CallID:   id,
+		ToolName: "verify",
+		Result: agent.Result{
+			Text: "motion sampled", Executes: true, Finished: true, Verifies: true,
+			Verification: &agent.VerificationEvidence{
+				Check: contract.CheckAny, Class: agent.VerificationMotion,
+				CandidateID: "target-projects",
+			},
+		},
+	}}}
+}
+
+func failedMotionVerificationTurn(id string) agent.Turn {
+	return agent.Turn{Results: []agent.ToolOutcome{{
+		CallID:   id,
+		ToolName: "verify",
+		Result: agent.Result{
+			Text: "motion check failed", IsError: true, Executes: true, Finished: true,
+			FailureClass: agent.ToolFailureVerification,
+			Diagnosis:    &agent.VerificationEvidence{Check: contract.CheckAny, Class: agent.VerificationMotion},
+		},
+	}}}
+}
+
+func verificationActionProjector(t *testing.T) (*Projector, func([]agent.Turn) agent.ProjectionResult) {
+	t.Helper()
+	shape := BuildShape(shellContract(), ShapeParams{Authority: "build"})
+	projector := NewProjector(shape, NewEvidenceState(), RepositoryFacts{})
+	tools := append(workingTools(), testTool{
+		name: "verify", tier: agent.TierExec, classes: []agent.ActionClass{agent.ActionExecute},
+	})
+	request := func(turns []agent.Turn) agent.ProjectionResult {
+		return projector.Project(agent.ProjectionRequest{
+			Messages: []agent.Message{agent.UserMessage{Text: shape.Objective}},
+			Turns:    turns,
+			Tools:    tools,
+			System:   []ai.SystemPromptBlock{{Text: "base"}},
+		})
+	}
+	return projector, request
+}
+
+func verificationReadyTurns() []agent.Turn {
+	return []agent.Turn{
+		readTurn("read-0", "styles.css", "body{}"),
+		observedShellMutation("bash-1"),
+		verificationCandidateTurn("targets-1", ".projects__track"),
+	}
+}
+
+// The recorded #1676 path: the color change is observed, the candidate is
+// enumerated and named, and the next action is a real motion check. The action
+// window must not fire when the model takes the shortest path.
+func TestCandidateGuidanceConvergesOnAVerificationAction(t *testing.T) {
+	_, request := verificationActionProjector(t)
+	turns := verificationReadyTurns()
+	projected := request(turns)
+	if projected.Report.Stage != string(StageVerify) {
+		t.Fatalf("stage before the check = %q, want verify: %s", projected.Report.Stage, projected.Report.StopReason)
+	}
+	if got := strings.Join(projected.Runtime, "\n"); !strings.Contains(got, ".projects__track") ||
+		!strings.Contains(got, "Run the check now or change the target") {
+		t.Fatalf("candidate guidance did not state the action contract:\n%s", got)
+	}
+	if projected.Report.VerificationActionTurns != 0 {
+		t.Fatalf("action turns = %d before any survey, want 0", projected.Report.VerificationActionTurns)
+	}
+
+	projected = request(append(turns, motionVerificationTurn("verify-1")))
+	if containsString(projected.Report.Missing, "verification:motion") {
+		t.Fatalf("the motion check did not satisfy the requirement: %v", projected.Report.Missing)
+	}
+	if projected.Report.Stage == string(StageVerify) {
+		t.Fatalf("a passing motion check left the task at verification: %+v", projected.Report)
+	}
+	if projected.Report.VerificationActionTurns != 0 {
+		t.Fatalf("a real check left the convergence window open at %d", projected.Report.VerificationActionTurns)
+	}
+}
+
+// The recorded failure path: the runtime offered the candidate and the check
+// path, then the model kept surveying. The convergence window must stop before
+// the eight-turn verification budget, and the terminal outcome must remain the
+// truthful UNRESOLVED rather than pretending the motion was checked.
+func TestCandidateGuidanceStopsASurveyLoopBeforeTheVerificationBudget(t *testing.T) {
+	_, request := verificationActionProjector(t)
+	turns := verificationReadyTurns()
+	projected := request(turns)
+	if projected.Report.VerificationActionTurns != 0 {
+		t.Fatalf("action turns = %d at the ready projection, want 0", projected.Report.VerificationActionTurns)
+	}
+
+	terminal := false
+	for i := 0; i <= MaxVerificationActionTurns; i++ {
+		turns = append(turns, readTurn("survey-"+itoa(i), "notes-"+itoa(i)+".md", "# Note "+itoa(i)))
+		projected = request(turns)
+		if projected.Report.Terminal {
+			terminal = true
+			break
+		}
+	}
+	if !terminal {
+		t.Fatalf("the survey loop was not stopped early: %+v", projected.Report)
+	}
+	if projected.Report.VerificationTurns >= MaxVerifyObservationTurns {
+		t.Fatalf("the survey loop consumed the verification budget: %d turns", projected.Report.VerificationTurns)
+	}
+	if !strings.Contains(projected.Report.StopReason, "verification candidate") ||
+		!strings.Contains(projected.Report.StopReason, ".projects__track") {
+		t.Fatalf("stop reason = %q, want the named candidate", projected.Report.StopReason)
+	}
+	if projected.Report.Conclusion == nil ||
+		projected.Report.Conclusion.Reason != agent.ConclusionVerificationNotEstablished ||
+		!strings.Contains(projected.Report.Conclusion.Summary, "continued observing") {
+		t.Fatalf("terminal conclusion = %+v, want an unresolved verification action", projected.Report.Conclusion)
+	}
+	if len(projected.Tools) != 0 {
+		t.Fatalf("the stopped survey loop still offered %d tool(s)", len(projected.Tools))
+	}
+}
+
+// A failed check is an action attempt, not a survey: it resets the convergence
+// window so the model can correct the plan. The verification budget still
+// bounds repeated attempts.
+func TestFailedVerificationAttemptResetsTheActionWindow(t *testing.T) {
+	_, request := verificationActionProjector(t)
+	turns := verificationReadyTurns()
+	projected := request(turns)
+	if projected.Report.VerificationActionTurns != 0 {
+		t.Fatalf("action turns = %d at the ready projection, want 0", projected.Report.VerificationActionTurns)
+	}
+	for i := 0; i < MaxVerificationActionTurns; i++ {
+		turns = append(turns, readTurn("survey-"+itoa(i), "notes-"+itoa(i)+".md", "# Note "+itoa(i)))
+		projected = request(turns)
+	}
+	if projected.Report.Terminal {
+		t.Fatalf("the convergence window fired before an action attempt: %+v", projected.Report)
+	}
+	if projected.Report.VerificationActionTurns != MaxVerificationActionTurns {
+		t.Fatalf("action turns = %d, want %d before the failed check",
+			projected.Report.VerificationActionTurns, MaxVerificationActionTurns)
+	}
+
+	turns = append(turns, failedMotionVerificationTurn("verify-failed"))
+	projected = request(turns)
+	if projected.Report.Terminal {
+		t.Fatalf("a real failed check closed the task: %+v", projected.Report)
+	}
+	if projected.Report.VerificationActionTurns != 0 {
+		t.Fatalf("a failed check did not reset the convergence window: %d",
+			projected.Report.VerificationActionTurns)
+	}
+}
+
+// Without a candidate the runtime has not supplied the check shape, so the
+// convergence window must not apply. The verification budget remains the only
+// bound for that state.
+func TestVerificationActionWindowRequiresACandidate(t *testing.T) {
+	_, request := verificationActionProjector(t)
+	turns := []agent.Turn{readTurn("read-0", "styles.css", "body{}"), observedShellMutation("bash-1")}
+	projected := request(turns)
+	if projected.Report.Stage != string(StageVerify) {
+		t.Fatalf("stage = %q, want verify", projected.Report.Stage)
+	}
+	for i := 0; i <= MaxVerificationActionTurns+1; i++ {
+		turns = append(turns, readTurn("survey-"+itoa(i), "notes-"+itoa(i)+".md", "# Note "+itoa(i)))
+		projected = request(turns)
+		if projected.Report.Terminal {
+			t.Fatalf("the action window fired without a candidate: %+v", projected.Report)
+		}
+	}
+	if projected.Report.VerificationActionTurns != 0 {
+		t.Fatalf("action turns = %d without a candidate, want 0", projected.Report.VerificationActionTurns)
+	}
+}

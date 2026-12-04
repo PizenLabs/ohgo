@@ -792,7 +792,19 @@ func (c *Controller) Complete() (Task, error) {
 // without claims replaces a stale claim list rather than stacking behind it.
 // General answer-level reasons carry no Category and stay in the flat reason.
 func (c *Controller) NeedsReview(reason string, issues ...contract.GroundingIssue) (Task, error) {
-	return c.review(reason, nil, issues...)
+	return c.review(reason, nil, nil, issues...)
+}
+
+// ReviewWithProof records a review boundary together with the work proof the
+// runtime observed.
+//
+// It is still a review: the task stays resumable and no completion is claimed.
+// The proof is what lets a resume and the terminal projection say that the
+// implementation was verified while the answer was not published, instead of
+// collapsing both into "work unchecked". A nil or zero proof records the same
+// state as NeedsReview.
+func (c *Controller) ReviewWithProof(reason string, proof agent.Proof, issues ...contract.GroundingIssue) (Task, error) {
+	return c.review(reason, nil, &proof, issues...)
 }
 
 // ReviewUnresolved records a NEEDS_REVIEW transition whose run cannot continue
@@ -805,14 +817,14 @@ func (c *Controller) NeedsReview(reason string, issues ...contract.GroundingIssu
 // because a resumable review without a terminal verdict must not inherit a
 // stale unresolved outcome.
 func (c *Controller) ReviewUnresolved(reason string, conclusion agent.RunConclusion, issues ...contract.GroundingIssue) (Task, error) {
-	return c.review(reason, &conclusion, issues...)
+	return c.review(reason, &conclusion, nil, issues...)
 }
 
 // review is the one review-boundary writer. It records the reason, the bounded
 // claim list, and the optional terminal conclusion atomically with the
 // checkpoint, so the lifecycle and its semantic outcome cannot disagree after
 // a crash.
-func (c *Controller) review(reason string, conclusion *agent.RunConclusion, issues ...contract.GroundingIssue) (Task, error) {
+func (c *Controller) review(reason string, conclusion *agent.RunConclusion, proof *agent.Proof, issues ...contract.GroundingIssue) (Task, error) {
 	if err := c.ensureLoaded(); err != nil {
 		return Task{}, err
 	}
@@ -830,6 +842,15 @@ func (c *Controller) review(reason string, conclusion *agent.RunConclusion, issu
 		c.task.ReviewReason = reviewed
 	}
 	c.task.ReviewIssues = boundReviewIssues(claimIssues(issues))
+	// The newest review owns the work proof, exactly like ReviewReason and
+	// ReviewIssues. A plain review (or an unresolved conclusion) must not
+	// inherit a proof from an earlier answer refusal.
+	if proof != nil && proof.Tier.Valid() && proof.Tier != agent.ProofNone {
+		cloned := proof.Clone()
+		c.task.ReviewProof = &cloned
+	} else {
+		c.task.ReviewProof = nil
+	}
 	if c.task.Status != StatusNeedsReview {
 		if err := c.task.NeedsReview(c.now().UTC()); err != nil {
 			return c.task.Clone(), err

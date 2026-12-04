@@ -1142,6 +1142,18 @@ to its prior state: no proof, no completion event, and no `COMPLETED` status is
 published, and the same task remains resumable. The TUI repeats that guard, so a
 host hook cannot surface an uncommitted completion either.
 
+A review boundary is not necessarily an unverified result. When the publication
+gate refuses the final answer, the work may still be implemented and verified.
+`Controller.ReviewWithProof` records that evidence on `Task.ReviewProof`, and
+`Task.ReviewWorkSummary` projects it as `verified work ...; the answer was not
+published`. The lifecycle stays `NEEDS_REVIEW` and `ObjectiveState` stays
+`NEEDS_REVIEW`: the proof describes the work, not a completion claim and not an
+answer lifecycle. `agent.Proof` keeps the two orthogonal (`Tier` for the work,
+`Answer` for the prose). The newest review owns the field; a plain review or an
+unresolved conclusion clears it, and completion clears it with the review
+reason. It is persisted in both the task and its checkpoint, so a resume paints
+the same terminal projection.
+
 ### 9.6 Observability
 
 The existing task block shows a proven/unproven completion, a non-intact

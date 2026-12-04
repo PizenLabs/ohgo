@@ -156,6 +156,11 @@ type ProjectionReport struct {
 	// restarts on a new change; a workspace without a check command settles as
 	// a limitation instead of consuming this budget.
 	VerificationTurns int `json:"verification_turns,omitempty"`
+	// VerificationActionTurns counts non-action turns after the runtime has
+	// supplied a selector verification candidate and the check path. It is a
+	// convergence bound, not the verification budget: a real check attempt or
+	// a change resets it.
+	VerificationActionTurns int `json:"verification_action_turns,omitempty"`
 	// AnswerEligible reports that the runtime already holds the evidence an
 	// informational objective requires. The next visible assistant text is a
 	// candidate final answer, so tool calls emitted alongside it are

@@ -129,3 +129,44 @@ func TestJournalDoesNotCoverExecutionsInAnInformationalRun(t *testing.T) {
 		t.Fatalf("BeginEdit calls = %d, want 0 outside a repository-change run", journal.begins)
 	}
 }
+
+// The transcript's final tool report is emitted inside execute, before the
+// journal observation attaches the diff. The observed mutation must be
+// republished against the same call id so the UI updates the block the user is
+// already looking at instead of leaving the command without its diff.
+func TestJournalRepublishesTheObservedDiffToTheTranscript(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "styles.css")
+	if err := os.WriteFile(path, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	journal := &observingJournal{observations: []WorkspaceObservation{{
+		Changes: []MutationChange{{Path: "styles.css", Status: "M"}},
+		Diff:    "diff --git a/styles.css b/styles.css\n--- a/styles.css\n+++ b/styles.css\n@@ -1 +1 @@\n-old\n+changed\n",
+	}}}
+	loop, _ := newTestLoop(t, journal, []Tool{&shellWriteTool{path: path}},
+		toolCallMessage(ai.ToolCall{ID: "c1", Name: "bash", Arguments: map[string]any{"command": "python3 edit.py"}}),
+		textMessage("done"),
+	)
+	loop.SetGrounding(&contract.IntentGrounding{MutationIntent: true})
+	var events []ToolProgress
+	loop.SetToolProgressHook(func(progress ToolProgress) {
+		events = append(events, progress)
+	})
+	if _, err := loop.Run(context.Background(), []Message{UserMessage{Text: "change the color"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	var observed bool
+	for _, event := range events {
+		if !event.Final || event.ToolName != "bash" || !event.Result.Mutates {
+			continue
+		}
+		details, _ := event.Result.Details.(map[string]any)
+		if diff, _ := details["diff"].(string); strings.Contains(diff, "+changed") {
+			observed = true
+		}
+	}
+	if !observed {
+		t.Fatalf("no final progress report carried the observed diff: %+v", events)
+	}
+}

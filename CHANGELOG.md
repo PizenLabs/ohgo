@@ -15,6 +15,11 @@ immutable.
 
 ### Changed
 
+- A selector verification now carries an action contract. When the runtime
+  names an enumerated candidate, the guidance says to run the check or change
+  the target, and a separate convergence window stops a survey loop before the
+  verification budget is spent. A real check or change resets the window; a
+  run that keeps observing ends `UNRESOLVED` with the verification conclusion.
 - A wall-clock `--deadline` now bounds the in-flight provider request, not only
   the gap between turns. A provider that accepts the connection and never
   answers is cancelled at the deadline and the run reports `PAUSED`.
@@ -30,6 +35,26 @@ immutable.
 
 ### Fixed
 
+- An opaque shell mutation's diff now updates its transcript block in place.
+  The tool's own final report ran before the workspace journal was scanned, so
+  the block had no diff and the post-run pass skipped the already-published
+  call. The observed outcome is republished against the same call id; the
+  transcript expands the existing block with the changed paths and unified
+  diff.
+- A refused `verify` service plan no longer consumes the verification window,
+  and its refusal includes the same checks as a service-less retry plan. The
+  endpoint was already accepting connections, so the plan observed nothing; the
+  model can retry against the running URL without losing a verification turn.
+- A review boundary no longer reports verified work as unchecked. The run
+  classification (`agent.ClassifyRunOutcome`) now carries the evidence proof
+  next to the verdict, and a terminal review stores it durably on
+  `Task.ReviewProof`. When the implementation and its behavior check passed but
+  the publication gate refused the answer, the footer renders
+  `⚠ verified work · <reason>` and `/task status` shows
+  `work: verified work ...`. The lifecycle stays `NEEDS_REVIEW` and no
+  completion is claimed; a later review without work evidence clears the proof,
+  and a resume paints the same projection. A model that overclaims now looks
+  like a verified fix with a withheld answer, not an unchecked task.
 - An opaque shell edit is now attributed to the call that made it, while the
   run is still in progress. The journal opens before the first batch that can
   change the workspace — including a write-capable execution whose command text

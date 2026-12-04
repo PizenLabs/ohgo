@@ -121,6 +121,11 @@ type Projector struct {
 	// verifyTurns counts projections spent at the verification boundary
 	// without a successful check.
 	verifyTurns int
+	// verificationActionTurns counts non-action turns after the runtime has
+	// supplied a selector candidate and the check path. It is a convergence
+	// bound, separate from the verification budget, and resets on a real check
+	// attempt or a change.
+	verificationActionTurns int
 	// conclusionTurns counts projections whose only missing requirement is the
 	// terminal investigation verdict.
 	conclusionTurns int
@@ -173,6 +178,7 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 		tracker.stage = suff.Stage
 		tracker.missing = strings.Join(suff.Missing, "\x00")
 		tracker.kind = suff.Kind
+		activity.seeded = true
 		return activity
 	}
 	if len(turns) <= tracker.lastTurn {
@@ -191,14 +197,27 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 	// such turns is exempt: a protocol failure next to a real observation is
 	// still a turn the model acted in.
 	semantic := false
+	sawOutcome := false
+	allRefused := true
+	action := false
 	for _, turn := range completed {
 		if len(turn.Results) == 0 && turn.Assistant.ProtocolResidue {
 			continue
 		}
 		semantic = true
 		for _, outcome := range turn.Results {
+			sawOutcome = true
 			if outcome.Refused() {
 				continue
+			}
+			allRefused = false
+			// A verification attempt or a mutation is the action the
+			// verification boundary is waiting for. A control refusal is not:
+			// the plan was declined before it observed anything, so it must not
+			// reset the convergence window either.
+			switch outcome.ToolName {
+			case "verify", "edit", "write", "delete":
+				action = true
 			}
 			// Executes means the process ran; Finished means it reached a
 			// terminal state. A failure still ran, and its output is a fact the
@@ -221,6 +240,13 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 		}
 	}
 	activity.onlyProtocolFailure = len(completed) > 0 && !semantic
+	// A control refusal is not a verification attempt. Refusing a plan that
+	// names a port the runtime does not own tells the model to change the
+	// plan, not that the requested observation failed; charging it to the
+	// verification window can exhaust the run before the model can retry the
+	// safe form. A batch that also contains real work still counts.
+	activity.refusedOnly = sawOutcome && allRefused
+	activity.action = action
 	if suff.Stage != tracker.stage || strings.Join(suff.Missing, "\x00") != tracker.missing ||
 		suff.Kind != tracker.kind ||
 		(suff.Stage != StageVerify && novel > 0) {
@@ -253,6 +279,19 @@ type turnActivity struct {
 	// protocol defect, not a failed action, so it must not consume a semantic
 	// window (verification, observation, or conclusion).
 	onlyProtocolFailure bool
+	// refusedOnly reports that every observed call in the batch was a control
+	// refusal. The environment declined the request before it could observe
+	// anything, so the batch is not a verification attempt and must not
+	// consume the verification window.
+	refusedOnly bool
+	// action reports that a non-refused call attempted the verification or
+	// changed the target. It resets the verification action window; a survey
+	// does not.
+	action bool
+	// seeded reports that this projection established the progress baseline. A
+	// resumed or first projection is context re-establishment, not a survey
+	// turn, so it must not open the convergence window.
+	seeded bool
 }
 
 // stall applies the semantic stop to a sufficiency verdict that has not
@@ -456,7 +495,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	if activity.mutated {
 		p.verifyTurns = 0
 	}
-	if suff.Stage == StageVerify && suff.Kind == BlockNone && !activity.onlyProtocolFailure {
+	if suff.Stage == StageVerify && suff.Kind == BlockNone && !activity.onlyProtocolFailure && !activity.refusedOnly {
 		p.verifyTurns++
 		if p.verifyTurns > MaxVerifyObservationTurns {
 			suff.State = Blocked
@@ -479,6 +518,45 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		}
 	} else if suff.Stage != StageVerify {
 		p.verifyTurns = 0
+	}
+	// The verification budget answers "how many real check attempts may fail
+	// before the runtime stops?" This window answers a different question:
+	// once the runtime has named a candidate and supplied the check path, is
+	// the model constructing an action or continuing to survey? A real check
+	// attempt or a change resets it. A refusal does not consume the
+	// verification budget, but it is still a non-action turn here: the refusal
+	// already carried the retry path, and repeating it is not convergence.
+	// Counting it keeps this bound finite even when every plan is refused.
+	if observation, candidate, ready := verificationActionReady(suff, execution); ready {
+		if activity.seeded {
+			p.verificationActionTurns = 0
+		} else if activity.mutated || activity.action {
+			p.verificationActionTurns = 0
+		} else if !activity.onlyProtocolFailure {
+			p.verificationActionTurns++
+		}
+		if p.verificationActionTurns > MaxVerificationActionTurns {
+			suff.State = Blocked
+			suff.Stage = StageBlocked
+			suff.Kind = BlockProgressStalled
+			suff.Reasons = append(suff.Reasons, fmt.Sprintf(
+				"the runtime supplied a %s verification candidate (%s) and the check path, but the model continued observing for %d turns without running the check or changing the target",
+				observation, candidate.Selector, p.verificationActionTurns))
+			suff.Next = []string{
+				"run the verification check on the named candidate, change the target, or report the specific blocker",
+			}
+			// The work is still real; only the model's path did not converge.
+			// Report an unresolved verification, not a failed change.
+			suff.Conclusion = &agent.RunConclusion{
+				Status: agent.ConclusionUnresolved,
+				Reason: agent.ConclusionVerificationNotEstablished,
+				Summary: fmt.Sprintf(
+					"the runtime supplied a %s verification candidate (%s) and a service-less retry; the model continued observing for %d turns instead of taking a verification action. No check ran; the task remains resumable.",
+					observation, candidate.Selector, p.verificationActionTurns),
+			}
+		}
+	} else {
+		p.verificationActionTurns = 0
 	}
 	failures := p.Evidence.FailureState()
 	// The pre-prose plan is a control observation, not evidence. Remove it
@@ -699,6 +777,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	report.NoProgressTurns = p.progress.stalled
 	report.ExplorationTurns = p.preActionTurns
 	report.VerificationTurns = p.verifyTurns
+	report.VerificationActionTurns = p.verificationActionTurns
 	// An informational task whose required evidence is known is done
 	// observing. If the model answers in the same turn as a tool call, the
 	// answer is final and the call is continuation, not evidence gathering.

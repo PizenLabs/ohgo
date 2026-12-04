@@ -317,3 +317,31 @@ func TestResumableTasksNoticeReportsTheRealCount(t *testing.T) {
 		t.Fatalf("plural notice = %q", got)
 	}
 }
+
+// The resume projection must keep the verified-work dimension when the last
+// review refused the answer. Otherwise a resumed session shows only "needs
+// review" and loses the fact that the work itself was checked.
+func TestTaskResumeCarriesTheReviewWorkSummary(t *testing.T) {
+	controller := task.NewController(task.NewStore(t.TempDir()), nil)
+	if _, err := controller.Begin(contract.IntentContract{
+		Objective: "change the palette and add motion", Kind: contract.ObjectiveInformational,
+	}, nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if _, err := controller.ReviewWithProof("the answer was not published", agent.Proof{
+		Tier:             agent.ProofBehaviorVerified,
+		Implemented:      true,
+		BehaviorVerified: true,
+		Answer:           agent.AnswerRejected,
+	}); err != nil {
+		t.Fatalf("ReviewWithProof: %v", err)
+	}
+	current, _ := controller.Current()
+	resume := taskResume(current)
+	if !strings.Contains(resume.WorkSummary, "verified work") {
+		t.Fatalf("resume work summary = %q, want the verified work", resume.WorkSummary)
+	}
+	if !strings.Contains(resume.WorkSummary, "answer was not published") {
+		t.Fatalf("resume work summary = %q, want the answer boundary", resume.WorkSummary)
+	}
+}

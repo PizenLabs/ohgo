@@ -781,9 +781,12 @@ user's request before execution and the evidence the runtime observed.
   `UNATTRIBUTED`, or `OUTSIDE_WORKSPACE`. A tool's own `AffectedPaths` is direct
   evidence; the journal observation attributes the rest. An execution the
   journal did not cover leaves the change unattributed and `NEEDS_REVIEW`,
-  never silently accepted. The same journal diff is folded into the durable
-  evidence state, so a shell-only mutation can support the task's completion
-  proof. The diff compares two captures under the same workspace definition: a
+  never silently accepted. The tool's own final transcript report runs before
+  the observation exists, so the observed outcome is republished against the
+  same call id; the transcript updates that block with the diff instead of
+  leaving the opaque write invisible until a later native edit. The same
+  journal diff is folded into the durable evidence state, so a shell-only
+  mutation can support the task's completion proof. The diff compares two captures under the same workspace definition: a
   path that only became ignored (or visible) because the run edited
   `.gitignore` is not reported as an edit, because its content did not change.
 - **Evidence.** A mutation objective needs an observed target change and a
@@ -1505,7 +1508,20 @@ and a stale server would become a false pass. That refusal is a control
 decision about the plan, not a failed capability, so the ownership probe runs
 again on the next call and the text names both recoveries (stop the process
 holding the endpoint, or omit the service block and name the running URL in each
-check).
+check). The refusal also prints the same checks as a service-less retry plan and
+does not consume the verification window: the plan observed nothing, so the
+model can apply the recovery without spending the budget for a check that ran.
+
+A selector verification has a second, separate convergence bound. Once the
+requirement is a selector observation and `targets` has enumerated a candidate,
+the projection names the selector and says the next turn must run the check or
+change the target. `MaxVerificationActionTurns` bounds how many non-action
+turns may follow: a real check attempt or a change resets it, and the run is
+reported `UNRESOLVED` with the ordinary verification conclusion when the model
+keeps surveying. This is not the verification budget and does not extend it; it
+distinguishes a model that cannot construct the action from a model that has
+not yet tried. A control refusal does not spend the verification budget, but it
+is a non-action turn in this window, so repeated refused plans remain bounded.
 
 HTTP targets are loopback-only. A check URL may be a page path when the plan
 declares a service: `index.html`, `/index.html`, and `{url}/index.html` all mean

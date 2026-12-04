@@ -136,6 +136,10 @@ type Progress struct {
 	// ReviewIssues are the bounded machine-readable claims behind the
 	// reason. Additive and optional: an older checkpoint loads with none.
 	ReviewIssues []contract.GroundingIssue `json:"reviewIssues,omitempty"`
+	// ReviewProof is the work proof observed at the same review boundary.
+	// Additive and optional: an older checkpoint loads without one and keeps
+	// the review boundary. It is evidence, never a completion claim.
+	ReviewProof *agent.Proof `json:"reviewProof,omitempty"`
 	// Conclusion is the terminal semantic outcome of a review that cannot
 	// continue this run. Additive and optional: an older checkpoint loads
 	// without one and keeps the plain review boundary.
@@ -250,6 +254,10 @@ func ProgressFrom(t Task) Progress {
 	}
 	p.ReviewReason = t.ReviewReason
 	p.ReviewIssues = boundReviewIssues(t.ReviewIssues)
+	if t.ReviewProof != nil && t.ReviewProof.Tier.Valid() && t.ReviewProof.Tier != agent.ProofNone {
+		cloned := t.ReviewProof.Clone()
+		p.ReviewProof = &cloned
+	}
 	if t.Conclusion != nil {
 		cloned := *t.Conclusion
 		p.Conclusion = &cloned
@@ -514,6 +522,16 @@ func (s *Store) Load() (Snapshot, error) {
 		}
 		t.ReviewReason = progress.ReviewReason
 		t.ReviewIssues = boundReviewIssues(progress.ReviewIssues)
+		// The work proof is current only at an open review boundary.
+		// A completed checkpoint drops it, exactly like the review reason.
+		if progress.ReviewProof != nil && t.Status != StatusCompleted &&
+			progress.ReviewProof.Tier.Valid() && progress.ReviewProof.Tier != agent.ProofNone {
+			cloned := progress.ReviewProof.Clone()
+			t.ReviewProof = &cloned
+		} else {
+			t.ReviewProof = nil
+			progress.ReviewProof = nil
+		}
 		// A conclusion is current only at a review boundary and must carry
 		// the vocabulary a durable record requires. An older or corrupt
 		// checkpoint drops it rather than failing the whole task load: the
@@ -533,6 +551,8 @@ func (s *Store) Load() (Snapshot, error) {
 			progress.ReviewReason = ""
 			t.ReviewIssues = nil
 			progress.ReviewIssues = nil
+			t.ReviewProof = nil
+			progress.ReviewProof = nil
 		}
 		if progress.CheckpointAt.After(t.UpdatedAt) {
 			t.UpdatedAt = progress.CheckpointAt

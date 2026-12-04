@@ -3,6 +3,7 @@ package tools
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -402,6 +403,11 @@ func (t *VerifyTool) execute(ctx agent.Context, args map[string]any) agent.Resul
 			class := agent.ToolFailureStart
 			if startErr.refused {
 				class = ""
+				if endpoint := detailText(startErr.details, "endpoint"); endpoint != "" {
+					if retry, ok := verifyRetryWithoutService(args, endpoint); ok {
+						startErr.text += "\nretry without the service block:\n" + retry
+					}
+				}
 			}
 			return agent.Result{
 				Text:         startErr.text,
@@ -635,6 +641,67 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 // accepting connections before the service started, so the common case adds no
 // latency.
 const verifyAdvertiseGrace = time.Second
+
+// detailText returns a trimmed string detail from a start error.
+func detailText(details map[string]any, key string) string {
+	value, _ := details[key].(string)
+	return strings.TrimSpace(value)
+}
+
+// verifyRetryWithoutService converts a refused service plan into the checks it
+// already carried, targeting the endpoint that is already accepting. It never
+// claims the endpoint: the caller only suggests the same assertions without a
+// service block, which is the documented safe way to verify a server the plan
+// did not start.
+//
+// The JSON is returned only when it fits the compact evidence budget. A plan
+// with many checks already got the textual recovery in the refusal; repeating
+// a truncated JSON document would be less usable than the endpoint alone.
+func verifyRetryWithoutService(args map[string]any, endpoint string) (string, bool) {
+	raw, ok := args["checks"].([]any)
+	if !ok || len(raw) == 0 {
+		return "", false
+	}
+	base := "http://" + endpoint
+	checks := make([]any, 0, len(raw))
+	for _, item := range raw {
+		check, ok := item.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		copied := make(map[string]any, len(check))
+		for key, value := range check {
+			copied[key] = value
+		}
+		if kind, _ := copied["kind"].(string); kind != "command" {
+			url, _ := copied["url"].(string)
+			copied["url"] = absoluteVerifyRetryURL(url, base)
+		}
+		checks = append(checks, copied)
+	}
+	encoded, err := json.Marshal(map[string]any{"checks": checks})
+	if err != nil || len(encoded) > 1200 {
+		return "", false
+	}
+	return string(encoded), true
+}
+
+// absoluteVerifyRetryURL rewrites a service-relative check URL against the
+// endpoint that is already accepting. An absolute URL is left untouched; the
+// caller's assertions, not this rewrite, decide what the endpoint must serve.
+func absoluteVerifyRetryURL(raw, base string) string {
+	value := strings.TrimSpace(strings.ReplaceAll(raw, "{url}", base))
+	switch {
+	case value == "":
+		return base + "/"
+	case strings.HasPrefix(value, "http://"), strings.HasPrefix(value, "https://"):
+		return value
+	case strings.HasPrefix(value, "/"):
+		return base + value
+	default:
+		return base + "/" + value
+	}
+}
 
 // waitServiceEndpoint reports whether the service advertises endpoint within
 // timeout. A service that advertises the endpoint is asserting ownership; one

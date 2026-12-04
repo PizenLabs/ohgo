@@ -3293,6 +3293,20 @@ func (l *Loop) observeWorkspace(ctx context.Context, edit *runEdit, outcomes []T
 	details["operation"] = mutationOperationForStatus(observation.Changes[0].Status)
 	details["diff"] = observation.Diff
 	outcome.Result.Details = details
+	// The tool's own final report ran before this observation existed, so a UI
+	// has already rendered the command without its diff. Publish the enriched
+	// outcome again against the same call id: the transcript updates that
+	// block in place. Without this, the model sees the change and the task
+	// moves to verification, but the user never sees what was rewritten.
+	if l.cfg.OnToolProgress != nil {
+		l.cfg.OnToolProgress(ToolProgress{
+			CallID:   outcome.CallID,
+			ToolName: outcome.ToolName,
+			Args:     outcome.Args,
+			Result:   outcome.Result,
+			Final:    true,
+		})
+	}
 	// The outcome ran before this observation, so it was already counted as a
 	// command. Recording the change now keeps a check that followed it in the
 	// same run ordered after the change it verifies.

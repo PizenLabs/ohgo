@@ -219,6 +219,13 @@ type Task struct {
 	// re-auditing the answer from scratch. They are empty for lifecycle
 	// reviews, which carry no claim list.
 	ReviewIssues []contract.GroundingIssue `json:"reviewIssues,omitempty"`
+	// ReviewProof is the work proof observed at the last review boundary, for
+	// example a verified fix whose answer the publication gate refused. It
+	// answers "what did the work establish?", never "was the answer published?"
+	// or "is the task complete?". A plain review clears it so a later
+	// uncertainty cannot inherit a prior proof. It is evidence, never
+	// authority.
+	ReviewProof *agent.Proof `json:"reviewProof,omitempty"`
 	// Conclusion is the terminal semantic outcome of a review that cannot
 	// continue this run, present only while the task is NEEDS_REVIEW. It is
 	// separate from the lifecycle: the task stays resumable, while the
@@ -270,6 +277,16 @@ func (t Task) Validate() error {
 		}
 		if t.Status != StatusNeedsReview {
 			return fmt.Errorf("%w: conclusion is only current at a review boundary", ErrInvalidTask)
+		}
+	}
+	if t.ReviewProof != nil {
+		if !t.ReviewProof.Tier.Valid() {
+			return fmt.Errorf("%w: review proof has unknown tier %q", ErrInvalidTask, t.ReviewProof.Tier)
+		}
+		if t.ReviewProof.Answer != agent.AnswerRejected &&
+			t.ReviewProof.Answer != agent.AnswerCommitted && t.ReviewProof.Answer != agent.AnswerNarration &&
+			t.ReviewProof.Answer != agent.AnswerSuperseded && t.ReviewProof.Answer != agent.AnswerUnclassified {
+			return fmt.Errorf("%w: review proof has unknown answer disposition %q", ErrInvalidTask, t.ReviewProof.Answer)
 		}
 	}
 	if (t.ExecutionContract.Execute || t.ExecutionContract.Mutate) && !t.ExecutionContract.Valid() {
@@ -562,7 +579,38 @@ func (t *Task) Complete(at time.Time) error {
 	}
 	t.ReviewReason = ""
 	t.ReviewIssues = nil
+	t.ReviewProof = nil
 	return nil
+}
+
+// ReviewWorkSummary explains what the last review's work proof established.
+//
+// It is derived from the recorded proof, never from the review prose, and it
+// names the distinction the lifecycle status cannot: a review may carry a
+// verified implementation even though no answer was published. An empty string
+// means no work proof was recorded for that boundary.
+func (t Task) ReviewWorkSummary() string {
+	proof := t.ReviewProof
+	if proof == nil {
+		return ""
+	}
+	var summary string
+	switch proof.Tier {
+	case agent.ProofVisualVerified:
+		summary = "visual work verified"
+	case agent.ProofBehaviorVerified:
+		summary = "verified work — a successful check followed the change"
+	case agent.ProofImplemented:
+		summary = "work implemented — no successful check followed it"
+	case agent.ProofNone:
+		return ""
+	default:
+		return ""
+	}
+	if proof.Answer == agent.AnswerRejected {
+		summary += "; the answer was not published"
+	}
+	return summary
 }
 
 // Fail marks the task failed with an unrecoverable execution error.

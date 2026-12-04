@@ -160,6 +160,15 @@ const MaxConclusionObservationTurns = 10
 // the grant.
 const MaxVerifyObservationTurns = 8
 
+// MaxVerificationActionTurns bounds how long the model may keep observing
+// after the runtime has supplied a selector-based verification candidate and
+// the check path. It is not a second verification budget: a real check or a
+// change resets it, and MaxVerifyObservationTurns still bounds repeated check
+// attempts. The window exists because a run can list candidates and then keep
+// surveying; the candidate is enough information to construct the check, so
+// further observation is path divergence, not evidence acquisition.
+const MaxVerificationActionTurns = 3
+
 // MaxConclusionAttempts bounds a provisional conclusion that names the same
 // unresolved code coordinate. It lives with the other semantic bounds because
 // it closes an investigation attempt, not a resource grant.
@@ -1542,10 +1551,37 @@ func nextEvidenceFor(execution ExecutionState, key string) string {
 	}
 	for _, candidate := range execution.Candidates {
 		if candidate.Selector != "" {
-			return base + fmt.Sprintf(`; an enumerated candidate is %q, and every check URL must be an absolute loopback URL or a {url}/path with a declared service`, candidate.Selector)
+			return base + fmt.Sprintf(`; an enumerated candidate is %q. Run the check now or change the target; another survey cannot establish the missing observation. Every check URL must be an absolute loopback URL or a {url}/path with a declared service`, candidate.Selector)
 		}
 	}
 	return base
+}
+
+// verificationActionReady reports whether the runtime has supplied everything
+// a selector-based verification action needs: exactly one missing verification
+// observation of a selector class and at least one enumerated candidate with a
+// selector. It is the boundary between evidence selection and action
+// construction, not a grant to run the check.
+func verificationActionReady(suff Sufficiency, execution ExecutionState) (contract.Observation, agent.TargetCandidate, bool) {
+	if suff.Stage != StageVerify || suff.Kind != BlockNone || len(suff.Missing) != 1 {
+		return "", agent.TargetCandidate{}, false
+	}
+	key := suff.Missing[0]
+	if !strings.HasPrefix(key, "verification:") {
+		return "", agent.TargetCandidate{}, false
+	}
+	observation := contract.Observation(strings.TrimPrefix(key, "verification:"))
+	switch observation {
+	case contract.ObserveMotion, contract.ObserveLoop, contract.ObserveCoverage, contract.ObserveVisual:
+	default:
+		return "", agent.TargetCandidate{}, false
+	}
+	for _, candidate := range execution.Candidates {
+		if candidate.Selector != "" {
+			return observation, candidate, true
+		}
+	}
+	return "", agent.TargetCandidate{}, false
 }
 
 func nextEvidenceText(key string) string {

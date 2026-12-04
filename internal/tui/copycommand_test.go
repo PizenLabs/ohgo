@@ -458,3 +458,39 @@ func TestCopyCommandWithoutResponseIsReported(t *testing.T) {
 		t.Fatalf("last entry = %+v, want a no-response notice", last)
 	}
 }
+
+// The observed diff arrives after the command's own final report because the
+// journal scans the workspace after the process exits. A second final event
+// must update the same block in place and expand it; it must not be treated as
+// a second call or decrement the running count again.
+func TestLateObservedDiffUpdatesTheExistingToolBlock(t *testing.T) {
+	const diff = "diff --git a/styles.css b/styles.css\n--- a/styles.css\n+++ b/styles.css\n@@ -1 +1 @@\n-old\n+new"
+	state := New()
+	state.Apply(UserSubmitted{Text: "change the color"})
+	state.Apply(ToolStarted{ID: "1", Name: "bash", Summary: "python3 rewrite.py"})
+	state.Apply(ToolFinished{ID: "1", Text: "done", At: time.Now()})
+	if tool := state.tool("1"); tool == nil || tool.Expanded {
+		t.Fatalf("an unobserved command started expanded: %+v", tool)
+	}
+
+	state.Apply(ToolFinished{
+		ID: "1", Text: "done", Diff: diff, Path: "styles.css", Operation: "MODIFY",
+		At: time.Now(),
+	})
+	tool := state.tool("1")
+	if tool == nil {
+		t.Fatal("the observed update removed the call")
+	}
+	if tool.Diff != diff || tool.Path != "styles.css" || tool.Operation != "MODIFY" {
+		t.Fatalf("tool = %+v, want the observed metadata", tool)
+	}
+	if !tool.Expanded {
+		t.Fatal("the observed diff was recorded but not shown")
+	}
+	if tool.Status != ToolDone {
+		t.Fatalf("tool status = %q, want done", tool.Status)
+	}
+	if state.runningTools != 0 {
+		t.Fatalf("running tools = %d, want 0 after the update", state.runningTools)
+	}
+}

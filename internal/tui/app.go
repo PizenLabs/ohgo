@@ -6880,8 +6880,13 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 	var action = taskActionNone
 	var reason string
 	var reviewIssues []contract.GroundingIssue
+	// proof is what the work established, independent of the verdict. A review
+	// can mean "work unresolved" or "verified work, no publishable answer"; the
+	// footer and the durable task must not collapse those.
+	var proof agent.Proof
 	if !ephemeral {
-		action, reason, reviewIssues = turnTaskOutcomeForAuthority(err, turns, intent, targetSnapshot, p.completionResolver, evidenceReview, priorChange, provenance, mutations, activeAuthority, limit)
+		out := classifyTaskOutcomeForAuthority(err, turns, intent, targetSnapshot, p.completionResolver, evidenceReview, priorChange, provenance, mutations, activeAuthority, limit)
+		action, reason, reviewIssues, proof = out.Action, out.Reason, out.Issues, out.Proof
 	}
 	// The turn boundary is also the evidence boundary. The loop projects
 	// before each request, but a run that stopped on a deadline, a turn limit,
@@ -7168,16 +7173,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 		// completion proof is recorded.
 		p.SyncTask()
 	case taskActionReview:
-		reviewed := false
-		if conclusion != nil && p.task.ReviewUnresolved != nil {
-			p.PublishTask(p.task.ReviewUnresolved(reason, reviewIssues, *conclusion))
-			reviewed = true
-		} else if p.task.NeedsReview != nil {
-			p.PublishTask(p.task.NeedsReview(reason, reviewIssues))
-			reviewed = true
-		} else if p.task.Pause != nil {
-			p.PublishTask(p.task.Pause(reason))
-		}
+		reviewed := p.publishReviewBoundary(reason, reviewIssues, conclusion, proof)
 		// A run that could not establish its verification and produced no
 		// committed answer owes the user an outcome, not only a review footer.
 		// The conclusion is runtime-authored and labelled; it is not a model
@@ -7268,7 +7264,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 	// The terminal verdict is the single footer of the turn. The decision is
 	// derived from the runtime's own action, never from the model's closing
 	// sentence; a cancelled turn is closed by TurnCancelled in the same slot.
-	footer := turnFooterForOutcome(action, reason, reviewNotice, loopErr, turns, activeAuthority)
+	footer := turnFooterForOutcome(action, reason, reviewNotice, loopErr, turns, activeAuthority, proof)
 	p.publishCritical(AssistantDone{
 		Seq:    seq,
 		At:     time.Now(),
@@ -7307,6 +7303,33 @@ func turnExecuted(turns []agent.Turn) bool {
 		if len(turn.Results) > 0 {
 			return true
 		}
+	}
+	return false
+}
+
+// publishReviewBoundary records the one review transition and reports whether
+// a durable task accepted it.
+//
+// It is separate from the turn reconciler so the work proof is part of the
+// transition contract, not an optional decoration added later. A rejected
+// answer carries the proof when the host can store it; a conclusion review
+// keeps its UNRESOLVED outcome and never inherits a stale proof.
+func (p *Program) publishReviewBoundary(reason string, issues []contract.GroundingIssue, conclusion *agent.RunConclusion, proof agent.Proof) bool {
+	switch {
+	case conclusion != nil && p.task.ReviewUnresolved != nil:
+		p.PublishTask(p.task.ReviewUnresolved(reason, issues, *conclusion))
+		return true
+	case p.task.NeedsReviewWithProof != nil && proof.Answer == agent.AnswerRejected:
+		// The work proof is durable evidence, not a second verdict: the task
+		// stays NEEDS_REVIEW, while a resume can still say the fix was verified
+		// and only the answer was withheld.
+		p.PublishTask(p.task.NeedsReviewWithProof(reason, issues, proof))
+		return true
+	case p.task.NeedsReview != nil:
+		p.PublishTask(p.task.NeedsReview(reason, issues))
+		return true
+	case p.task.Pause != nil:
+		p.PublishTask(p.task.Pause(reason))
 	}
 	return false
 }
