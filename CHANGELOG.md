@@ -30,6 +30,14 @@ immutable.
 
 ### Fixed
 
+- A performance requirement the runtime cannot measure now becomes an
+  answer-only boundary for a mutation or execution task. Observation and
+  execution tools are withheld (an open plan stays reconcilable), so the model
+  reports the limitation instead of exploring until the no-progress breaker
+  ends the run in review.
+- "Add smooth motion effects" is classified as a motion change, not as a
+  demand to measure frame timing. Smoothness remains a performance requirement
+  when it describes how a process runs ("scrolls smoothly", "runs smoothly").
 - A single-line shell command entered as a prompt is now an execution
   objective, so the execution surface is offered instead of being withheld as
   an unrelated read. Its URL and file arguments no longer become repository

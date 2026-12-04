@@ -63,6 +63,21 @@ func informationalEvidenceBoundary(shape TaskShape, suff Sufficiency) bool {
 	return shape.RepositoryScope || len(shape.RequiredKnowledge) > 0
 }
 
+// actionAnswerBoundary reports that an action objective has reached its answer
+// stage with every measurable requirement satisfied.
+//
+// The only current path here is a performance requirement the runtime cannot
+// measure: sufficiency is Sufficient and the model must state the limitation.
+// Leaving observation tools offered let the model keep reading and planning
+// after it could no longer improve the task, and the progress breaker then
+// ended the run as NEEDS_REVIEW without ever asking for that answer.
+func actionAnswerBoundary(shape TaskShape, suff Sufficiency) bool {
+	if suff.State != Sufficient || suff.Stage != StageAnswer {
+		return false
+	}
+	return shape.Kind == contract.ObjectiveMutation || shape.Kind == contract.ObjectiveExecution
+}
+
 // correctionCandidates reopens the surface a failed answer review needs.
 //
 // It is Candidates with the answer-boundary closure removed, nothing else:
@@ -245,7 +260,7 @@ func candidateExclusion(shape TaskShape, execution ExecutionState, tool agent.To
 	// the answer. Continuing to offer read/search tools there let a model observe
 	// a whole repository after the runtime already had enough to answer, and
 	// burn the turn budget without ever producing one.
-	if suff.Stage == StageComplete || informationalEvidenceBoundary(shape, suff) {
+	if suff.Stage == StageComplete || actionAnswerBoundary(shape, suff) || informationalEvidenceBoundary(shape, suff) {
 		// A plan tool records the model's own guidance; it acquires no evidence.
 		// Withdrawing it at the answer boundary froze an open plan in place, so
 		// the model could answer but could not reconcile the plan the durable

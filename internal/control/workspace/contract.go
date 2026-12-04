@@ -871,8 +871,8 @@ var expectedOutcomePatterns = []expectedOutcomePattern{
 	// the desire frame keep "remove the animation" and "debug the animation"
 	// from becoming motion obligations.
 	{contract.ObserveMotion, regexp.MustCompile(`(?i)\b(?:make|add|create|implement|apply|keep|fix|` +
-		`display|show|render)\b[^.]{0,50}\b(?:animation|animated|animates?|animating|marquee|` +
-		`scroll(?:ing)?\s+(?:effect|animation)|slides?|sliding)\b`)},
+		`display|show|render)\b[^.]{0,50}\b(?:animation|animated|animates?|animating|marquee|motion(?:\s+effects?)?|` +
+		`movement|scroll(?:ing)?\s+(?:effect|animation)|slides?|sliding)\b`)},
 	{contract.ObserveMotion, regexp.MustCompile(`(?i)\b(?:want|need|like)\s+(?:it|them|this|that|the\s+[a-z0-9_-]+)\s+to\s+[^.]{0,40}\b(?:animation|animated|animate|animating|marquee|scroll|slide|sliding)\b`)},
 	// Responsiveness is a rendered-layout property: the same page must adapt
 	// across viewport widths. Geometry measured in a live browser establishes
@@ -888,10 +888,13 @@ var expectedOutcomePatterns = []expectedOutcomePattern{
 	// this class satisfiable.
 	{contract.ObservePerformance, regexp.MustCompile(`(?i)\b(?:no|without|instead\s+of|never|always|does\s+not|doesn't|must\s+not|should\s+not)\b[^.]{0,80}\b(?:lag(?:gy)?|` +
 		`jank(?:y)?|jankiness|fps|frame\s+rate|latency|smooth(?:ly)?|performance|fast(?:er)?|slow(?:er)?)\b`)},
-	// Smoothness named as the desired result is a timing property. It is not
-	// established by a rendered frame, so it stays with the unmeasurable class.
-	{contract.ObservePerformance, regexp.MustCompile(`(?i)\b(?:smooth(?:ly)?|fps|frame\s+rate|latency|` +
-		`jank(?:y|iness)?|lag[- ]free|fast(?:er)?|slow(?:er)?|performance)\b`)},
+	// Smoothness is a timing property only when it describes the result of a
+	// moving or running process ("scrolls smoothly"). "Smooth motion effects"
+	// is an adjective on the requested motion, not a demand for a frame-time
+	// measurement this runtime cannot take.
+	{contract.ObservePerformance, regexp.MustCompile(`(?i)\b(?:scroll(?:s|ed|ing)?|run(?:s|ning)?|` +
+		`mov(?:e|es|ed|ing)|animat(?:e|es|ed|ing)|load(?:s|ed|ing)?)\b[^.]{0,20}\bsmooth(?:ly)?\b|` +
+		`\b(?:fps|frame\s+rate|latency|jank(?:y|iness)?|lag[- ]free|fast(?:er)?|slow(?:er)?|performance)\b`)},
 	// A spatial defect is a rendered-layout property: the row must fill, the
 	// cards must not overlap, and the seam must not show. Geometry measured in
 	// a live browser is the observation that establishes it.

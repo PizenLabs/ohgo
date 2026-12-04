@@ -519,6 +519,11 @@ func TestOutcomeObservationMatchesTheStatedResult(t *testing.T) {
 			want: ObservePerformance,
 		},
 		{
+			name: "motion effects",
+			text: "I want to change the main color to yellow and add some smooth motion effects.",
+			want: ObserveMotion,
+		},
+		{
 			name: "smoothness",
 			text: "I want it to scroll smoothly.",
 			want: ObservePerformance,
