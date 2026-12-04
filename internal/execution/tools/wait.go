@@ -199,11 +199,16 @@ func (t *WaitTool) renderWait(id string, snap jobSnapshot) (agent.Result, bool) 
 	if !snap.done && snap.text != "" {
 		deadline := time.Now().Add(exitSettleWindow)
 		for {
-			if done, ok := t.jobs.completion(id); ok {
-				snap.done = done.done
+			if done, ok := t.jobs.settle(id); ok {
+				snap.done = true
 				snap.exitCode = done.exitCode
 				snap.timedOut = done.timedOut
 				snap.elapsed = done.elapsed
+				// The settle consumes; output written between the original
+				// consume and the exit belongs to this result, or the caller
+				// ends the wait on a finished job that still had unread text.
+				snap.text += done.text
+				snap.truncationNotice = snap.truncationNotice || done.truncationNotice
 				break
 			}
 			if !time.Now().Before(deadline) {
