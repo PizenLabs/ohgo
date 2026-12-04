@@ -19,6 +19,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/execution/tools"
 	"github.com/PizenLabs/ohgo/internal/history"
+	"github.com/PizenLabs/ohgo/internal/project"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 	"github.com/PizenLabs/ohgo/internal/startup"
 	"github.com/PizenLabs/ohgo/internal/tui"
@@ -29,7 +30,7 @@ import (
 
 // runCmd handles `ohgo run` for one-shot execution.
 func runCmd() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "run [prompt]",
 		Short: "Run one prompt and exit",
 		Args:  cobra.ExactArgs(1),
@@ -37,6 +38,12 @@ func runCmd() *cobra.Command {
 			return runOnce(cmd, args[0])
 		},
 	}
+	// Initialization normally belongs to the interactive gate. CI cannot
+	// answer that gate, so the explicit flag is the one non-interactive
+	// creation path: it records the same defaults the gate would suggest,
+	// and nothing is created unless the caller asks for it.
+	cmd.Flags().Bool("init", false, "create .ohgo/project.yml with deterministic defaults before running")
+	return cmd
 }
 
 // bootProject resolves the project identity for a one-shot run without ever
@@ -49,9 +56,36 @@ func bootProject(root string) (string, error) {
 	d := startup.Discover(root)
 	if !d.ProjectFound {
 		return "", fmt.Errorf(
-			"project not initialized in %s: run `ohgo` there to complete initialization", root)
+			"project not initialized in %s: run `ohgo run --init` to initialize it non-interactively, or run `ohgo` there for the guided setup", root)
 	}
 	return d.Project.ID, nil
+}
+
+// initProject creates or completes the project identity without prompting.
+//
+// It is the explicit `ohgo run --init` path: the caller opted into creation,
+// and the persisted values are the same suggestions the interactive gate
+// offers (project name from the directory, worker from settings or the OS
+// account). An existing identity keeps its id and any established metadata;
+// only missing fields are filled. The .gitignore entry is written here because
+// a project state directory that is not ignored would pollute the user's
+// worktree on the very first run.
+func initProject(root string, settings config.Settings) (string, error) {
+	d := startup.Discover(root)
+	if d.ProjectFound && d.Project.Complete() {
+		return d.Project.ID, nil
+	}
+	identity, err := project.EnsureWith(root, project.Metadata{
+		Name:   startup.ProjectSuggestion(d),
+		Worker: startup.WorkerSuggestion(d, settings),
+	})
+	if err != nil {
+		return "", fmt.Errorf("initialize project: %w", err)
+	}
+	if _, err := startup.EnsureGitignore(root); err != nil {
+		return "", fmt.Errorf("initialize project: %w", err)
+	}
+	return identity.ID, nil
 }
 
 // runOnce executes a single prompt.
@@ -63,13 +97,19 @@ func runOnce(cmd *cobra.Command, text string) error {
 	out := cmd.OutOrStdout()
 
 	// A one-shot run cannot satisfy the initialization gate: it never
-	// prompts. Discovery is therefore read-only and an uninitialized project
-	// is reported rather than created — creating .ohgo/ here would initialize
-	// as a side effect of running, exactly the bypass startup exists to
-	// prevent.
+	// prompts. Discovery is therefore read-only unless the caller passed
+	// --init, which is the explicit non-interactive creation path. Creating
+	// .ohgo/ merely by running would be the bypass startup exists to prevent.
 	projectID, err := bootProject(opts.root)
 	if err != nil {
-		return err
+		initialize, _ := cmd.Flags().GetBool("init")
+		if !initialize {
+			return err
+		}
+		projectID, err = initProject(opts.root, opts.settings)
+		if err != nil {
+			return err
+		}
 	}
 	opts.projectID = projectID
 
@@ -117,6 +157,25 @@ func runOnce(cmd *cobra.Command, text string) error {
 		_, _ = fmt.Fprintf(out, "workspace %s -> %s: %s\n",
 			decision.Current.Label(), decision.Target.Label(), decision.Reason)
 	case decision.NeedsConfirmation():
+		// A one-shot run has no session mode to protect and no confirmation
+		// surface. Narrowing to the read-only workspace for a read request
+		// cannot widen authority, so it is safe to apply. Any other crossing
+		// still needs an explicit human decision and stays a refusal.
+		if decision.Target == workspace.Ask && decision.Requirement.Capability == workspace.CapabilityRead {
+			opts.setAuthority(workspace.Ask)
+			model, err := resolveWorkspaceModel(opts.settings, workspace.Ask,
+				flagValue(cmd, "model"), os.Getenv("OHGO_MODEL"),
+				dynamicResolver(context.Background(), registry))
+			if err != nil {
+				return err
+			}
+			opts.model = model
+			opts.maxTokens = resolveMaxTokens(opts.settings, model)
+			recordRunAuthority(store, sess, workspace.Ask, model)
+			_, _ = fmt.Fprintf(out, "workspace %s -> %s: %s\n",
+				decision.Current.Label(), decision.Target.Label(), decision.Reason)
+			break
+		}
 		route := workspace.Route{
 			Active:   decision.Current,
 			Intent:   decision.Requirement.Intent,
