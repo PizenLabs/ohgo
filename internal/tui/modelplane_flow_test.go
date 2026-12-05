@@ -161,7 +161,7 @@ func TestFlowEffortChoicesComeOnlyFromTheModel(t *testing.T) {
 		t.Fatalf("stage = %v, want effort", plane.Stage)
 	}
 	got := plane.EffortOptions()
-	want := []string{EffortOff, "low", "medium", "high"}
+	want := []string{EffortAuto, EffortOff, "low", "medium", "high"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("options = %v, want exactly the model's ladder %v", got, want)
 	}
@@ -358,5 +358,69 @@ func TestFlowChangingTheModelRefreshesTheEffortChoices(t *testing.T) {
 	second := (*calls)[1]
 	if second.Model != "openrouter/vendor/plain" || second.Effort != "" {
 		t.Errorf("second assignment = %+v, want the new model with no carried effort", second)
+	}
+}
+
+// A model change must not silently replace a role's Auto mode with the staged
+// control's default level. Only a deliberate effort move turns Auto into an
+// explicit choice.
+func TestFlowModelChangePreservesAnUntouchedAutoRole(t *testing.T) {
+	opened := planeFixture()
+	for i := range opened.Roles {
+		if opened.Roles[i].Role == "build" {
+			opened.Roles[i].Auto = true
+			opened.Roles[i].EffortMode = EffortModeAuto
+		}
+	}
+	plane := NewModelPlane(opened)
+	plane.FocusModels()
+	model, ok := plane.ChosenModel()
+	if !ok {
+		t.Fatal("no model to stage")
+	}
+	if !plane.beginModelFirst(model) || !plane.chooseRole() {
+		t.Fatal("model transaction did not reach the role")
+	}
+	if plane.Stage != PlaneStageEffort {
+		t.Fatalf("stage = %v, want effort", plane.Stage)
+	}
+	update, ok := plane.PendingAssignment()
+	if !ok {
+		t.Fatal("no pending assignment")
+	}
+	if !update.Auto || update.Effort != "" {
+		t.Fatalf("untouched assignment = %+v, want Auto with no level", update)
+	}
+
+	plane.MoveEffort(1)
+	update, ok = plane.PendingAssignment()
+	if !ok {
+		t.Fatal("no pending assignment after moving effort")
+	}
+	if update.Auto || update.Effort != EffortOff {
+		t.Fatalf("deliberate assignment = %+v, want the explicit off option", update)
+	}
+}
+
+// A model with no effort ladder still has an Auto mode to preserve. The apply
+// stage carries it instead of writing an empty fixed effort.
+func TestFlowApplyStagePreservesAnUntouchedAutoRole(t *testing.T) {
+	opened := planeFixture()
+	for i := range opened.Roles {
+		if opened.Roles[i].Role == "build" {
+			opened.Roles[i].Auto = true
+		}
+	}
+	plane := NewModelPlane(opened)
+	plane.ActiveRole = "build"
+	plane.PendingModel = ModelOption{ID: "openrouter/vendor/plain"}
+	plane.Stage = PlaneStageApply
+
+	update, ok := plane.PendingAssignment()
+	if !ok {
+		t.Fatal("no pending assignment")
+	}
+	if !update.Auto || update.Effort != "" {
+		t.Fatalf("apply-stage assignment = %+v, want Auto preserved", update)
 	}
 }

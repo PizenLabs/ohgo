@@ -20,6 +20,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/continuity/recovery"
 	"github.com/PizenLabs/ohgo/internal/continuity/session"
 	"github.com/PizenLabs/ohgo/internal/control/budget"
+	"github.com/PizenLabs/ohgo/internal/control/cognition"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 	"github.com/PizenLabs/ohgo/internal/provider/catalog"
@@ -102,6 +103,9 @@ type harness struct {
 	// feeds the header badge without inventing a level for a disabled or
 	// mandatory-reasoning model.
 	lastReasoningEffort string
+	// lastResolution is the requested/supported/resolved record behind the
+	// last request. It is diagnostic only and never persisted.
+	lastResolution cognition.ReasoningResolution
 }
 
 // newHarness assembles the backend. usage and settings may be nil only where
@@ -660,26 +664,45 @@ func (h *harness) AssignRole(update tui.RoleAssignment) (tui.RoleAssignment, []t
 	}
 	canonical := model.Ref()
 	effort := strings.TrimSpace(update.Effort)
-	if effort != "" && effort != tui.EffortOff && !h.effortSupported(canonical, model, effort) {
+	// A model assignment that only changes the bound model must not replace a
+	// role's demand mode with the plane's staged default. update.Auto carries
+	// that intent; "auto" as an effort is accepted for callers that use the
+	// same spelling as /effort.
+	autoMode := update.Auto || strings.EqualFold(effort, tui.EffortAuto)
+	if autoMode {
+		effort = ""
+	}
+	if !autoMode && effort != "" && effort != tui.EffortOff && !h.effortSupported(canonical, model, effort) {
 		return tui.RoleAssignment{}, h.RoleAssignments(),
 			fmt.Errorf("%s does not expose thinking effort %q", canonical, effort)
 	}
-	h.settings.AssignRole(string(role), canonical, effort)
+	if autoMode {
+		h.settings.AssignAuto(string(role), canonical)
+	} else {
+		h.settings.AssignRole(string(role), canonical, effort)
+	}
 	if err := config.Save(*h.settings); err != nil {
 		return tui.RoleAssignment{}, h.RoleAssignments(), fmt.Errorf("save configuration: %w", err)
 	}
 	h.reasoningMu.Lock()
-	delete(h.autoForced, string(role))
+	if autoMode {
+		if h.autoForced == nil {
+			h.autoForced = map[string]bool{}
+		}
+		h.autoForced[string(role)] = true
+	} else {
+		delete(h.autoForced, string(role))
+	}
 	h.reasoningMu.Unlock()
 	if h.sessionRole() == string(role) {
 		h.applyModel(model)
-		// An empty effort with demand active means the per-request policy
-		// owns the next request; do not replace it with the global default.
 		// An explicit effort, or a non-demand policy, applies immediately.
-		if effort != "" || !h.demandActive(string(role)) {
-			enabled, level := h.nonDemandReasoning()
+		// Auto has no level to apply: the per-request policy owns the next
+		// request and selects from the work.
+		if !autoMode && (effort != "" || !h.demandActive(string(role))) {
+			enabled, level := h.nonDemandReasoningFor(model)
 			if effort != "" {
-				enabled, level = h.reasoningFor(effort)
+				enabled, level = h.reasoningFor(model, effort)
 			}
 			if h.loop != nil {
 				h.loop.SetReasoning(enabled, level)
@@ -739,11 +762,13 @@ func (h *harness) SetEffort(role, effort string) (tui.RoleAssignment, []tui.Role
 		h.autoForced[string(name)] = true
 		if h.activeRole() == name {
 			h.lastReasoningEffort = ""
+			h.lastResolution = cognition.ReasoningResolution{}
 		}
 	} else {
 		delete(h.autoForced, string(name))
 		if h.activeRole() == name {
 			h.lastReasoningEffort = ""
+			h.lastResolution = cognition.ReasoningResolution{}
 		}
 	}
 	h.reasoningMu.Unlock()
@@ -751,7 +776,7 @@ func (h *harness) SetEffort(role, effort string) (tui.RoleAssignment, []tui.Role
 		// An explicit level, including "off", is a human override and takes
 		// effect now. Auto has no level to apply: the per-request policy owns
 		// the next request and selects from the work.
-		enabled, setting := h.reasoningFor(level)
+		enabled, setting := h.reasoningFor(model, level)
 		if h.loop != nil {
 			h.loop.SetReasoning(enabled, setting)
 		}
@@ -792,23 +817,6 @@ func (h *harness) recordSessionAuthority(model ai.Model) {
 	}
 }
 
-// reasoningFor maps a persisted effort to the loop's thinking settings. An
-// empty effort defers to the global default; "off" disables thinking outright.
-func (h *harness) reasoningFor(effort string) (bool, string) {
-	switch effort {
-	case tui.EffortOff:
-		return false, ""
-	case "":
-		settings := h.settingsOrDefault()
-		if strings.EqualFold(strings.TrimSpace(settings.ReasoningEffort), "off") {
-			return false, ""
-		}
-		return settings.Reasoning, settings.ReasoningEffort
-	default:
-		return true, effort
-	}
-}
-
 // thinkingEfforts copies a catalog thinking ladder into the UI-shaped slice.
 func thinkingEfforts(thinking *catalog.Thinking) []string {
 	if thinking == nil {
@@ -821,12 +829,7 @@ func thinkingEfforts(thinking *catalog.Thinking) []string {
 // reads the model's own ladder, so a configured endpoint and a catalog model
 // are validated by the same contract.
 func supportsEffort(model ai.Model, effort string) bool {
-	for _, candidate := range model.ReasoningEfforts {
-		if candidate == effort {
-			return true
-		}
-	}
-	return false
+	return model.SupportsEffort(effort)
 }
 
 // effortSupported preserves the catalog's merged-roster ladder for bundled
@@ -928,6 +931,10 @@ func (h *harness) StatusReport(history []agent.Message, queued int, theme string
 	}
 	if busy {
 		sb.WriteString(" · working")
+	}
+	if diagnosis := h.reasoningDiagnosis(); diagnosis != "" {
+		sb.WriteString("\n")
+		sb.WriteString(diagnosis)
 	}
 	fmt.Fprintf(&sb, "\ntheme: %s", theme)
 	return sb.String()
@@ -1139,9 +1146,9 @@ func (h *harness) SetModel(ref string) (ai.Model, error) {
 		return model, fmt.Errorf("save configuration: %w", err)
 	}
 	if effort != "" || !h.demandActive(role) {
-		enabled, level := h.nonDemandReasoning()
+		enabled, level := h.nonDemandReasoningFor(model)
 		if effort != "" {
-			enabled, level = h.reasoningFor(effort)
+			enabled, level = h.reasoningFor(model, effort)
 		}
 		if h.loop != nil {
 			h.loop.SetReasoning(enabled, level)
@@ -1168,12 +1175,16 @@ func (h *harness) roleEffortFor(role string) string {
 // policy, so the header badge, /effort, and the plain REPL cannot disagree.
 func (h *harness) currentEffort() string {
 	role := string(h.activeRole())
+	model := h.activeModel()
 	if explicit := h.roleEffortFor(role); explicit != "" {
-		enabled, level := h.reasoningFor(explicit)
-		if !enabled {
+		if strings.EqualFold(strings.TrimSpace(explicit), tui.EffortOff) {
 			return ""
 		}
-		return level
+		resolution := h.fixedResolution(model, explicit)
+		if !resolution.Enabled || isNativeDisable(model, resolution.Effort) {
+			return ""
+		}
+		return resolution.Effort
 	}
 	if h.demandActive(role) {
 		level := h.lastReasoningLevel()
@@ -1183,21 +1194,27 @@ func (h *harness) currentEffort() string {
 		// A handoff or model switch can outrun the next policy call. Never
 		// report a level the live model does not publish. The model facts are
 		// authoritative; the catalog fallback covers merged bundled rosters.
-		for _, candidate := range h.model.ReasoningEfforts {
+		for _, candidate := range model.ReasoningEfforts {
 			if candidate == level {
 				return level
 			}
 		}
-		if h.effortSupported(h.model.Ref(), h.model, level) {
+		if h.effortSupported(model.Ref(), model, level) {
 			return level
 		}
 		return ""
 	}
-	enabled, level := h.nonDemandReasoning()
-	if !enabled {
+	resolution := h.nonDemandResolutionFor(model)
+	if !resolution.Enabled || isNativeDisable(model, resolution.Effort) {
 		return ""
 	}
-	return level
+	return resolution.Effort
+}
+
+// isNativeDisable reports whether a level is the provider's own off token
+// rather than a thinking level the header should badge.
+func isNativeDisable(model ai.Model, level string) bool {
+	return model.ReasoningDisable != "" && strings.EqualFold(strings.TrimSpace(level), model.ReasoningDisable)
 }
 
 // CompactHistory runs one manual /compact through the same agent.CompactWith
@@ -1663,9 +1680,9 @@ func (h *harness) SwitchWorkspace(name string) (workspace.Workspace, error) {
 		// newly active model before the next call.
 		if !h.demandActive(role) {
 			effort := h.roleEffortFor(role)
-			enabled, level := h.nonDemandReasoning()
+			enabled, level := h.nonDemandReasoningFor(h.model)
 			if effort != "" {
-				enabled, level = h.reasoningFor(effort)
+				enabled, level = h.reasoningFor(h.model, effort)
 			}
 			if h.loop != nil {
 				h.loop.SetReasoning(enabled, level)
