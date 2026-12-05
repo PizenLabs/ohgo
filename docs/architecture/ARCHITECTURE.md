@@ -1164,6 +1164,26 @@ the model said. Two properties keep the loop honest and small:
   the invariant: a failed claim may be verified, attributed, weakened,
   replaced, or removed, but independently supported claims and their evidence
   must survive candidate revision.
+- **A finalizer refusal is a review, not a terminal verdict.** The finalizer's
+  claim audit is the last publication gate, but its findings can be repaired by
+  prose: a limitation worded as an absence, an unattributed documentation term,
+  or a claim that needs bounding. The loop answers the refusal with one
+  bounded, answer-only revision (`MaxAnswerRevisions`), naming the findings and
+  keeping the tool surface closed; the refused candidate remains superseded and
+  unpublished. The same set of findings terminates instead of looping. A
+  statement about what this run did not read ("no test source was read") is a
+  run limitation, not a repository absence, and a positive test inventory does
+  not contradict it.
+- **A claim-strength mismatch is a revision, not a new investigation.** When
+  the accepted plan's conformance audit is the only finding, the plan already
+  fixed the claim's evidence class and no observation is missing. The loop
+  issues a prose-only revision (`MaxAnswerRevisions`): the tool surface stays
+  closed, the execution gate has no calls left, and the directive carries the
+  accepted wording from the repair line. It does not spend
+  `CorrectionToolCalls`, and a repeated wording terminates instead of looping.
+  A directory named `docs` in a source listing is an observed fact, not
+  documentation attribution; only reporting forms such as "the docs say" make
+  a claim documentation-derived.
 - **A correction is proportional to its rejected claims.** The answer audit
   projects each repairable issue into the shared `GroundingIssue` contract
   (claim, location, category, required evidence, reference, permitted action).

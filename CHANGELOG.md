@@ -7,6 +7,26 @@ immutable.
 
 ### Changed
 
+- A finalizer refusal is now one bounded answer-only revision instead of an
+  immediate `NEEDS_REVIEW`. The finalizer's findings name the claims, the tool
+  surface stays closed, and the model gets to restate the answer from the
+  evidence already observed. A repeated finding set still terminates, and the
+  refused candidate is never published.
+- "No test source was read" is no longer classified as a claim that tests are
+  absent. A limitation about what this run did not inspect is distinct from a
+  repository-wide negative conclusion, so a positive test inventory no longer
+  contradicts a claim the answer never made.
+- A final answer whose only rejection is a claim-strength mismatch against the
+  accepted plan now gets one bounded answer-only revision. The revision keeps
+  the tool surface closed, names the accepted wording, and does not spend the
+  correction's evidence allowance; before this, an exhausted evidence window
+  pushed an otherwise complete answer to `NEEDS_REVIEW` without giving the
+  model a chance to restate the claim.
+- A source observation that lists a `docs` directory is no longer classified as
+  documentation attribution. Only reporting forms ("the docs say", "per the
+  docs") attribute; a bare directory name in a listing is an observed fact, so
+  a source-observed term such as `crates` cannot become a documentation-only
+  claim.
 - Repeating the objective of a task that a previous process ended in
   `NEEDS_REVIEW` now starts a new task and names the reviewed one, instead of
   silently resuming its ledger and failure history. The reviewed task stays
