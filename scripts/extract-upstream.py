@@ -21,9 +21,14 @@ Rules (see catalog/models.md):
 import json
 import sys
 
-UPSTREAM = sys.argv[1] if len(sys.argv) > 1 else (
-    "/home/zen/Documents/ohgo/packages/catalog/src/models.json"
-)
+if len(sys.argv) < 2:
+    print(
+        "usage: extract-upstream.py <upstream-models.json> [catalog.json]",
+        file=sys.stderr,
+    )
+    sys.exit(2)
+
+UPSTREAM = sys.argv[1]
 CATALOG = sys.argv[2] if len(sys.argv) > 2 else "catalog/catalog.json"
 
 KNOWN_THINKING_MODES = {"budget", "effort", "anthropic-adaptive"}

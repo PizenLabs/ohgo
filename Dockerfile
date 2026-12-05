@@ -29,7 +29,7 @@ RUN mkdir -p /out/work
 FROM gcr.io/distroless/static-debian12:nonroot
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="ohgo" \
-      org.opencontainers.image.description="A coding agent with the IDE wired in" \
+      org.opencontainers.image.description="A coding agent with a controlled runtime" \
       org.opencontainers.image.source="https://github.com/PizenLabs/ohgo" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${VERSION}"
