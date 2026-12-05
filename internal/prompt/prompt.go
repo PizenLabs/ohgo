@@ -187,7 +187,7 @@ func ChatBlocks() []ai.SystemPromptBlock {
 // is what breaks a model out of a tool-call loop that has no tool left to call.
 // It is runtime-authored, never persisted as a user turn, and never shown in
 // the transcript.
-const AnswerRequest = `Runtime: no tool is available for this response. Provide the final answer to the user's request now, using the observations already gathered where they apply. Do not propose or describe another tool call. Keep the answer substantive. Name only a specific limitation that materially bounds it; do not add a generic coverage disclaimer.`
+const AnswerRequest = `Runtime: no tool is available for this response. Write the final visible answer to the user now, using the observations already gathered. Do not emit internal planning, a tool-selection thought, or a promise to continue. State what the run completed, the specific blocker or evidence gap that remains, and the next concrete step. Do not propose or describe another tool call. Keep the answer substantive; name only a limitation that materially bounds it and do not add a generic coverage disclaimer.`
 
 // AnswerPlanRequest is the directive carried when the control plane has
 // reached its answer boundary but the pre-prose claim preflight has not
