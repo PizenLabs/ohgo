@@ -7,6 +7,19 @@ immutable.
 
 ### Fixed
 
+- Final-answer instructions now scope evidence to the current task. A check
+  from an earlier task cannot be cited as this task's verification; the answer
+  must repeat the check or state the claim as unverified.
+- A targetless layout-alignment request (for example "the project row is
+  stuck to the screen edge; adjust it symmetrically with the website") is now
+  a behavioral geometry objective instead of an ambiguous mutation. The
+  rendered alignment is the oracle, so a passing geometry check can complete
+  the change without demanding a named file or a repository-wide test.
+- Bounded evidence limitations that say what was not measured ("it did not
+  measure animation timing, frame timing, or performance") are no longer
+  treated as positive timing claims and withdrawn. Bulleted implementation
+  reports ("- Added smooth motion effects") follow the same implementation
+  exclusion as prose.
 - A verify or other executing batch that opens the edit journal no longer
   repositions a later, explicitly attributed edit before a baseline. The tool
   outcome is authoritative for a path it observed; the journal is fallback
