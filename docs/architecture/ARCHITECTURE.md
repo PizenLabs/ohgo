@@ -976,7 +976,14 @@ the model said. Two properties keep the loop honest and small:
   count rather than a model of the code. A repository whose structural snapshot
   reports exactly one source file is fully observed by reading it. A project
   with no source code instead needs two content observations, because the
-  answer describes documentation rather than implementation. The rule is not a
+  answer describes documentation rather than implementation — or, when the
+  workspace has no source files at all, a complete untruncated structural
+  inventory: an asset-only repository has no declarations or edges, so its
+  inventory is the parsed structure the survey asks for. A partial or
+  scope-incomplete inventory never stands in for it. A test inventory is not
+  part of every broad account: a test-file count advertises the semantic query
+  in the evidence frontier, but the survey owes the suite only when the request
+  asks about tests. The rule is not a
   depth target: after the entry pair, the model decides which relationships are
   material, and a structural query is evidence for those relationships rather
   than a substitute for the source read. A named
