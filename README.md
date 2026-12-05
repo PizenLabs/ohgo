@@ -502,8 +502,11 @@ state as text. `/effort <level|off|auto>` applies directly in both.
 `/effort auto` persists a role mode: that role's effort is selected from the
 work before every provider request. An invocation `--effort` or `--reasoning`
 is a per-run override, but choosing Auto during the session restores demand for
-that role. `/task` manages durable task continuity, which exists only in the
-full-screen UI; the plain REPL reports it as unavailable.
+that role. The model picker offers Auto as an effort choice, and changing only
+a role's model preserves its Auto mode: the next request resolves against the
+new model's own ladder instead of writing a fixed level. `/task` manages
+durable task continuity, which exists only in the full-screen UI; the plain
+REPL reports it as unavailable.
 
 ### Model picker
 

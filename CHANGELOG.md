@@ -5,6 +5,16 @@ immutable.
 
 ## [Unreleased]
 
+### Changed
+
+- AUTO reasoning resolves against the model that will receive each request,
+  not the harness's last assignment. A model switch or tool-boundary handoff
+  selects from the new model's own ladder, an explicit level the current model
+  does not publish is omitted instead of forwarded, and `/status` reports the
+  requested demand, supported ladder, resolved value, and the value the
+  provider actually received. The model control plane now offers Auto as an
+  effort choice and preserves an Auto role when only its model changes.
+
 ## [v0.1.6] - 2026-12-05
 
 ### Added
