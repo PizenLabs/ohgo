@@ -35,6 +35,13 @@ immutable.
 
 ### Fixed
 
+- A stray trailing dot in a documentation filename made Go module downloads
+  fail: `go install github.com/PizenLabs/ohgo/cmd/ohgo@latest` rejected the
+  module zip with `trailing dot in path element`. The file is archived under a
+  valid path, so the next tagged release installs through the module proxy.
+- `ohgo doctor` now honors the global `--dir` flag. It previously diagnosed the
+  process working directory, so a `--dir` report named the wrong workspace for
+  its config, language, and tool findings.
 - An opaque shell mutation's diff now updates its transcript block in place.
   The tool's own final report ran before the workspace journal was scanned, so
   the block had no diff and the post-run pass skipped the already-published

@@ -47,13 +47,13 @@ make build
 Useful targets:
 
 ```sh
-make build    # static binary at ./ohgo
+make build    # host-toolchain binary at ./ohgo
 make test     # go test ./...
 make vet      # go vet ./...
 make fmt      # gofmt check (fails if files need formatting)
 make check    # build + vet + gofmt + full test suite
 make race     # go test -race ./...
-make bench    # benchmarks for tools, agent, and ai
+make bench    # structural, retrieval, and tool benchmarks
 make lint     # golangci-lint
 ```
 
