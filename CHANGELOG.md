@@ -7,6 +7,17 @@ immutable.
 
 ### Fixed
 
+- A verify or other executing batch that opens the edit journal no longer
+  repositions a later, explicitly attributed edit before a baseline. The tool
+  outcome is authoritative for a path it observed; the journal is fallback
+  evidence only for a path no outcome named. Persisted evidence with the old
+  early journal item is reconstructed from the later explicit mutation, so a
+  resumed task does not repeat the false "change was made before the target
+  was observed" review.
+- A leading implementation report such as "Changed the accent and added a
+  smooth floating motion effect" is not audited as an unmeasured timing or
+  performance claim. An observed runtime verb ("the animation runs smoothly")
+  and explicit timing or resource wording still require their own measurement.
 - An additive behavioral request ("add smooth motion effects") no longer
   completes on a post-change observation of behavior that already existed. The
   same target must be observed lacking the requested behavior before the first
@@ -19,6 +30,26 @@ immutable.
 
 ### Changed
 
+- A tool-less terminal turn now ends with a runtime-authored
+  `UNRESOLVED` conclusion that states what completed, what is blocked, and the
+  next concrete step. A missing-baseline stall keeps the check surface open for
+  a bounded recovery window instead of claiming `verify` is offered while the
+  loop withdraws it; after the window, the terminal conclusion names the
+  missing baseline and the service-less retry.
+- A stage-locked tool refusal now names the concrete recovery. When `verify`
+  remains offered it says to retry without a service block and not to probe the
+  endpoint with `bash`; closed surfaces ask for a visible completed/blocked/next
+  report rather than another planning thought.
+- A task that ends `NEEDS_REVIEW` or `PAUSED` is parked at the turn boundary.
+  The next unrelated prompt starts a fresh task and never inherits the reviewed
+  task's resume directive; the parked task stays resumable through `/task list`,
+  `/task resume`, and `/retry`. A continuation word with no live task attaches
+  only when exactly one resumable task matches.
+- Workspace checkpoints are stamped with their durable task identity. `/undo`
+  and `/redo` move one task boundary at a time, including every edit a task
+  produced; manual workspace changes still block recovery and are never
+  overwritten. Undoing a task marks it `UNDONE` and removes it from the
+  resumable set.
 - A turn that ends in review now renders a bounded handoff card instead of a
   single technical warning: a natural-language `⚠ Paused` headline, the
   observed read/check/edit snapshot, and a high-contrast next-action path
