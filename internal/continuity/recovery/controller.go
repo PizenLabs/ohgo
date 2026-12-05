@@ -64,6 +64,9 @@ type Result struct {
 	State State
 	// CheckpointID is the edit the operation moved across, when known.
 	CheckpointID string
+	// TaskID is the durable task boundary the operation moved, when the
+	// checkpoint recorded one. Empty for a legacy or unattached edit.
+	TaskID string
 	// Sequence is the checkpoint's ordinal in the session timeline.
 	Sequence int64
 	// Files are the paths the edit changed.
@@ -123,10 +126,7 @@ func (c *Controller) BeginEdit(ctx context.Context, boundary agent.EditBoundary)
 			return err
 		}
 		sequence = next + 1
-		metadata, err := json.Marshal(map[string]string{
-			"turn":  fmt.Sprintf("%d", boundary.Turn),
-			"tools": joinNames(boundary.Tools),
-		})
+		metadata, err := json.Marshal(boundaryMetadata(boundary))
 		if err != nil {
 			return fmt.Errorf("recovery: encode metadata: %w", err)
 		}
@@ -556,6 +556,8 @@ func (c *Controller) move(ctx context.Context, op Op) Result {
 
 	var (
 		checkpoint     Checkpoint
+		group          []Checkpoint
+		changes        []Change
 		target         string
 		cursor         string
 		redo           []string
@@ -567,25 +569,41 @@ func (c *Controller) move(ctx context.Context, op Op) Result {
 		if timeline.Cursor == "" {
 			return Result{Op: op, State: StateEmpty, Reason: "nothing to undo in this session"}
 		}
-		checkpoint, err = c.store.Checkpoint(c.scope, timeline.Cursor)
+		last, err := c.store.Checkpoint(c.scope, timeline.Cursor)
 		if err != nil {
 			return Result{Op: op, State: StateFailed, Reason: err.Error()}
 		}
-		target = checkpoint.BeforeTree
-		cursor = checkpoint.Parent
+		group, err = c.contiguousTaskGroup(last)
+		if err != nil {
+			return Result{Op: op, State: StateFailed, Reason: err.Error()}
+		}
+		checkpoint = group[len(group)-1]
+		first := group[0]
+		target = first.BeforeTree
+		cursor = first.Parent
 		fromCheckpoint = checkpoint.ID
-		toCheckpoint = checkpoint.Parent
-		redo = append(append([]string(nil), timeline.Redo...), checkpoint.ID)
+		toCheckpoint = first.Parent
+		redo = append([]string(nil), timeline.Redo...)
+		for _, member := range group {
+			redo = append(redo, member.ID)
+		}
 	case OpRedo:
 		if len(timeline.Redo) == 0 {
 			return Result{Op: op, State: StateEmpty, Reason: "nothing to redo in this session"}
 		}
 		id := timeline.Redo[len(timeline.Redo)-1]
-		checkpoint, err = c.store.Checkpoint(c.scope, id)
+		last, err := c.store.Checkpoint(c.scope, id)
 		if err != nil {
 			return Result{Op: op, State: StateFailed, Reason: err.Error()}
 		}
-		if checkpoint.Parent != timeline.Cursor {
+		var groupStart int
+		group, groupStart, err = c.redoTaskGroup(timeline.Redo, last)
+		if err != nil {
+			return Result{Op: op, State: StateFailed, Reason: err.Error()}
+		}
+		checkpoint = group[len(group)-1]
+		first := group[0]
+		if first.Parent != timeline.Cursor {
 			// The stored stack and the stored cursor disagree. Guessing which
 			// is authoritative would apply a transition to the wrong state.
 			return Result{
@@ -596,36 +614,39 @@ func (c *Controller) move(ctx context.Context, op Op) Result {
 		}
 		target = checkpoint.AfterTree
 		cursor = checkpoint.ID
-		fromCheckpoint = checkpoint.Parent
+		fromCheckpoint = first.Parent
 		toCheckpoint = checkpoint.ID
-		redo = append([]string(nil), timeline.Redo[:len(timeline.Redo)-1]...)
+		redo = append([]string(nil), timeline.Redo[:groupStart]...)
 	default:
 		return Result{Op: op, State: StateFailed, Reason: fmt.Sprintf("unknown recovery operation %q", op)}
 	}
+	changes = mergeCheckpointChanges(group)
 
-	if err := c.store.verifyTree(checkpoint.BeforeTree); err != nil {
-		return Result{
-			Op: op, State: StateFailed, CheckpointID: checkpoint.ID,
-			Sequence: checkpoint.Sequence, Files: checkpoint.Changes,
-			Reason: err.Error(),
+	for _, member := range group {
+		if err := c.store.verifyTree(member.BeforeTree); err != nil {
+			return Result{
+				Op: op, State: StateFailed, CheckpointID: checkpoint.ID,
+				Sequence: checkpoint.Sequence, Files: changes,
+				Reason: err.Error(),
+			}
 		}
-	}
-	if err := c.store.verifyTree(checkpoint.AfterTree); err != nil {
-		return Result{
-			Op: op, State: StateFailed, CheckpointID: checkpoint.ID,
-			Sequence: checkpoint.Sequence, Files: checkpoint.Changes,
-			Reason: err.Error(),
+		if err := c.store.verifyTree(member.AfterTree); err != nil {
+			return Result{
+				Op: op, State: StateFailed, CheckpointID: checkpoint.ID,
+				Sequence: checkpoint.Sequence, Files: changes,
+				Reason: err.Error(),
+			}
 		}
 	}
 
 	expectedHash := checkpoint.AfterTree
 	if op == OpRedo {
-		expectedHash = checkpoint.BeforeTree
+		expectedHash = group[0].BeforeTree
 	}
 	actual, err := c.scanner.Scan(ctx, nil)
 	if err != nil {
 		return Result{Op: op, State: StateFailed, CheckpointID: checkpoint.ID,
-			Sequence: checkpoint.Sequence, Files: checkpoint.Changes,
+			Sequence: checkpoint.Sequence, Files: changes,
 			Reason: fmt.Sprintf("scan workspace: %v", err)}
 	}
 	if actual.Hash() != expectedHash {
@@ -647,7 +668,7 @@ func (c *Controller) move(ctx context.Context, op Op) Result {
 		})
 		return Result{
 			Op: op, State: StateBlocked, CheckpointID: checkpoint.ID,
-			Sequence: checkpoint.Sequence, Files: checkpoint.Changes,
+			TaskID: checkpoint.TaskID, Sequence: checkpoint.Sequence, Files: changes,
 			Reason: reason, Unexpected: unexpected,
 		}
 	}
@@ -670,13 +691,13 @@ func (c *Controller) move(ctx context.Context, op Op) Result {
 		ToTree:       target,
 		Cursor:       cursor,
 		Redo:         redo,
-		Changes:      checkpoint.Changes,
+		Changes:      changes,
 	}
 	c.recordTransition(ctx, transitionRecord{
 		Op: op, Checkpoint: checkpoint.ID,
 		FromCheckpoint: fromCheckpoint, ToCheckpoint: toCheckpoint,
 		FromTree: expectedHash, ToTree: target,
-		Changes: checkpoint.Changes, State: StatePlanned, Reason: "planned",
+		Changes: changes, State: StatePlanned, Reason: "planned",
 	})
 	if err := c.beginInflight(ctx, plan); err != nil {
 		return Result{Op: op, State: StateFailed, CheckpointID: checkpoint.ID,
@@ -686,7 +707,7 @@ func (c *Controller) move(ctx context.Context, op Op) Result {
 		Op: op, Checkpoint: checkpoint.ID,
 		FromCheckpoint: fromCheckpoint, ToCheckpoint: toCheckpoint,
 		FromTree: expectedHash, ToTree: target,
-		Changes: checkpoint.Changes, State: StateExecuting, Reason: "executing",
+		Changes: changes, State: StateExecuting, Reason: "executing",
 	})
 
 	if err := Apply(ctx, c.scope.Root, current, targetTree, c.store); err != nil {
@@ -696,24 +717,24 @@ func (c *Controller) move(ctx context.Context, op Op) Result {
 			Op: op, Checkpoint: checkpoint.ID,
 			FromCheckpoint: fromCheckpoint, ToCheckpoint: toCheckpoint,
 			FromTree: expectedHash, ToTree: target,
-			Changes: checkpoint.Changes, State: StateFailed, Reason: err.Error(),
+			Changes: changes, State: StateFailed, Reason: err.Error(),
 		})
 		return Result{Op: op, State: StateFailed, CheckpointID: checkpoint.ID,
-			Sequence: checkpoint.Sequence, Files: checkpoint.Changes,
+			Sequence: checkpoint.Sequence, Files: changes,
 			Reason: "restore interrupted: " + err.Error()}
 	}
 
-	c.scanner.Forget(pathsOf(checkpoint.Changes)...)
+	c.scanner.Forget(pathsOf(changes)...)
 	verified, residual, err := c.verifyRestore(ctx, current, targetTree)
 	if err != nil {
 		c.recordTransition(ctx, transitionRecord{
 			Op: op, Checkpoint: checkpoint.ID,
 			FromCheckpoint: fromCheckpoint, ToCheckpoint: toCheckpoint,
 			FromTree: expectedHash, ToTree: target,
-			Changes: checkpoint.Changes, State: StateFailed, Reason: err.Error(),
+			Changes: changes, State: StateFailed, Reason: err.Error(),
 		})
 		return Result{Op: op, State: StateFailed, CheckpointID: checkpoint.ID,
-			Sequence: checkpoint.Sequence, Files: checkpoint.Changes,
+			Sequence: checkpoint.Sequence, Files: changes,
 			Reason: "restore verification failed: " + err.Error()}
 	}
 	if !verified {
@@ -722,10 +743,10 @@ func (c *Controller) move(ctx context.Context, op Op) Result {
 			Op: op, Checkpoint: checkpoint.ID,
 			FromCheckpoint: fromCheckpoint, ToCheckpoint: toCheckpoint,
 			FromTree: expectedHash, ToTree: target,
-			Changes: checkpoint.Changes, State: StateFailed, Reason: reason,
+			Changes: changes, State: StateFailed, Reason: reason,
 		})
 		return Result{Op: op, State: StateFailed, CheckpointID: checkpoint.ID,
-			Sequence: checkpoint.Sequence, Files: checkpoint.Changes, Reason: reason}
+			Sequence: checkpoint.Sequence, Files: changes, Reason: reason}
 	}
 
 	if err := c.finishInflight(ctx, plan); err != nil {
@@ -733,10 +754,10 @@ func (c *Controller) move(ctx context.Context, op Op) Result {
 			Op: op, Checkpoint: checkpoint.ID,
 			FromCheckpoint: fromCheckpoint, ToCheckpoint: toCheckpoint,
 			FromTree: expectedHash, ToTree: target,
-			Changes: checkpoint.Changes, State: StateFailed, Reason: err.Error(),
+			Changes: changes, State: StateFailed, Reason: err.Error(),
 		})
 		return Result{Op: op, State: StateFailed, CheckpointID: checkpoint.ID,
-			Sequence: checkpoint.Sequence, Files: checkpoint.Changes, Reason: err.Error()}
+			Sequence: checkpoint.Sequence, Files: changes, Reason: err.Error()}
 	}
 
 	notes := make([]string, 0, 2)
@@ -752,13 +773,81 @@ func (c *Controller) move(ctx context.Context, op Op) Result {
 		Op: op, Checkpoint: checkpoint.ID,
 		FromCheckpoint: fromCheckpoint, ToCheckpoint: toCheckpoint,
 		FromTree: expectedHash, ToTree: target,
-		Changes: checkpoint.Changes, State: StateVerified,
+		Changes: changes, State: StateVerified,
 	})
 
 	return Result{
 		Op: op, State: StateVerified, CheckpointID: checkpoint.ID,
-		Sequence: checkpoint.Sequence, Files: checkpoint.Changes, Notes: notes,
+		TaskID: checkpoint.TaskID, Sequence: checkpoint.Sequence,
+		Files: changes, Notes: notes,
 	}
+}
+
+// contiguousTaskGroup returns the checkpoints of one task ending at last.
+//
+// A task may span more than one mutating run. Undo is task-scoped, so the
+// group is the contiguous parent chain with the same recorded task ID. A
+// legacy or unattached checkpoint has no task ID and remains a one-checkpoint
+// group, preserving the per-edit behavior for old timelines.
+func (c *Controller) contiguousTaskGroup(last Checkpoint) ([]Checkpoint, error) {
+	group := []Checkpoint{last}
+	if last.TaskID == "" {
+		return group, nil
+	}
+	current := last
+	for current.Parent != "" {
+		parent, err := c.store.Checkpoint(c.scope, current.Parent)
+		if err != nil {
+			return nil, err
+		}
+		if parent.TaskID != last.TaskID {
+			break
+		}
+		group = append([]Checkpoint{parent}, group...)
+		current = parent
+	}
+	return group, nil
+}
+
+// redoTaskGroup returns the undone checkpoints belonging to the task at the end
+// of the redo stack, and the index where that group starts.
+func (c *Controller) redoTaskGroup(stack []string, last Checkpoint) ([]Checkpoint, int, error) {
+	group := []Checkpoint{last}
+	start := len(stack) - 1
+	if last.TaskID == "" {
+		return group, start, nil
+	}
+	for start > 0 {
+		previous, err := c.store.Checkpoint(c.scope, stack[start-1])
+		if err != nil {
+			return nil, 0, err
+		}
+		if previous.TaskID != last.TaskID {
+			break
+		}
+		group = append([]Checkpoint{previous}, group...)
+		start--
+	}
+	return group, start, nil
+}
+
+// mergeCheckpointChanges returns the unique paths touched by a task group.
+// A later checkpoint's status wins when a path is touched more than once.
+func mergeCheckpointChanges(group []Checkpoint) []Change {
+	index := map[string]int{}
+	var out []Change
+	for _, checkpoint := range group {
+		for _, change := range checkpoint.Changes {
+			if i, ok := index[change.Path]; ok {
+				out[i] = change
+				continue
+			}
+			index[change.Path] = len(out)
+			out = append(out, change)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
 }
 
 // verifyRestore re-scans the workspace and proves it matches target.
@@ -1138,10 +1227,14 @@ func (c *Controller) recordTransition(ctx context.Context, record transitionReco
 
 // boundaryMetadata renders an edit boundary for storage.
 func boundaryMetadata(boundary agent.EditBoundary) map[string]string {
-	return map[string]string{
+	meta := map[string]string{
 		"turn":  fmt.Sprintf("%d", boundary.Turn),
 		"tools": joinNames(boundary.Tools),
 	}
+	if taskID := strings.TrimSpace(boundary.TaskID); taskID != "" {
+		meta["task"] = taskID
+	}
+	return meta
 }
 
 // joinNames joins a sorted name list for display and metadata.

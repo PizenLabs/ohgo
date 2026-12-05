@@ -154,3 +154,41 @@ func TestStalledBaselineProjectionOffersVerify(t *testing.T) {
 	}
 	t.Fatalf("the observation window never closed the baseline surface")
 }
+
+// A missing-baseline stall keeps the check surface open for a bounded recovery
+// window. When that window is spent without the action, the projection carries
+// an UNRESOLVED conclusion with the completed/blocked/next-step summary instead
+// of ending with no user-facing explanation.
+func TestStalledBaselineEndsWithRuntimeConclusion(t *testing.T) {
+	shape := baselineShape()
+	shape.RepositoryScope = false
+	shape.NeedsCodeNavigation = false
+	shape.RequiredKnowledge = nil
+	projector := NewProjector(shape, NewEvidenceState(), RepositoryFacts{})
+	var turns []agent.Turn
+	for i := 0; i < MaxConsecutiveNoProgress+PreActionObservationAllowance(shape)+MaxBaselineRecoveryTurns+8; i++ {
+		turns = append(turns, readTurn("read-"+itoa(i), "styles.css", "body{}"))
+		projected := projector.Project(agent.ProjectionRequest{
+			Messages: []agent.Message{agent.UserMessage{Text: shape.Objective}},
+			Turns:    turns,
+			Tools:    conflictTools(),
+		})
+		if !projected.Report.Terminal {
+			continue
+		}
+		if projected.Report.Conclusion == nil {
+			t.Fatalf("terminal baseline stall carried no conclusion: %+v", projected.Report)
+		}
+		conclusion := projected.Report.Conclusion
+		if conclusion.Status != agent.ConclusionUnresolved || conclusion.Reason != agent.ConclusionBaselineNotEstablished {
+			t.Fatalf("conclusion = %s/%s, want UNRESOLVED/baseline", conclusion.Status, conclusion.Reason)
+		}
+		for _, want := range []string{"No repository change", "verify without a service block", "next"} {
+			if !strings.Contains(strings.ToLower(conclusion.Summary), strings.ToLower(want)) {
+				t.Fatalf("summary is missing %q:\n%s", want, conclusion.Summary)
+			}
+		}
+		return
+	}
+	t.Fatal("the baseline recovery window never reached a terminal conclusion")
+}

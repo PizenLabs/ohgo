@@ -48,6 +48,10 @@ const (
 	ObjectiveCompletedUnproven ObjectiveState = "COMPLETED_UNPROVEN"
 	// ObjectiveCancelled means the user deliberately abandoned the task.
 	ObjectiveCancelled ObjectiveState = "CANCELLED"
+	// ObjectiveUndone means the task's workspace changes were reverted. It is
+	// terminal and never resumable, unlike a cancelled objective whose work may
+	// still exist.
+	ObjectiveUndone ObjectiveState = "UNDONE"
 	// ObjectiveCompletedLimited means the observed objective was reached and
 	// the recorded verification limitation is current: the workspace had no
 	// supported check, so the change could not be verified. It is a completion
@@ -60,7 +64,7 @@ func (s ObjectiveState) Valid() bool {
 	switch s {
 	case ObjectiveActive, ObjectiveInterrupted, ObjectiveNeedsReview,
 		ObjectiveBlocked, ObjectiveProven, ObjectiveCompletedUnproven,
-		ObjectiveCompletedLimited, ObjectiveCancelled:
+		ObjectiveCompletedLimited, ObjectiveCancelled, ObjectiveUndone:
 		return true
 	default:
 		return false
@@ -202,6 +206,8 @@ func (t Task) ObjectiveState() ObjectiveState {
 		return ObjectiveBlocked
 	case StatusCancelled:
 		return ObjectiveCancelled
+	case StatusUndone:
+		return ObjectiveUndone
 	case StatusCompleted:
 		if t.proofCurrent() {
 			if t.Completion != nil && strings.TrimSpace(t.Completion.Limitation) != "" {
@@ -394,6 +400,8 @@ func (t Task) CompletionSummary() string {
 			return "blocked: the task has no completion contract; it can be cancelled or replaced, not completed"
 		}
 		return "blocked: the task failed and cannot be resumed in place"
+	case ObjectiveUndone:
+		return "workspace changes were undone; the task is closed and not resumable"
 	default:
 		return strings.ToLower(string(state))
 	}

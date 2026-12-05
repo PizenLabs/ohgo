@@ -165,3 +165,19 @@ func TestDirectionalMoveStillRequiresSampledTimeline(t *testing.T) {
 		t.Fatalf("a motion sample did not support a directional move: %+v", assessment.Reasons)
 	}
 }
+
+// The request itself asks for smooth motion. Reporting that the requested
+// effect was added is implementation evidence, not a claim that the runtime
+// measured smoothness; only an observed motion sentence needs the performance
+// boundary.
+func TestImplementationSmoothMotionEffectIsNotAPerformanceClaim(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{
+		mutationTurn(),
+		classedVerification(VerificationMotion, contract.CheckAny),
+	}
+	answer := "Changed the main accent color to red across styles.css, script.js, and favicon.svg, and added a smooth floating motion effect to the previously static .hero__title-accent element via a new title-accent-float keyframe animation. A browser motion check confirmed .hero__title-accent now animates across sampled frames (PASS)."
+	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("implementation smooth motion was refused: %+v", assessment)
+	}
+}

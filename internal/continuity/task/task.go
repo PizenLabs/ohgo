@@ -60,12 +60,17 @@ const (
 	// StatusCancelled means the user deliberately abandoned the task.
 	// Terminal.
 	StatusCancelled Status = "CANCELLED"
+	// StatusUndone means the task's workspace changes were reverted by an
+	// explicit recovery command. It is terminal and never resumable: the
+	// checkpoint that produced it no longer describes the workspace, so
+	// resurrecting it would inject stale evidence into a later turn.
+	StatusUndone Status = "UNDONE"
 )
 
 // IsTerminal reports whether no further transition is expected.
 func (s Status) IsTerminal() bool {
 	switch s {
-	case StatusCompleted, StatusFailed, StatusCancelled:
+	case StatusCompleted, StatusFailed, StatusCancelled, StatusUndone:
 		return true
 	default:
 		return false
@@ -76,7 +81,7 @@ func (s Status) IsTerminal() bool {
 func (s Status) Valid() bool {
 	switch s {
 	case StatusPending, StatusRunning, StatusPaused, StatusNeedsReview,
-		StatusCompleted, StatusFailed, StatusCancelled:
+		StatusCompleted, StatusFailed, StatusCancelled, StatusUndone:
 		return true
 	default:
 		return false
@@ -618,6 +623,28 @@ func (t *Task) Fail(at time.Time) error { return t.transition(StatusFailed, at) 
 
 // Cancel marks the task deliberately abandoned by the user.
 func (t *Task) Cancel(at time.Time) error { return t.transition(StatusCancelled, at) }
+
+// UndoWorkspace marks the task's workspace changes as reverted.
+//
+// This is not an execution lifecycle transition: recovery reverted a durable
+// edit after the task had already settled, so the old lifecycle status is no
+// longer true. It is deliberately allowed from any status except UNDONE, and
+// it clears completion and review claims that the reverted workspace can no
+// longer support. The historical reason remains in the timeline.
+func (t *Task) UndoWorkspace(at time.Time) error {
+	if t.Status == StatusUndone {
+		return nil
+	}
+	t.Status = StatusUndone
+	t.UpdatedAt = at
+	t.Completion = nil
+	t.ReviewReason = ""
+	t.ReviewIssues = nil
+	t.ReviewProof = nil
+	t.Conclusion = nil
+	t.Handoff = nil
+	return nil
+}
 
 // AddTodo appends an item with a fresh id and returns the id.
 func (t *Task) AddTodo(label string) (string, error) {

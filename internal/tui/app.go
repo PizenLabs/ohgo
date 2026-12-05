@@ -571,6 +571,10 @@ type Program struct {
 	// task state itself remains solely owned by the continuity controller.
 	// Guarded by mu.
 	freshTaskBoundarySession int64
+	// lastParkedTaskID is the review or paused task parked at the last turn
+	// boundary. /retry is an explicit continuation and may resume exactly this
+	// task; an ordinary prompt never consumes it. Guarded by mu.
+	lastParkedTaskID string
 	// proposal is the human's decided proposal awaiting or serving its turn.
 	// It is set when a proposal is resolved and consumed by the released turn
 	// (plus explicit continuations of the same execution). A new intent clears
@@ -2767,6 +2771,9 @@ func (p *Program) cancelTurnForNewSession() {
 // blocking the new session. It never deletes durable work: the controller
 // archives the task and clears only the session binding.
 func (p *Program) detachTaskForNewSession() {
+	p.mu.Lock()
+	p.lastParkedTaskID = ""
+	p.mu.Unlock()
 	if p.task.Detach == nil {
 		return
 	}
@@ -2795,6 +2802,7 @@ func (p *Program) chooseTask(item PickerItem) (tea.Model, tea.Cmd) {
 		p.state.Apply(Notice{Text: "task resume: " + projection.Err})
 		return p, nil
 	}
+	p.clearParkedTask(projection.ID)
 	p.PublishTask(projection)
 	p.restoreResumedAuthority()
 	p.state.Apply(Notice{Text: "resumed task: " + projection.Objective})
@@ -6109,6 +6117,9 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 		}
 	}
 
+	if taskOwned {
+		p.clearParkedTask(taskCurrent.ID)
+	}
 	// A task-owned turn runs under the task's persisted authority contract,
 	// not the ambient session default. A new session restores BUILD and a
 	// resumed session restores whatever workspace it last held; neither is a
@@ -6368,6 +6379,13 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 		if projection.Err != "" {
 			abortTurn("task state was not recorded: " + projection.Err)
 			return
+		}
+		if !taskOwned {
+			// A new task owns the session now; an older parked review must not
+			// become the target of a later /retry.
+			p.mu.Lock()
+			p.lastParkedTaskID = ""
+			p.mu.Unlock()
 		}
 		if freshBoundary {
 			p.clearNewTaskBoundary(turnSessID)
@@ -6720,7 +6738,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 	// The recovery seam is bound at the turn boundary, to the session this
 	// turn belongs to. A /new during the turn cannot retarget it, and the
 	// checkpoint published at the end lands in the right timeline.
-	p.installRecoveryJournal(turnSessID)
+	p.installRecoveryJournal(turnSessID, taskID)
 
 	// Live statusline seeding: the provider only reports measured usage at
 	// turn completion, so without a provisional the upload count and the
@@ -7192,12 +7210,21 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 		// completion proof is recorded.
 		p.SyncTask()
 	case taskActionReview:
-		reviewed := p.publishReviewBoundary(reason, reviewIssues, conclusion, proof)
+		// A terminal or tool-less boundary can end with reasoning only: the
+		// model had no action and produced no visible answer. The user still
+		// needs a truthful outcome, so synthesize the runtime conclusion from
+		// what the run observed instead of showing only a hard-stop footer.
+		if conclusion == nil && strings.TrimSpace(committedAnswer) == "" &&
+			strings.TrimSpace(rejectedReason) == "" {
+			synthesized := runtimeFinalizationConclusion(reason, turns, proof, taskID)
+			conclusion = &synthesized
+		}
+		p.publishReviewBoundary(reason, reviewIssues, conclusion, proof)
 		// A run that could not establish its verification and produced no
 		// committed answer owes the user an outcome, not only a review footer.
 		// The conclusion is runtime-authored and labelled; it is not a model
 		// answer and never enters the conversation sent to the provider.
-		if reviewed && conclusion != nil && strings.TrimSpace(committedAnswer) == "" {
+		if conclusion != nil && strings.TrimSpace(committedAnswer) == "" {
 			p.publishCritical(ConclusionPublished{
 				Conclusion: *conclusion, At: time.Now(), Seq: seq,
 			})
@@ -7266,6 +7293,11 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 			p.publish(GymProposed{Prompt: *prompt})
 		}
 	}
+	// A settled task is parked before the footer, never left as the active
+	// binding for the next prompt. This is what keeps a review objective from
+	// becoming the runtime directive of an unrelated follow-up. The archive is
+	// the session's resumable set; /task resume or /retry attaches it again.
+	p.parkSettledTask(action)
 	if loopErr != nil {
 		// A cancelled turn is an interruption, not a failure: reporting
 		// it as an error would read as though something broke. The single
@@ -7326,6 +7358,54 @@ func turnExecuted(turns []agent.Turn) bool {
 	return false
 }
 
+// runtimeFinalizationConclusion builds the fallback outcome for a run that
+// reached a review boundary without a publishable final answer.
+//
+// It is runtime-authored, not a model answer: the completed/blocked/next-step
+// lines come from observed tool activity and the evaluator's reason. It is
+// deliberately bounded and never claims a completion or an action the run did
+// not observe.
+func runtimeFinalizationConclusion(reason string, turns []agent.Turn, proof agent.Proof, taskID string) agent.RunConclusion {
+	lower := strings.ToLower(strings.TrimSpace(reason))
+	state := agent.ConclusionToolSurfaceClosed
+	next := "Resolve the named blocker, or refine the request; /new starts fresh."
+	switch {
+	case strings.Contains(lower, "baseline"):
+		state = agent.ConclusionBaselineNotEstablished
+		next = "Run the required check on a target that currently lacks the behavior; if the page is already served, call verify without a service block against that URL, then apply the change and run the same check again."
+	case strings.Contains(lower, "verification"):
+		state = agent.ConclusionVerificationNotEstablished
+		next = "Run the required check after the change; if the endpoint is already serving, call verify without a service block."
+	case strings.Contains(lower, "capability") || strings.Contains(lower, "authority"):
+		state = agent.ConclusionCapabilityUnavailable
+	}
+	if taskID != "" {
+		next += " Resume the task with /task resume " + shortTaskID(taskID) + " after resolving it."
+	}
+
+	completed := reviewProgress(turns)
+	if completed == "" {
+		completed = "No completed tool work was recorded."
+	}
+	switch proof.Tier {
+	case agent.ProofVisualVerified:
+		completed += " Visual work was verified."
+	case agent.ProofBehaviorVerified:
+		completed += " A successful check followed the change."
+	case agent.ProofImplemented:
+		completed += " Work was implemented, but no successful check followed it."
+	}
+	blocked := strings.TrimSpace(reason)
+	if blocked == "" {
+		blocked = "the runtime reached an evidence boundary with no publishable final answer"
+	}
+	return agent.RunConclusion{
+		Status:  agent.ConclusionUnresolved,
+		Reason:  state,
+		Summary: "Completed: " + completed + "\nBlocked: " + blocked + "\nNext: " + next,
+	}
+}
+
 // publishReviewBoundary records the one review transition and reports whether
 // a durable task accepted it.
 //
@@ -7351,6 +7431,56 @@ func (p *Program) publishReviewBoundary(reason string, issues []contract.Groundi
 		p.PublishTask(p.task.Pause(reason))
 	}
 	return false
+}
+
+// parkSettledTask clears the active task binding after a settled turn.
+//
+// Completing, reviewing, pausing, or failing ends the execution contract for
+// this turn. Keeping that task in the live slot made the next unrelated prompt
+// inherit its resume directive and evidence boundary. Parking moves it to the
+// durable resumable/archive set; only an explicit /task resume, /retry, or a
+// prompt that actually continues it may attach it again.
+func (p *Program) parkSettledTask(action taskAction) {
+	switch action {
+	case taskActionReview, taskActionPause:
+	default:
+		return
+	}
+	if p.task.Current == nil {
+		return
+	}
+	current, ok := p.task.Current()
+	if !ok || current.ID == "" {
+		return
+	}
+	// The durable checkpoint remains the owner of the review record. The
+	// session-level binding is cleared, so routing, context, and /retry do
+	// not treat this task as active until an explicit resume attaches it.
+	p.mu.Lock()
+	p.lastParkedTaskID = current.ID
+	p.mu.Unlock()
+}
+
+// parkedTaskID returns the review/paused task parked at the last boundary.
+func (p *Program) parkedTaskID() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.lastParkedTaskID
+}
+
+// clearParkedTask re-binds a parked task after an explicit resume.
+func (p *Program) clearParkedTask(id string) {
+	p.mu.Lock()
+	if p.lastParkedTaskID == id {
+		p.lastParkedTaskID = ""
+	}
+	p.mu.Unlock()
+}
+
+// taskIsParked reports whether the live checkpoint is parked rather than
+// owning the next prompt. The controller remains its durable owner.
+func (p *Program) taskIsParked(current TaskResume) bool {
+	return current.ID != "" && current.ID == p.parkedTaskID()
 }
 
 // suggestionLimitations folds the run's own limitation signals into one

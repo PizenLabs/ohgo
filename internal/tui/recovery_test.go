@@ -11,6 +11,8 @@ import (
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/continuity/recovery"
 	"github.com/PizenLabs/ohgo/internal/continuity/session"
+	"github.com/PizenLabs/ohgo/internal/continuity/task"
+	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/jsonschema"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
@@ -127,8 +129,11 @@ func TestBlockedRecoverySaysNothingWasModified(t *testing.T) {
 	if !strings.Contains(text, "Undo blocked") {
 		t.Errorf("text = %q, want a blocked heading", text)
 	}
-	if !strings.Contains(text, "No files were modified.") {
+	if !strings.Contains(text, "No files were modified") {
 		t.Errorf("text = %q, want the no-change guarantee", text)
+	}
+	if !strings.Contains(text, "run /undo again") {
+		t.Errorf("text = %q, want a recovery next step", text)
 	}
 	if !strings.Contains(text, "auth.go") {
 		t.Errorf("text = %q, want the unexpected path", text)
@@ -190,14 +195,14 @@ func TestJournalIsBoundToTheTurnSession(t *testing.T) {
 	}
 	p := NewProgram(loop, "test", 0)
 	p.SetRecovery(rec)
-	p.installRecoveryJournal(42)
+	p.installRecoveryJournal(42, "task-42")
 	if len(rec.journalCalls) != 1 || rec.journalCalls[0] != 42 {
 		t.Fatalf("journal calls = %v, want one for session 42", rec.journalCalls)
 	}
 	// With no session there is no journal, never a stale one from a previous
 	// turn.
 	rec.journalCalls = nil
-	p.installRecoveryJournal(0)
+	p.installRecoveryJournal(0, "")
 	if len(rec.journalCalls) != 0 {
 		t.Errorf("journal calls = %v, want none for session 0", rec.journalCalls)
 	}
@@ -397,5 +402,53 @@ func scriptedTurns(messages ...ai.AssistantMessage) ai.StreamFn {
 		message := messages[index]
 		index++
 		return ai.NewCompletedStream(message), nil
+	}
+}
+
+// A task-scoped undo closes the task whose workspace checkpoint was reverted
+// and clears its live binding; a later prompt cannot resume stale work.
+func TestTaskUndoMarksTheTaskUndone(t *testing.T) {
+	controller := task.NewController(task.NewStore(t.TempDir()), nil)
+	recorded, err := controller.Begin(workspace.BuildIntentContract("change the theme"), nil)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if _, err := controller.NeedsReview("the change was not verified"); err != nil {
+		t.Fatalf("NeedsReview: %v", err)
+	}
+	p := NewProgram(nil, "test", 0)
+	p.SetTaskHooks(runtimeHooks(controller))
+	p.parkSettledTask(taskActionReview)
+	rec := &fakeRecoverer{result: recovery.Result{
+		Op: recovery.OpUndo, State: recovery.StateVerified, TaskID: recorded.ID,
+		Sequence: 3, Files: []recovery.Change{{Path: "styles.css", Status: recovery.ChangeModified}},
+	}}
+	p.SetRecovery(rec)
+	p.session = sessionForTest(9)
+
+	Command{Name: "undo"}.runOn(p)
+
+	if len(rec.undoCalls) != 1 {
+		t.Fatalf("undo calls = %v", rec.undoCalls)
+	}
+	if _, ok := controller.Current(); ok {
+		t.Fatal("the undone task remained live")
+	}
+	resumable, err := controller.ListResumable()
+	if err != nil {
+		t.Fatalf("ListResumable: %v", err)
+	}
+	if len(resumable) != 0 {
+		t.Fatalf("an undone task remained resumable: %+v", resumable)
+	}
+	archived, err := controller.ArchivedTasks()
+	if err != nil {
+		t.Fatalf("ArchivedTasks: %v", err)
+	}
+	if len(archived) != 1 || archived[0].Status != task.StatusUndone {
+		t.Fatalf("archived tasks = %+v, want one UNDONE", archived)
+	}
+	if text := noticeText(p); !strings.Contains(text, "marked UNDONE") {
+		t.Fatalf("notice = %q, want the task state change", text)
 	}
 }

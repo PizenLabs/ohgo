@@ -455,6 +455,19 @@ func ExecutionFromEvidence(state *EvidenceState) ExecutionState {
 	if state == nil {
 		return out
 	}
+	// A journal item from before the explicit-mutation rule may sit before a
+	// baseline even though a later tool outcome attributed the same path. The
+	// explicit outcome is the observation order; ignore the stale fallback.
+	explicitMutationPaths := map[string]bool{}
+	for _, item := range state.Items {
+		if !strings.HasPrefix(item.ID, "mutation:") || strings.HasPrefix(item.ID, "mutation:journal:") {
+			continue
+		}
+		path := cleanPath(item.Source.Path)
+		if path != "" {
+			explicitMutationPaths[path] = true
+		}
+	}
 	out.Candidates = append([]agent.TargetCandidate(nil), state.Candidates...)
 	out.CandidatesTruncated = state.CandidatesTruncated
 	for _, item := range state.Items {
@@ -464,12 +477,19 @@ func ExecutionFromEvidence(state *EvidenceState) ExecutionState {
 		out.ToolCalls++
 		switch {
 		case isMutationEvidence(item):
+			path := cleanPath(item.Source.Path)
+			if path == "" && strings.HasPrefix(item.ID, "mutation:journal:") {
+				path = cleanPath(strings.TrimPrefix(item.ID, "mutation:journal:"))
+			}
+			if strings.HasPrefix(item.ID, "mutation:journal:") && explicitMutationPaths[path] {
+				continue
+			}
 			out.Mutated = true
 			out.LastMutation = maxInt(out.LastMutation, item.Seq)
 			if out.FirstMutation < 0 || item.Seq < out.FirstMutation {
 				out.FirstMutation = item.Seq
 			}
-			if path := cleanPath(item.Source.Path); path != "" {
+			if path != "" {
 				out.MutatedPaths = appendUnique(out.MutatedPaths, path)
 			} else {
 				out.MutatedUnattributed = true

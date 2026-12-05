@@ -786,9 +786,22 @@ user's request before execution and the evidence the runtime observed.
   same call id; the transcript updates that block with the diff instead of
   leaving the opaque write invisible until a later native edit. The same
   journal diff is folded into the durable evidence state, so a shell-only
-  mutation can support the task's completion proof. The diff compares two captures under the same workspace definition: a
+  mutation can support the task's completion proof. An explicit tool mutation
+  is authoritative for its path: the journal is fallback evidence for paths no
+  outcome named, so a journal boundary opened by an earlier executing batch
+  cannot move a later observed edit before a pre-change baseline. The diff
+  compares two captures under the same workspace definition: a
   path that only became ignored (or visible) because the run edited
   `.gitignore` is not reported as an edit, because its content did not change.
+  The journal also stamps each checkpoint with the durable task identity the
+  run belongs to. Explicit `/undo` and `/redo` therefore move one task boundary
+  at a time: a task that produced several checkpoints is restored from its first
+  pre-state to its last post-state, and a redo stack entry remains grouped the
+  same way. The recovery store's existing integrity scan still runs first, so a
+  manual edit after the checkpoint blocks the operation without overwriting it.
+  When an undo closes a review or completed task, the task is marked `UNDONE`
+  and is no longer resumable; the workspace evidence must not be resurrected
+  through a stale task checkpoint.
 - **Evidence.** A mutation objective needs an observed target change and a
   successful verification after it. An additive behavioral request is a claim
   that the behavior was absent: the same target must be observed failing the
@@ -798,7 +811,12 @@ user's request before execution and the evidence the runtime observed.
   after the change cannot establish attribution and the run is `NEEDS_REVIEW`.
   The check tool stays offered for that baseline even after the no-progress
   window closes, because a URL or service error is recoverable; pure
-  observation tools stay closed.
+  observation tools stay closed. The recovery is bounded: after
+  `MaxBaselineRecoveryTurns` projections without the baseline action the
+  terminal projection carries an `UNRESOLVED` conclusion naming what completed,
+  the missing baseline, and the service-less `verify` retry. A tool-less turn
+  therefore cannot end with only a hard-stop footer or an internal planning
+  thought.
   An execution authorized read-only is not a
   potential mutation, so an investigation probe cannot create a verification
   debt. A captured host journal adds a stronger proof: it pins the workspace

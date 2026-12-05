@@ -117,8 +117,54 @@ func (p *Program) retryLast() tea.Cmd {
 		p.queue(text)
 		return nil
 	}
+	if err := p.resumeSettledTaskForRetry(); err != "" {
+		p.state.Apply(Notice{Text: "retry: " + err})
+		return nil
+	}
 	p.state.Apply(InputChanged{Text: ""})
 	return p.submit(text)
+}
+
+// resumeSettledTaskForRetry attaches the task /retry deliberately continues.
+//
+// A settled review or pause is parked at the turn boundary; /retry is an
+// explicit continuation, unlike an ordinary prompt. It resumes the exact task
+// the preceding turn parked, or the newest resumable review when this process
+// did not record one (a restarted session). No task is resumed implicitly.
+func (p *Program) resumeSettledTaskForRetry() string {
+	id := p.parkedTaskID()
+	if p.task.Current != nil {
+		if current, ok := p.task.Current(); ok && current.ID != id {
+			return ""
+		}
+	}
+	if p.task.ResumeTask == nil {
+		return ""
+	}
+	if id == "" {
+		var candidates []TaskResume
+		if p.task.ListResumable != nil {
+			candidates = p.task.ListResumable()
+		}
+		for i := len(candidates) - 1; i >= 0; i-- {
+			status := strings.ToUpper(strings.TrimSpace(candidates[i].Status))
+			if candidates[i].ID != "" && (status == "NEEDS_REVIEW" || status == "PAUSED") {
+				id = candidates[i].ID
+				break
+			}
+		}
+	}
+	if id == "" {
+		return ""
+	}
+	projection := p.task.ResumeTask(id)
+	if projection.Err != "" {
+		return projection.Err
+	}
+	p.clearParkedTask(id)
+	p.PublishTask(projection)
+	p.recordTaskDecision("RETRY_RESUME")
+	return ""
 }
 
 // compactNow reduces the active context through the installed production

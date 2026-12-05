@@ -186,3 +186,38 @@ func TestWithheldToolProposalIsACapabilityRejection(t *testing.T) {
 		t.Fatal("a withheld proposal must be a candidate rejection")
 	}
 }
+
+// A disallowed probe must name the concrete recovery, not leave the model to
+// retry bash or conclude that no action exists when verify is still offered.
+func TestWithheldProbeNamesVerifyWithoutService(t *testing.T) {
+	text := withheldSurfaceRefusal("bash", actionSurface{
+		stage:    "verify",
+		withheld: map[string]string{"bash": "the current stage only offers verification"},
+	}, []string{"read", "verify"})
+	for _, want := range []string{
+		`Tool "bash" is not offered`,
+		"Available actions: read, verify",
+		"call verify without a service block",
+		"do not use bash to probe",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("refusal is missing %q:\n%s", want, text)
+		}
+	}
+}
+
+// A closed surface must ask for the final visible report, not merely "answer";
+// a thought-only response is not a report.
+func TestClosedSurfaceRefusalRequestsVisibleFinalReport(t *testing.T) {
+	text := closedSurfaceRefusal("bash", actionSurface{stage: "blocked"})
+	for _, want := range []string{
+		"No tool is available",
+		"final visible report",
+		"what completed",
+		"next concrete step",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("closed refusal is missing %q:\n%s", want, text)
+		}
+	}
+}

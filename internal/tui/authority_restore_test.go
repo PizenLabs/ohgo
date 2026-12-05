@@ -241,10 +241,10 @@ func TestProvenTaskSamePromptAfterRestartStartsANewTask(t *testing.T) {
 	}
 }
 
-// Continuation wording with no live task is an ordinary request. It must not
-// resurrect archived work or inherit its evidence; detached work needs an
-// explicit /task resume.
-func TestContinuationWithoutAnOpenTaskDoesNotResurrectArchivedWork(t *testing.T) {
+// A detached task remains resumable. With exactly one candidate, an explicit
+// continuation word attaches it instead of silently starting unrelated work;
+// ambiguous wording across several tasks is still refused.
+func TestContinuationWordingResumesTheOnlyResumableTask(t *testing.T) {
 	root := t.TempDir()
 	writeReadinessModule(t, root)
 	objective := "fix the flaky test in tools/grep.go"
@@ -266,21 +266,10 @@ func TestContinuationWithoutAnOpenTaskDoesNotResurrectArchivedWork(t *testing.T)
 
 	second := newReadinessRuntime(t, root, workspace.Fuzz,
 		[]agent.Tool{tools.NewReadTool(root)},
-		[]ai.AssistantMessage{readinessAnswer("there is no work to continue")})
+		[]ai.AssistantMessage{readinessAnswer("continuing the existing investigation")})
 	second.turn("continue")
 	started := second.currentTask()
-	if started.ID == "" {
-		t.Fatal("the continuation created no task")
-	}
-	if started.ID == detached.ID {
-		t.Fatalf("continuation wording resurrected the detached task %q", detached.ID)
-	}
-	for _, fact := range started.Context.Facts {
-		if fact.Text == "" {
-			t.Fatalf("the new task inherited an empty fact: %+v", fact)
-		}
-	}
-	if len(started.Context.Evidence) != 0 {
-		t.Fatalf("the new task inherited detached evidence: %+v", started.Context.Evidence)
+	if started.ID != detached.ID {
+		t.Fatalf("continuation attached %q, want the one resumable task %q", started.ID, detached.ID)
 	}
 }

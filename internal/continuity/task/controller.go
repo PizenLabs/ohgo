@@ -933,6 +933,80 @@ func (c *Controller) Fail(reason string) (Task, error) {
 	return c.commit(before, beforeAction)
 }
 
+// MarkUndone closes a task whose workspace changes an explicit recovery
+// command reverted.
+//
+// The task may still be live or already archived; recovery targets a durable
+// checkpoint, and the task it belongs to is normally parked at the turn
+// boundary. Marking is terminal and never resumable, so the stale checkpoint
+// cannot be injected into a later turn. Completion and review claims the
+// reverted workspace can no longer support are cleared; the timeline keeps the
+// historical reason.
+func (c *Controller) MarkUndone(id, reason string) (Task, error) {
+	if err := c.ensureLoaded(); err != nil {
+		return Task{}, err
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return Task{}, fmt.Errorf("%w: empty id", ErrInvalidTask)
+	}
+	now := c.now().UTC()
+	if c.task.ID == id {
+		if c.task.Status == StatusUndone {
+			return c.task.Clone(), nil
+		}
+		before, beforeAction := c.task.Clone(), c.lastAction
+		if err := c.task.UndoWorkspace(now); err != nil {
+			return c.task.Clone(), err
+		}
+		c.lastAction = firstNonEmpty(reason, "workspace changes undone")
+		c.task.AppendEvent(TimelineEvent{
+			At:      now,
+			Kind:    TimelineUndone,
+			Role:    c.role,
+			Status:  string(c.task.ObjectiveState()),
+			Summary: c.lastAction,
+		})
+		return c.commit(before, beforeAction)
+	}
+	snap, err := c.store.LoadArchived(id)
+	if err != nil {
+		return Task{}, err
+	}
+	if !snap.Found {
+		return Task{}, fmt.Errorf("%w: %s", ErrNoActiveTask, id)
+	}
+	task := NormalizeRecovered(snap.Task)
+	if task.Status == StatusUndone {
+		return task.Clone(), nil
+	}
+	if err := task.UndoWorkspace(now); err != nil {
+		return Task{}, err
+	}
+	reason = firstNonEmpty(reason, "workspace changes undone")
+	task.AppendEvent(TimelineEvent{
+		At:      now,
+		Kind:    TimelineUndone,
+		Role:    task.LastRole(),
+		Status:  string(task.ObjectiveState()),
+		Summary: reason,
+	})
+	progress := snap.Progress
+	progress.Status = task.Status
+	progress.ReviewReason = ""
+	progress.ReviewIssues = nil
+	progress.ReviewProof = nil
+	progress.Conclusion = nil
+	progress.Completion = nil
+	progress.CheckpointAt = task.UpdatedAt
+	progress.LastAction = reason
+	progress.Timeline = cloneTimeline(task.Timeline)
+	if err := c.store.ArchiveTask(task, progress); err != nil {
+		return Task{}, err
+	}
+	return task.Clone(), nil
+}
+
 // Cancel records a deliberate abandon by the user.
 func (c *Controller) Cancel(reason string) (Task, error) {
 	if err := c.ensureLoaded(); err != nil {

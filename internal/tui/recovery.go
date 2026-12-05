@@ -70,7 +70,33 @@ func (p *Program) recoverWorkspace(op recovery.Op) {
 		p.state.Apply(Notice{Text: "unknown recovery operation"})
 		return
 	}
-	p.state.Apply(Notice{Text: FormatRecoveryResult(result)})
+	notice := FormatRecoveryResult(result)
+	if result.Verified() && result.Op == recovery.OpUndo && result.TaskID != "" {
+		notice += p.markUndoneTask(result.TaskID)
+	}
+	p.state.Apply(Notice{Text: notice})
+}
+
+// markUndoneTask closes the durable task whose changes /undo reverted and
+// clears its live binding. The workspace change already succeeded; a task
+// bookkeeping failure is reported as a caveat, never as a failed undo.
+func (p *Program) markUndoneTask(taskID string) string {
+	if p.task.MarkUndone == nil {
+		return ""
+	}
+	projection := p.task.MarkUndone(taskID, "workspace changes undone")
+	if projection.Err != "" {
+		return "\ntask state was not updated: " + projection.Err
+	}
+	if p.task.Current != nil {
+		if current, ok := p.task.Current(); ok && current.ID == taskID && p.task.Detach != nil {
+			if detached := p.task.Detach(); detached.Err != "" {
+				return "\ntask state was recorded as UNDONE but its live binding could not be cleared: " + detached.Err
+			}
+		}
+	}
+	p.clearParkedTask(taskID)
+	return "\ntask " + shortTaskID(taskID) + " marked UNDONE; it is no longer resumable"
 }
 
 // reportRecoveryInspection surfaces a leftover interrupted operation.
@@ -87,12 +113,15 @@ func (p *Program) reportRecoveryInspection(sessionID int64) {
 	}
 }
 
-// installRecoveryJournal binds the loop's checkpoint seam to one session.
+// installRecoveryJournal binds the loop's checkpoint seam to one session and
+// durable task.
 //
 // It is called at the turn boundary, before Run, so a checkpoint can never be
-// attributed to a session the program has since left. The journal is cleared
-// after the run so nothing else in the program can capture under a stale scope.
-func (p *Program) installRecoveryJournal(sessionID int64) {
+// attributed to a session or task the program has since left. The task ID is
+// metadata used by the explicit /undo command to move one task boundary at a
+// time; it is never an authority grant. The journal is cleared after the run so
+// nothing else in the program can capture under a stale scope.
+func (p *Program) installRecoveryJournal(sessionID int64, taskID string) {
 	if p.loop == nil {
 		return
 	}
@@ -100,7 +129,23 @@ func (p *Program) installRecoveryJournal(sessionID int64) {
 		p.loop.SetJournal(nil)
 		return
 	}
-	p.loop.SetJournal(p.recovery.Journal(sessionID))
+	p.loop.SetJournal(taskJournal{inner: p.recovery.Journal(sessionID), taskID: taskID})
+}
+
+// taskJournal stamps the durable task identity onto every boundary it captures.
+// The recovery package records it as metadata; recovery still selects and
+// restores only on an explicit host command.
+type taskJournal struct {
+	inner  agent.EditJournal
+	taskID string
+}
+
+func (j taskJournal) BeginEdit(ctx context.Context, boundary agent.EditBoundary) (agent.EditTransaction, error) {
+	if j.inner == nil {
+		return nil, fmt.Errorf("workspace recovery is unavailable in this session")
+	}
+	boundary.TaskID = j.taskID
+	return j.inner.BeginEdit(ctx, boundary)
 }
 
 // FormatRecoveryResult renders one recovery outcome as a transcript notice.
@@ -124,8 +169,13 @@ func FormatRecoveryResult(result recovery.Result) string {
 	switch result.State {
 	case recovery.StateVerified:
 		var sb strings.Builder
-		fmt.Fprintf(&sb, "%s %s edit #%d · %s",
-			arrow, verbPast, result.Sequence, pluralFiles(len(result.Files)))
+		if result.TaskID != "" {
+			fmt.Fprintf(&sb, "%s %s task %s · %s",
+				arrow, verbPast, shortTaskID(result.TaskID), pluralFiles(len(result.Files)))
+		} else {
+			fmt.Fprintf(&sb, "%s %s edit #%d · %s",
+				arrow, verbPast, result.Sequence, pluralFiles(len(result.Files)))
+		}
 		for i, change := range result.Files {
 			if i == recoveryFilesShown {
 				fmt.Fprintf(&sb, "\n… %d more", len(result.Files)-i)
@@ -140,8 +190,9 @@ func FormatRecoveryResult(result recovery.Result) string {
 
 	case recovery.StateBlocked:
 		var sb strings.Builder
-		fmt.Fprintf(&sb, "%s blocked · %s\nNo files were modified.", name, result.Reason)
+		fmt.Fprintf(&sb, "%s blocked · %s\nNo files were modified; manual changes were preserved.", name, result.Reason)
 		appendUnexpected(&sb, result.Unexpected)
+		sb.WriteString("\nResolve or restore the unexpected paths, then run /" + string(op) + " again.")
 		return sb.String()
 
 	case recovery.StateEmpty:

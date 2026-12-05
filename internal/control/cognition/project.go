@@ -129,6 +129,10 @@ type Projector struct {
 	// conclusionTurns counts projections whose only missing requirement is the
 	// terminal investigation verdict.
 	conclusionTurns int
+	// baselineRecoveryTurns counts projections that kept the check surface open
+	// after the no-progress bound named a missing pre-change baseline. It is a
+	// bounded recovery window, not a second unlimited survey.
+	baselineRecoveryTurns int
 }
 
 // progressTracker is the semantic no-progress circuit breaker.
@@ -316,6 +320,51 @@ func (p *Projector) stall(suff *Sufficiency, execution ExecutionState) bool {
 		suff.Next = []string{"report the remaining evidence gap and require review; do not repeat the same observation"}
 	}
 	return true
+}
+
+// MaxBaselineRecoveryTurns bounds the extra window after a missing-baseline
+// stall. The model gets a chance to run verify without a service block or on a
+// static target; if it still does not act, the terminal conclusion carries the
+// blocker and next step.
+const MaxBaselineRecoveryTurns = 4
+
+// terminalRunConclusion is the runtime-authored outcome for a terminal block.
+// It is used when the model produced no publishable final answer: the host can
+// then render what completed, what stopped, and the next action instead of an
+// unexplained hard stop.
+func terminalRunConclusion(suff *Sufficiency, execution ExecutionState) *agent.RunConclusion {
+	reason := agent.ConclusionProgressStalled
+	blocked := "the run stopped after consecutive turns without a change, a successful check, or a new blocker."
+	next := "Refine the request or resume the task after resolving the named blocker."
+	switch {
+	case suff.Kind == BlockCapabilityFailure:
+		reason = agent.ConclusionCapabilityUnavailable
+		blocked = "the runtime cannot perform a capability the objective requires."
+		next = "Change the runtime capability or narrow the objective; another turn cannot change the limit."
+	case missingBaseline(suff.Missing) && !execution.Mutated:
+		reason = agent.ConclusionBaselineNotEstablished
+		blocked = "the requested additive behavior was not observed absent on a static target before the change, so the addition cannot be attributed."
+		next = "Run the required check on a target that currently lacks the behavior; if the page is already served, call verify without a service block against that URL, then apply the change and run the same check again."
+	}
+
+	completed := "No repository change was observed."
+	switch {
+	case execution.Mutated && execution.VerifiedAfterMutation:
+		completed = "A repository change was observed and a successful check followed it."
+	case execution.Mutated:
+		completed = "A repository change was observed, but no successful check followed it."
+	case execution.Executed:
+		completed = "A command completed, but no repository change was attributed to it."
+	}
+	summary := completed + " Blocked: " + blocked + " Next: " + next
+	if len(suff.Reasons) > 0 {
+		summary += " Evidence: " + bound(strings.Join(uniqueStrings(suff.Reasons), "; "), 360) + "."
+	}
+	return &agent.RunConclusion{
+		Status:  agent.ConclusionUnresolved,
+		Reason:  reason,
+		Summary: bound(summary, 720),
+	}
 }
 
 // preActionObservation reports whether this projection is still observing
@@ -705,6 +754,27 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		answerEligible = true
 	}
 	terminalNow := suff.Kind == BlockCapabilityFailure || suff.Kind == BlockProgressStalled
+	// A missing baseline is the one progress stall whose recovery is a concrete
+	// check action, not another survey. Keep the check tool open for a bounded
+	// window; a terminal closure here contradicted the runtime block that told
+	// the model verify was still offered, so the model had no action left.
+	if suff.Kind == BlockProgressStalled && missingBaseline(suff.Missing) && !execution.Mutated {
+		if p.baselineRecoveryTurns < MaxBaselineRecoveryTurns {
+			p.baselineRecoveryTurns++
+			terminalNow = false
+			answerEligible = false
+		}
+	} else {
+		p.baselineRecoveryTurns = 0
+	}
+	if terminalNow && missingBaseline(suff.Missing) && !execution.Mutated {
+		// The recovery window is spent. Do not keep telling the model the check
+		// tool is available when the terminal closure withdraws it.
+		suff.Next = []string{"report the missing baseline and the concrete check to run next; the task remains resumable"}
+	}
+	if terminalNow && suff.Conclusion == nil {
+		suff.Conclusion = terminalRunConclusion(&suff, execution)
+	}
 
 	// A refused answer plan reopens the evidence surface for one request. The
 	// loop performs the same reopen after the projection; doing it here keeps

@@ -39,6 +39,10 @@ type EditTransaction interface {
 // decide whether a mutation is allowed. The security boundary makes that
 // decision, and it runs later, per call.
 type EditBoundary struct {
+	// TaskID names the durable task this run belongs to, or "" for an
+	// unattached run. The journal records it with the checkpoint so explicit
+	// recovery can undo one task boundary at a time; it is not authority.
+	TaskID string
 	// Turn is the zero-based model turn within the run that first proposed a
 	// mutating call.
 	Turn int

@@ -747,6 +747,10 @@ func runtimeHooks(controller *task.Controller) TaskHooks {
 			recorded, err := controller.Fail(reason)
 			return runtimeProjection(recorded, err)
 		},
+		MarkUndone: func(id, reason string) TaskProjection {
+			recorded, err := controller.MarkUndone(id, reason)
+			return runtimeProjection(recorded, err)
+		},
 		PreviewHandoff: func(target workspace.Workspace) (HandoffView, error) {
 			recorded, err := controller.PreviewHandoff(task.HandoffInput{To: target})
 			return runtimeHandoffView(recorded), err
@@ -966,4 +970,137 @@ func taskContainsSubstring(values []string, want string) bool {
 func commandDigest(command string) string {
 	sum := sha256.Sum256([]byte(command))
 	return hex.EncodeToString(sum[:8])
+}
+
+// A reviewed task is parked at the turn boundary. A distinct next prompt must
+// start a fresh task and must not carry the reviewed task's resume directive
+// into the model request.
+func TestDistinctPromptAfterReviewStartsCleanTask(t *testing.T) {
+	controller := task.NewController(task.NewStore(t.TempDir()), nil)
+
+	var runtimeState string
+	stream := func(_ context.Context, req ai.Request) (*ai.Stream, error) {
+		for i := len(req.Messages) - 1; i >= 0; i-- {
+			if state, ok := req.Messages[i].(ai.RuntimeStateMessage); ok {
+				runtimeState = state.Text
+				break
+			}
+		}
+		return ai.NewCompletedStream(ai.AssistantMessage{
+			Content:    []ai.ContentBlock{ai.TextContent{Text: "I will add the icons."}},
+			StopReason: ai.StopEndTurn,
+		}), nil
+	}
+	loop, err := agent.New(agent.Config{
+		Model:  ai.Model{ID: "m", Provider: "p"},
+		Stream: stream,
+		Tools:  []agent.Tool{&idleTool{}},
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	old, err := controller.Begin(workspace.BuildIntentContract("change the main color and add motion"), nil)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if _, err := controller.NeedsReview("the change was not verified"); err != nil {
+		t.Fatalf("NeedsReview: %v", err)
+	}
+	program := NewProgram(loop, "test", 0)
+	program.SetTaskHooks(runtimeHooks(controller))
+	program.parkSettledTask(taskActionReview)
+	if !program.taskIsParked(runtimeResume(old)) {
+		t.Fatal("the reviewed task was not parked")
+	}
+	runtimeState = ""
+
+	const next = "add Facebook, X, and Telegram icons to the contact section"
+	program.runTurn(next)
+
+	current, ok := controller.Current()
+	if !ok {
+		t.Fatal("the new prompt recorded no task")
+	}
+	if current.ID == old.ID {
+		t.Fatal("the parked review task owned the unrelated prompt")
+	}
+	if current.Objective != next {
+		t.Fatalf("new objective = %q, want %q", current.Objective, next)
+	}
+	if strings.Contains(runtimeState, "Continue this task from the recorded checkpoint") ||
+		strings.Contains(runtimeState, "change the main color") {
+		t.Fatalf("the new task carried the parked review directive:\n%s", runtimeState)
+	}
+}
+
+// /retry is an explicit continuation: it resumes the parked review task
+// instead of starting a new identity, and clears the parked binding.
+func TestRetryResumesParkedReviewTask(t *testing.T) {
+	controller := task.NewController(task.NewStore(t.TempDir()), nil)
+	old, err := controller.Begin(workspace.BuildIntentContract("implement the retry path"), nil)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if _, err := controller.NeedsReview("the verification did not run"); err != nil {
+		t.Fatalf("NeedsReview: %v", err)
+	}
+	program := NewProgram(nil, "test", 0)
+	program.SetTaskHooks(runtimeHooks(controller))
+	program.parkSettledTask(taskActionReview)
+	if !program.taskIsParked(runtimeResume(old)) {
+		t.Fatal("the review task was not parked")
+	}
+
+	if notice := program.resumeSettledTaskForRetry(); notice != "" {
+		t.Fatalf("retry resume = %q", notice)
+	}
+	current, ok := controller.Current()
+	if !ok || current.ID != old.ID || current.Status != task.StatusRunning {
+		t.Fatalf("retry current = %+v active=%v, want the resumed task", current, ok)
+	}
+	if program.taskIsParked(runtimeResume(current)) {
+		t.Fatal("retry left the task parked")
+	}
+}
+
+// Repeating a parked review's exact objective is not an implicit retry: the
+// user gets a new task and the notice names the reviewed one.
+func TestParkedReviewRepeatStartsNewTaskAndNamesTheReview(t *testing.T) {
+	controller := task.NewController(task.NewStore(t.TempDir()), nil)
+	objective := "investigate the parser"
+	old, err := controller.Begin(workspace.BuildIntentContract(objective), nil)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if _, err := controller.NeedsReview("the investigation is incomplete"); err != nil {
+		t.Fatalf("NeedsReview: %v", err)
+	}
+	program := continuityTestProgram(t, controller)
+	program.parkSettledTask(taskActionReview)
+
+	if candidate, _, matched := program.taskContinuationFor(objective, string(workspace.Build)); matched {
+		t.Fatalf("the parked review owned its repeated objective: %+v", candidate)
+	}
+	reviewed, ok := program.reviewedTaskCandidate(objective, string(workspace.Build))
+	if !ok || reviewed.ID != old.ID {
+		t.Fatalf("review notice candidate = %+v matched=%v, want %s", reviewed, ok, old.ID)
+	}
+}
+
+// An unclassified conversational prompt must not reopen a parked review just
+// because it could be read as a delta with no capability signal.
+func TestParkedReviewIgnoresUnclassifiedConversation(t *testing.T) {
+	controller := task.NewController(task.NewStore(t.TempDir()), nil)
+	objective := "change the theme"
+	if _, err := controller.Begin(workspace.BuildIntentContract(objective), nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if _, err := controller.NeedsReview("the change was not verified"); err != nil {
+		t.Fatalf("NeedsReview: %v", err)
+	}
+	program := continuityTestProgram(t, controller)
+	program.parkSettledTask(taskActionReview)
+	if candidate, decision, matched := program.taskContinuationFor("hello", string(workspace.Build)); matched {
+		t.Fatalf("conversation attached the parked task: %+v decision=%s", candidate, decision)
+	}
 }
