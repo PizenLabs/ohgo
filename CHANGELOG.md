@@ -5,6 +5,8 @@ immutable.
 
 ## [Unreleased]
 
+## [v0.1.6] - 2026-12-05
+
 ### Added
 
 - `ohgo run --init` creates `.ohgo/project.yml` with deterministic defaults,

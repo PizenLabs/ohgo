@@ -2280,6 +2280,184 @@
           "description": "The one-shot host now creates the gate first, matching the interactive path."
         }
       ]
+    },
+    "v0.1.6": {
+      "title": "What's new in v0.1.6",
+      "changes": [
+        {
+          "id": "ohgo-run-init-creates-ohgo-project-yml-with-dete",
+          "type": "added",
+          "title": "`ohgo run --init` creates `.ohgo/project.yml` with deterministic defaults, then runs the prompt",
+          "description": "This is the explicit non-interactive bootstrap for CI; plain `ohgo run` still refuses to create project state on its own."
+        },
+        {
+          "id": "ohgo-doctor-compares-the-selected-model-with-the",
+          "type": "added",
+          "title": "`ohgo doctor` compares the selected model with the provider's live model list and reports a warning",
+          "description": "when the bundled id is no longer served."
+        },
+        {
+          "id": "a-selector-verification-now-carries-an-action-co",
+          "type": "changed",
+          "title": "A selector verification now carries an action contract",
+          "description": "When the runtime names an enumerated candidate, the guidance says to run the check or change the target, and a separate convergence window stops a survey loop before the verification budget is spent. A real check or change resets the window; a run that keeps observing ends `UNRESOLVED` with the verification conclusion."
+        },
+        {
+          "id": "a-wall-clock-deadline-now-bounds-the-in-flight-p",
+          "type": "changed",
+          "title": "A wall-clock `--deadline` now bounds the in-flight provider request, not only the gap between turns",
+          "description": "A provider that accepts the connection and never answers is cancelled at the deadline and the run reports `PAUSED`."
+        },
+        {
+          "id": "no-tools-runs-a-tool-free-conversation-instead-o",
+          "type": "changed",
+          "title": "`--no-tools` runs a tool-free conversation instead of failing construction with `agent: no tools",
+          "description": "registered`."
+        },
+        {
+          "id": "tracing-an-existing-flow-is-classified-as-a-read",
+          "type": "changed",
+          "title": "Tracing an existing flow is classified as a read",
+          "description": "`ohgo run` may narrow a read request to the read-only ASK workspace without a confirmation it cannot collect, so a one-shot read no longer fails on a workspace switch."
+        },
+        {
+          "id": "check-discovers-a-nested-go-module-when-the-work",
+          "type": "changed",
+          "title": "`check` discovers a nested Go module when the workspace root has no Go manifest, so a service",
+          "description": "behind an ignored directory still gets a plan."
+        },
+        {
+          "id": "ohgo-init-exits-non-zero-and-writes-nothing-when",
+          "type": "changed",
+          "title": "`ohgo init` exits non-zero and writes nothing when the selected model has no credential, instead of",
+          "description": "leaving a setup that the first run cannot use."
+        },
+        {
+          "id": "a-stray-trailing-dot-in-a-documentation-filename",
+          "type": "fixed",
+          "title": "A stray trailing dot in a documentation filename made Go module downloads fail: `go install",
+          "description": "github.com/PizenLabs/ohgo/cmd/ohgo@latest` rejected the module zip with `trailing dot in path element`. The file is archived under a valid path, so the next tagged release installs through the module proxy."
+        },
+        {
+          "id": "ohgo-doctor-now-honors-the-global-dir-flag",
+          "type": "fixed",
+          "title": "`ohgo doctor` now honors the global `--dir` flag",
+          "description": "It previously diagnosed the process working directory, so a `--dir` report named the wrong workspace for its config, language, and tool findings."
+        },
+        {
+          "id": "an-opaque-shell-mutation-s-diff-now-updates-its",
+          "type": "fixed",
+          "title": "An opaque shell mutation's diff now updates its transcript block in place",
+          "description": "The tool's own final report ran before the workspace journal was scanned, so the block had no diff and the post-run pass skipped the already-published call. The observed outcome is republished against the same call id; the transcript expands the existing block with the changed paths and unified diff."
+        },
+        {
+          "id": "a-refused-verify-service-plan-no-longer-consumes",
+          "type": "fixed",
+          "title": "A refused `verify` service plan no longer consumes the verification window, and its refusal",
+          "description": "includes the same checks as a service-less retry plan. The endpoint was already accepting connections, so the plan observed nothing; the model can retry against the running URL without losing a verification turn."
+        },
+        {
+          "id": "a-review-boundary-no-longer-reports-verified-wor",
+          "type": "fixed",
+          "title": "A review boundary no longer reports verified work as unchecked",
+          "description": "The run classification (`agent.ClassifyRunOutcome`) now carries the evidence proof next to the verdict, and a terminal review stores it durably on `Task.ReviewProof`. When the implementation and its behavior check passed but the publication gate refused the answer, the footer renders `⚠ verified work · \u003creason\u003e` and `/task status` shows `work: verified work ...`. The lifecycle stays `NEEDS_REVIEW` and no completion is claimed; a later review without work evidence clears the proof, and a resume paints the same projection. A model that overclaims now looks like a verified fix with a withheld answer, not an unchecked task."
+        },
+        {
+          "id": "an-opaque-shell-edit-is-now-attributed-to-the-ca",
+          "type": "fixed",
+          "title": "An opaque shell edit is now attributed to the call that made it, while the run is still in progress",
+          "description": "The journal opens before the first batch that can change the workspace — including a write-capable execution whose command text proves nothing (`python3 - \u003c\u003c'PY'`, a formatter, a generator) — and the loop observes the workspace again after that batch. The changed paths, the mutation flag, and a unified diff land on the tool result, so the projection moves to verification instead of staying at the action boundary and the transcript shows what changed. The recorded runs wrote the stylesheet from a python heredoc, then were closed as \"a change was not observed\" / \"was not performed\" after the files had already been rewritten; the same runs left the user with no diff to review."
+        },
+        {
+          "id": "a-mutation-s-diff-is-visible-when-the-call-finis",
+          "type": "fixed",
+          "title": "A mutation's diff is visible when the call finishes",
+          "description": "It used to render only after `ctrl+o`, which hid the artifact the transcript exists to show. A multi-file diff keeps its file sections, and only observation turns spend the pre-action window (a command is an action attempt, not an observation)."
+        },
+        {
+          "id": "a-run-that-applies-its-change-through-a-shell-co",
+          "type": "fixed",
+          "title": "A run that applies its change through a shell command is no longer closed at the action boundary as",
+          "description": "`no meaningful task progress`. The recorded color/ motion run wrote its stylesheet from a python heredoc; the journal did not cover the batch, so the shell observations that confirmed the change counted as no progress and the task ended mid-plan (\"no change … advanced the task\") while the model was moving to its next item. At an action boundary a finished command is progress (a completed non-zero command is a usable negative observation), and the shape's pre-action window remains the bound for that phase."
+        },
+        {
+          "id": "a-turn-that-ran-a-command-no-longer-spends-the-p",
+          "type": "fixed",
+          "title": "A turn that ran a command no longer spends the pre-action observation window",
+          "description": "The recorded follow-up run was closed at 34 turns with \"the requested change was not performed in 34 observation turns\" after its stylesheet had already been rewritten by a python heredoc; only turns that did nothing but observe count now, and when a command did run the closure says the change was not observed instead of claiming it was never applied. The window still bounds a read-only survey, and the turn grant bounds execution-only loops."
+        },
+        {
+          "id": "a-verification-check-may-name-the-served-page-as",
+          "type": "fixed",
+          "title": "A verification check may name the served page as a path (`index.html`, not only",
+          "description": "`{url}/index.html`): the runtime joins it to the declared service origin. The recorded color/motion run wrote the page path, the browser path reported the missing scheme as `UNSUPPORTED`, and the model read that as \"no browser is available\" and stopped attempting page checks — so the required motion observation was never acquired and the verification window closed. A malformed browser target is now a request-level plan error that names the accepted forms (`{url}/path` or an absolute loopback URL), not a capability limitation."
+        },
+        {
+          "id": "when-a-motion-loop-coverage-or-appearance-check",
+          "type": "fixed",
+          "title": "When a motion, loop, coverage, or appearance check is the remaining verification, the runtime's",
+          "description": "next action now names a selector from the candidates the run already enumerated instead of leaving the model to guess one."
+        },
+        {
+          "id": "a-verify-plan-that-declares-a-service-for-an-end",
+          "type": "fixed",
+          "title": "A `verify` plan that declares a service for an endpoint another process already serves is now a",
+          "description": "control refusal, not a capability failure. The recorded run served the page by hand, declared a service for the same port, and was refused as `tool_start_failed`; the failure ledger then refused the identical plan even after the model stopped the holder, and the verification window closed with the change unverified. The refusal names both recoveries (stop the process, or omit the service block and name the running URL in each check), the capability description states that a served page needs no service block, and the ownership probe runs again on the next call instead of the invocation being remembered as unavailable."
+        },
+        {
+          "id": "a-performance-requirement-the-runtime-cannot-mea",
+          "type": "fixed",
+          "title": "A performance requirement the runtime cannot measure now becomes an answer-only boundary for a",
+          "description": "mutation or execution task. Observation and execution tools are withheld (an open plan stays reconcilable), so the model reports the limitation instead of exploring until the no-progress breaker ends the run in review."
+        },
+        {
+          "id": "add-smooth-motion-effects-is-classified-as-a-mot",
+          "type": "fixed",
+          "title": "\"Add smooth motion effects\" is classified as a motion change, not as a demand to measure frame",
+          "description": "timing. Smoothness remains a performance requirement when it describes how a process runs (\"scrolls smoothly\", \"runs smoothly\")."
+        },
+        {
+          "id": "a-check-discovery-statement-such-as-no-supported",
+          "type": "fixed",
+          "title": "A check-discovery statement such as \"no supported test/build command exists\" is treated as a",
+          "description": "runtime capability limitation, not as a claim that the repository has no tests. A file inventory cannot prove what the checker can run, so the answer is no longer withheld for it."
+        },
+        {
+          "id": "a-single-line-shell-command-entered-as-a-prompt",
+          "type": "fixed",
+          "title": "A single-line shell command entered as a prompt is now an execution objective, so the execution",
+          "description": "surface is offered instead of being withheld as an unrelated read. Its URL and file arguments no longer become repository targets, and a URL no longer turns the command into an external-knowledge request. The command still crosses the approval and security gates."
+        },
+        {
+          "id": "a-source-read-that-shows-an-orm-operation-transa",
+          "type": "fixed",
+          "title": "A source read that shows an ORM operation (`Transaction`, `Create`, `Save`) now satisfies the",
+          "description": "matching dependency claim, so a correct transaction description is not refused twice by the answer-plan audit."
+        },
+        {
+          "id": "the-decommissioned-groq-deepseek-r1-distill-llam",
+          "type": "fixed",
+          "title": "The decommissioned Groq `deepseek-r1-distill-llama-70b` entry is removed from the bundled catalog"
+        },
+        {
+          "id": "a-bare-file-target-update-changelog-json-now-res",
+          "type": "fixed",
+          "title": "A bare file target (`update changelog.json`) now resolves to the unique observed file with that",
+          "description": "basename, so its pre-change state can be established and the completed change is attributed to it. Two files with the same basename stay unresolved rather than guessed."
+        },
+        {
+          "id": "a-passing-check-result-is-now-recorded-as-verifi",
+          "type": "fixed",
+          "title": "A passing `check` result is now recorded as verification evidence, so a successful test, build, or",
+          "description": "vet run after a change satisfies the contract's verification requirement instead of leaving the task in review."
+        },
+        {
+          "id": "an-answer-that-quotes-a-version-control-command",
+          "type": "fixed",
+          "title": "An answer that quotes a version-control command (`git show …`) is no longer classified as a",
+          "description": "runtime rendering claim, so a correct, verified answer is not withdrawn for a behavioral observation it never made."
+        }
+      ]
     }
   }
 }
