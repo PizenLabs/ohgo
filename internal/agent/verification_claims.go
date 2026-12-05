@@ -47,7 +47,7 @@ var performanceClaimPattern = regexp.MustCompile(
 // result. Smoothness in an implementation sentence restates what was added;
 // it is not a claim that frame timing was measured.
 var implementationClaimPattern = regexp.MustCompile(
-	`(?i)^\s*(?:i\s+)?(?:changed|updated|added|implemented|created|applied|replaced|adjusted|modified|extended|set|wrote)\b`)
+	`(?i)^\s*(?:[-*•]\s*)?(?:i\s+)?(?:changed|updated|added|implemented|created|applied|replaced|adjusted|modified|extended|set|wrote)\b`)
 
 // runtimeMotionVerbPattern names a sentence that asserts the runtime motion
 // itself, not the edit that produced it. A leading implementation report may

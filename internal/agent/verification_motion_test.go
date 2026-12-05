@@ -176,8 +176,23 @@ func TestImplementationSmoothMotionEffectIsNotAPerformanceClaim(t *testing.T) {
 		mutationTurn(),
 		classedVerification(VerificationMotion, contract.CheckAny),
 	}
-	answer := "Changed the main accent color to red across styles.css, script.js, and favicon.svg, and added a smooth floating motion effect to the previously static .hero__title-accent element via a new title-accent-float keyframe animation. A browser motion check confirmed .hero__title-accent now animates across sampled frames (PASS)."
+	answer := "Changed the main accent color to red across styles.css, script.js, and favicon.svg, and added a smooth floating motion effect to the previously static .hero__title-accent element via a new title-accent-float keyframe animation. A browser motion check confirmed .hero__title-accent now animates across sampled frames (PASS).\n\n• Added smooth motion effects in styles.css:"
 	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
 		t.Fatalf("implementation smooth motion was refused: %+v", assessment)
+	}
+}
+
+// A limitation that names the unmeasured timing property is bounded evidence,
+// not an unsupported performance claim. The sentence explicitly observes what
+// the motion check did and did not establish.
+func TestBoundedTimingLimitationIsNotWithdrawn(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{
+		mutationTurn(),
+		classedVerification(VerificationMotion, contract.CheckAny),
+	}
+	answer := "The verification observed that .eyebrow__line moved across sampled frames, but it did not measure animation timing smoothness, frame timing, or performance. Those timing/performance qualities remain unverified."
+	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("bounded timing limitation was refused: %+v", assessment)
 	}
 }

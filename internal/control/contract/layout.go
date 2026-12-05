@@ -10,10 +10,12 @@ import "regexp"
 // dedicated space" are geometry. A read request may discuss a layout, so this
 // vocabulary alone is advisory — the caller pairs it with a change frame
 // before treating the request as a mutation.
-var layoutOutcomePattern = regexp.MustCompile(`(?i)\b(?:layout|spacing|space|position(?:ing|ed)?|placement|` +
+var layoutOutcomePattern = regexp.MustCompile(`(?i)(?:\b(?:layout|spacing|space|position(?:ing|ed)?|placement|` +
 	`above|below|beside|preceding|attached|detached|separated?|independent|stacked|aligned?|alignment|` +
 	`centered?|full[\s-]?width|full[\s-]?viewport|viewport|content\s+(?:section|region|area)|` +
-	`dedicated\s+(?:space|area|band|section)|own\s+(?:dedicated\s+)?(?:space|area|band|section))\b`)
+	`dedicated\s+(?:space|area|band|section)|own\s+(?:dedicated\s+)?(?:space|area|band|section))\b` +
+	`|\b(?:screen|page|site|website|viewport)\s+edge\b|\bedge\s+of\s+(?:the\s+)?(?:screen|page|site|website|viewport)\b` +
+	`|\b(?:stuck|glued|pinned|flush)\b[^.]{0,40}\bedge\b|\bsymmetric(?:al|ally)?\b|\bmargins?\b|\bpadding\b)`)
 
 // LayoutObjective reports whether the request names a rendered layout outcome.
 //

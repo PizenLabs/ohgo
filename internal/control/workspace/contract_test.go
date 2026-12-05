@@ -757,3 +757,56 @@ func TestReconcileBaselineAddsOnlyForAnAddition(t *testing.T) {
 		t.Fatal("defect contract was upgraded to a baseline obligation")
 	}
 }
+
+// A layout-alignment request is a rendered-geometry outcome even when it names
+// no file and does not use the word "layout": the current geometry and the
+// requested symmetry are the oracle.
+func TestLayoutAlignmentRequestIsNotAmbiguous(t *testing.T) {
+	intent := BuildIntentContract("currently the project display part is stuck to the screen edge, I want it to be adjusted symmetrically with the website")
+	if intent.Kind != ObjectiveMutation {
+		t.Fatalf("kind = %s, want mutation", intent.Kind)
+	}
+	if intent.Ambiguous || !intent.BehavioralObjective {
+		t.Fatalf("contract = ambiguous:%v behavioral:%v, want a layout oracle", intent.Ambiguous, intent.BehavioralObjective)
+	}
+}
+
+// A checkpoint written before layout objectives were recognized repairs the
+// stale ambiguity from the persisted objective.
+func TestReconcileObservationRepairsAnAmbiguousLayoutContract(t *testing.T) {
+	const issue = "the request does not name a verifiable target or behavioural check"
+	intent := IntentContract{
+		Objective: "currently the project display part is stuck to the screen edge, I want it to be adjusted symmetrically with the website",
+		Kind:      ObjectiveMutation,
+		Ambiguous: true,
+		Issues:    []string{issue},
+	}
+	reconciled, changed := ReconcileObservation(intent)
+	if !changed || reconciled.Ambiguous || !reconciled.BehavioralObjective {
+		t.Fatalf("reconciled = ambiguous:%v behavioral:%v changed:%v", reconciled.Ambiguous, reconciled.BehavioralObjective, changed)
+	}
+	for _, remaining := range reconciled.Issues {
+		if remaining == issue {
+			t.Fatal("the stale ambiguity issue survived reconciliation")
+		}
+	}
+}
+
+// The recorded session's exact objective, including the quoted attachment,
+// still has a layout oracle and repairs the stale ambiguity on resume.
+func TestReconcileObservationRepairsTheRecordedLayoutSession(t *testing.T) {
+	const issue = "the request does not name a verifiable target or behavioural check"
+	objective := `but currently the project display part is stuck to the screen edge, I want it to be adjusted symmetrically with the website @"Screenshot 2026-11-28 at 5.06.31 PM.png"`
+	fresh := BuildIntentContract(objective)
+	if fresh.Ambiguous || !fresh.BehavioralObjective {
+		t.Fatalf("fresh layout contract = ambiguous:%v behavioral:%v", fresh.Ambiguous, fresh.BehavioralObjective)
+	}
+	stale := fresh
+	stale.BehavioralObjective = false
+	stale.Ambiguous = true
+	stale.Issues = []string{issue}
+	reconciled, changed := ReconcileObservation(stale)
+	if !changed || reconciled.Ambiguous || !reconciled.BehavioralObjective {
+		t.Fatalf("reconciled = ambiguous:%v behavioral:%v changed:%v", reconciled.Ambiguous, reconciled.BehavioralObjective, changed)
+	}
+}

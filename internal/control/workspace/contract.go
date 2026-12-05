@@ -179,8 +179,9 @@ func BuildIntentContract(text string) IntentContract {
 	// correct visual fix was reported as "no verifiable target" before the
 	// visual observation was even considered.
 	visualOracle := visualAppearanceObjective(objective)
+	layoutOracle := layoutObjective(objective)
 	contract.BehavioralObjective = contract.Kind == ObjectiveMutation &&
-		(behavioralMutationObjective(objective) || visualOracle)
+		(behavioralMutationObjective(objective) || visualOracle || layoutOracle)
 
 	// Command arguments are not mutation targets: "./tools" in
 	// "go test ./tools" is the verification scope, not the file to change.
@@ -286,7 +287,7 @@ func BuildIntentContract(text string) IntentContract {
 		// Forcing a repo-wide check there would reject a correct local fix
 		// because unrelated packages were not re-tested.
 		if contract.BehavioralObjective && len(contract.Targets) == 0 &&
-			!hasVerificationScope(contract.Verification) && !expectedOracle && !visualOracle {
+			!hasVerificationScope(contract.Verification) && !expectedOracle && !visualOracle && !layoutOracle {
 			contract.Verification = []VerificationRequirement{{
 				Kind:  VerifyScope,
 				Scope: "*",
@@ -337,6 +338,12 @@ func visualAppearanceObjective(text string) bool {
 	return contract.VisualAppearanceObjective(text)
 }
 
+// layoutObjective delegates to the contract vocabulary without shadowing the
+// package with the local IntentContract value.
+func layoutObjective(text string) bool {
+	return contract.LayoutObjective(text)
+}
+
 // addVisualObservation attaches a required appearance observation. It lives
 // outside BuildIntentContract because the local IntentContract value shadows
 // the contract package identifier there.
@@ -358,7 +365,8 @@ func ReconcileObservation(intent IntentContract) (IntentContract, bool) {
 		return intent, false
 	}
 	changed := false
-	if intent.Kind == ObjectiveMutation && visualAppearanceObjective(intent.Objective) {
+	if intent.Kind == ObjectiveMutation &&
+		(visualAppearanceObjective(intent.Objective) || layoutObjective(intent.Objective)) {
 		if !intent.BehavioralObjective {
 			intent.BehavioralObjective = true
 			changed = true
