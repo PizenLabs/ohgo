@@ -497,9 +497,11 @@ drain:
 	if last.Kind != EntryFooter || last.Footer == nil || last.Footer.Kind != FooterReview {
 		t.Fatalf("last entry = %+v, want the review footer after the answer", last)
 	}
-	text := footerText(last.Footer)
-	if !strings.HasPrefix(text, "⚠ needs review: ") || !strings.Contains(text, "EXECUTION_INTENT_WITHOUT_TOOL") {
-		t.Fatalf("footer = %q, want the review verdict after the answer", text)
+	if !strings.HasPrefix(footerText(last.Footer), "⚠ Paused — ") {
+		t.Fatalf("footer = %q, want the natural review handoff", footerText(last.Footer))
+	}
+	if !strings.Contains(last.Footer.Detail, "EXECUTION_INTENT_WITHOUT_TOOL") {
+		t.Fatalf("footer detail = %q, want the technical review reason retained for /task", last.Footer.Detail)
 	}
 }
 

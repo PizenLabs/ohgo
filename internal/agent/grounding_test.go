@@ -1350,6 +1350,32 @@ func TestRunActivityListIsNotAnAbsenceClaim(t *testing.T) {
 	}
 }
 
+// "No test source was read" reports this run's reading, not the repository's
+// test inventory. The observed answer said exactly that while the inventory
+// reported test files, and the absence audit contradicted a claim it never
+// made.
+func TestTestSourceNotReadIsNotAnAbsenceClaim(t *testing.T) {
+	intent := informationalContract(&contract.IntentGrounding{
+		Objective:  "investigate this project and analyze what this project is about",
+		Action:     contract.GroundingInvestigate,
+		Scope:      contract.GroundingScope{Kind: contract.ScopeRepository},
+		Confidence: contract.GroundingConfidenceHigh,
+	})
+	turns := []Turn{{Results: []ToolOutcome{claimStructureTests(5, true)}}}
+	answer := "No test source was read, so test coverage and verification behavior are not characterized here."
+	if claims := negativeClaims(answer); len(claims) != 0 {
+		t.Fatalf("a reading limitation was parsed as absence claims: %+v", claims)
+	}
+	if assessment := AssessGrounding(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("an honest reading limitation was reviewed: %s", assessment.Reason())
+	}
+
+	// The control: asserting that tests do not exist still needs coverage.
+	if assessment := AssessGrounding(intent, turns, "No tests exist in this repository."); assessment.Pass() {
+		t.Fatal("a repository-wide absence was accepted")
+	}
+}
+
 // "No application or test run was performed" reports what this run did, not
 // what the repository contains. The observed project-analysis answer used this
 // wording while the inventory reported test files, and the audit treated the

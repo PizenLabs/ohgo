@@ -696,3 +696,64 @@ func TestReconcileDiagnosisAddsOnlyForAStatedDefect(t *testing.T) {
 		t.Fatalf("feature contract was upgraded to a diagnosis obligation")
 	}
 }
+
+// An additive behavioral request is a claim that the behavior was absent. A
+// post-change observation alone cannot distinguish it from an effect that
+// already existed, so the contract must require a pre-change baseline on the
+// same target.
+func TestAdditiveBehaviorRequiresBaseline(t *testing.T) {
+	intent := BuildIntentContract("I want to change the main color to red and add some smooth motion effects.")
+	if intent.Kind != ObjectiveMutation {
+		t.Fatalf("kind = %s, want mutation: %+v", intent.Kind, intent)
+	}
+	if !intent.BaselineRequired {
+		t.Fatalf("additive motion request did not require a baseline: %+v", intent)
+	}
+	if intent.DiagnosisRequired {
+		t.Fatalf("a feature request acquired a defect obligation: %+v", intent)
+	}
+	if got := strongestObservation(intent.Verification); got != ObserveMotion {
+		t.Fatalf("required observation = %q, want motion: %+v", got, intent.Verification)
+	}
+
+	// A defect already has the equivalent pre-change obligation; it must not
+	// be reclassified as an addition.
+	defect := BuildIntentContract("Fix the scroll so it does not lag.")
+	if defect.BaselineRequired {
+		t.Fatalf("defect request acquired a baseline obligation: %+v", defect)
+	}
+
+	// A rearrangement is not an addition.
+	change := BuildIntentContract("Change the main color to red.")
+	if change.BaselineRequired {
+		t.Fatalf("color change acquired a baseline obligation: %+v", change)
+	}
+}
+
+// An old checkpoint without the baseline field is upgraded only in the adding
+// direction.
+func TestReconcileBaselineAddsOnlyForAnAddition(t *testing.T) {
+	old := IntentContract{
+		Objective: "Add some smooth motion effects.",
+		Kind:      ObjectiveMutation,
+		Verification: []VerificationRequirement{{
+			Kind:        VerifyAny,
+			Observation: ObserveMotion,
+		}},
+	}
+	repaired, upgraded := ReconcileBaseline(old)
+	if !upgraded || !repaired.BaselineRequired {
+		t.Fatalf("old additive contract not upgraded: upgraded=%t contract=%+v", upgraded, repaired)
+	}
+	repair := IntentContract{
+		Objective: "Fix the scroll so it does not lag.",
+		Kind:      ObjectiveMutation,
+		Verification: []VerificationRequirement{{
+			Kind:        VerifyAny,
+			Observation: ObserveMotion,
+		}},
+	}
+	if _, upgraded := ReconcileBaseline(repair); upgraded {
+		t.Fatal("defect contract was upgraded to a baseline obligation")
+	}
+}

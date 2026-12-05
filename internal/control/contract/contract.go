@@ -376,6 +376,13 @@ type IntentContract struct {
 	// It is set from the request's own defect wording and never grants
 	// authority. A feature request ("add a carousel") is not a diagnosis.
 	DiagnosisRequired bool `json:"diagnosisRequired,omitempty"`
+	// BaselineRequired reports that the request asks to add a behavior that
+	// was not there. A passing observation after the change is then not enough:
+	// the same target must have been observed unable to satisfy the behavior
+	// before it, or the runtime cannot distinguish the requested addition from
+	// a behavior that already existed. It is set from the request's own
+	// additive wording and never grants authority.
+	BaselineRequired bool `json:"baselineRequired,omitempty"`
 	// DirectCommand reports that the objective is a shell command line, not
 	// prose. Its completion evidence is the command's observed result; URL
 	// arguments are endpoints, not external knowledge, and file-shaped
@@ -478,6 +485,7 @@ func (c IntentContract) InformationalPhase() IntentContract {
 	phase.BehavioralObjective = false
 	phase.Ambiguous = false
 	phase.DiagnosisRequired = false
+	phase.BaselineRequired = false
 	phase.Issues = nil
 	return phase
 }

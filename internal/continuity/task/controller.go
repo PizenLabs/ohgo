@@ -341,6 +341,22 @@ func (c *Controller) reconcileStaleState() bool {
 			})
 			changed = true
 		}
+		// A checkpoint written before the baseline obligation existed accepted
+		// a post-change behavior observation as proof of an addition. Deriving
+		// the obligation from the same objective makes a pre-existing effect
+		// stop resolving as the requested new behavior. It adds evidence, never
+		// authority.
+		if repaired, upgraded := workspace.ReconcileBaseline(*c.task.Contract); upgraded {
+			c.task.Contract = &repaired
+			c.task.AppendEvent(TimelineEvent{
+				At:      c.now().UTC(),
+				Kind:    TimelineCheckpoint,
+				Role:    c.role,
+				Status:  string(c.task.Status),
+				Summary: "completion contract now requires a pre-change baseline for the requested new behavior",
+			})
+			changed = true
+		}
 		// An execution contract written before the runtime requirement existed
 		// classified "run this project" as any other execution, so a finished
 		// environment probe could support a completion proof. Re-deriving the
@@ -402,13 +418,15 @@ func (c *Controller) reconcileStaleState() bool {
 // a resume keeps the original pre-run baseline, because recapturing an already
 // changed file would erase the evidence the contract was built on.
 // sameIntentContract compares the persisted contract with the request's
-// contract while ignoring a derived diagnosis obligation. The flag is a
-// function of the objective, not a human grant; a checkpoint that recorded it
-// and a request built by an older runner must describe the same task instead of
-// being reported as a conflicting objective. The persisted flag still applies.
+// contract while ignoring derived causal obligations. The flags are a function
+// of the objective, not a human grant; a checkpoint that recorded one and a
+// request built by an older runner must describe the same task instead of
+// being reported as a conflicting objective. The persisted flags still apply.
 func sameIntentContract(a, b contract.IntentContract) bool {
 	a.DiagnosisRequired = false
 	b.DiagnosisRequired = false
+	a.BaselineRequired = false
+	b.BaselineRequired = false
 	return reflect.DeepEqual(a, b)
 }
 

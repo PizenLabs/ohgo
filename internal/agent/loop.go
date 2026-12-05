@@ -318,6 +318,13 @@ type Config struct {
 	// confirmation of an analysis the user never saw. Empty omits the
 	// directive; the correction review still bounds the answer.
 	CorrectionAnswerRequest string
+	// ConformanceRevisionRequest is the answer-only directive for a final
+	// answer that strengthened a claim the accepted plan recorded as
+	// documentation. No observation is missing, so this revision keeps the
+	// tool surface closed and asks for the accepted wording instead of
+	// spending the evidence allowance. Placeholders: {{count}}, {{repairs}},
+	// {{reason}}. Empty falls back to CorrectionAnswerRequest.
+	ConformanceRevisionRequest string
 	// AnswerRepairs returns the claim-level repairs for a rejected answer. It
 	// must be a projection of the same audit AnswerReview runs; the loop only
 	// renders it into the correction request. nil keeps the prose correction.
@@ -1345,6 +1352,15 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// is open: the window can span several model turns, and a later turn that
 	// no longer sees the named claims follows an unrelated frontier instead.
 	correctionDirective := ""
+	// answerOnlyCorrection closes the tool surface for a revision that needs
+	// prose, not evidence. It stays set until the revision answers or the
+	// correction window ends, so a stale call cannot reopen the investigation.
+	answerOnlyCorrection := false
+	// answerRevisions bounds the prose-only revisions for a claim-strength
+	// mismatch against the accepted plan. It is separate from answerCorrections
+	// because no observation is missing: the model must rephrase, not read.
+	answerRevisions := 0
+	lastRevisionKey := ""
 	// executionRecoveryAttempted and normalizationRecoveryAttempted are the
 	// bounded protocol recoveries. Each is spent at most once per run and the
 	// run/turn budget still bounds the whole loop, so neither can become an
@@ -1567,6 +1583,36 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				// claim-repair key would name the same unresolved plan, so the
 				// answer is refused rather than handed another correction that
 				// cannot change the plan state.
+			} else if conformanceOnly(repairs, l.hostAnswerReviewReason(turns)) {
+				// The plan already fixed the claim's evidence class. Nothing
+				// is missing to observe, so this is a wording contract: the
+				// model must rephrase with the accepted attribution, not spend
+				// another investigation. The revision window keeps the tool
+				// surface closed and has its own bound.
+				if answerRevisions < MaxAnswerRevisions && len(turns) < l.cfg.MaxTurns &&
+					key != lastRevisionKey {
+					if directive := l.conformanceRevisionDirective(repairs, reason); directive != "" {
+						if haveDraft {
+							draft.State = AnswerDraftSuperseded
+							ledger.supersede(draft.Version)
+							last.Draft = &draft
+						}
+						supersede()
+						l.noteRejected()
+						// Zero remaining calls: the execution gate refuses a
+						// call with "the repair window is closed" while the
+						// directive still asks for the answer.
+						l.correctionCalls.Store(int64(l.correctionToolBudget()))
+						answerRevisions++
+						lastRevisionKey = key
+						correctionPending = true
+						answerOnlyCorrection = true
+						correctionDirective = directive
+						l.correctionActive.Store(true)
+						finish()
+						return false
+					}
+				}
 			} else if answerCorrections < MaxAnswerCorrections && key != lastRepairKey &&
 				len(turns) < l.cfg.MaxTurns {
 				if directive := l.correctionDirective(turns, reason, ledger.preserved()); directive != "" {
@@ -1643,15 +1689,43 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		}
 		if !l.finalizeResponse(turns, &live, lastEvidenceReview) {
 			// The finalizer's own audit is authoritative. It refused the
-			// candidate, so the host must not publish it. The raw turn stays
-			// available to completion, which reports the exact claims.
+			// candidate, so the host must not publish it. Its findings are
+			// also the review's claim list: one bounded prose revision can
+			// restore a limitation, attribution, or bounded absence without
+			// reopening the investigation.
+			audit := l.LastResponseAudit().Answer
+			issues := append([]contract.GroundingIssue(nil), audit.Issues...)
+			reason := answerRejectionReason("", issues)
+			if len(issues) > 0 && answerRevisions < MaxAnswerRevisions && len(turns) < l.cfg.MaxTurns {
+				key := answerRepairKey(issues, reason)
+				if key != lastRevisionKey {
+					if directive := l.finalizedRevisionDirective(issues, reason); directive != "" {
+						if haveDraft {
+							draft.State = AnswerDraftSuperseded
+							ledger.supersede(draft.Version)
+							last.Draft = &draft
+						}
+						l.reopenResponseForCorrection()
+						supersede()
+						l.noteRejected()
+						l.correctionCalls.Store(int64(l.correctionToolBudget()))
+						answerRevisions++
+						lastRevisionKey = key
+						correctionPending = true
+						answerOnlyCorrection = true
+						correctionDirective = directive
+						l.correctionActive.Store(true)
+						finish()
+						return false
+					}
+				}
+			}
 			if haveDraft {
 				ledger.reject(draft.Version)
 				draft.State = AnswerDraftRejectedTerminal
 				last.Draft = &draft
 			}
-			audit := l.LastResponseAudit().Answer
-			withhold(answerRejectionReason("", audit.Issues))
+			withhold(reason)
 			l.noteRejected()
 			if l.responseState() != ResponseReview {
 				l.markResponseReview(l.answerRepairs(turns))
@@ -1900,51 +1974,33 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// plan reopens the evidence surface for exactly one request so the
 			// missing observation can be read. The ordinary publication review
 			// still decides what may be published.
-			if l.cfg.AnswerPlanReview != nil && !correcting && !terminal {
-				planTool := toolNamed(tools, AnswerPlanToolName)
-				switch {
-				case len(planGaps) > 0 && planTool != nil:
-					activeTools = planEvidenceSurface
-					if len(activeTools) == 0 {
-						activeTools = withoutPlanTools(tools)
-					}
-					closed = false
-					answerEligible = false
-					forceAnswer = false
-					forceEvidenceChoice = true
-					forcePlanChoice = false
-					report.AnswerEligible = false
-					report.Reason = joinReason(report.Reason,
-						"answer plan refused; evidence surface reopened for the missing observations")
-					if directive := strings.TrimSpace(l.cfg.AnswerPlanEvidenceRequest); directive != "" {
-						runtimeBlocks = append(runtimeBlocks, directive)
-					}
-					// planGaps stays set until a successful observation. A
-					// prose-only turn or a repeated plan must not turn this
-					// back into the plan-only surface with the same claims.
-				case answerEligible && planTool != nil && !planPassed && planAttempts < MaxAnswerPlanAttempts:
-					// A reconciled task plan stays available beside the
-					// preflight: forcing the plan tool while a todo is open
-					// would make the answer review refuse an open item the
-					// model was not allowed to close.
-					openPlans := OpenPlanTools(tools)
-					activeTools = append([]Tool{planTool}, openPlans...)
-					closed = false
-					forceAnswer = false
-					forcePlanChoice = len(openPlans) == 0
-					report.AnswerEligible = false
-					report.Reason = joinReason(report.Reason, "answer plan required before publication")
-					if directive := strings.TrimSpace(l.cfg.AnswerPlanRequest); directive != "" {
-						runtimeBlocks = append(runtimeBlocks, directive)
-					}
+			gate := l.answerPlanGate(answerPlanGateInput{
+				Built:             tools,
+				Active:            activeTools,
+				Evidence:          planEvidenceSurface,
+				RequireAtBoundary: answerEligible,
+				Closed:            closed,
+				ForceAnswer:       forceAnswer,
+				Correcting:        correcting,
+				Terminal:          terminal,
+				PlanPassed:        planPassed,
+				PlanAttempts:      planAttempts,
+				HasGaps:           len(planGaps) > 0,
+			})
+			if gate.Applied {
+				activeTools = gate.Active
+				closed = gate.Closed
+				forceAnswer = gate.ForceAnswer
+				forcePlanChoice = gate.ForcePlanChoice
+				forceEvidenceChoice = gate.ForceEvidenceChoice
+				// planGaps stays set until a successful observation. A
+				// prose-only turn or a repeated plan must not turn this back
+				// into the plan-only surface with the same claims.
+				report.AnswerEligible = false
+				report.Reason = joinReason(report.Reason, gate.Reason)
+				if gate.Directive != "" {
+					runtimeBlocks = append(runtimeBlocks, gate.Directive)
 				}
-			}
-			// The surface the loop is about to send decides whether the plan
-			// gate can be satisfied; a closed or evidence-reopened request
-			// offers no plan tool.
-			planOffered = toolNamed(activeTools, AnswerPlanToolName) != nil
-			if ledger := l.answerPlanLedgerReason(); ledger != "" {
-				runtimeBlocks = append(runtimeBlocks, ledger)
 			}
 			if removed > 0 {
 				report.Reason = joinReason(report.Reason,
@@ -1988,9 +2044,66 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				}
 				return turns, fmt.Errorf("%w: %s", ErrCapabilityUnavailable, reason)
 			}
-		} else if forceAnswer {
+		} else {
+			// The plan gate is not a projection feature. A host without one
+			// still installs the claim audit, and a refused plan must withhold
+			// itself and reopen the evidence surface the same way. Otherwise
+			// the model can resubmit the identical unsupported plan until the
+			// run stalls.
+			evidenceSurface := withoutPlanTools(activeTools)
+			if forceAnswer {
+				activeTools = []Tool{}
+				closed = true
+			}
+			correcting := correctionPending || l.correctionActive.Load()
+			gate := l.answerPlanGate(answerPlanGateInput{
+				Built:        tools,
+				Active:       activeTools,
+				Evidence:     evidenceSurface,
+				Closed:       closed,
+				ForceAnswer:  forceAnswer,
+				Correcting:   correcting,
+				Terminal:     terminal,
+				PlanPassed:   planPassed,
+				PlanAttempts: planAttempts,
+				HasGaps:      len(planGaps) > 0,
+			})
+			if gate.Applied {
+				activeTools = gate.Active
+				closed = gate.Closed
+				forceAnswer = gate.ForceAnswer
+				forcePlanChoice = gate.ForcePlanChoice
+				forceEvidenceChoice = gate.ForceEvidenceChoice
+				if gate.Directive != "" {
+					runtimeBlocks = append(runtimeBlocks, gate.Directive)
+				}
+			}
+		}
+		if l.correctionActive.Load() && answerOnlyCorrection {
+			// A wording revision needs prose, not observation. The surface is
+			// withdrawn for hosts with and without a projector; the execution
+			// gate also has no calls left, so a stale call can only be refused.
 			activeTools = []Tool{}
 			closed = true
+		}
+		// The surface the loop is about to send decides whether the plan gate
+		// can be satisfied; a closed or evidence-reopened request offers no
+		// plan tool. The ledger is carried on every request after an accepted
+		// plan, with or without a projector.
+		planOffered = toolNamed(activeTools, AnswerPlanToolName) != nil
+		if !planOffered && len(planGaps) > 0 && l.cfg.AnswerPlanReview != nil {
+			// The refusal path reads this map to explain why the plan tool is
+			// missing. Without the reason the model is told only that the tool
+			// is unavailable, then repeats the same plan.
+			if surface.withheld == nil {
+				surface.withheld = make(map[string]string, 1)
+			}
+			if surface.withheld[AnswerPlanToolName] == "" {
+				surface.withheld[AnswerPlanToolName] = "the previous answer plan was refused; observe the evidence its refusal named before the plan can be re-audited"
+			}
+		}
+		if ledger := l.answerPlanLedgerReason(); ledger != "" {
+			runtimeBlocks = append(runtimeBlocks, ledger)
 		}
 		// A conversation carries no capability and no evidence briefing, so
 		// the full coding prompt is both overhead and an invitation to call a
@@ -2008,12 +2121,19 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// that the earlier candidate was withheld so the model writes the
 		// complete answer instead of confirming a draft the user never saw.
 		if l.correctionActive.Load() {
-			if l.remainingCorrectionCalls() > 0 {
+			switch {
+			case answerOnlyCorrection && correctionDirective != "":
+				// The wording revision names the accepted claim itself; the
+				// generic "write the answer" directive would drop it.
+				runtimeBlocks = append(runtimeBlocks, correctionDirective)
+			case l.remainingCorrectionCalls() > 0:
 				if correctionDirective != "" {
 					runtimeBlocks = append(runtimeBlocks, correctionDirective)
 				}
-			} else if directive := strings.TrimSpace(l.cfg.CorrectionAnswerRequest); directive != "" {
-				runtimeBlocks = append(runtimeBlocks, directive)
+			default:
+				if directive := strings.TrimSpace(l.cfg.CorrectionAnswerRequest); directive != "" {
+					runtimeBlocks = append(runtimeBlocks, directive)
+				}
 			}
 		}
 		// The reopened surface applies to this correction request only. A
@@ -2411,6 +2531,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// host authorized one and the claim set changed, and otherwise
 			// commits or rejects it.
 			l.correctionActive.Store(false)
+			answerOnlyCorrection = false
 			if !acceptAnswer() {
 				continue
 			}
@@ -2440,6 +2561,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			live[len(live)-1] = AssistantMessage{Message: turn.Assistant}
 			// A visible text turn ends any correction tool window.
 			l.correctionActive.Store(false)
+			answerOnlyCorrection = false
 			if !acceptAnswer() {
 				continue
 			}
@@ -2493,7 +2615,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		}
 		if len(planGaps) > 0 {
 			for _, outcome := range outcomes {
-				if planEvidenceOutcome(outcome) {
+				if planEvidenceOutcome(activeByName[outcome.ToolName], outcome) {
 					// The model paid the evidence debt; the next request may
 					// offer the plan again. A prose-only turn or a control
 					// update leaves the debt in place and reopens evidence.
@@ -3538,7 +3660,7 @@ func (l *Loop) execute(
 		// outstanding work after the answer. It is checked before the
 		// partial-surface branch so the model is never told tools are
 		// "available" when the surface is closed.
-		if l.cfg.Project != nil && len(byName) == 0 {
+		if len(byName) == 0 {
 			// A mutating, executing, delegating, or external proposal on a
 			// closed surface is a policy refusal, not merely continuation
 			// after an answer: it is an attempted action the user may need to
@@ -3562,13 +3684,14 @@ func (l *Loop) execute(
 				},
 			}
 		}
-		// A tool the loop was built with but the task-shaped projection
-		// withheld is a runtime action-space refusal, not an execution
-		// failure. The model is told the stage, the control-plane reason, and
-		// which tools are still available, so recovery is a choice rather than
-		// another blind probe; completion does not count the refusal as a
-		// failed call.
-		if l.cfg.Project != nil && l.hasTool(call.Name) {
+		// A tool the loop was built with but this request withheld is a runtime
+		// action-space refusal, not an execution failure. The same text serves
+		// a projection's narrowing and the loop's own plan gate, which withholds
+		// prepare_answer until an observation pays the refused plan's debt. The
+		// model is told the stage, the runtime reason, and which tools are still
+		// available, so recovery is a choice rather than another blind probe;
+		// completion does not count the refusal as a failed call.
+		if l.hasTool(call.Name) {
 			available := sorted(names)
 			return ToolOutcome{
 				CallID:   call.ID,
@@ -3675,7 +3798,8 @@ func (l *Loop) execute(
 				ToolName: call.Name,
 				Args:     args,
 				Result: Result{
-					Text:              "Action not grounded in the request: " + assessment.Reason(),
+					Text: "Action not grounded in the request: " + assessment.Reason() +
+						". Nothing ran and the workspace did not change; use read-only inspection or answer from the evidence already observed.",
 					IsError:           true,
 					CandidateRejected: true,
 				},

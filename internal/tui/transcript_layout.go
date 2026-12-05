@@ -407,6 +407,9 @@ func fixtureRevision(entry Entry) uint64 {
 	if entry.Footer != nil {
 		_, _ = h.Write([]byte(entry.Footer.Kind))
 		_, _ = h.Write([]byte(entry.Footer.Detail))
+		_, _ = h.Write([]byte(entry.Footer.Headline))
+		_, _ = h.Write([]byte(entry.Footer.Progress))
+		_, _ = h.Write([]byte(entry.Footer.Next))
 	}
 	return h.Sum64()
 }

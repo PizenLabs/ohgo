@@ -223,7 +223,7 @@ func reportsAbsence(sentence string) bool {
 func hasAttribution(sentence string) bool {
 	lower := strings.ToLower(sentence)
 	for _, marker := range []string{
-		"readme", "documentation", "documented", "docs",
+		"readme", "documentation", "documented",
 		"according to", "described in", "stated in", "reported in",
 		"project description", "repository description",
 		"project says", "project states", "project claims", "project describes", "project reports",
@@ -231,6 +231,21 @@ func hasAttribution(sentence string) bool {
 		"claims to", "advertises", "marketing",
 		"inferred", "i infer", "this suggests", "appears to", "likely", "probably",
 		"not verified", "unverified", "cannot verify", "could not verify",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	// "docs" is also an ordinary directory name. A bare occurrence in a
+	// source observation ("the root contains the crates, docs, eval") is not
+	// documentation attribution; only the reporting forms name the document
+	// as a source of the claim.
+	for _, marker := range []string{
+		"the docs say", "the docs state", "the docs describe", "the docs claim",
+		"the docs report", "the docs mention",
+		"docs say", "docs state", "docs describe", "docs claim",
+		"docs report", "docs mention",
+		"in the docs", "per the docs", "according to the docs",
 	} {
 		if strings.Contains(lower, marker) {
 			return true

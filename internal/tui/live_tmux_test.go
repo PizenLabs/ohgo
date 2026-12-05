@@ -230,7 +230,7 @@ func footerLandedAfter(paneText, marker string) bool {
 	rest := paneText[at:]
 	for _, footer := range []string{
 		footerVerifiedGlyph + " verified",
-		footerReviewGlyph + " " + footerReviewLabel,
+		footerReviewGlyph + " Paused",
 		footerCancelledGlyph + " " + footerCancelledLabel,
 	} {
 		if strings.Contains(rest, footer) {

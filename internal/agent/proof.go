@@ -104,6 +104,24 @@ func (p Proof) VisualMissing() bool {
 	return false
 }
 
+// unattributedBehaviorProof downgrades a proof whose behavior observation was
+// not caused by the requested change. The change is still implemented; the
+// behavior claim is what the baseline is missing.
+func unattributedBehaviorProof(proof Proof) Proof {
+	if proof.Tier == ProofBehaviorVerified || proof.Tier == ProofVisualVerified {
+		proof.Tier = ProofImplemented
+	}
+	proof.BehaviorVerified = false
+	proof.VisualVerified = false
+	for _, item := range proof.Missing {
+		if item == "pre-change baseline" {
+			return proof
+		}
+	}
+	proof.Missing = append(proof.Missing, "pre-change baseline")
+	return proof
+}
+
 // assessProof derives the proof tier from the same evidence scan completion
 // uses. It reads observations, never model prose.
 func assessProof(intent contract.IntentContract, turns []Turn, evidence completionEvidence, answer string, priorChange bool) Proof {

@@ -790,7 +790,16 @@ user's request before execution and the evidence the runtime observed.
   path that only became ignored (or visible) because the run edited
   `.gitignore` is not reported as an edit, because its content did not change.
 - **Evidence.** A mutation objective needs an observed target change and a
-  successful verification after it. An execution authorized read-only is not a
+  successful verification after it. An additive behavioral request is a claim
+  that the behavior was absent: the same target must be observed failing the
+  requested observation before the first change and passing it afterwards,
+  otherwise a pre-existing effect could be reported as the addition. The
+  mutation surface stays closed until that baseline exists; a baseline taken
+  after the change cannot establish attribution and the run is `NEEDS_REVIEW`.
+  The check tool stays offered for that baseline even after the no-progress
+  window closes, because a URL or service error is recoverable; pure
+  observation tools stay closed.
+  An execution authorized read-only is not a
   potential mutation, so an investigation probe cannot create a verification
   debt. A captured host journal adds a stronger proof: it pins the workspace
   identity at the check and again at run end, so a write-capable probe after the
@@ -976,7 +985,14 @@ the model said. Two properties keep the loop honest and small:
   count rather than a model of the code. A repository whose structural snapshot
   reports exactly one source file is fully observed by reading it. A project
   with no source code instead needs two content observations, because the
-  answer describes documentation rather than implementation. The rule is not a
+  answer describes documentation rather than implementation — or, when the
+  workspace has no source files at all, a complete untruncated structural
+  inventory: an asset-only repository has no declarations or edges, so its
+  inventory is the parsed structure the survey asks for. A partial or
+  scope-incomplete inventory never stands in for it. A test inventory is not
+  part of every broad account: a test-file count advertises the semantic query
+  in the evidence frontier, but the survey owes the suite only when the request
+  asks about tests. The rule is not a
   depth target: after the entry pair, the model decides which relationships are
   material, and a structural query is evidence for those relationships rather
   than a substitute for the source read. A named
@@ -1157,6 +1173,26 @@ the model said. Two properties keep the loop honest and small:
   the invariant: a failed claim may be verified, attributed, weakened,
   replaced, or removed, but independently supported claims and their evidence
   must survive candidate revision.
+- **A finalizer refusal is a review, not a terminal verdict.** The finalizer's
+  claim audit is the last publication gate, but its findings can be repaired by
+  prose: a limitation worded as an absence, an unattributed documentation term,
+  or a claim that needs bounding. The loop answers the refusal with one
+  bounded, answer-only revision (`MaxAnswerRevisions`), naming the findings and
+  keeping the tool surface closed; the refused candidate remains superseded and
+  unpublished. The same set of findings terminates instead of looping. A
+  statement about what this run did not read ("no test source was read") is a
+  run limitation, not a repository absence, and a positive test inventory does
+  not contradict it.
+- **A claim-strength mismatch is a revision, not a new investigation.** When
+  the accepted plan's conformance audit is the only finding, the plan already
+  fixed the claim's evidence class and no observation is missing. The loop
+  issues a prose-only revision (`MaxAnswerRevisions`): the tool surface stays
+  closed, the execution gate has no calls left, and the directive carries the
+  accepted wording from the repair line. It does not spend
+  `CorrectionToolCalls`, and a repeated wording terminates instead of looping.
+  A directory named `docs` in a source listing is an observed fact, not
+  documentation attribution; only reporting forms such as "the docs say" make
+  a claim documentation-derived.
 - **A correction is proportional to its rejected claims.** The answer audit
   projects each repairable issue into the shared `GroundingIssue` contract
   (claim, location, category, required evidence, reference, permitted action).
@@ -2019,8 +2055,10 @@ approval, shutting down) are computed per render, never stored.
   semantic chrome (typo degrades to dark; text plus color, never color
   alone).
 - `internal/tui/view.go`: adaptive header/conversation/composer/status, bounded
-  approval preview (cap derived from the computed chrome, not a constant;
-  the separator blank yields on viewports too short to hold it),
+  approval dialog (full invocation, resolved action, five-row collapsed payload
+  with `v`/Space expansion, and a tool-specific session grant; the cap derives
+  from the computed chrome, not a constant, and the separator blank yields on
+  viewports too short to hold it),
   pickers, mini-mode notice, overlap-free slicing. The transcript and the
   picker each emit exactly their viewport rows — entry separators live
   inside the budget, and a zero-row transcript yields to modal pressure on

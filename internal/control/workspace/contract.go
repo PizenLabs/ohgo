@@ -313,6 +313,15 @@ func BuildIntentContract(text string) IntentContract {
 	if contract.Kind != ObjectiveInformational && visualVerificationRequested(objective) {
 		contract = addVisualObservation(contract)
 	}
+	// An additive behavioral request is a claim that the behavior did not
+	// exist before. A passing observation after the change cannot distinguish
+	// the addition from a pre-existing effect, so the runtime must observe the
+	// same target lacking it first. A defect request already carries the
+	// equivalent obligation through DiagnosisRequired.
+	if contract.Kind == ObjectiveMutation && !contract.DiagnosisRequired &&
+		additiveBehaviorObjective(objective) && behavioralObservationRequired(contract.Verification) {
+		contract.BaselineRequired = true
+	}
 	return contract
 }
 
@@ -393,6 +402,51 @@ func removeIssue(issues []string, remove string) []string {
 		}
 	}
 	return out
+}
+
+// behavioralObservationRequired reports whether the contract's outcome needs
+// a live observation rather than a static check. Only those outcomes can be
+// "added" in the sense that a pre-change baseline distinguishes them from
+// behaviour that already existed.
+func behavioralObservationRequired(requirements []VerificationRequirement) bool {
+	for _, requirement := range requirements {
+		switch requirement.Observation {
+		case contract.ObserveBehavioral, contract.ObserveVisual, contract.ObserveMotion,
+			contract.ObserveLoop, contract.ObserveCoverage:
+			return true
+		}
+	}
+	return false
+}
+
+// additiveBehaviorPattern names the verbs that ask for a behavior to be
+// introduced. "Fix" and "change" are excluded: they already state a defect or
+// an existing property and are governed by their own causal rules.
+var additiveBehaviorPattern = regexp.MustCompile(
+	`(?i)\b(?:add|adding|create|creating|implement|implementing|introduce|introducing|apply|applying|enable|enabling)\b`)
+
+// additiveBehaviorObjective reports whether the request asks to introduce a
+// behavior rather than repair an existing one.
+func additiveBehaviorObjective(text string) bool {
+	return additiveBehaviorPattern.MatchString(text)
+}
+
+// ReconcileBaseline attaches the baseline obligation a checkpoint written
+// before the field existed is missing.
+//
+// It only adds the obligation, and only for an additive behavioral objective:
+// a repair keeps its diagnosis, and a request that never asked for a new
+// behavior is untouched. The repaired contract can therefore demand richer
+// evidence, never less.
+func ReconcileBaseline(intent IntentContract) (IntentContract, bool) {
+	if intent.Kind != ObjectiveMutation || intent.BaselineRequired || intent.DiagnosisRequired {
+		return intent, false
+	}
+	if !additiveBehaviorObjective(intent.Objective) || !behavioralObservationRequired(intent.Verification) {
+		return intent, false
+	}
+	intent.BaselineRequired = true
+	return intent, true
 }
 
 // ReconcileDiagnosis marks a checkpoint written before the diagnosis field

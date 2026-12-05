@@ -197,6 +197,17 @@ func toolOutcomeSignature(outcome ToolOutcome) string {
 	return outcome.ToolName + "\x00" + string(raw)
 }
 
+// reopenResponseForCorrection returns the answer transaction to investigating
+// so a revision's candidate can pass the finalizer. The refused candidate was
+// never committed; its audit is replaced by the next one. Rejected and draft
+// counts are audit history and are preserved.
+func (l *Loop) reopenResponseForCorrection() {
+	l.responseMu.Lock()
+	l.response.State = ResponseInvestigating
+	l.response.Answer = AnswerAudit{}
+	l.responseMu.Unlock()
+}
+
 // markResponseReview records a candidate the pre-publication review rejected.
 // It is not a failure of the run: the completion evaluator still reads the
 // candidate and produces the review verdict and its claim list.

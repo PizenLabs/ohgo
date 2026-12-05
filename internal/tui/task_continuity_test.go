@@ -158,7 +158,7 @@ func TestRoleChangeKeepsTaskIdentityAndContext(t *testing.T) {
 	}
 }
 
-func TestMatchingIntentActivatesAnArchivedTaskOnlyAfterSubmission(t *testing.T) {
+func TestMatchingIntentStartsANewTaskAfterReview(t *testing.T) {
 	root := t.TempDir()
 	objective := "investigate this project and analyze what this project is about?"
 	contract := workspace.BuildIntentContract(objective)
@@ -186,21 +186,59 @@ func TestMatchingIntentActivatesAnArchivedTaskOnlyAfterSubmission(t *testing.T) 
 	}
 
 	program := continuityTestProgram(t, startup)
-	if candidate, _, matched := program.taskContinuationFor(objective, string(workspace.Build)); !matched ||
-		candidate.ID != created.ID {
-		t.Fatalf("intent resolution = %+v, matched=%v; want task %s", candidate, matched, created.ID)
+	if candidate, _, matched := program.taskContinuationFor(objective, string(workspace.Build)); matched {
+		t.Fatalf("a needs-review task owned the repeated objective: %+v", candidate)
 	}
-	if _, active := startup.Current(); active {
-		t.Fatal("intent inspection activated a task before the turn boundary")
+	// The reviewed task is still identified, so the user is told why the
+	// prompt did not continue it.
+	if reviewed, ok := program.reviewedTaskCandidate(objective, string(workspace.Build)); !ok || reviewed.ID != created.ID {
+		t.Fatalf("reviewed candidate = %+v matched=%v, want task %s", reviewed, ok, created.ID)
 	}
 
 	program.runTurn(objective)
 	current, active := startup.Current()
-	if !active || current.ID != created.ID {
-		t.Fatalf("active task = %+v (active=%v), want resumed task %s", current, active, created.ID)
+	if !active || current.ID == created.ID {
+		t.Fatalf("repeating the objective resumed the reviewed task: %+v (active=%v)", current, active)
 	}
-	if decision := program.TaskDecision(); decision != "OBJECTIVE_CONTINUATION" {
-		t.Fatalf("decision = %q, want objective continuation", decision)
+	if decision := program.TaskDecision(); decision != "NEW_INTENT" {
+		t.Fatalf("decision = %q, want NEW_INTENT", decision)
+	}
+	noticed := false
+	for {
+		select {
+		case event := <-program.events:
+			if notice, ok := event.(Notice); ok && strings.Contains(notice.Text, "ended needs review") {
+				noticed = true
+			}
+		default:
+			if !noticed {
+				t.Fatal("the prompt did not explain why the reviewed task was left")
+			}
+			goto checked
+		}
+	}
+checked:
+
+	resumable, err := startup.ListResumable()
+	if err != nil {
+		t.Fatalf("ListResumable: %v", err)
+	}
+	found := false
+	for _, candidate := range resumable {
+		if candidate.ID == created.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the reviewed task was not preserved as resumable")
+	}
+
+	// An explicit /task resume still attaches the reviewed task.
+	if _, err := startup.ResumeTask(created.ID); err != nil {
+		t.Fatalf("ResumeTask: %v", err)
+	}
+	if resumed, ok := startup.Current(); !ok || resumed.ID != created.ID {
+		t.Fatalf("explicit resume attached %+v (active=%v), want %s", resumed, ok, created.ID)
 	}
 }
 

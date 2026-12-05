@@ -5,8 +5,57 @@ immutable.
 
 ## [Unreleased]
 
+### Fixed
+
+- An additive behavioral request ("add smooth motion effects") no longer
+  completes on a post-change observation of behavior that already existed. The
+  same target must be observed lacking the requested behavior before the first
+  change and exhibiting it afterwards; otherwise the run stays
+  `NEEDS_REVIEW`, and the mutation surface stays closed until that baseline
+  exists. This applies to the run evaluator and the durable completion
+  boundary alike. The baseline guidance names a static target and keeps the
+  check tool offered after a recoverable URL or service error, so the run can
+  retry instead of ending because the first check could not start.
+
 ### Changed
 
+- A turn that ends in review now renders a bounded handoff card instead of a
+  single technical warning: a natural-language `⚠ Paused` headline, the
+  observed read/check/edit snapshot, and a high-contrast next-action path
+  (`/task resume <id>`, `/retry`, or `/new`). The technical reason remains in
+  the footer's audit detail and `/task`; it is no longer printed to the user.
+- Tool approvals now show the full invocation and a resolved `Action · …`
+  instead of a vague capability description. Payloads longer than five display
+  rows collapse behind a `+ N more lines · v expand` counter and toggle with
+  `v` or Space without moving the answer cursor. The session-wide choice names
+  the tool it remembers (`Allow 'check' for this session`), and the structured
+  security projection stays out of the dialog.
+- A finalizer refusal is now one bounded answer-only revision instead of an
+  immediate `NEEDS_REVIEW`. The finalizer's findings name the claims, the tool
+  surface stays closed, and the model gets to restate the answer from the
+  evidence already observed. A repeated finding set still terminates, and the
+  refused candidate is never published.
+- "No test source was read" is no longer classified as a claim that tests are
+  absent. A limitation about what this run did not inspect is distinct from a
+  repository-wide negative conclusion, so a positive test inventory no longer
+  contradicts a claim the answer never made.
+- A final answer whose only rejection is a claim-strength mismatch against the
+  accepted plan now gets one bounded answer-only revision. The revision keeps
+  the tool surface closed, names the accepted wording, and does not spend the
+  correction's evidence allowance; before this, an exhausted evidence window
+  pushed an otherwise complete answer to `NEEDS_REVIEW` without giving the
+  model a chance to restate the claim.
+- A source observation that lists a `docs` directory is no longer classified as
+  documentation attribution. Only reporting forms ("the docs say", "per the
+  docs") attribute; a bare directory name in a listing is an observed fact, so
+  a source-observed term such as `crates` cannot become a documentation-only
+  claim.
+- Repeating the objective of a task that a previous process ended in
+  `NEEDS_REVIEW` now starts a new task and names the reviewed one, instead of
+  silently resuming its ledger and failure history. The reviewed task stays
+  resumable through `/task resume`. An open task in the same session keeps its
+  ordinary continuation contract, so repeated turns on one live objective still
+  preserve identity.
 - AUTO reasoning resolves against the model that will receive each request,
   not the harness's last assignment. A model switch or tool-boundary handoff
   selects from the new model's own ladder, an explicit level the current model
@@ -47,6 +96,39 @@ immutable.
 
 ### Fixed
 
+- A refused answer plan withholds `prepare_answer` on every host, not only one
+  with a task projector. In a recorded informational run the model resubmitted
+  the identical unsupported 10-claim plan three turns in a row, the audit
+  refused each copy, and the run ended `needs review` for no progress. The
+  refusal now reopens the evidence surface before the plan can be re-audited,
+  and the withheld-call refusal names that debt. Any successful
+  observation-capable call pays it, including a shell read or `investigate`,
+  instead of a hardcoded tool-name list.
+- A refused answer plan could not be re-armed by `investigate` or a shell read:
+  both capabilities were treated as plan bookkeeping or were missing from the
+  debt predicate, so a shell-only model could never return to the plan tool.
+  The predicate follows each tool's declared operations.
+- A workspace with no source files can reach the answer boundary. The broad
+  survey requirement asked for source content plus a followed dependency or the
+  parsed structure, which an asset-only repository (one PNG, no adapters, zero
+  symbols) can never produce; a recorded run surveyed the git tree and image
+  metadata, then closed `needs review` because the requirement was
+  unsatisfiable. When the workspace has no source code, a complete untruncated
+  structural inventory now satisfies both the repository overview and the broad
+  survey; a partial or scope-incomplete inventory still does not. The next-step
+  guidance no longer tells the model to read an entry point or follow an import
+  in such a workspace.
+- A general project analysis no longer owes a test story. When the structural
+  overview reported test files, every broad account was forced to query
+  `structure view=tests` and then read one test; a recorded run spent four
+  no-gain turns toggling its todo list and closed `needs review` on a step the
+  request never asked for. The overview still advertises the semantic inventory
+  in the evidence frontier, a request that asks about tests still requires the
+  inventory and one test read, and unsupported test claims remain refused by
+  the claim audit.
+- An action rejected for lacking request grounding now says nothing ran and
+  points at read-only inspection or the evidence already observed, instead of
+  ending at the rule name.
 - A stray trailing dot in a documentation filename made Go module downloads
   fail: `go install github.com/PizenLabs/ohgo/cmd/ohgo@latest` rejected the
   module zip with `trailing dot in path element`. The file is archived under a

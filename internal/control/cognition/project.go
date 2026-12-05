@@ -296,16 +296,25 @@ type turnActivity struct {
 
 // stall applies the semantic stop to a sufficiency verdict that has not
 // advanced for the configured number of turns.
-func (p *Projector) stall(suff *Sufficiency) bool {
+func (p *Projector) stall(suff *Sufficiency, execution ExecutionState) bool {
 	if suff == nil || p.progress.stalled < MaxConsecutiveNoProgress {
 		return false
 	}
+	previousKind := suff.Kind
 	suff.State = Blocked
 	suff.Stage = StageBlocked
 	suff.Kind = BlockProgressStalled
 	suff.Reasons = append(suff.Reasons,
 		fmt.Sprintf("no meaningful task progress for %d consecutive turns: no change, verification, required evidence, or blocker advanced the task", p.progress.stalled))
-	suff.Next = []string{"report the remaining evidence gap and require review; do not repeat the same observation"}
+	if missingBaseline(suff.Missing) && !execution.Mutated &&
+		(previousKind == BlockNone || previousKind == BlockProgressStalled) {
+		// The check tool stays offered for a missing baseline, so the next
+		// action is the baseline itself, not a report. A URL, service, or
+		// selector error can be corrected on the next turn.
+		suff.Next = append([]string{"the check tool is still offered; run the required baseline on a target that currently lacks the behavior, then change the repository"}, suff.Next...)
+	} else {
+		suff.Next = []string{"report the remaining evidence gap and require review; do not repeat the same observation"}
+	}
 	return true
 }
 
@@ -412,7 +421,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// rather than being left to discover it one failing call at a time.
 	suff = workspaceUnreadable(p.Facts, suff)
 	activity := p.trackProgress(shape, req.Turns, suff, novel)
-	p.stall(&suff)
+	p.stall(&suff, execution)
 	if len(suff.Missing) == 1 && suff.Missing[0] == "investigation_conclusion" &&
 		suff.State == Insufficient && suff.Stage != StageAnswer && suff.Stage != StageComplete {
 		// An explicit progress observation is not a terminal attempt and must
@@ -614,7 +623,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 			"the last observation added no new evidence; repeating the same coordinate cannot close the remaining gap")
 		if len(suff.Next) == 0 {
 			for _, missing := range suff.Missing {
-				suff.Next = append(suff.Next, nextEvidence(missing))
+				suff.Next = append(suff.Next, nextRequiredEvidence(shape, missing))
 			}
 		}
 	}

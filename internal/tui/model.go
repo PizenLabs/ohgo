@@ -503,8 +503,18 @@ type PendingApproval struct {
 	// gets a truthful boundary description.
 	Capability string
 	Risk       string
-	// Summary describes what this particular call will do.
+	// Summary describes what this particular call will do. Approval uses the
+	// full invocation so the dialog never asks for trust in a pre-truncated
+	// command.
 	Summary string
+	// Action is the resolved, user-facing purpose of the call (for example
+	// "Discover test/build commands in . (dry-run)"). It answers what the tool
+	// will actually do, not just which capability class it belongs to.
+	Action string
+	// Expanded opens the full payload in the approval dialog. Collapsed mode
+	// shows the first five display rows and a counter, so a long command never
+	// hides its tail without a way to inspect it.
+	Expanded bool
 	// MutationPreview is the dedicated mutation preview, rendered separately
 	// from Reason.
 	MutationPreview agent.MutationPreview
@@ -1906,8 +1916,10 @@ func (s *State) Apply(event Event) {
 			Capability:      e.Capability,
 			Risk:            e.Risk,
 			Summary:         e.Summary,
+			Action:          e.Action,
 			MutationPreview: e.MutationPreview,
 			Mutating:        e.Mutating,
+			Expanded:        e.Expanded,
 			Choices:         e.Choices,
 			Cursor:          defaultApprovalSelection(e.Choices),
 			Proposal:        e.Proposal,
@@ -1918,6 +1930,11 @@ func (s *State) Apply(event Event) {
 	case ApprovalMoved:
 		if s.Pending != nil {
 			s.Pending.Move(e.Delta)
+		}
+
+	case ApprovalToggled:
+		if s.Pending != nil {
+			s.Pending.Expanded = !s.Pending.Expanded
 		}
 
 	case ApprovalAnswered:
@@ -3685,7 +3702,9 @@ func (s *State) appendTurnFooter(footer *TurnFooter, at time.Time) {
 	}
 	s.footerEmitted = true
 	s.pushEntry(Entry{Kind: EntryFooter, Footer: footer, AppearedAt: at})
-	s.growScroll(countLines(footerText(footer)))
+	if rows := footerLines(footer, 0); len(rows) > 0 {
+		s.growScroll(len(rows))
+	}
 }
 
 // insertBeforeTrailingFooter keeps the turn's footer terminal when a late
@@ -4686,10 +4705,12 @@ type ApprovalAsked struct {
 	Capability      string
 	Risk            string
 	Summary         string
+	Action          string
 	MutationPreview agent.MutationPreview
 	// Mutating marks a call that changes state; the dialog accents a
 	// destructive boundary differently from a read one.
 	Mutating bool
+	Expanded bool
 	Choices  []string
 	// Proposal, when non-nil, turns the prompt into a proposal decision. The
 	// question, reason, and choices come from the request-derived proposal;
@@ -4706,6 +4727,12 @@ func (ApprovalAsked) eventKind() string { return "approval_asked" }
 type ApprovalMoved struct{ Delta int }
 
 func (ApprovalMoved) eventKind() string { return "approval_moved" }
+
+// ApprovalToggled opens or closes the approval payload. It never changes the
+// selected answer, so inspecting a command cannot accidentally approve it.
+type ApprovalToggled struct{}
+
+func (ApprovalToggled) eventKind() string { return "approval_toggled" }
 
 // ApprovalAnswered closes the prompt.
 type ApprovalAnswered struct{}
@@ -5132,6 +5159,91 @@ func ToolInvocationForCall(name string, args map[string]any) string {
 	return invocation
 }
 
+// ToolActionForCall translates a tool call into the resolved action a person
+// is being asked to approve. The summary names the invocation; this names its
+// practical effect, so an abstract tool such as check or verify does not ask
+// for trust in a capability label alone.
+func ToolActionForCall(name string, args map[string]any) string {
+	switch name {
+	case "check":
+		mode := strings.ToLower(footerStringArg(args, "mode"))
+		if mode == "" {
+			mode = "discover"
+		}
+		path := footerStringArg(args, "path")
+		if path == "" {
+			path = "."
+		}
+		if mode == "run" {
+			return "Run the repository's checks in " + oneLineFull(path)
+		}
+		return "Discover test/build/static-analysis commands in " + oneLineFull(path) + " (dry-run; no process runs)"
+	case "verify":
+		service := nestedStringArg(args, "service", "command")
+		checks := 0
+		if list, ok := args["checks"].([]any); ok {
+			checks = len(list)
+		}
+		count := countLabel(checks, "verification check")
+		if service != "" {
+			if checks == 0 {
+				return "Start the service command below, run its checks, then stop it"
+			}
+			return "Start the service command below, run " + count + ", then stop it"
+		}
+		if checks > 0 {
+			return "Run " + count
+		}
+		return "Run verification checks"
+	case "targets":
+		path := footerStringArg(args, "path")
+		if path == "" {
+			path = "."
+		}
+		return "List animated components in " + oneLineFull(path) + " (read-only)"
+	case "bash":
+		return "Run the exact shell command shown below"
+	case "read":
+		if path := footerStringArg(args, "path"); path != "" {
+			return "Read " + oneLineFull(path)
+		}
+	case "write", "edit":
+		if path := footerPathArg(args); path != "" {
+			return "Change " + oneLineFull(path)
+		}
+	case "web_search":
+		if query := footerStringArg(args, "query"); query != "" {
+			return "Search the web for " + oneLineFull(query)
+		}
+	case "browser":
+		operation := footerStringArg(args, "operation")
+		if operation == "" {
+			operation = "browser"
+		}
+		if rawURL := footerStringArg(args, "url"); rawURL != "" {
+			return "Run browser " + operation + " against " + oneLineFull(rawURL)
+		}
+		return "Run browser " + operation
+	case "mcp_call":
+		server := footerStringArg(args, "server")
+		tool := footerStringArg(args, "tool")
+		if server != "" || tool != "" {
+			return "Call MCP " + oneLineFull(strings.TrimSpace(server+" "+tool))
+		}
+	}
+	return ""
+}
+
+// nestedStringArg returns one trimmed string from a nested argument object.
+func nestedStringArg(args map[string]any, object, key string) string {
+	fields, ok := args[object].(map[string]any)
+	if !ok {
+		return ""
+	}
+	value, _ := fields[key].(string)
+	return strings.TrimSpace(value)
+}
+
 // IsExternalTool reports whether a tool talks to an external actor.
 //
 // It is presentation only: authority is still decided by the security gate,
@@ -5193,6 +5305,9 @@ func toolSummaryBody(name string, args map[string]any, full bool) string {
 	case "verify":
 		if service, ok := args["service"].(map[string]any); ok {
 			if command, ok := service["command"].(string); ok && command != "" {
+				if full {
+					return "verify " + strings.TrimSpace(sanitizeBlock(command))
+				}
 				return "verify " + oneLine(command)
 			}
 		}
@@ -5216,6 +5331,11 @@ func toolSummaryBody(name string, args map[string]any, full bool) string {
 					return fmt.Sprintf("%s %s", name, oneLineFull(text))
 				}
 				if full {
+					if key == "command" || key == "pattern" {
+						// Commands and patterns may be multi-line scripts. Keep
+						// their structure so the approval dialog can inspect it.
+						return fmt.Sprintf("%s %s", name, strings.TrimSpace(sanitizeBlock(text)))
+					}
 					return fmt.Sprintf("%s %s", name, oneLineFull(text))
 				}
 				return fmt.Sprintf("%s %s", name, oneLine(text))

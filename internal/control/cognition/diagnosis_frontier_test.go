@@ -538,3 +538,104 @@ func TestCandidateArbitrationControlsTheMutationSurface(t *testing.T) {
 		t.Fatalf("write withheld after unique diagnosis: %+v", set)
 	}
 }
+
+func baselineShape() TaskShape {
+	return BuildShape(contract.IntentContract{
+		Objective:           "Add some smooth motion effects.",
+		Kind:                contract.ObjectiveMutation,
+		BehavioralObjective: true,
+		BaselineRequired:    true,
+		Verification: []contract.VerificationRequirement{{
+			Kind:        contract.VerifyAny,
+			Observation: contract.ObserveMotion,
+		}},
+	}, ShapeParams{Authority: "build"})
+}
+
+// A requested addition needs the target observed lacking the behavior before
+// the change. A passing motion sample of an animation that already existed is
+// not a baseline, so the write surface stays closed.
+func TestBaselinePrecedesMutationSurface(t *testing.T) {
+	shape := baselineShape()
+	shape.RepositoryScope = false
+	shape.NeedsCodeNavigation = false
+	shape.RequiredKnowledge = nil
+	tools := []agent.Tool{
+		testTool{name: "write", tier: agent.TierWrite, classes: []agent.ActionClass{agent.ActionMutate}},
+		testTool{name: "verify", tier: agent.TierExec, classes: []agent.ActionClass{agent.ActionExecute}},
+	}
+	before := EvaluateSufficiency(shape, NewEvidenceState(), ExecutionState{}, false)
+	if before.Stage != StageExplore {
+		t.Fatalf("stage = %s, want explore: %+v", before.Stage, before)
+	}
+	set := Candidates(shape, NewEvidenceState(), ExecutionState{}, tools, RepositoryFacts{}, before)
+	if containsTool(set.Tools, "write") {
+		t.Fatalf("write was offered before a baseline: %+v", set)
+	}
+	if !containsTool(set.Tools, "verify") {
+		t.Fatalf("verify was withheld before a baseline: %+v", set)
+	}
+
+	turns := []agent.Turn{{Results: []agent.ToolOutcome{{
+		ToolName: "verify",
+		Result: agent.Result{
+			Text:         "verification: FAIL; no movement",
+			IsError:      true,
+			Executes:     true,
+			Finished:     true,
+			FailureClass: agent.ToolFailureVerification,
+			Diagnosis: &agent.VerificationEvidence{
+				Command: "verify",
+				Class:   agent.VerificationMotion,
+				Target:  agent.TargetIdentity{Kind: "browser", Primary: ".track"},
+			},
+		},
+	}}}}
+	execution := SummarizeExecution(turns)
+	after := EvaluateSufficiency(shape, NewEvidenceState(), execution, false)
+	if after.Stage != StageAct {
+		t.Fatalf("stage after baseline = %s, want act: %+v", after.Stage, after)
+	}
+	set = Candidates(shape, NewEvidenceState(), execution, tools, RepositoryFacts{}, after)
+	if !containsTool(set.Tools, "write") {
+		t.Fatalf("write was not offered after a baseline: %+v", set)
+	}
+}
+
+// A baseline observed after the edit cannot prove what the pre-change state
+// was. The run must stop and report the unattributable addition instead of
+// re-observing the same target.
+func TestBaselineObservedAfterMutationBlocksAttribution(t *testing.T) {
+	shape := baselineShape()
+	shape.RepositoryScope = false
+	shape.NeedsCodeNavigation = false
+	shape.RequiredKnowledge = nil
+	turns := []agent.Turn{
+		{Results: []agent.ToolOutcome{{
+			ToolName: "write",
+			Result:   agent.Result{Text: "wrote", Mutates: true, AffectedPaths: []string{"styles.css"}},
+		}}},
+		{Results: []agent.ToolOutcome{{
+			ToolName: "verify",
+			Result: agent.Result{
+				Text:         "verification: FAIL; no movement",
+				IsError:      true,
+				Executes:     true,
+				Finished:     true,
+				FailureClass: agent.ToolFailureVerification,
+				Diagnosis: &agent.VerificationEvidence{
+					Command: "verify",
+					Class:   agent.VerificationMotion,
+					Target:  agent.TargetIdentity{Kind: "browser", Primary: ".track"},
+				},
+			},
+		}}},
+	}
+	suff := EvaluateSufficiency(shape, NewEvidenceState(), SummarizeExecution(turns), false)
+	if suff.Stage != StageBlocked {
+		t.Fatalf("stage = %s, want blocked after a post-change baseline: %+v", suff.Stage, suff)
+	}
+	if !strings.Contains(strings.ToLower(strings.Join(suff.Reasons, " ")), "cannot be attributed") {
+		t.Fatalf("reasons = %v, want the attribution failure named", suff.Reasons)
+	}
+}

@@ -272,6 +272,17 @@ Allowed repair actions: {{actions}}.
 
 Audit reason: {{reason}}`
 
+// ConformanceRevisionRequest is the answer-only revision for a final answer
+// that strengthened a claim the accepted plan recorded as documentation. The
+// plan already names the evidence class, so no observation is missing and no
+// tool is offered; the model must restate the accepted wording. Placeholders:
+// {{count}}, {{repairs}}, {{reason}}.
+const ConformanceRevisionRequest = `Runtime answer revision: the previous candidate answer was withheld and was not shown to the user. The accepted plan already fixed each claim's evidence class; the withheld draft asserted at least one of them more strongly than the plan allowed. No further observation is needed, so no tool is available for this revision. Rewrite the complete final answer now, using the accepted plan's exact wording and attribution for the claims below. Keep every supported sentence, section, and structural detail. Do not add a coverage or uncertainty disclaimer.
+
+{{repairs}}
+
+Audit reason: {{reason}}`
+
 // CorrectionAnswerRequest is the final-answer boundary after the correction
 // tool allowance is spent. The model still sees its earlier draft in the live
 // conversation so it can preserve supported claims, but that draft was

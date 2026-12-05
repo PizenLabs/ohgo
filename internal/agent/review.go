@@ -212,6 +212,71 @@ func (l *Loop) answerPlanLedgerReason() string {
 	return RenderAnswerPlanLedger(l.cfg.AnswerPlanLedgerRequest, l.acceptedPlan)
 }
 
+// hostAnswerReviewReason runs only the host's answer review, without the
+// open-plan or accepted-plan conformance audits. It distinguishes a
+// claim-strength revision (the plan owns the wording) from a host finding that
+// may need evidence.
+func (l *Loop) hostAnswerReviewReason(turns []Turn) string {
+	if l == nil || l.cfg.AnswerReview == nil || len(turns) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(l.cfg.AnswerReview(turns, turns[len(turns)-1].Assistant.Text()))
+}
+
+// conformanceOnly reports a rejected answer whose only blocking findings are
+// accepted-plan claim-strength issues. No observation is missing in that case:
+// the repair is prose that restores the plan's attribution.
+func conformanceOnly(repairs []contract.GroundingIssue, hostReason string) bool {
+	if hostReason != "" || len(repairs) == 0 {
+		return false
+	}
+	for _, issue := range repairs {
+		if issue.Code != "plan_claim_strengthened" {
+			return false
+		}
+	}
+	return true
+}
+
+// conformanceRevisionDirective renders the answer-only revision for a
+// claim-strength mismatch. The accepted plan's wording is carried in the
+// repair lines, so the model does not need a tool to reconstruct it.
+func (l *Loop) conformanceRevisionDirective(issues []contract.GroundingIssue, reason string) string {
+	if l == nil {
+		return ""
+	}
+	template := strings.TrimSpace(l.cfg.ConformanceRevisionRequest)
+	if template == "" {
+		template = strings.TrimSpace(l.cfg.CorrectionAnswerRequest)
+	}
+	if template == "" {
+		return ""
+	}
+	return strings.NewReplacer(
+		"{{count}}", strconv.Itoa(len(issues)),
+		"{{repairs}}", RepairInstructions(issues),
+		"{{reason}}", strings.TrimSpace(reason),
+	).Replace(template)
+}
+
+// finalizedRevisionDirective renders the answer-only revision for a candidate
+// the finalizer refused. The audit findings name the claims; the surface stays
+// closed, so the model restates the answer from observations already in hand.
+func (l *Loop) finalizedRevisionDirective(issues []contract.GroundingIssue, reason string) string {
+	if l == nil {
+		return ""
+	}
+	base := strings.TrimSpace(l.cfg.CorrectionAnswerRequest)
+	if base == "" {
+		return ""
+	}
+	repairs := usableRepairs(issues)
+	if len(repairs) == 0 {
+		return ""
+	}
+	return base + "\n\n" + RepairInstructions(repairs) + "\n\nAudit reason: " + strings.TrimSpace(reason)
+}
+
 // answerRepairs runs the installed claim-level planner and the accepted-plan
 // conformance audit. The plan audit is deterministic and independent of the
 // host; it cannot be disabled by a host that supplied no AnswerRepairs hook.
@@ -348,6 +413,12 @@ func boundRepair(text string, limit int) string {
 // handful is a rewritten answer, not a bounded repair, and a long list invites
 // another full investigation.
 const MaxRepairInstructions = 5
+
+// MaxAnswerRevisions bounds the prose-only revisions for a claim-strength
+// mismatch against the accepted plan. The revision needs no observation, but
+// it is still bounded so a model that refuses to restate the accepted wording
+// cannot loop.
+const MaxAnswerRevisions = 1
 
 // MaxAnswerCorrections bounds the correction requests for one answer
 // lifecycle. A repair can introduce a new unsupported claim; the next review

@@ -33,7 +33,7 @@ const (
 	approvalQuestion = "Do you want to proceed?"
 	// approvalFooterHint names the keys the dialog actually captures, so the
 	// user is never taught a binding the open dialog has taken over.
-	approvalFooterHint = "↑↓ move · enter confirm · y approve · n/esc deny"
+	approvalFooterHint = "↑↓ move · v expand · enter confirm · y approve · n/esc deny"
 	// proposalTitle is the legend for a request-derived proposal. It stays in
 	// the same permission boundary; only the decision data differs.
 	proposalTitle = "Proposal Permission"
@@ -60,6 +60,7 @@ type approvalRowKind int
 const (
 	approvalRowPrompt approvalRowKind = iota
 	approvalRowCommand
+	approvalRowAction
 	approvalRowMeta
 	approvalRowReason
 	approvalRowPreview
@@ -137,7 +138,10 @@ func approvalTarget(pending *PendingApproval) string {
 	if pending.Commit != nil {
 		return "Commit proposal"
 	}
-	summary := strings.TrimSpace(sanitizeInline(pending.Summary))
+	// The payload keeps its newlines so a multi-line script is inspectable as
+	// a script. Inline chrome would fold the structure away before the user
+	// can decide whether the command is the one they want.
+	summary := strings.TrimSpace(sanitizeBlock(pending.Summary))
 	name := strings.TrimSpace(sanitizeInline(pending.ToolName))
 	if pending.Prompt != "" || name == "" {
 		if summary == "" {
@@ -167,11 +171,34 @@ func approvalPlan(pending *PendingApproval, layout Layout) []approvalRow {
 			rows = append(rows, approvalRow{kind: approvalRowPrompt, text: line, drop: dropShellPrompt})
 		}
 	}
-	for _, line := range WrapToWidth(approvalTarget(pending), body) {
+	payload := WrapToWidth(approvalTarget(pending), body)
+	const collapsedPayloadRows = 5
+	// Only a tool approval captures v; a request-derived proposal owns a
+	// different key contract, so it must never advertise a toggle it cannot
+	// receive.
+	collapsible := pending.Commit == nil && !pending.IsProposal()
+	shown := payload
+	if collapsible && !pending.Expanded && len(shown) > collapsedPayloadRows {
+		shown = shown[:collapsedPayloadRows]
+	}
+	for _, line := range shown {
 		rows = append(rows, approvalRow{kind: approvalRowCommand, text: line, drop: dropCommand})
 	}
-	// Metadata is a separate hierarchy from the payload: capability and risk
-	// answer "what boundary is this?" before the diff answers "what changes?".
+	if collapsible && len(payload) > collapsedPayloadRows {
+		label := fmt.Sprintf("+ %d more lines · v expand", len(payload)-collapsedPayloadRows)
+		if pending.Expanded {
+			label = fmt.Sprintf("v collapse · %d lines", len(payload))
+		}
+		rows = append(rows, approvalRow{kind: approvalRowMeta, text: label, drop: dropReason})
+	}
+	// Metadata is a separate hierarchy from the payload: the resolved action
+	// answers "what will this do?", capability and risk answer "what boundary
+	// is this?" before the diff answers "what changes?".
+	if action := strings.TrimSpace(sanitizeInline(pending.Action)); action != "" {
+		for _, line := range WrapToWidth("Action · "+action, body) {
+			rows = append(rows, approvalRow{kind: approvalRowAction, text: line, drop: dropCommand})
+		}
+	}
 	if capability := pending.capabilityLabel(); capability != "" {
 		for _, line := range WrapToWidth("Capability · "+capability, body) {
 			rows = append(rows, approvalRow{kind: approvalRowMeta, text: line, drop: dropMetadata})
@@ -182,7 +209,7 @@ func approvalPlan(pending *PendingApproval, layout Layout) []approvalRow {
 			rows = append(rows, approvalRow{kind: approvalRowMeta, text: line, drop: dropMetadata})
 		}
 	}
-	if reason := strings.TrimSpace(sanitizeInline(pending.Reason)); reason != "" {
+	if reason := approvalReason(pending); reason != "" {
 		for _, line := range WrapToWidth(reason, body) {
 			rows = append(rows, approvalRow{kind: approvalRowReason, text: line, drop: dropReason})
 		}
@@ -197,7 +224,13 @@ func approvalPlan(pending *PendingApproval, layout Layout) []approvalRow {
 		op = agent.MutationOp("MUTATION")
 	}
 	if preview.Diff != "" || preview.Unsupported || preview.Path != "" {
-		previewText, _ := TruncateForDisplay(preview.Diff, 4000)
+		// Collapsed previews need only a bounded slice to decide; expanded
+		// previews parse the whole stored diff so a large change is not
+		// silently shortened by the dialog's sampling cap.
+		previewText := preview.Diff
+		if !pending.Expanded {
+			previewText, _ = TruncateForDisplay(previewText, 4000)
+		}
 		view := parseCodeDiff(previewText)
 		path := strings.TrimSpace(preview.Path)
 		if path == "" {
@@ -218,13 +251,8 @@ func approvalPlan(pending *PendingApproval, layout Layout) []approvalRow {
 			}
 			rows = append(rows, approvalRow{kind: approvalRowPreview, text: text, diffKind: codeDiffContext, drop: dropPreview})
 		} else {
-			const maxPreviewLines = 16
-			shown := 0
+			previewRows := make([]approvalRow, 0, len(view.lines))
 			for _, line := range view.lines {
-				if shown >= maxPreviewLines {
-					rows = append(rows, approvalRow{kind: approvalRowPreview, text: "... (truncated)", diffKind: codeDiffMeta, drop: dropPreview})
-					break
-				}
 				width := body
 				if line.kind == codeDiffAdd || line.kind == codeDiffDelete || line.kind == codeDiffContext {
 					width = body - 2
@@ -233,10 +261,22 @@ func approvalPlan(pending *PendingApproval, layout Layout) []approvalRow {
 					width = 1
 				}
 				for _, wrapped := range WrapToWidth(line.text, width) {
-					rows = append(rows, approvalRow{kind: approvalRowPreview, text: wrapped, diffKind: line.kind, drop: dropPreview})
-					shown++
+					previewRows = append(previewRows, approvalRow{kind: approvalRowPreview, text: wrapped, diffKind: line.kind, drop: dropPreview})
 				}
 			}
+			const collapsedPreviewRows = 5
+			if len(previewRows) > collapsedPreviewRows {
+				total := len(previewRows)
+				if !pending.Expanded {
+					previewRows = previewRows[:collapsedPreviewRows]
+				}
+				label := fmt.Sprintf("+ %d more preview lines · v expand", total-collapsedPreviewRows)
+				if pending.Expanded {
+					label = fmt.Sprintf("v collapse · %d preview lines", total)
+				}
+				previewRows = append(previewRows, approvalRow{kind: approvalRowMeta, text: label, drop: dropReason})
+			}
+			rows = append(rows, previewRows...)
 		}
 	}
 	for _, line := range WrapToWidth(pending.question(), body) {
@@ -253,6 +293,21 @@ func approvalPlan(pending *PendingApproval, layout Layout) []approvalRow {
 	rows = append(rows, approvalRow{kind: approvalRowSpacer, drop: dropSpacerBottom})
 	rows = append(rows, approvalRow{kind: approvalRowFooter, text: pending.footerHint(), drop: dropFooter})
 	return rows
+}
+
+// approvalReason keeps a tool's own explanation and suppresses the structured
+// security projection. Capability, risk, and the resolved action already say
+// what the boundary is; repeating "capability: … scope: …" is harness
+// telemetry, not a reason a person can act on.
+func approvalReason(pending *PendingApproval) string {
+	reason := strings.TrimSpace(pending.Reason)
+	if reason == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(reason), "capability:") {
+		return ""
+	}
+	return sanitizeBlock(reason)
 }
 
 // commitApprovalRows renders the exact message and scope inside the existing
@@ -358,7 +413,11 @@ func (p *PendingApproval) footerHint() string {
 	if p.IsProposal() {
 		return proposalFooterHint
 	}
-	return approvalFooterHint
+	verb := "expand"
+	if p.Expanded {
+		verb = "collapse"
+	}
+	return "↑↓ move · v " + verb + " · enter confirm · y approve · n/esc deny"
 }
 
 // approvalBudget is the rows the whole approval block may occupy. The
@@ -536,6 +595,8 @@ func approvalRowStyle(row approvalRow, pending *PendingApproval, border string, 
 		return approvalIndent + row.text, fg(t.TextMuted)
 	case approvalRowCommand:
 		return approvalIndent + row.text, fg(t.TextPrimary).Bold(true)
+	case approvalRowAction:
+		return approvalIndent + row.text, fg(t.TextSecondary)
 	case approvalRowMeta:
 		return approvalIndent + row.text, fg(t.TextMuted).Italic(true)
 	case approvalRowReason:

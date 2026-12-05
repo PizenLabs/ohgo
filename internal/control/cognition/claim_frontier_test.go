@@ -607,26 +607,18 @@ func TestClaimFrontierTestBehaviorOutranksFilenames(t *testing.T) {
 	}
 }
 
-// A broad survey with discovered tests may not close before one test's
-// assertions were observed. The requirement names the test gap and disappears
-// once the source is read.
+// A broad survey that asks about tests owes one test read once the semantic
+// inventory names tests. The request, not a metadata count, creates the debt.
 func TestTestBehaviorRequirementKeepsBroadSurveyOpen(t *testing.T) {
 	shape := broadShape(RepositoryFacts{Go: true})
+	shape.Objective = "analyze this project and describe its test suite"
 	state := NewEvidenceState()
 	observeReads(state, shape,
 		readEvidenceForTest("read-1", "README.md", "# Project\n\nA service."),
 		readEvidenceForTest("read-2", "backend/cmd/product/main.go", "package main\nfunc main() {}\n"),
 		readEvidenceForTest("read-3", "backend/internal/product/service.go", "package product\nfunc Serve() {}\n"),
 	)
-	state.ObserveOutcome(structureTestOutcome("tests-1", "tests", map[string]any{
-		"view": "tests", "graph_state": "CURRENT", "complete": true,
-		"partial": false, "truncated": false, "scope_complete": true,
-		"inventory_complete": true, "structural_complete": true,
-		"completeness": "COMPLETE", "test_files": 1, "total": 1,
-		"coordinates": []map[string]any{
-			{"path": "backend/internal/product/service_test.go", "line": 10, "symbol": "product.TestServe", "kind": "test"},
-		},
-	}))
+	state.ObserveOutcome(testSuiteOutcome("tests-1"))
 
 	suff := EvaluateSufficiency(shape, state, ExecutionState{}, false)
 	if suff.State != Insufficient || !containsString(suff.Missing, "test_behavior") {
@@ -645,8 +637,8 @@ func TestTestBehaviorRequirementKeepsBroadSurveyOpen(t *testing.T) {
 	}
 }
 
-// An overview test-file count is enough to request the semantic inventory, but
-// not enough to require a test read: it names no test and may come from a
+// An overview test-file count is enough to advertise the semantic inventory,
+// but not enough to require a test read: it names no test and may come from a
 // snapshot whose test files did not parse. The absence line must yield to the
 // test-behavior line instead of asking for absence proof when tests exist.
 func TestClaimFrontierOverviewTestCountRequestsSemanticInventory(t *testing.T) {
@@ -674,9 +666,10 @@ func TestClaimFrontierOverviewTestCountRequestsSemanticInventory(t *testing.T) {
 	}
 }
 
-// An overview test-file count is not a semantic inventory. The survey must
-// query tests before describing them, then read one test's assertions.
-func TestOverviewTestCountRequiresSemanticInventoryThenTestSource(t *testing.T) {
+// A general project account does not owe a test story. The overview count is
+// advertised in the frontier, but it neither blocks the answer nor makes a
+// voluntary suite query incur a read debt the request never asked for.
+func TestGeneralProjectAccountDoesNotOweTestSurvey(t *testing.T) {
 	shape := broadShape(RepositoryFacts{Go: true})
 	state := NewEvidenceState()
 	observeReads(state, shape,
@@ -692,12 +685,26 @@ func TestOverviewTestCountRequiresSemanticInventoryThenTestSource(t *testing.T) 
 	}))
 
 	suff := EvaluateSufficiency(shape, state, ExecutionState{}, false)
-	if suff.State != Insufficient || !containsString(suff.Missing, "test_inventory_observed") {
-		t.Fatalf("overview-only tests = %s/%s missing %v, want the semantic inventory requirement",
+	if containsString(suff.Missing, "test_inventory_observed") ||
+		containsString(suff.Missing, "test_behavior") {
+		t.Fatalf("a general project account owed test evidence: %v", suff.Missing)
+	}
+	if suff.State != Sufficient || suff.Stage != StageAnswer {
+		t.Fatalf("after the project survey = %s/%s missing %v, want SUFFICIENT/answer",
 			suff.State, suff.Stage, suff.Missing)
 	}
 
-	state.ObserveOutcome(structureTestOutcome("tests-1", "tests", map[string]any{
+	state.ObserveOutcome(testSuiteOutcome("tests-1"))
+	suff = EvaluateSufficiency(shape, state, ExecutionState{}, false)
+	if containsString(suff.Missing, "test_inventory_observed") ||
+		containsString(suff.Missing, "test_behavior") {
+		t.Fatalf("a voluntary suite query created test debt: %v", suff.Missing)
+	}
+}
+
+// testSuiteOutcome is a complete semantic test inventory naming one test.
+func testSuiteOutcome(id string) agent.ToolOutcome {
+	return structureTestOutcome(id, "tests", map[string]any{
 		"view": "tests", "graph_state": "CURRENT", "complete": true,
 		"partial": false, "truncated": false, "scope_complete": true,
 		"inventory_complete": true, "structural_complete": true,
@@ -705,19 +712,5 @@ func TestOverviewTestCountRequiresSemanticInventoryThenTestSource(t *testing.T) 
 		"coordinates": []map[string]any{
 			{"path": "backend/internal/product/service_test.go", "line": 10, "symbol": "product.TestServe", "kind": "test"},
 		},
-	}))
-	suff = EvaluateSufficiency(shape, state, ExecutionState{}, false)
-	if containsString(suff.Missing, "test_inventory_observed") {
-		t.Fatalf("semantic inventory did not satisfy the survey: %v", suff.Missing)
-	}
-	if !containsString(suff.Missing, "test_behavior") {
-		t.Fatalf("semantic inventory did not require a test read: %v", suff.Missing)
-	}
-
-	state.ObserveOutcome(readEvidenceForTest("read-4",
-		"backend/internal/product/service_test.go", "package product\nfunc TestServe(t *testing.T) {}\n"))
-	suff = EvaluateSufficiency(shape, state, ExecutionState{}, false)
-	if suff.State != Sufficient || suff.Stage != StageAnswer {
-		t.Fatalf("after test source = %s/%s missing %v, want SUFFICIENT/answer", suff.State, suff.Stage, suff.Missing)
-	}
+	})
 }

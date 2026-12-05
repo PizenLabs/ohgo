@@ -391,6 +391,92 @@ func planClauseStrengthensClaim(clause string) bool {
 	return planClauseStrengthPattern.MatchString(clause) || len(negativeClaims(clause)) > 0
 }
 
+// answerPlanGateInput is the request surface the loop resolved before the
+// pre-prose plan decision.
+type answerPlanGateInput struct {
+	// Built is the loop's constructed capability set. The gate looks up the
+	// plan tool here: the answer-boundary closure has already removed it from
+	// the surface the gate is deciding on.
+	Built []Tool
+	// Active is the surface this request would carry without the gate.
+	Active []Tool
+	// Evidence is the pre-closure surface a refused plan reopens.
+	Evidence []Tool
+	// RequireAtBoundary states that the request may force the plan. A host
+	// without a projector cannot state the boundary, so it never forces the
+	// plan; the prose-withholding path asks for it instead.
+	RequireAtBoundary bool
+	Closed            bool
+	ForceAnswer       bool
+	Correcting        bool
+	Terminal          bool
+	PlanPassed        bool
+	PlanAttempts      int
+	HasGaps           bool
+}
+
+// answerPlanGateDecision is the gate's effect on one request.
+type answerPlanGateDecision struct {
+	Active              []Tool
+	Closed              bool
+	ForceAnswer         bool
+	ForcePlanChoice     bool
+	ForceEvidenceChoice bool
+	Applied             bool
+	Reason              string
+	Directive           string
+}
+
+// answerPlanGate applies the pre-prose plan to one request's surface.
+//
+// It is the single decision for both hosts with a projector and hosts without
+// one. The gate is not a projection feature: a refused plan must withhold
+// itself and reopen the evidence surface either way, or the model can resubmit
+// the identical unsupported plan until the run stalls.
+func (l *Loop) answerPlanGate(in answerPlanGateInput) answerPlanGateDecision {
+	out := answerPlanGateDecision{
+		Active:      in.Active,
+		Closed:      in.Closed,
+		ForceAnswer: in.ForceAnswer,
+	}
+	if l == nil || l.cfg.AnswerPlanReview == nil || in.Correcting || in.Terminal {
+		return out
+	}
+	planTool := toolNamed(in.Built, AnswerPlanToolName)
+	switch {
+	case in.HasGaps && planTool != nil:
+		// A refused plan owes an observation. Offering the plan tool again
+		// lets the model repeat the same unsupported claims, and offering task
+		// bookkeeping lets it satisfy a forced tool call without observing the
+		// subject. Both return after an evidence call is recorded.
+		active := in.Evidence
+		if len(active) == 0 {
+			active = withoutPlanTools(in.Built)
+		}
+		out.Active = active
+		out.Closed = false
+		out.ForceAnswer = false
+		out.ForceEvidenceChoice = true
+		out.Applied = true
+		out.Reason = "answer plan refused; evidence surface reopened for the missing observations"
+		out.Directive = strings.TrimSpace(l.cfg.AnswerPlanEvidenceRequest)
+	case in.RequireAtBoundary && planTool != nil && !in.PlanPassed &&
+		in.PlanAttempts < MaxAnswerPlanAttempts:
+		// A reconciled task plan stays available beside the preflight: forcing
+		// the plan tool while a todo is open would make the answer review
+		// refuse an open item the model was not allowed to close.
+		openPlans := OpenPlanTools(in.Built)
+		out.Active = append([]Tool{planTool}, openPlans...)
+		out.Closed = false
+		out.ForceAnswer = false
+		out.ForcePlanChoice = len(openPlans) == 0
+		out.Applied = true
+		out.Reason = "answer plan required before publication"
+		out.Directive = strings.TrimSpace(l.cfg.AnswerPlanRequest)
+	}
+	return out
+}
+
 // AnswerPlanRefusal renders the bounded refusal the model sees when a plan
 // cannot be accepted. It names the missing observations and the permitted
 // repair actions, never a scheduler counter.

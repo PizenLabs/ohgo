@@ -228,6 +228,27 @@ func TestReviewAnswerPlanConformanceDoesNotAttributeObservedTerms(t *testing.T) 
 	}
 }
 
+// A directory named docs in a source observation is not documentation
+// attribution. Treating it as one made "crates" documentation-only and refused
+// a source-observed workspace fact.
+func TestReviewAnswerPlanConformanceTreatsDirectoryListsAsObserved(t *testing.T) {
+	plan := AnswerPlan{Claims: []string{
+		"The repository root contains the crates, docs, eval, scripts, tests, and third_party directories.",
+	}}
+	answer := "- **Cargo.toml** (workspace, version 1.0.6, edition 2021, license Apache-2.0) defines seven crates: `gry-core`, `gry-store`."
+	if issues := ReviewAnswerPlanConformance(nil, answer, plan); len(issues) != 0 {
+		t.Fatalf("a source observation listing the docs directory became an attribution rule: %+v", issues)
+	}
+	// The reporting form still attributes: a documented claim may not become a
+	// world fact.
+	documented := AnswerPlan{Claims: []string{
+		"The docs say storage is a local SQLite database.",
+	}}
+	if issues := ReviewAnswerPlanConformance(nil, "The project uses SQLite.", documented); len(issues) == 0 {
+		t.Fatal("a documented claim was strengthened without attribution")
+	}
+}
+
 // A plan for a broad account must carry every observed documentation/manifest
 // conflict; detection that never reaches the answer is not useful.
 func TestReviewAnswerPlanRequiresDetectedDocumentationConflict(t *testing.T) {

@@ -65,6 +65,7 @@ type approvalRequest struct {
 	capability string
 	risk       string
 	summary    string
+	action     string
 	preview    agent.MutationPreview
 	// mutating marks a state-changing call, so the dialog can accent a
 	// destructive boundary differently from a read one.
@@ -1092,9 +1093,10 @@ func (p *Program) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Capability:      request.capability,
 			Risk:            request.risk,
 			Summary:         request.summary,
+			Action:          request.action,
 			MutationPreview: request.preview,
 			Mutating:        request.mutating,
-			Choices:         approvalChoices,
+			Choices:         approvalChoicesFor(request.toolName),
 		})
 		return p, p.waitForApproval()
 
@@ -1657,7 +1659,14 @@ func (p *Program) handleKeyCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if p.state.Pending.IsProposal() {
 			return p.handleProposalKey(msg)
 		}
+		if msg.Type == tea.KeySpace {
+			p.state.Apply(ApprovalToggled{})
+			return p, nil
+		}
 		switch msg.String() {
+		case "v":
+			p.state.Apply(ApprovalToggled{})
+			return p, nil
 		case "up", "k", "shift+tab", "left", "h":
 			p.state.Apply(ApprovalMoved{Delta: -1})
 			return p, nil
@@ -5829,10 +5838,12 @@ func (p *Program) confirmEscape(command string) tea.Cmd {
 		ToolName:   "shell",
 		Prompt:     "Run shell command",
 		Summary:    command,
+		Action:     "Run this command in the workspace; the prompt covers this exact command.",
 		Capability: "shell",
 		Risk:       "elevated",
 		Mutating:   true,
-		Choices:    approvalChoices,
+		Expanded:   false,
+		Choices:    approvalChoicesFor(shellApprovalTool),
 	})
 	return nil
 }
@@ -6067,6 +6078,14 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 
 	freshBoundary := p.newTaskBoundaryActive()
 	taskCurrent, _, taskOwned := p.taskContinuationFor(text, activeAuthority)
+	if !taskOwned && !freshBoundary {
+		// Repeating a reviewed task's objective does not silently resume its
+		// ledger. Name the decision so the new task is not mistaken for a
+		// continuation of the reviewed one.
+		if reviewed, ok := p.reviewedTaskCandidate(text, activeAuthority); ok {
+			p.publish(Notice{Text: reviewedTaskNotice(reviewed)})
+		}
+	}
 	if taskOwned && p.task.Current != nil {
 		if _, active := p.task.Current(); !active {
 			// Matching a persisted candidate is the activation event. Restore
@@ -7264,7 +7283,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 	// The terminal verdict is the single footer of the turn. The decision is
 	// derived from the runtime's own action, never from the model's closing
 	// sentence; a cancelled turn is closed by TurnCancelled in the same slot.
-	footer := turnFooterForOutcome(action, reason, reviewNotice, loopErr, turns, activeAuthority, proof)
+	footer := turnFooterForOutcomeWithTask(action, reason, reviewNotice, loopErr, turns, activeAuthority, proof, taskID)
 	p.publishCritical(AssistantDone{
 		Seq:    seq,
 		At:     time.Now(),
@@ -7914,7 +7933,8 @@ func (p *Program) ApprovalFunc() func(call ai.ToolCall, approval agent.Approval)
 			reason:     approval.Reason,
 			capability: capability,
 			risk:       risk,
-			summary:    ToolSummaryForCall(call.Name, call.Arguments),
+			summary:    ToolInvocationForCall(call.Name, call.Arguments),
+			action:     ToolActionForCall(call.Name, call.Arguments),
 			preview:    approval.MutationPreview,
 			// Anything but an explicit read is treated as state-changing:
 			// an undeclared tier must never look harmless in the dialog.
@@ -7949,14 +7969,35 @@ func isAffirmative(choice string) bool {
 // confirmEscape publishes so one choice covers the escape either way.
 const shellApprovalTool = "shell"
 
-// sessionApprovalChoice is the remembered affirmative offered by the approval
-// dialog. It is matched exactly: a tool that offers a differently worded
-// choice must not accidentally grant session-wide approval.
+// sessionApprovalChoice is the legacy session-wide label. Production dialogs
+// name the tool they remember; the legacy form stays accepted so a rebuilt
+// prompt or old test never loses the remembered answer.
 const sessionApprovalChoice = "Allow for entire session"
 
+// approvalChoicesFor names the exact grant in the session-wide choice. A user
+// deciding between one call and a whole-session grant can see which tool the
+// grant covers instead of inferring it from the dialog's position.
+func approvalChoicesFor(tool string) []string {
+	return []string{"Yes", sessionApprovalChoiceFor(tool), "No"}
+}
+
+// sessionApprovalChoiceFor renders the tool-specific session grant.
+func sessionApprovalChoiceFor(tool string) string {
+	name := strings.TrimSpace(tool)
+	if name == "" {
+		name = "this tool"
+	}
+	return "Allow '" + name + "' for this session"
+}
+
 // isSessionApprovalChoice reports whether a choice grants session-wide
-// approval. It is whitespace- and case-insensitive so the key handler and the
-// dialog agree on the label they render.
+// approval. It is whitespace- and case-insensitive and accepts both the
+// tool-specific label and the legacy generic one, so the key handler and the
+// dialog agree on what the answer means.
 func isSessionApprovalChoice(choice string) bool {
-	return strings.EqualFold(strings.TrimSpace(choice), sessionApprovalChoice)
+	choice = strings.ToLower(strings.TrimSpace(choice))
+	if choice == strings.ToLower(sessionApprovalChoice) {
+		return true
+	}
+	return strings.HasPrefix(choice, "allow '") && strings.HasSuffix(choice, "' for this session")
 }

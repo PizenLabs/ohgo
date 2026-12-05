@@ -7,6 +7,7 @@ import (
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
@@ -21,7 +22,7 @@ func approvalState(w, h int, mutating bool) State {
 		Summary:  "bash rm -rf build",
 		Reason:   "deletes build output",
 		Mutating: mutating,
-		Choices:  approvalChoices,
+		Choices:  approvalChoicesFor("bash"),
 	})
 	return s
 }
@@ -57,7 +58,7 @@ func TestApprovalBoxDrawsBorderedLegendAndChoices(t *testing.T) {
 		approvalQuestion,
 		"bash rm -rf build",
 		"1. Yes",
-		"2. Allow for entire session",
+		"2. Allow 'bash' for this session",
 		"3. No (default)",
 		approvalFooterHint,
 	} {
@@ -143,7 +144,7 @@ func TestApprovalFrameFillsTheViewportExactly(t *testing.T) {
 func TestApprovalBoxShedsOptionalRowsBeforeItsChoices(t *testing.T) {
 	s := approvalState(60, 12, true)
 	out := ansi.Strip(Render(s))
-	for _, want := range []string{"bash rm -rf build", "1. Yes", "2. Allow for entire session", "3. No (default)"} {
+	for _, want := range []string{"bash rm -rf build", "1. Yes", "2. Allow 'bash' for this session", "3. No (default)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("short viewport dropped %q:\n%s", want, out)
 		}
@@ -156,7 +157,7 @@ func TestApprovalBoxShedsOptionalRowsBeforeItsChoices(t *testing.T) {
 	}
 }
 
-// "Allow for entire session" answers affirmative and then answers that tool
+// The tool-specific session choice answers affirmative and then answers that tool
 // without a prompt for the rest of the session; the default still denies.
 func TestApprovalSessionChoiceRemembersTheTool(t *testing.T) {
 	p := NewProgram(nil, "test", 0)
@@ -174,7 +175,7 @@ func TestApprovalSessionChoiceRemembersTheTool(t *testing.T) {
 		t.Fatal("the approval never reached the UI")
 	}
 	p.pending = &request
-	p.state.Apply(ApprovalAsked{ToolName: "bash", Mutating: true, Choices: approvalChoices})
+	p.state.Apply(ApprovalAsked{ToolName: "bash", Mutating: true, Choices: approvalChoicesFor("bash")})
 
 	if got := p.state.Pending.Selected(); got != "No" {
 		t.Fatalf("default = %q, want the conservative choice", got)
@@ -223,7 +224,7 @@ func TestApprovalDiffPreviewStylesAdditionsAndDeletions(t *testing.T) {
 		ToolName: "write",
 		Summary:  "write /tmp/x",
 		Mutating: true,
-		Choices:  approvalChoices,
+		Choices:  approvalChoicesFor("bash"),
 		MutationPreview: agent.MutationPreview{
 			Operation: agent.MutationModify,
 			Diff:      "+ added line\n- removed line\n@@ -1,1 +1,1 @@",
@@ -238,5 +239,172 @@ func TestApprovalDiffPreviewStylesAdditionsAndDeletions(t *testing.T) {
 	}
 	if !strings.Contains(out, rgbSeq(DarkTokens().DiffHeader)) {
 		t.Errorf("approval preview lacks cyan ANSI styling for @@ lines:\n%s", ansi.Strip(out))
+	}
+}
+
+// A short payload is shown in full; a long one shows the first five display
+// rows, a counter, and a toggle that reveals the rest without changing the
+// selected answer.
+func TestApprovalPayloadUsesBoundedInspection(t *testing.T) {
+	s := New()
+	s.Apply(TerminalResized{Width: 80, Height: 40})
+	s.Apply(ApprovalAsked{
+		ToolName: "bash",
+		Summary:  "echo one\necho two\necho three\necho four\necho five\necho six\necho seven",
+		Choices:  approvalChoicesFor("bash"),
+	})
+	out := ansi.Strip(Render(s))
+	for _, want := range []string{"echo one", "echo five", "+ 2 more lines · v expand"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("collapsed payload missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "echo six") {
+		t.Fatalf("collapsed payload already shows the tail:\n%s", out)
+	}
+	if got := s.Pending.Selected(); got != "No" {
+		t.Fatalf("selection changed while inspecting: %q", got)
+	}
+
+	s.Apply(ApprovalToggled{})
+	out = ansi.Strip(Render(s))
+	for _, want := range []string{"echo six", "echo seven", "v collapse · 7 lines"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expanded payload missing %q:\n%s", want, out)
+		}
+	}
+	if got := s.Pending.Selected(); got != "No" {
+		t.Fatalf("selection changed while expanding: %q", got)
+	}
+
+	// A payload that already fits carries no counter.
+	short := New()
+	short.Apply(TerminalResized{Width: 80, Height: 40})
+	short.Apply(ApprovalAsked{
+		ToolName: "bash",
+		Summary:  "echo one\necho two",
+		Choices:  approvalChoicesFor("bash"),
+	})
+	if got := ansi.Strip(Render(short)); strings.Contains(got, "more lines") {
+		t.Fatalf("short payload was described as truncated:\n%s", got)
+	}
+}
+
+// The resolved action names the practical effect, and the structured security
+// projection is not dumped into the dialog as prose.
+func TestApprovalShowsResolvedActionNotTelemetry(t *testing.T) {
+	s := New()
+	s.Apply(TerminalResized{Width: 90, Height: 40})
+	s.Apply(ApprovalAsked{
+		ToolName: "check",
+		Summary:  "check",
+		Action:   "Discover test/build/static-analysis commands in . (dry-run; no process runs)",
+		Reason:   "capability: exec\nscope: workspace\nrisk: MEDIUM\nreason: a workspace-scoped operation",
+		Choices:  approvalChoicesFor("check"),
+	})
+	out := ansi.Strip(Render(s))
+	if !strings.Contains(out, "Action · Discover test/build/static-analysis commands") {
+		t.Fatalf("resolved action is missing:\n%s", out)
+	}
+	if strings.Contains(out, "capability:") || strings.Contains(out, "scope: workspace") {
+		t.Fatalf("security telemetry leaked into the dialog:\n%s", out)
+	}
+	if !strings.Contains(out, "Allow 'check' for this session") {
+		t.Fatalf("session grant does not name the tool:\n%s", out)
+	}
+}
+
+// The approval summary is the full invocation, while the collapsed transcript
+// badge stays compact.
+func TestApprovalSummaryKeepsTheWholeCommand(t *testing.T) {
+	command := "echo " + strings.Repeat("payload ", 40)
+	summary := ToolInvocationForCall("bash", map[string]any{"command": command})
+	if summary != "bash "+strings.Join(strings.Fields(command), " ") {
+		t.Fatalf("invocation = %q, want the whole command", summary)
+	}
+	if compact := ToolSummaryForCall("bash", map[string]any{"command": command}); !strings.Contains(compact, "…") {
+		t.Fatalf("compact summary = %q, want the badge to stay bounded", compact)
+	}
+	multiline := ToolInvocationForCall("bash", map[string]any{"command": "echo one\necho two"})
+	if multiline != "bash echo one\necho two" {
+		t.Fatalf("multiline invocation = %q, want the script structure preserved", multiline)
+	}
+}
+
+// The concrete tools get a resolved action instead of their bare name.
+func TestToolActionForCallNamesTheEffect(t *testing.T) {
+	cases := []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"check", map[string]any{"mode": "discover", "path": "internal"}, "Discover test/build/static-analysis commands in internal (dry-run; no process runs)"},
+		{"verify", map[string]any{"checks": []any{map[string]any{}, map[string]any{}}}, "Run 2 verification checks"},
+		{"targets", map[string]any{"path": "."}, "List animated components in . (read-only)"},
+		{"bash", map[string]any{"command": "rm -rf build"}, "Run the exact shell command shown below"},
+	}
+	for _, tc := range cases {
+		if got := ToolActionForCall(tc.name, tc.args); got != tc.want {
+			t.Errorf("%s action = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// v and space toggle the payload without moving the answer cursor, so a user
+// can inspect a long command before deciding.
+func TestApprovalToggleKeysInspectWithoutSelecting(t *testing.T) {
+	p := NewProgram(nil, "test", 0)
+	p.state.Apply(TerminalResized{Width: 80, Height: 40})
+	p.state.Apply(ApprovalAsked{
+		ToolName: "bash",
+		Summary:  "echo one\necho two\necho three\necho four\necho five\necho six",
+		Choices:  approvalChoicesFor("bash"),
+	})
+	if _, _ = p.handleKey(navKey("v")); !p.state.Pending.Expanded {
+		t.Fatal("v did not expand the payload")
+	}
+	if got := p.state.Pending.Selected(); got != "No" {
+		t.Fatalf("v moved the selection to %q", got)
+	}
+	if _, _ = p.handleKey(tea.KeyMsg{Type: tea.KeySpace}); p.state.Pending.Expanded {
+		t.Fatal("space did not collapse the payload")
+	}
+	if got := p.state.Pending.Selected(); got != "No" {
+		t.Fatalf("space moved the selection to %q", got)
+	}
+}
+
+// The production approval path carries the full invocation, the resolved
+// action, and the tool-specific session label the dialog renders.
+func TestApprovalPromptWiringCarriesInspectableContext(t *testing.T) {
+	p := NewProgram(nil, "test", 0)
+	approve := p.ApprovalFunc()
+	done := make(chan bool, 1)
+	go func() {
+		ok, _ := approve(ai.ToolCall{
+			ID:        "c1",
+			Name:      "check",
+			Arguments: map[string]any{"mode": "discover"},
+		}, agent.Approval{Tier: agent.TierExec, Reason: "capability: exec\nscope: workspace\nrisk: MEDIUM"})
+		done <- ok
+	}()
+	var request approvalRequest
+	select {
+	case request = <-p.approvals:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the approval never reached the UI")
+	}
+	request.answer <- approvalAnswer{approved: false, reason: "test"}
+	<-done
+
+	if request.summary != "check" {
+		t.Fatalf("summary = %q, want the invocation", request.summary)
+	}
+	if !strings.Contains(request.action, "dry-run") {
+		t.Fatalf("action = %q, want the resolved discovery effect", request.action)
+	}
+	choices := approvalChoicesFor(request.toolName)
+	if len(choices) != 3 || choices[1] != "Allow 'check' for this session" {
+		t.Fatalf("choices = %q, want a tool-specific session grant", choices)
 	}
 }

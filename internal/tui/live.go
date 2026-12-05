@@ -669,13 +669,8 @@ func liveEntryLinesRaw(s State, index int, e Entry, pal *Palette, layout Layout)
 
 	case EntryFooter:
 		// No separator row: the footer sits directly above the next prompt.
-		// A review wraps; every other footer stays on one row.
-		lines := footerLines(e.Footer, textWidth(layout))
-		style := footerStyle(e.Footer, pal)
-		for i := range lines {
-			lines[i] = style.Render(lines[i])
-		}
-		return lines
+		// A review is a styled handoff card; every other footer stays on one row.
+		return footerStyledLines(e.Footer, textWidth(layout), pal)
 	}
 	return nil
 }

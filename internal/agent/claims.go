@@ -250,6 +250,13 @@ var (
 	boundedUnqueriedPattern = regexp.MustCompile(
 		`(?i)\b(?:not|never)\s+(?:been\s+)?(?:queried|evaluated|inspected|checked|probed|searched|observed|read|examined)\b`)
 
+	// boundedReadPattern reports a limitation about this run's own reading:
+	// "no test source was read" says the answer did not inspect tests, not
+	// that the repository contains none. The distinction matters because a
+	// positive test inventory then contradicts a claim the answer never made.
+	boundedReadPattern = regexp.MustCompile(
+		`(?i)\bno\s+[^.\n]{0,80}?\b(?:was|were|is|are)\s+(?:not\s+)?(?:read|inspected|opened|reviewed|examined|parsed|analy[sz]ed)\b`)
+
 	// globalNegativeScopePattern prevents a bounded-search phrase from
 	// excusing the same sentence's repository-wide conclusion.
 	globalNegativeScopePattern = regexp.MustCompile(
@@ -1220,7 +1227,8 @@ func boundedNegativeReport(sentence string) bool {
 	return boundedObservationPattern.MatchString(lower) ||
 		boundedRunPattern.MatchString(lower) ||
 		boundedScopePattern.MatchString(lower) ||
-		boundedUnqueriedPattern.MatchString(lower)
+		boundedUnqueriedPattern.MatchString(lower) ||
+		boundedReadPattern.MatchString(lower)
 }
 
 // nearestClaimPath returns the path token closest to the metric span. It

@@ -18,7 +18,6 @@ const (
 	footerReviewGlyph    = "⚠"
 	footerCancelledGlyph = "○"
 
-	footerReviewLabel    = "needs review:"
 	footerCancelledLabel = "cancelled · turn interrupted by user"
 )
 
@@ -45,6 +44,14 @@ const (
 type TurnFooter struct {
 	Kind   TurnFooterKind
 	Detail string
+	// Headline is the user-facing reason a review stopped. Detail remains the
+	// technical evidence string for /task and the trace; the transcript never
+	// prints it directly.
+	Headline string
+	// Progress is the bounded activity snapshot shown in a review handoff.
+	Progress string
+	// Next names the one or two recovery actions available to the user.
+	Next string
 }
 
 // turnFacts is the bounded, observed evidence a verified footer may state.
@@ -57,6 +64,9 @@ type turnFacts struct {
 	changed []string
 	read    []string
 	checks  int
+	// checkCalls counts check-shaped attempts, including failures. It is
+	// progress evidence for a review; checks remains the verified count.
+	checkCalls int
 }
 
 // collectTurnFacts folds a run's tool outcomes into footer telemetry.
@@ -74,11 +84,15 @@ func collectTurnFacts(turns []agent.Turn) turnFacts {
 				if !isCheckCommand(command) {
 					continue
 				}
+				facts.checkCalls++
 				if outcome.Refused() || outcome.Result.IsError {
 					continue
 				}
 				facts.checks++
 				continue
+			}
+			if name == "check" || name == "verify" {
+				facts.checkCalls++
 			}
 			if outcome.Refused() || outcome.Result.IsError {
 				continue
@@ -93,7 +107,7 @@ func collectTurnFacts(turns []agent.Turn) turnFacts {
 					facts.read = appendUnique(facts.read, path)
 				}
 			case "check":
-				// Discovery is not a check. A successful run of the
+				// Discovery is not a verified check. A successful run of the
 				// repository's own command plan is.
 				if strings.EqualFold(footerDetailString(outcome.Result.Details, "mode"), "run") &&
 					strings.EqualFold(footerDetailString(outcome.Result.Details, "status"), "pass") {
@@ -120,11 +134,13 @@ func collectTurnFacts(turns []agent.Turn) turnFacts {
 // the boundary event returns no footer for it. A hard failure already
 // published its error line and likewise leaves the slot to that report.
 func turnFooterForOutcome(action taskAction, reason, reviewNotice string, loopErr error, turns []agent.Turn, authority string, proof agent.Proof) *TurnFooter {
-	// A review is not necessarily an unverified result. When the publication
-	// gate refused the answer, the work may still be implemented and verified;
-	// the footer must say so instead of presenting the answer refusal as
-	// unchecked work. The prefix comes from the proof tiers, never from the
-	// reason text.
+	return turnFooterForOutcomeWithTask(action, reason, reviewNotice, loopErr, turns, authority, proof, "")
+}
+
+// turnFooterForOutcomeWithTask is the turn-footer derivation with the task
+// identity needed by the review handoff's resume hint. The identity is
+// presentation only; the verdict itself never depends on it.
+func turnFooterForOutcomeWithTask(action taskAction, reason, reviewNotice string, loopErr error, turns []agent.Turn, authority string, proof agent.Proof, taskID string) *TurnFooter {
 	if action == taskActionReview {
 		if prefix := reviewWorkPrefix(proof); prefix != "" {
 			detail := strings.TrimSpace(reviewNotice)
@@ -134,11 +150,11 @@ func turnFooterForOutcome(action taskAction, reason, reviewNotice string, loopEr
 			if detail == "" {
 				detail = "the answer was not published"
 			}
-			return &TurnFooter{Kind: FooterReview, Detail: prefix + " · " + detail}
+			return reviewFooter(prefix+" · "+detail, turns, taskID)
 		}
 	}
 	if notice := strings.TrimSpace(reviewNotice); notice != "" {
-		return &TurnFooter{Kind: FooterReview, Detail: notice}
+		return reviewFooter(notice, turns, taskID)
 	}
 	if loopErr != nil {
 		return nil
@@ -147,17 +163,105 @@ func turnFooterForOutcome(action taskAction, reason, reviewNotice string, loopEr
 	case taskActionComplete, taskActionCompleteLimited, taskActionPhaseComplete:
 		return verifiedFooter(turns, authority)
 	case taskActionReview:
-		// A review with no separate notice still owes the terminal line; the
-		// reason is the runtime's evidence boundary, never model prose.
 		if detail := strings.TrimSpace(reason); detail != "" {
-			return &TurnFooter{Kind: FooterReview, Detail: detail}
+			return reviewFooter(detail, turns, taskID)
 		}
 	case taskActionPause, taskActionFail:
 		if detail := strings.TrimSpace(reason); detail != "" {
-			return &TurnFooter{Kind: FooterReview, Detail: detail}
+			return reviewFooter(detail, turns, taskID)
 		}
 	}
 	return nil
+}
+
+// reviewFooter builds the user-facing handoff. The technical detail stays in
+// Detail for /task and the trace; the rendered transcript shows a natural
+// explanation, a bounded activity snapshot, and the recovery path.
+func reviewFooter(detail string, turns []agent.Turn, taskID string) *TurnFooter {
+	return &TurnFooter{
+		Kind:     FooterReview,
+		Detail:   strings.TrimSpace(detail),
+		Headline: reviewHeadline(detail),
+		Progress: reviewProgress(turns),
+		Next:     reviewNext(taskID),
+	}
+}
+
+// reviewHeadline translates an evidence-boundary reason into the one sentence
+// a user needs. The technical reason is deliberately not rendered: reason
+// codes belong to /task and the trace, not to the handoff.
+func reviewHeadline(detail string) string {
+	lower := strings.ToLower(strings.TrimSpace(detail))
+	switch {
+	case strings.Contains(lower, "baseline") || strings.Contains(lower, "pre-change"):
+		return "Paused — the agent kept checking but never established the required pre-change baseline."
+	case strings.Contains(lower, "no meaningful task progress"):
+		return "Paused — repeated checks did not move the task forward."
+	case strings.Contains(lower, "turn limit") || strings.Contains(lower, "limit reached"):
+		return "Paused — the turn limit was reached before the task finished."
+	case strings.Contains(lower, "visual work verified"):
+		return "Paused — the visual work was verified, but the answer was withheld for review."
+	case strings.Contains(lower, "verified work"):
+		return "Paused — the work was verified, but the answer was withheld for review."
+	case strings.Contains(lower, "work implemented"):
+		return "Paused — the work was implemented, but verification is missing."
+	case strings.Contains(lower, "answer provenance"), strings.Contains(lower, "intent grounding"), strings.Contains(lower, "not published"):
+		return "Paused — the answer did not meet the evidence bar, so it was withheld for review."
+	case strings.Contains(lower, "guarded") || strings.Contains(lower, "authority") || strings.Contains(lower, "permission"):
+		return "Paused — the workspace authority held the requested action."
+	case strings.Contains(lower, "verification"):
+		return "Paused — verification did not establish the requested behavior."
+	default:
+		return "Paused — the turn stopped at an evidence boundary before completion."
+	}
+}
+
+// reviewProgress is the bounded snapshot of what the turn actually did. It
+// reads observed outcomes only; an empty turn states zeros rather than
+// inventing activity.
+func reviewProgress(turns []agent.Turn) string {
+	facts := collectTurnFacts(turns)
+	read := "0"
+	if len(facts.read) > 0 {
+		names := make([]string, 0, 3)
+		for _, path := range facts.read {
+			if len(names) == 3 {
+				break
+			}
+			names = append(names, footerPathTail(path))
+		}
+		read = strings.Join(names, ", ")
+		if len(facts.read) > len(names) {
+			read += fmt.Sprintf(" (+%d)", len(facts.read)-len(names))
+		}
+	}
+	edits := "0"
+	if len(facts.changed) > 0 {
+		edits = countLabel(len(facts.changed), "file")
+	}
+	return fmt.Sprintf("Read: %s · Checks: %d · Edits: %s", read, facts.checkCalls, edits)
+}
+
+// footerPathTail shortens a path to the basename a progress line can name.
+func footerPathTail(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	path = strings.ReplaceAll(path, "\\", "/")
+	if i := strings.LastIndex(path, "/"); i >= 0 {
+		return path[i+1:]
+	}
+	return path
+}
+
+// reviewNext names the recovery paths. A task with a durable identity resumes
+// that identity; an unattached review keeps the generic retry path.
+func reviewNext(taskID string) string {
+	if id := strings.TrimSpace(taskID); id != "" {
+		return "Refine the request, or /task resume " + id + " · /new starts fresh"
+	}
+	return "Refine the request, or /retry · /new starts fresh"
 }
 
 // reviewWorkPrefix names what the work established when a review withheld the
@@ -302,18 +406,37 @@ func appendUnique(values []string, value string) []string {
 	return append(values, value)
 }
 
+// footerRowRole selects the presentation tier of one handoff row.
+type footerRowRole int
+
+const (
+	footerRoleStatus footerRowRole = iota
+	footerRoleEvidence
+	footerRoleAction
+)
+
+// footerRow is one render row and the hierarchy it belongs to.
+type footerRow struct {
+	text string
+	role footerRowRole
+}
+
 // footerText renders the footer's logical one-line form.
+//
+// A review's logical form is its natural headline; the full handoff and the
+// technical Detail are separate surfaces. This keeps callers that need one
+// line from having to parse a multi-row card.
 func footerText(footer *TurnFooter) string {
 	if footer == nil {
 		return ""
 	}
 	switch footer.Kind {
 	case FooterReview:
-		reason := agent.CompactReviewReason(strings.TrimSpace(sanitizeInline(footer.Detail)))
-		if reason == "" {
-			return footerReviewGlyph + " " + footerReviewLabel
+		headline := strings.TrimSpace(footer.Headline)
+		if headline == "" {
+			headline = reviewHeadline(footer.Detail)
 		}
-		return footerReviewGlyph + " " + footerReviewLabel + " " + reason
+		return footerReviewGlyph + " " + sanitizeInline(headline)
 	case FooterCancelled:
 		return footerCancelledGlyph + " " + footerCancelledLabel
 	default:
@@ -325,35 +448,123 @@ func footerText(footer *TurnFooter) string {
 	}
 }
 
-// footerLines folds a footer to its display rows.
+// footerRows folds a footer to display rows with their hierarchy.
 //
-// A review may wrap and is never truncated: its reason is the evidence
-// boundary, and hiding part of it would hide the finding. The first row keeps
-// the glyph and label; continuation rows take a two-space hanging indent so
-// the block stays read as one paragraph without carrying the label column
-// down the page. Every other footer is a status anchor and is strictly one
-// row, truncated with an ellipsis so a clean turn never consumes additional
-// vertical space.
-func footerLines(footer *TurnFooter, width int) []string {
-	line := footerText(footer)
-	if line == "" {
+// A review is a handoff card: a natural headline, a bounded activity snapshot,
+// and the recovery path. It is capped so a narrow terminal still reads as one
+// status block rather than a page. Every other footer is a one-row status
+// anchor, truncated with an ellipsis so a clean turn never grows the turn.
+func footerRows(footer *TurnFooter, width int) []footerRow {
+	if footer == nil {
+		return nil
+	}
+	if footer.Kind != FooterReview {
+		line := footerText(footer)
+		if line == "" {
+			return nil
+		}
+		if width > 0 {
+			line = TruncateToWidth(line, width)
+		}
+		return []footerRow{{text: line, role: footerRoleStatus}}
+	}
+	headline := strings.TrimSpace(footer.Headline)
+	if headline == "" {
+		headline = reviewHeadline(footer.Detail)
+	}
+	const maxReviewRows = 7
+	rows := hangingRows(footerReviewGlyph+" ", sanitizeInline(headline), width, 2, footerRoleStatus)
+	progress := hangingRows("  ", sanitizeInline(footer.Progress), width, 2, footerRoleEvidence)
+	action := ""
+	if strings.TrimSpace(footer.Next) != "" {
+		action = "Next: " + sanitizeInline(footer.Next)
+	}
+	actionRows := hangingRows("  ", action, width, 2, footerRoleAction)
+	// Status, progress, and recovery in reading order. If the narrow viewport
+	// cannot hold all three, the progress detail yields before the recovery
+	// path: the user can always ask /task for the full snapshot.
+	if len(rows)+len(progress)+len(actionRows) <= maxReviewRows {
+		rows = append(rows, progress...)
+	}
+	rows = append(rows, actionRows...)
+	if len(rows) > maxReviewRows {
+		rows = rows[:maxReviewRows]
+	}
+	return rows
+}
+
+// hangingRows wraps body under a prefix and marks every resulting row with the
+// same hierarchy. Width zero means "do not wrap"; the caller is measuring
+// logical rows rather than painting.
+func hangingRows(prefix, body string, width, indent int, role footerRowRole) []footerRow {
+	if strings.TrimSpace(body) == "" {
 		return nil
 	}
 	if width <= 0 {
-		return []string{line}
+		return []footerRow{{text: prefix + body, role: role}}
 	}
-	if footer.Kind != FooterReview || CellWidth(line) <= width {
-		return []string{TruncateToWidth(line, width)}
+	lines := wrapHanging(prefix, body, width, indent)
+	rows := make([]footerRow, 0, len(lines))
+	for _, line := range lines {
+		rows = append(rows, footerRow{text: line, role: role})
 	}
-	prefix := footerReviewGlyph + " " + footerReviewLabel + " "
-	body, ok := strings.CutPrefix(line, prefix)
-	if !ok || strings.TrimSpace(body) == "" {
-		return WrapToWidth(line, width)
+	return rows
+}
+
+// footerLines folds a footer to its display rows.
+func footerLines(footer *TurnFooter, width int) []string {
+	rows := footerRows(footer, width)
+	if len(rows) == 0 {
+		return nil
 	}
-	if CellWidth(prefix) >= width {
-		return WrapToWidth(line, width)
+	out := make([]string, len(rows))
+	for i, row := range rows {
+		out[i] = row.text
 	}
-	return wrapHanging(prefix, body, width, 2)
+	return out
+}
+
+// footerStyledLines renders the handoff with its visual hierarchy: the paused
+// status takes the warning accent, evidence stays muted, and the next action
+// takes the high-contrast foreground. The palette supplies the colours, so a
+// theme change moves the whole card together.
+func footerStyledLines(footer *TurnFooter, width int, pal *Palette) []string {
+	rows := footerRows(footer, width)
+	if len(rows) == 0 {
+		return nil
+	}
+	out := make([]string, len(rows))
+	for i, row := range rows {
+		out[i] = footerRowStyle(footer, row.role, pal).Render(row.text)
+	}
+	return out
+}
+
+// footerRowStyle selects one row's tier. A verified footer keeps its quiet
+// reference accent; a review uses warning for status, muted text for evidence,
+// and the strong foreground for the action the user can take.
+func footerRowStyle(footer *TurnFooter, role footerRowRole, pal *Palette) lipgloss.Style {
+	if footer != nil && footer.Kind == FooterVerified {
+		return pal.Footer
+	}
+	if footer != nil && footer.Kind == FooterCancelled {
+		return pal.Notice
+	}
+	switch role {
+	case footerRoleStatus:
+		if pal != nil {
+			return pal.Warning.Bold(true)
+		}
+	case footerRoleAction:
+		if pal != nil {
+			return pal.Strong
+		}
+	case footerRoleEvidence:
+		if pal != nil {
+			return pal.Muted
+		}
+	}
+	return lipgloss.NewStyle()
 }
 
 // wrapHanging word-wraps body under a first-line prefix and a fixed
@@ -422,15 +633,19 @@ func wrapHanging(prefix, body string, width, indent int) []string {
 	return rows
 }
 
-// footerStyle selects the footer's quiet presentation tier.
+// footerStyle selects the footer's base presentation tier.
 //
-// A verified turn takes the dim reference accent; a review or cancellation
-// stays in the muted italic notice tier. Neither uses the alert colour: the
-// glyph and wording carry the state, so the footer never competes with the
-// answer.
+// A verified turn takes the dim reference accent, a cancellation the muted
+// notice tier, and a review the operational warning accent. The review's rows
+// further separate evidence from the high-contrast next action in
+// footerStyledLines.
 func footerStyle(footer *TurnFooter, pal *Palette) lipgloss.Style {
-	if footer != nil && footer.Kind == FooterVerified {
+	switch {
+	case footer != nil && footer.Kind == FooterVerified:
 		return pal.Footer
+	case footer != nil && footer.Kind == FooterReview:
+		return pal.Warning
+	default:
+		return pal.Notice
 	}
-	return pal.Notice
 }

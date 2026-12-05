@@ -67,6 +67,10 @@ type TaskShape struct {
 	// the same target recovering after it. A feature request is not a
 	// diagnosis.
 	DiagnosisRequired bool `json:"diagnosisRequired,omitempty"`
+	// BaselineRequired reports that the objective adds a behavior that did not
+	// exist. The runtime must observe the same target lacking it before the
+	// change, or a pre-existing effect could be reported as the addition.
+	BaselineRequired bool `json:"baselineRequired,omitempty"`
 	// Phase reports that this shape describes the informational phase of an
 	// objective that needs a stronger authority later. A deferred phase may
 	// still need the execution tools its authority permits; it is not the same
@@ -493,6 +497,7 @@ func BuildShape(intent contract.IntentContract, params ShapeParams) TaskShape {
 		Kind:              intent.Kind,
 		ExecutionMode:     intent.ExecutionMode,
 		DiagnosisRequired: intent.DiagnosisRequired,
+		BaselineRequired:  intent.BaselineRequired,
 		Intent:            strings.ToLower(strings.TrimSpace(params.Intent)),
 		Phase:             params.Phase,
 		RepositoryFacts:   params.Facts,
@@ -1525,7 +1530,11 @@ func requiredKnowledge(shape TaskShape, intent contract.IntentContract) []Knowle
 		if shape.RepositoryScope && (!shape.VCSInspection || structuralAnalysisRequested(shape.Objective)) {
 			add("repository_overview", "the answer is about the repository")
 			if shape.BroadRepositoryAnalysis {
-				add("repository_survey", "a broad overview needs source content and either a followed dependency or the repository's parsed structure")
+				survey := "a broad overview needs source content and either a followed dependency or the repository's parsed structure"
+				if !shape.RepositoryFacts.HasSourceCode() {
+					survey = "a broad overview of a workspace without source files needs a complete file inventory (run structure with view=overview) or documentation content"
+				}
+				add("repository_survey", survey)
 			}
 		}
 		if shape.VCSInspection {
@@ -1635,6 +1644,12 @@ func completionConditions(shape TaskShape, intent contract.IntentContract) []Com
 			out = append(out, CompletionCondition{
 				Key:         "diagnosis_before_change",
 				Description: "a failing observation of the same target preceded the change, and the recovery was observed on that target",
+			})
+		}
+		if shape.BaselineRequired {
+			out = append(out, CompletionCondition{
+				Key:         "baseline_before_change",
+				Description: "the same target was observed lacking the requested behavior before the change, and the behavior was observed after it",
 			})
 		}
 		if shape.Mutation.UnrelatedForbidden {
