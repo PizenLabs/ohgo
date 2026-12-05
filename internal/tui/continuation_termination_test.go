@@ -154,7 +154,7 @@ func TestResumedMutationStopsAtTheVerificationWindow(t *testing.T) {
 		t.Fatalf("the conclusion block is missing its provenance label:\n%s", frame)
 	}
 	conclusionAt := strings.Index(frame, "UNRESOLVED · verification_not_established")
-	footerAt := strings.Index(frame, "⚠ needs review:")
+	footerAt := strings.Index(frame, "⚠ Paused")
 	if conclusionAt < 0 {
 		t.Fatalf("the final explanation is not rendered:\n%s", frame)
 	}

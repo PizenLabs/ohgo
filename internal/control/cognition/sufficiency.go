@@ -281,6 +281,41 @@ func (e ExecutionState) DiagnosisTargetsFor(required agent.VerificationClass) []
 	return out
 }
 
+// DiagnosedClassBeforeMutation reports whether a failing observation of the
+// required class was made before the first change. A baseline or defect
+// observation made after the edit cannot establish what the pre-change state
+// was.
+func (e ExecutionState) DiagnosedClassBeforeMutation(required agent.VerificationClass) bool {
+	for _, diagnosis := range e.Diagnoses {
+		if !diagnosis.Class.CoversClass(required) {
+			continue
+		}
+		if e.FirstMutation < 0 || diagnosis.Position < e.FirstMutation {
+			return true
+		}
+	}
+	return false
+}
+
+// DiagnosisTargetsBeforeMutation returns the distinct targets observed failing
+// before the first change. Multiple targets are an ambiguity, not a licence to
+// pick one.
+func (e ExecutionState) DiagnosisTargetsBeforeMutation(required agent.VerificationClass) []string {
+	var out []string
+	for _, diagnosis := range e.Diagnoses {
+		if !diagnosis.Class.CoversClass(required) {
+			continue
+		}
+		if e.FirstMutation >= 0 && diagnosis.Position >= e.FirstMutation {
+			continue
+		}
+		if key := diagnosis.Target.Key(); key != "" {
+			out = appendUnique(out, key)
+		}
+	}
+	return out
+}
+
 // SummarizeExecution folds completed turns into an ExecutionState.
 func SummarizeExecution(turns []agent.Turn) ExecutionState {
 	state := ExecutionState{
@@ -995,6 +1030,47 @@ func EvaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 
 	switch shape.Kind {
 	case contract.ObjectiveMutation:
+		if required := requiredObservation(shape); shape.BaselineRequired &&
+			required != contract.ObservePerformance &&
+			required.Rank() >= contract.ObserveBehavioral.Rank() {
+			class := agent.ObservationClass(required)
+			observed := execution.DiagnosisTargetsBeforeMutation(class)
+			if !execution.DiagnosedClassBeforeMutation(class) {
+				if execution.Mutated {
+					// The edit preceded the baseline, so the runtime can no
+					// longer distinguish the requested addition from an effect
+					// that already existed. Another observation cannot repair
+					// that ordering; the run must report the unproven addition.
+					result.State = Blocked
+					result.Stage = StageBlocked
+					result.Kind = BlockProgressStalled
+					result.Missing = append(result.Missing, "baseline:"+string(required))
+					result.Reasons = append(result.Reasons,
+						"the change was made before the target was observed lacking the requested "+
+							string(required)+" behavior; the addition cannot be attributed, so report it as unverified")
+					result.Next = append(result.Next, "report that the requested new behavior was not observed before the change")
+					return result
+				}
+				result.State = Insufficient
+				result.Stage = StageExplore
+				key := "baseline:" + string(required)
+				result.Missing = append(result.Missing, key)
+				result.Next = append(result.Next, nextEvidenceFor(execution, key))
+				result.Reasons = append(result.Reasons,
+					"the request asks to add a "+string(required)+" behavior; observe the target lacking it before changing the repository so the addition is attributable")
+				return result
+			}
+			if len(observed) > 1 {
+				result.State = Blocked
+				result.Stage = StageBlocked
+				result.Kind = BlockCandidateAmbiguity
+				result.Missing = append(result.Missing, "baseline:"+string(required))
+				result.Reasons = append(result.Reasons,
+					"multiple distinct targets lacked the requested behavior before the change; narrow the request or choose one target before editing")
+				result.Next = append(result.Next, "report the ambiguous targets and require the user to choose one")
+				return result
+			}
+		}
 		targetsDone := mutationTargetsDone(shape, execution)
 		if execution.Mutated {
 			if !targetsDone {
@@ -1608,6 +1684,21 @@ func nextEvidenceText(key string) string {
 		return "use the external capability the request named and observe its result"
 	case key == "verification":
 		return "run the requested check and require a successful result"
+	case strings.HasPrefix(key, "baseline:"):
+		switch contract.Observation(strings.TrimPrefix(key, "baseline:")) {
+		case contract.ObserveCoverage:
+			return "choose a selector that currently lacks the requested coverage (not one of the elements the targets list already shows moving), then run a browser verify motion check with repeat, cover, and items set; a failing coverage sample is the expected baseline"
+		case contract.ObserveLoop:
+			return "choose a selector that does not currently complete the loop (not one of the elements the targets list already shows moving), then run a browser verify motion check with motion.selector and motion.repeat; a failing sample is the expected baseline"
+		case contract.ObserveMotion:
+			return "choose a static content element that has no animation (the targets list names elements that already move; they cannot prove a new addition), serve the page over HTTP (if a port is already serving it, name that URL without a service block), then run a browser verify motion check on that selector; a failing motion sample is the expected baseline"
+		case contract.ObserveVisual:
+			return "choose the surface whose current appearance differs from the request, then run a browser verify appearance check; a failing appearance sample is the expected baseline"
+		case contract.ObserveBehavioral:
+			return "choose a target that does not currently exhibit the requested behavior, then run a live service or browser verify check; a failing sample is the expected baseline"
+		default:
+			return "observe a target without the requested behavior before changing it; a failing sample is the expected baseline"
+		}
 	case strings.HasPrefix(key, "verification:"):
 		switch contract.Observation(strings.TrimPrefix(key, "verification:")) {
 		case contract.ObserveCoverage:

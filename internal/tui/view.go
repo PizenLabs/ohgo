@@ -2256,12 +2256,11 @@ func renderEntryContent(sb *strings.Builder, entry Entry, pal *Palette, layout L
 
 	case EntryFooter:
 		// No separator row: this is the terminal footer of the turn, so the
-		// next prompt follows it directly. A review may wrap; every other
-		// footer stays on one row.
+		// next prompt follows it directly. A review is a handoff card with its
+		// own hierarchy; every other footer stays on one row.
 		writeGap()
-		style := footerStyle(entry.Footer, pal)
-		for _, line := range footerLines(entry.Footer, textWidth(layout)) {
-			sb.WriteString(style.Render(line) + "\n")
+		for _, line := range footerStyledLines(entry.Footer, textWidth(layout), pal) {
+			sb.WriteString(line + "\n")
 		}
 
 	case EntrySupport:

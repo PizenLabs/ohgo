@@ -267,8 +267,15 @@ named subject, is a review boundary. A
 test/command defect is bound
 the same way when the run actually observed a failing check; a green suite is
 not treated as a reproduction because it may mean the defect is untested. Multiple distinct targets failing before the change is
-reported as ambiguous. The durable projection records the target and whether
-the record is a diagnosis, so a resumed task cannot lose the causal link. A live runtime record separately
+reported as ambiguous. An additive behavioral request ("add smooth motion
+effects") carries the same causal shape even though nothing is broken: the same
+target must be observed lacking the requested behavior before the first change
+and exhibiting it afterwards. A passing check alone cannot distinguish the
+addition from an effect that already existed, so it is a review boundary. The
+runtime withholds the mutation surface until that baseline exists; a baseline
+observed after the change is too late to attribute the addition. The durable projection records the target and whether
+the record is a diagnosis or a baseline, so a resumed task cannot lose the
+causal link. A live runtime record separately
 proves a runtime execution objective, but it does not turn a static assertion
 into a behavioral check. A rendered-text browser check proves the content the
 page rendered, not motion or performance.

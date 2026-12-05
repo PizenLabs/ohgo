@@ -5,8 +5,31 @@ immutable.
 
 ## [Unreleased]
 
+### Fixed
+
+- An additive behavioral request ("add smooth motion effects") no longer
+  completes on a post-change observation of behavior that already existed. The
+  same target must be observed lacking the requested behavior before the first
+  change and exhibiting it afterwards; otherwise the run stays
+  `NEEDS_REVIEW`, and the mutation surface stays closed until that baseline
+  exists. This applies to the run evaluator and the durable completion
+  boundary alike. The baseline guidance names a static target and keeps the
+  check tool offered after a recoverable URL or service error, so the run can
+  retry instead of ending because the first check could not start.
+
 ### Changed
 
+- A turn that ends in review now renders a bounded handoff card instead of a
+  single technical warning: a natural-language `⚠ Paused` headline, the
+  observed read/check/edit snapshot, and a high-contrast next-action path
+  (`/task resume <id>`, `/retry`, or `/new`). The technical reason remains in
+  the footer's audit detail and `/task`; it is no longer printed to the user.
+- Tool approvals now show the full invocation and a resolved `Action · …`
+  instead of a vague capability description. Payloads longer than five display
+  rows collapse behind a `+ N more lines · v expand` counter and toggle with
+  `v` or Space without moving the answer cursor. The session-wide choice names
+  the tool it remembers (`Allow 'check' for this session`), and the structured
+  security projection stays out of the dialog.
 - A finalizer refusal is now one bounded answer-only revision instead of an
   immediate `NEEDS_REVIEW`. The finalizer's findings name the claims, the tool
   surface stays closed, and the model gets to restate the answer from the

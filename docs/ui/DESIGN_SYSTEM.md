@@ -209,18 +209,28 @@ calibration guard, not a claim of full terminal-theme conformance.
   without becoming a status claim.
 - A `needs review` task row and its reason use `Warning`: a human decision is
   pending, and the row must not hide among muted telemetry. The turn's terminal
-  review footer stays in the subdued notice tier (`TextMuted`, italic) and is
-  distinguished by its `⚠` glyph, so the verdict is scannable without becoming
-  an alert.
+  review footer is the same `Warning` amber on its status row, then drops to
+  muted evidence so the pending decision stays scannable without becoming an
+  alert.
 - Every settled turn closes with exactly one terminal footer: `✓ verified` plus
   deterministic telemetry for a clean turn (muted cyan `Footer` token, one row,
-  ellipsis on overflow), `⚠ needs review: …` for an evidence boundary (muted
-  italic, wrapped in full at a two-space hanging indent, never ellipsized), or
-  `○ cancelled · turn interrupted by user` (one row, ellipsis on overflow).
-  A review reason keeps at most three distinct semicolon-separated findings;
-  the cap lands on a clause boundary, so no finding is cut mid-sentence.
-  The footer sits directly below the answer, separated by one blank row, and
-  never carries model-generated prose or enters a copy payload.
+  ellipsis on overflow), or `○ cancelled · turn interrupted by user` (one row,
+  ellipsis on overflow). A review closes with a handoff card: an amber `⚠
+  Paused — …` headline explains the boundary in natural language, a muted
+  progress line names the observed reads/checks/edits, and a high-contrast
+  `Next:` line names the recovery path (`/task resume <id>` or `/retry`, then
+  `/new`). The technical evidence reason stays in `Detail`, available through
+  `/task` and the trace, and is never printed into the card. The card is capped
+  at seven display rows; at narrow widths the progress row yields before the
+  recovery path. It sits directly below the answer, separated by one blank row,
+  and never carries model-generated prose or enters a copy payload.
+- A tool approval is a decision boundary, not a telemetry dump. It shows the
+  full invocation with soft wrapping, the resolved `Action · …` its arguments
+  select, capability and risk, and the numbered answers. A payload longer than
+  five display rows shows the first five plus `+ N more lines · v expand`; `v`
+  or Space toggles the full payload without moving the answer cursor. The
+  session-wide answer names the grant it remembers (`Allow 'check' for this
+  session`), and the structured security projection is not printed as prose.
 - A direct shell block follows the same rule: the command is `TextPrimary`, the
   exit code is `TextMuted`, and the measured duration is `TextFaint`.
 - Reasoning uses the amber thought pair: a bold `ThoughtHeader` disclosure row

@@ -1,0 +1,135 @@
+package agent_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/control/contract"
+	"github.com/PizenLabs/ohgo/internal/control/workspace"
+	"github.com/PizenLabs/ohgo/internal/provider/ai"
+)
+
+var projectsMotion = agent.TargetIdentity{Kind: "browser", Primary: ".projects__track"}
+
+func failedMotion(target agent.TargetIdentity) agent.ToolOutcome {
+	return agent.ToolOutcome{
+		ToolName: "verify",
+		Result: agent.Result{
+			Text:         "verification: FAIL; no movement",
+			IsError:      true,
+			Executes:     true,
+			Finished:     true,
+			FailureClass: agent.ToolFailureVerification,
+			Diagnosis: &agent.VerificationEvidence{
+				Command: "verify",
+				Check:   contract.CheckAny,
+				Class:   agent.VerificationMotion,
+				Target:  target,
+			},
+		},
+	}
+}
+
+func passedMotion(target agent.TargetIdentity) agent.ToolOutcome {
+	return agent.ToolOutcome{
+		ToolName: "verify",
+		Result: agent.Result{
+			Text:     "verification: PASS; motion sampled",
+			Executes: true,
+			Finished: true,
+			Verifies: true,
+			Verification: &agent.VerificationEvidence{
+				Command: "verify",
+				Check:   contract.CheckAny,
+				Class:   agent.VerificationMotion,
+				Target:  target,
+			},
+		},
+	}
+}
+
+func editTurn() agent.Turn {
+	return agent.Turn{Results: []agent.ToolOutcome{{
+		ToolName: "edit",
+		Result:   agent.Result{Text: "edited", Mutates: true, AffectedPaths: []string{"styles.css"}},
+	}}}
+}
+
+func answer(text string) agent.Turn {
+	return agent.Turn{Assistant: ai.AssistantMessage{
+		Content:    []ai.ContentBlock{ai.TextContent{Text: text}},
+		StopReason: ai.StopEndTurn,
+	}}
+}
+
+func baselineIntent(t *testing.T) contract.IntentContract {
+	t.Helper()
+	intent := workspace.BuildIntentContract(
+		"I want to change the main color to red and add some smooth motion effects.")
+	if intent.Kind != contract.ObjectiveMutation || !intent.BaselineRequired {
+		t.Fatalf("intent = %+v, want an additive behavioral mutation", intent)
+	}
+	return intent
+}
+
+// The recorded false positive: a color-only change followed by a passing
+// motion sample of an animation that already existed. Post-change behavior is
+// not evidence that the requested motion was added.
+func TestExistingMotionCannotSatisfyAnAddedMotionRequest(t *testing.T) {
+	verdict := agent.EvaluateTaskCompletion(agent.CompletionInput{
+		Turns: []agent.Turn{
+			editTurn(),
+			{Results: []agent.ToolOutcome{passedMotion(projectsMotion)}},
+			answer("Updated the main accent color to red. No additional motion effects were introduced."),
+		},
+		Contract: baselineIntent(t),
+	})
+	if verdict.Complete() {
+		t.Fatalf("pre-existing motion completed the addition: %+v", verdict)
+	}
+	if !strings.Contains(strings.ToLower(verdict.Reason), "lacking") {
+		t.Fatalf("reason = %q, want the missing pre-change baseline named", verdict.Reason)
+	}
+	if verdict.Proof.BehaviorVerified || verdict.Proof.Tier != agent.ProofImplemented {
+		t.Fatalf("proof = %+v, want the unattributed behavior downgraded to IMPLEMENTED", verdict.Proof)
+	}
+}
+
+// The same target observed without the requested behavior before the change
+// and with it afterwards is the causal evidence an addition needs.
+func TestBaselineOnTheSameTargetProvesTheAddition(t *testing.T) {
+	verdict := agent.EvaluateTaskCompletion(agent.CompletionInput{
+		Turns: []agent.Turn{
+			{Results: []agent.ToolOutcome{failedMotion(projectsMotion)}},
+			editTurn(),
+			{Results: []agent.ToolOutcome{passedMotion(projectsMotion)}},
+			answer("Added a motion effect to the projects row."),
+		},
+		Contract: baselineIntent(t),
+	})
+	if !verdict.Complete() {
+		t.Fatalf("a baseline and recovery on the same target did not complete: %s", verdict.Reason)
+	}
+}
+
+// A baseline on one component and a pass on another proves only that some
+// target moved, not that the requested component gained the behavior.
+func TestBaselineAndRecoveryMustNameTheSameTarget(t *testing.T) {
+	other := agent.TargetIdentity{Kind: "browser", Primary: ".ticker__track"}
+	verdict := agent.EvaluateTaskCompletion(agent.CompletionInput{
+		Turns: []agent.Turn{
+			{Results: []agent.ToolOutcome{failedMotion(projectsMotion)}},
+			editTurn(),
+			{Results: []agent.ToolOutcome{passedMotion(other)}},
+			answer("Added the requested motion effect."),
+		},
+		Contract: baselineIntent(t),
+	})
+	if verdict.Complete() {
+		t.Fatalf("a different target completed the addition: %+v", verdict)
+	}
+	if !strings.Contains(strings.ToLower(verdict.Reason), "same target") {
+		t.Fatalf("reason = %q, want the target mismatch named", verdict.Reason)
+	}
+}

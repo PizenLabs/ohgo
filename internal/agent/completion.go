@@ -627,6 +627,14 @@ type BehavioralEvidence struct {
 	DiagnosedTargets []string
 	// DiagnosisDetail explains a missing or mismatched causal link.
 	DiagnosisDetail string
+	// BaselineRequired reports that the contract adds a behavior that did not
+	// exist, so the same target must be observed lacking it before the change.
+	BaselineRequired bool
+	// BaselineSatisfied reports whether a pre-change failure of the requested
+	// behavior was observed on the target the post-change check recovered.
+	BaselineSatisfied bool
+	// BaselineDetail explains a missing or mismatched baseline observation.
+	BaselineDetail string
 	// Detail explains a failure.
 	Detail string
 }
@@ -902,6 +910,13 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	// the evidence does not support is a review, but the fix behind it may be
 	// implemented and behaviorally verified.
 	proof := assessProof(effective, input.Turns, evidence, answer, input.PriorChange)
+	if behavioral.BaselineRequired && !behavioral.BaselineSatisfied {
+		// The post-change behavior was observed, but not attributed to the
+		// requested addition. Reporting BEHAVIOR_VERIFIED here would show the
+		// exact contradiction the completion verdict refuses: a check that
+		// proves some behavior ran, presented as proof of the change.
+		proof = unattributedBehaviorProof(proof)
+	}
 	if last.Answer == AnswerRejected {
 		// The publication gate refused the final candidate. A completed
 		// verdict would contradict the answer the user can see (nothing), and
@@ -1294,18 +1309,29 @@ func AssessBehavior(intent contract.IntentContract, snapshot *TargetSnapshot, ev
 		result.Detail = "the successful verification did not cover " +
 			strings.Join(result.MissingScopes, ", ")
 	}
-	if intent.DiagnosisRequired {
-		diagnosis := assessDiagnosis(intent, evidence, after, needs)
-		result.DiagnosisRequired = true
-		result.DiagnosisSatisfied = diagnosis.ok
-		result.DiagnosedTargets = diagnosis.targets
-		result.DiagnosisDetail = diagnosis.detail
-		if !diagnosis.ok {
+	if intent.DiagnosisRequired || intent.BaselineRequired {
+		// A defect and an added behavior share one causal shape: a failing
+		// observation of the target before the change, then a recovery on that
+		// same target. A defect states the failure; an addition states that
+		// the behavior was absent. Only the review wording differs.
+		baseline := intent.BaselineRequired && !intent.DiagnosisRequired
+		causal := assessDiagnosis(intent, evidence, after, needs, baseline)
+		if baseline {
+			result.BaselineRequired = true
+			result.BaselineSatisfied = causal.ok
+			result.BaselineDetail = causal.detail
+		} else {
+			result.DiagnosisRequired = true
+			result.DiagnosisSatisfied = causal.ok
+			result.DiagnosedTargets = causal.targets
+			result.DiagnosisDetail = causal.detail
+		}
+		if !causal.ok {
 			result.Satisfied = false
 			if result.Detail != "" {
 				result.Detail += "; "
 			}
-			result.Detail += diagnosis.detail
+			result.Detail += causal.detail
 		}
 	}
 	return result
@@ -1319,8 +1345,8 @@ type diagnosisAssessment struct {
 	detail  string
 }
 
-// assessDiagnosis enforces the causal link between a stated defect and the
-// change that claims to repair it.
+// assessDiagnosis enforces the causal link between a stated defect or an added
+// behavior and the change that claims to produce it.
 //
 // The contract's own observation class is the minimum. A static build cannot
 // diagnose a rendered gap, and a coverage success on a healthy sibling cannot
@@ -1333,7 +1359,12 @@ type diagnosisAssessment struct {
 // Multiple distinct targets failing before the change is ambiguous: the
 // request did not identify which one to repair, so selecting one is not
 // evidence for the user's proposition.
-func assessDiagnosis(intent contract.IntentContract, evidence completionEvidence, after []verificationRecord, needs []verificationNeed) diagnosisAssessment {
+//
+// baseline selects the additive wording. It does not weaken the chain: an
+// addition is only proven when the same target was observed lacking the
+// behavior before the change, so a pre-existing effect cannot be presented as
+// the requested addition.
+func assessDiagnosis(intent contract.IntentContract, evidence completionEvidence, after []verificationRecord, needs []verificationNeed, baseline bool) diagnosisAssessment {
 	required := ObservationClass(requiredObservationClass(intent.Verification))
 	if required == "" || required.Rank() <= VerificationStatic.Rank() {
 		// A test check with no explicit observation still has a failing test as
@@ -1380,8 +1411,10 @@ func assessDiagnosis(intent contract.IntentContract, evidence completionEvidence
 			break
 		}
 	}
-	if issue := candidateArbitrationIssue(intent, hard, evidence, after, successTargets); issue != "" {
-		return diagnosisAssessment{ok: false, detail: issue}
+	if !baseline {
+		if issue := candidateArbitrationIssue(intent, hard, evidence, after, successTargets); issue != "" {
+			return diagnosisAssessment{ok: false, detail: issue}
+		}
 	}
 	// A negative target constraint is part of the request. A recovery on a
 	// component the user explicitly excluded is not the requested repair, even
@@ -1444,7 +1477,7 @@ func assessDiagnosis(intent contract.IntentContract, evidence completionEvidence
 	}
 	sort.Strings(targets)
 	if len(failedBefore) == 0 {
-		if referenceReviewPass(intent, evidence, required) {
+		if !baseline && referenceReviewPass(intent, evidence, required) {
 			// The reference image is the defect evidence; a pass on the
 			// narrowed check is the review trigger, not a missing diagnosis.
 			return diagnosisAssessment{ok: true}
@@ -1456,9 +1489,18 @@ func assessDiagnosis(intent contract.IntentContract, evidence completionEvidence
 			return diagnosisAssessment{ok: true}
 		}
 		// A defect observed only after the change is not a reproduction; it is
-		// a symptom the change created or left behind.
+		// a symptom the change created or left behind. The additive form is
+		// the same mistake: a behavior measured only after the change cannot
+		// be distinguished from one that already existed.
 		for key, label := range failedAfter {
 			if _, ok := successTargets[key]; ok {
+				if baseline {
+					return diagnosisAssessment{
+						ok:      false,
+						targets: []string{label},
+						detail:  "the requested " + strings.ToLower(string(required)) + " behavior on " + label + " was observed only after the change; observe the target lacking it before editing",
+					}
+				}
 				return diagnosisAssessment{
 					ok:      false,
 					targets: []string{label},
@@ -1467,12 +1509,25 @@ func assessDiagnosis(intent contract.IntentContract, evidence completionEvidence
 			}
 		}
 		success := sortedLabels(successTargets)
+		if baseline {
+			return diagnosisAssessment{
+				ok:     false,
+				detail: "the request asks to add a " + strings.ToLower(string(required)) + " behavior, but no failing observation of " + strings.Join(success, ", ") + " preceded the change; observe the target lacking the behavior before changing it",
+			}
+		}
 		return diagnosisAssessment{
 			ok:     false,
 			detail: "the request states a defect, but no failing " + strings.ToLower(string(required)) + " observation preceded the change; reproduce the defect on " + strings.Join(success, ", ") + " before fixing it",
 		}
 	}
 	if len(failedBefore) > 1 {
+		if baseline {
+			return diagnosisAssessment{
+				ok:      false,
+				targets: targets,
+				detail:  "multiple distinct targets lacked the requested behavior before the change (" + strings.Join(targets, "; ") + "); the request does not identify which one to add it to",
+			}
+		}
 		return diagnosisAssessment{
 			ok:      false,
 			targets: targets,
@@ -1484,10 +1539,14 @@ func assessDiagnosis(intent contract.IntentContract, evidence completionEvidence
 			return diagnosisAssessment{ok: true, targets: targets}
 		}
 	}
+	observation := "failing"
+	if baseline {
+		observation = "pre-change"
+	}
 	return diagnosisAssessment{
 		ok:      false,
 		targets: targets,
-		detail: "the failing observation was on " + strings.Join(targets, ", ") +
+		detail: "the " + observation + " observation was on " + strings.Join(targets, ", ") +
 			"; the successful observation was on " + strings.Join(sortedLabels(successTargets), ", ") +
 			"; completion requires the same target",
 	}

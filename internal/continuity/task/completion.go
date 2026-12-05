@@ -100,7 +100,8 @@ type CompletionProof struct {
 	// change. They explain what was actually observed.
 	Verified []string `json:"verified,omitempty"`
 	// Diagnosed are the target identities observed failing before the change.
-	// A repair of a stated defect must carry at least one.
+	// A repair of a stated defect, or an added behavior whose baseline failed,
+	// must carry at least one.
 	Diagnosed []string `json:"diagnosed,omitempty"`
 	// Targets are the target identities the post-change checks recovered. The
 	// proof is current only when one of them is also in Diagnosed.
@@ -577,8 +578,9 @@ func (c *Controller) CompleteWithEvidence(in CompletionEvidence) (Task, error) {
 	return c.task.Clone(), nil
 }
 
-// diagnosisProofCurrent reports whether a completion of a stated defect still
-// carries a pre-change failure on the same target as the recovery.
+// diagnosisProofCurrent reports whether a completion of a stated defect or an
+// added behavior still carries a pre-change failure on the same target as the
+// recovery.
 func (t Task) diagnosisProofCurrent(proof *CompletionProof) bool {
 	if !requiresDiagnosisChain(t.Contract) {
 		return true
@@ -596,10 +598,10 @@ func (t Task) diagnosisProofCurrent(proof *CompletionProof) bool {
 	return false
 }
 
-// requiresDiagnosisChain reports whether the contract's defect and observation
-// class make a pre-change failure mandatory.
+// requiresDiagnosisChain reports whether the contract's defect or additive
+// behavior and observation class make a pre-change failure mandatory.
 func requiresDiagnosisChain(intent *contract.IntentContract) bool {
-	if intent == nil || !intent.DiagnosisRequired {
+	if intent == nil || (!intent.DiagnosisRequired && !intent.BaselineRequired) {
 		return false
 	}
 	required := requiredObservation(intent)
@@ -614,8 +616,11 @@ func (c *Controller) checkDiagnosisChain(change EvidenceRecord, verified []Evide
 		return "", "", nil
 	}
 	required := requiredObservation(c.task.Contract)
-	if err := c.checkCandidateArbitration(change, verified, required); err != nil {
-		return "", "", err
+	baseline := c.task.Contract.BaselineRequired && !c.task.Contract.DiagnosisRequired
+	if !baseline {
+		if err := c.checkCandidateArbitration(change, verified, required); err != nil {
+			return "", "", err
+		}
 	}
 	diagnoses := c.diagnosesBefore(change)
 	// A reference-bound run selects its target; a failing observation of a
@@ -627,6 +632,10 @@ func (c *Controller) checkDiagnosisChain(change EvidenceRecord, verified []Evide
 		}
 	}
 	if len(diagnoses) == 0 {
+		if baseline {
+			return "", "", fmt.Errorf("%w: the request adds a %s behavior but no failing observation of the target preceded the change",
+				ErrUnprovenCompletion, strings.ToLower(string(required)))
+		}
 		return "", "", fmt.Errorf("%w: the request states a defect but no failing %s observation of the target preceded the change",
 			ErrUnprovenCompletion, strings.ToLower(string(required)))
 	}
@@ -642,6 +651,10 @@ func (c *Controller) checkDiagnosisChain(change EvidenceRecord, verified []Evide
 			labels = append(labels, target)
 		}
 		sort.Strings(labels)
+		if baseline {
+			return "", "", fmt.Errorf("%w: multiple distinct targets lacked the requested behavior before the change (%s); the request does not identify which one to add it to",
+				ErrUnprovenCompletion, strings.Join(labels, "; "))
+		}
 		return "", "", fmt.Errorf("%w: multiple distinct targets failed before the change (%s); the request does not identify which one to repair",
 			ErrUnprovenCompletion, strings.Join(labels, "; "))
 	}
@@ -665,7 +678,7 @@ func (c *Controller) checkDiagnosisChain(change EvidenceRecord, verified []Evide
 		}
 		return record.CandidateID, record.Reference, nil
 	}
-	return "", "", fmt.Errorf("%w: the successful %s observation was not on the target that failed before the change",
+	return "", "", fmt.Errorf("%w: the successful %s observation was not on the target observed before the change",
 		ErrUnprovenCompletion, strings.ToLower(string(required)))
 }
 

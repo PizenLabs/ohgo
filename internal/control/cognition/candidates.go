@@ -282,6 +282,18 @@ func candidateExclusion(shape TaskShape, execution ExecutionState, tool agent.To
 				" observation on the target before changing the repository", true
 		}
 	}
+	if shape.Kind == contract.ObjectiveMutation && shape.BaselineRequired {
+		required := requiredObservation(shape)
+		class := agent.ObservationClass(required)
+		if required != contract.ObservePerformance &&
+			required.Rank() >= contract.ObserveBehavioral.Rank() &&
+			(!execution.DiagnosedClassBeforeMutation(class) ||
+				len(execution.DiagnosisTargetsBeforeMutation(class)) > 1) &&
+			(agent.HasActionClass(tool, agent.ActionMutate) || agent.HasActionClass(tool, agent.ActionDelegate)) {
+			return "the request adds a new " + string(required) +
+				" behavior; choose a static target that currently lacks it (the target list names elements that already move), observe it with a failing check, then change the repository", true
+		}
+	}
 	if suff.Stage == StageBlocked && (suff.Kind == BlockCandidateAmbiguity || suff.Kind == BlockNoDefectReproduced) {
 		return "candidate evidence is terminal; report the ambiguity or the absent defect and require review", true
 	}
@@ -302,7 +314,15 @@ func candidateExclusion(shape TaskShape, execution ExecutionState, tool agent.To
 		// The last several turns did not change the task boundary. Another
 		// observation would repeat the same non-progress, so the next output
 		// is a report for review rather than another tool call.
-		return "no meaningful progress; report the remaining gap instead of repeating the observation", true
+		//
+		// A missing baseline is the exception: the check tool is the action
+		// that can still satisfy it, and a failed attempt may be a URL,
+		// service, or selector error rather than a semantic dead end. Keep
+		// the check surface available for that one requirement while every
+		// pure observation stays closed.
+		if tool.Name() != "verify" || !missingBaseline(suff.Missing) || execution.Mutated {
+			return "no meaningful progress; report the remaining gap instead of repeating the observation", true
+		}
 	}
 	if suff.VerificationConflict && agent.HasActionClass(tool, agent.ActionMutate) {
 		// The user says the verified behavior is wrong. Another change before
@@ -474,6 +494,18 @@ func operationsIntersect(requested, provided []contract.ChangeOp) bool {
 			if want == contract.ChangeAny || have == contract.ChangeAny || want == have {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// missingBaseline reports whether the remaining gap is a pre-change baseline
+// rather than a post-change verification. Only the former still has a check
+// action that a recoverable tool error may have hidden.
+func missingBaseline(missing []string) bool {
+	for _, item := range missing {
+		if strings.HasPrefix(item, "baseline:") {
+			return true
 		}
 	}
 	return false

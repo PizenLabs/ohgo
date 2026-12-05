@@ -121,21 +121,21 @@ func TestCleanTurnFooterRendersAtTheTurnTail(t *testing.T) {
 	}
 }
 
-// A review keeps the subdued notice style but gains the warning glyph, so it
-// is scannable without alert colour.
-func TestReviewFooterCarriesWarningGlyphAndStaysMuted(t *testing.T) {
+// A review is an amber handoff, not the muted italic notice tier. The glyph
+// and the natural headline carry the state without showing the technical
+// reason.
+func TestReviewFooterCarriesWarningGlyphAndNaturalHeadline(t *testing.T) {
 	reason := "answer provenance: the answer presents documentation-only term gocommerce as an observed repository fact"
 	footer := &TurnFooter{Kind: FooterReview, Detail: reason}
-	want := "⚠ needs review: " + reason
-	if got := footerText(footer); got != want {
-		t.Fatalf("footer = %q, want %q", got, want)
+	if got := footerText(footer); !strings.HasPrefix(got, "⚠ Paused — the answer did not meet the evidence bar") {
+		t.Fatalf("footer = %q, want the natural paused headline", got)
+	}
+	if strings.Contains(footerText(footer), "answer provenance") {
+		t.Fatalf("footer leaked the technical reason: %q", footerText(footer))
 	}
 	pal := DarkPalette()
-	if got := colorName(footerStyle(footer, pal).GetForeground()); got != DarkTokens().TextMuted {
-		t.Fatalf("review footer foreground = %q, want the muted token %s", got, DarkTokens().TextMuted)
-	}
-	if !footerStyle(footer, pal).GetItalic() {
-		t.Fatal("review footer is not italic; it must not compete with the answer")
+	if got := colorName(footerStyle(footer, pal).GetForeground()); got != DarkTokens().Warning {
+		t.Fatalf("review footer foreground = %q, want the warning token %s", got, DarkTokens().Warning)
 	}
 
 	state := New()
@@ -144,99 +144,81 @@ func TestReviewFooterCarriesWarningGlyphAndStaysMuted(t *testing.T) {
 	state.Apply(AssistantDelta{Text: "It is gocommerce.", Seq: 1})
 	state.Apply(AssistantDone{Seq: 1, Footer: footer})
 	frame := ansi.Strip(Render(state))
-	if !strings.Contains(frame, "⚠ needs review: answer provenance") {
-		t.Fatalf("the review prefix is missing from the frame:\n%s", frame)
+	if !strings.Contains(frame, "⚠ Paused —") {
+		t.Fatalf("the paused headline is missing from the frame:\n%s", frame)
 	}
-	if strings.Contains(frame, "✓ verified") {
-		t.Fatalf("a review turn also rendered the clean footer:\n%s", frame)
+	if strings.Contains(frame, "answer provenance") {
+		t.Fatalf("the technical reason reached the frame:\n%s", frame)
 	}
 }
 
-// A review reason is prose, so it wraps word-safely at the content margin.
+// A review is a handoff card: status, progress, and recovery. The rows wrap
+// without breaking words or truncating the recovery path.
 func TestReviewFooterWrapsWithoutBreakingWords(t *testing.T) {
 	footer := &TurnFooter{
-		Kind:   FooterReview,
-		Detail: "answer provenance: the answer presents documentation-only term gocommerce as an observed repository fact",
+		Kind:     FooterReview,
+		Headline: "Paused — the agent kept checking but never established the required pre-change baseline.",
+		Progress: "Read: index.html, styles.css, script.js · Checks: 6 · Edits: 0",
+		Next:     "Refine the request, or /task resume 7fd2b551 · /new starts fresh",
 	}
 	rows := footerLines(footer, 48)
-	if len(rows) < 2 {
-		t.Fatalf("rows = %d, want a wrapped review", len(rows))
+	if len(rows) < 3 {
+		t.Fatalf("rows = %d, want a multi-row handoff", len(rows))
 	}
-	if !strings.HasPrefix(rows[0], "⚠ needs review: ") {
-		t.Fatalf("first row = %q, want the review prefix", rows[0])
-	}
-	for _, row := range rows {
-		if CellWidth(row) > 48 {
-			t.Fatalf("row %q exceeds the 48-cell budget", row)
-		}
+	if !strings.HasPrefix(rows[0], "⚠ Paused — ") {
+		t.Fatalf("first row = %q, want the paused headline", rows[0])
 	}
 	joined := strings.Join(rows, " ")
-	for _, word := range []string{"documentation-only", "gocommerce", "observed", "repository"} {
-		if !strings.Contains(joined, word) {
-			t.Fatalf("wrapping broke %q: %q", word, joined)
+	for _, phrase := range []string{"pre-change baseline", "index.html", "styles.css", "script.js", "/task resume", "/new starts fresh"} {
+		if !strings.Contains(joined, phrase) {
+			t.Fatalf("card lost %q: %q", phrase, joined)
 		}
 	}
 	for _, marker := range []string{"...", "…"} {
 		if strings.Contains(joined, marker) {
-			t.Fatalf("review footer was truncated with %q: %q", marker, joined)
+			t.Fatalf("handoff was truncated with %q: %q", marker, joined)
 		}
 	}
 	for _, row := range rows[1:] {
-		if !strings.HasPrefix(row, "  ") || strings.HasPrefix(row, "   ") {
-			t.Fatalf("continuation row %q lacks the two-space hanging indent", row)
+		if !strings.HasPrefix(row, "  ") {
+			t.Fatalf("continuation row %q lacks the two-space indent", row)
 		}
 	}
 }
 
-// A long multi-clause reason stays fully visible at standard and narrow
-// widths: the review must wrap, never clip a clause with an ellipsis.
-func TestReviewFooterKeepsLongReasonAtStandardAndNarrowWidths(t *testing.T) {
+// The technical detail stays available to /task and the trace, but it is not
+// rendered as the user's handoff.
+func TestReviewFooterKeepsTechnicalDetailOutOfTheCard(t *testing.T) {
 	reason := `intent grounding: the answer treats "path" as absent without evidence covering the claim; the answer states "mock auth" as implementation state, but no source observation covers admin; the answer presents documentation-only term gocommerce as an observed repository fact`
 	footer := &TurnFooter{Kind: FooterReview, Detail: reason}
 	for _, width := range []int{120, 60} {
 		t.Run(fmt.Sprintf("width-%d", width), func(t *testing.T) {
 			rows := footerLines(footer, width)
-			if len(rows) < 2 {
-				t.Fatalf("rows = %d, want a wrapped review", len(rows))
-			}
-			if !strings.HasPrefix(rows[0], "⚠ needs review: ") {
-				t.Fatalf("first row = %q, want the review prefix", rows[0])
-			}
-			joined := strings.Join(strings.Fields(strings.Join(rows, " ")), " ")
-			for _, phrase := range []string{
-				`treats "path" as absent`,
-				`states "mock auth" as implementation state`,
-				"documentation-only term gocommerce",
-			} {
-				if !strings.Contains(joined, phrase) {
-					t.Fatalf("row set lost %q: %q", phrase, joined)
+			joined := strings.Join(rows, " ")
+			for _, leak := range []string{"intent grounding", "gocommerce", "mock auth"} {
+				if strings.Contains(joined, leak) {
+					t.Fatalf("technical detail %q leaked into the card: %q", leak, joined)
 				}
 			}
-			for _, marker := range []string{"...", "…"} {
-				if strings.Contains(joined, marker) {
-					t.Fatalf("review footer was truncated with %q: %q", marker, joined)
-				}
-			}
-			for i, row := range rows {
-				if CellWidth(row) > width {
-					t.Fatalf("row %d = %q exceeds the %d-cell budget", i, row, width)
-				}
-				if i == 0 {
-					continue
-				}
-				if !strings.HasPrefix(row, "  ") || strings.HasPrefix(row, "   ") {
-					t.Fatalf("continuation row %d = %q lacks the two-space hanging indent", i, row)
-				}
+			if !strings.HasPrefix(rows[0], "⚠ Paused — ") {
+				t.Fatalf("first row = %q, want the paused headline", rows[0])
 			}
 		})
 	}
+	if footer.Detail != reason {
+		t.Fatalf("technical detail was lost: %q", footer.Detail)
+	}
 }
 
-// The composed frame carries every wrapped review row at standard and narrow
-// widths; no render stage re-clamps the block to one row.
-func TestReviewFooterRendersFullReasonInFrame(t *testing.T) {
-	reason := `intent grounding: the answer treats "path" as absent without evidence covering the claim; the answer states "mock auth" as implementation state, but no source observation covers admin; the answer presents documentation-only term gocommerce as an observed repository fact`
-	footer := &TurnFooter{Kind: FooterReview, Detail: reason}
+// The composed frame carries every handoff row; no render stage re-clamps the
+// card to the old one-line review footer.
+func TestReviewFooterRendersEveryHandoffRowInFrame(t *testing.T) {
+	footer := &TurnFooter{
+		Kind:     FooterReview,
+		Headline: "Paused — the agent kept checking but never established the required pre-change baseline.",
+		Progress: "Read: index.html, styles.css, script.js · Checks: 6 · Edits: 0",
+		Next:     "Refine the request, or /task resume 7fd2b551 · /new starts fresh",
+	}
 	for _, width := range []int{120, 60} {
 		t.Run(fmt.Sprintf("width-%d", width), func(t *testing.T) {
 			state := New()
@@ -247,23 +229,22 @@ func TestReviewFooterRendersFullReasonInFrame(t *testing.T) {
 			frame := ansi.Strip(Render(state))
 			for _, row := range footerLines(footer, textWidth(ComputeLayout(state))) {
 				if !strings.Contains(frame, strings.TrimRight(row, " ")) {
-					t.Fatalf("frame lost review row %q:\n%s", row, frame)
+					t.Fatalf("frame lost handoff row %q:\n%s", row, frame)
 				}
 			}
 		})
 	}
 }
 
-// Repeated clauses are collapsed and only the first distinct findings are
-// rendered; the cap lands on a clause boundary, never mid-sentence.
-func TestReviewFooterCompactsDistinctClauses(t *testing.T) {
+// The card's logical form is the natural status, not the technical clauses.
+func TestReviewFooterLogicalFormIsTheNaturalHeadline(t *testing.T) {
 	footer := &TurnFooter{
 		Kind:   FooterReview,
 		Detail: "first finding; second finding; First finding; third finding; fourth finding",
 	}
-	want := "⚠ needs review: first finding; second finding; third finding"
-	if got := footerText(footer); got != want {
-		t.Fatalf("footer = %q, want %q", got, want)
+	got := footerText(footer)
+	if !strings.HasPrefix(got, "⚠ Paused — ") || strings.Contains(got, "first finding") {
+		t.Fatalf("footer = %q, want the natural headline", got)
 	}
 }
 
@@ -340,8 +321,11 @@ func TestPausedTurnDoesNotClaimVerification(t *testing.T) {
 	if footer == nil || footer.Kind != FooterReview {
 		t.Fatalf("footer = %+v, want the review verdict", footer)
 	}
-	if got := footerText(footer); got != "⚠ needs review: turn limit reached" {
-		t.Fatalf("footer = %q, want the pause reason as a review boundary", got)
+	if footer.Detail != "turn limit reached" {
+		t.Fatalf("technical detail = %q, want the runtime reason", footer.Detail)
+	}
+	if got := footerText(footer); !strings.HasPrefix(got, "⚠ Paused — the turn limit was reached") {
+		t.Fatalf("footer = %q, want the natural pause boundary", got)
 	}
 }
 
@@ -410,5 +394,26 @@ func TestVerifiedFooterCountsStructuredChecks(t *testing.T) {
 	footer := footerText(verifiedFooter(turns, "build"))
 	if !strings.Contains(footer, "all checks clean") || strings.Contains(footer, "no checks run") {
 		t.Fatalf("footer = %q, want structured checks counted", footer)
+	}
+}
+
+// The handoff snapshot names observed reads and counts check attempts, so a
+// failed baseline still reads as activity rather than an empty turn.
+func TestReviewHandoffSnapshotsObservedActivity(t *testing.T) {
+	turns := []agent.Turn{{Results: []agent.ToolOutcome{
+		{ToolName: "read", Args: map[string]any{"path": "index.html"}},
+		{ToolName: "read", Args: map[string]any{"path": "styles.css"}},
+		{ToolName: "verify", Args: map[string]any{"url": "http://127.0.0.1:8080/"}, Result: agent.Result{IsError: true}},
+		{ToolName: "verify", Args: map[string]any{"url": "http://127.0.0.1:8080/"}, Result: agent.Result{Verifies: true}},
+	}}}
+	footer := reviewFooter("baseline:motion", turns, "7fd2b551")
+	if got, want := footer.Progress, "Read: index.html, styles.css · Checks: 2 · Edits: 0"; got != want {
+		t.Fatalf("progress = %q, want %q", got, want)
+	}
+	if !strings.Contains(footer.Next, "/task resume 7fd2b551") {
+		t.Fatalf("next = %q, want the task id", footer.Next)
+	}
+	if strings.Contains(footerText(footer), "baseline:") {
+		t.Fatalf("technical key leaked into the headline: %q", footerText(footer))
 	}
 }

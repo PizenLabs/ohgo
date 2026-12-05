@@ -790,7 +790,16 @@ user's request before execution and the evidence the runtime observed.
   path that only became ignored (or visible) because the run edited
   `.gitignore` is not reported as an edit, because its content did not change.
 - **Evidence.** A mutation objective needs an observed target change and a
-  successful verification after it. An execution authorized read-only is not a
+  successful verification after it. An additive behavioral request is a claim
+  that the behavior was absent: the same target must be observed failing the
+  requested observation before the first change and passing it afterwards,
+  otherwise a pre-existing effect could be reported as the addition. The
+  mutation surface stays closed until that baseline exists; a baseline taken
+  after the change cannot establish attribution and the run is `NEEDS_REVIEW`.
+  The check tool stays offered for that baseline even after the no-progress
+  window closes, because a URL or service error is recoverable; pure
+  observation tools stay closed.
+  An execution authorized read-only is not a
   potential mutation, so an investigation probe cannot create a verification
   debt. A captured host journal adds a stronger proof: it pins the workspace
   identity at the check and again at run end, so a write-capable probe after the
@@ -2046,8 +2055,10 @@ approval, shutting down) are computed per render, never stored.
   semantic chrome (typo degrades to dark; text plus color, never color
   alone).
 - `internal/tui/view.go`: adaptive header/conversation/composer/status, bounded
-  approval preview (cap derived from the computed chrome, not a constant;
-  the separator blank yields on viewports too short to hold it),
+  approval dialog (full invocation, resolved action, five-row collapsed payload
+  with `v`/Space expansion, and a tool-specific session grant; the cap derives
+  from the computed chrome, not a constant, and the separator blank yields on
+  viewports too short to hold it),
   pickers, mini-mode notice, overlap-free slicing. The transcript and the
   picker each emit exactly their viewport rows — entry separators live
   inside the budget, and a zero-row transcript yields to modal pressure on
