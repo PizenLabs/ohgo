@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/PizenLabs/onpic/refs/heads/main/ohgo/ohgo.png" width="15%" alt="izen" />
+  <img src="https://raw.githubusercontent.com/PizenLabs/onpic/refs/heads/main/ohgo/ohgo.png" width="15%" alt="ohgo logo" />
 </p>
 
 <h1 align="center">ohgo</h1>
@@ -26,6 +26,7 @@
 ## Contents
 
 - [Why ohgo](#why-ohgo)
+- [Philosophy](#philosophy)
 - [Features](#features)
 - [Install](#install)
 - [Quick start](#quick-start)
@@ -68,12 +69,57 @@ it is done. ohgo is built around the opposite contract.
   environments without a toolchain; it reports those sources as unsupported
   rather than silently treating them as absent.
 
+## Philosophy
+
+Ohgo is built for people who want to understand what the agent did, why it was
+allowed to do it, and what evidence supports the result.
+
+### Legibility over magic
+
+Ohgo favors explicit state, deterministic rules, visible boundaries,
+inspectable transitions, and understandable failure modes over hidden prompts,
+opaque heuristics, invisible state changes, and unexplained automation.
+
+The runtime reflects this in concrete structures: `ask`, `fuzz`, and `build`
+are admission boundaries evaluated before every call; the completion verdict is
+derived from observed evidence; a provider request is built at one transport
+seam; and the architecture governance tests fail the build when a package
+imports across a forbidden boundary.
+
+### Agency over automation
+
+Ohgo keeps humans in control of authority transitions, mutations, execution,
+and release actions. It does not silently escalate privileges or turn an
+ungrounded model claim into a completed action.
+
+A model proposal is not an authority grant. Crossing out of ASK requires a human
+confirmation, a mutating call needs the current workspace to permit it, and a
+run that cannot observe the requested result ends in `NEEDS_REVIEW` rather than
+claiming success.
+
+### Simplicity over complexity
+
+Ohgo prefers focused seams, bounded budgets, small explicit abstractions,
+strict architectural invariants, and reversible workflows over unnecessary
+framework layers or autonomous complexity.
+
+It intentionally avoids:
+
+- claiming completion without evidence;
+- treating workspace mode as a UI cosmetic;
+- silently crossing an authority boundary;
+- allowing model output to become authority;
+- hiding important state transitions behind magic;
+- adding abstractions without a demonstrated need.
+
 ## Features
 
-- **A focused tool set** — `read`, `write`, `edit`, `delete`, `bash`, `wait`,
-  `verify`, `check`, `glob`, `grep`, `ls`, `symbols`, `graph`, `refs`,
-  `structure`, `retrieve`, `investigate`, `conclude`, `webfetch`, `todo`,
-  `task`, and `artifact` when a session is attached. `verify` owns a service's
+- **A focused tool set** — file operations (`read`, `write`, `edit`, `delete`),
+  execution (`bash`, `wait`, `verify`, `check`), discovery (`glob`, `grep`,
+  `ls`, `retrieve`, `targets`), repository intelligence (`symbols`, `graph`,
+  `refs`, `structure`, `investigate`, `conclude`), plus `prepare_answer`,
+  `web_fetch`, and `todo`. A session-attached composition adds `task`,
+  `artifact`, `recall`, and `render_chart`. `verify` owns a service's
   start/readiness/checks/cleanup lifecycle
   instead of making the model poll and kill it turn by turn; `check` discovers
   the repository's own test, static-analysis, and build commands from its
@@ -123,11 +169,16 @@ it is done. ohgo is built around the opposite contract.
 ### Core installation (zero-CGO, single binary)
 
 ohgo is one binary with no runtime dependency on Python, Node, a JDK, or a
-database. Core installation is the same on macOS, Linux, and Windows: provider
-access, sessions, tools, and the Go structural backend work immediately after
-the binary is on `PATH`. The portable variant is built with `CGO_ENABLED=0`;
-the default release adds the optional tree-sitter adapters but is still a
-single binary, and neither variant needs ripgrep or a language server.
+database. Provider access, sessions, tools, and the Go structural backend work
+immediately after the binary is on `PATH`. The portable variant is built with
+`CGO_ENABLED=0`; the default release adds the optional tree-sitter adapters but
+is still a single binary, and neither variant needs ripgrep or a language
+server.
+
+Prebuilt releases are published for Linux and macOS on amd64 and arm64.
+Windows is supported from source: `CGO_ENABLED=0 go build ./cmd/ohgo` produces
+the portable Go-only build, and `ohgo update` reports Windows as unsupported
+because no prebuilt artifact is published for it.
 
 #### Prebuilt release
 
@@ -519,7 +570,7 @@ silently following a changed configuration.
 | Google Gemini | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Chat Completions compatibility | 5 bundled |
 | Amazon Bedrock | `AWS_BEARER_TOKEN_BEDROCK` | Converse streaming | 3 bundled |
 | OpenRouter | `OPENROUTER_API_KEY` | Chat Completions | 7 seeds + live discovery |
-| OpenCode Zen / OpenCode Go | `OPENCODE_API_KEY` (shared) | Chat Completions, Messages | 33 / 24 bundled + live discovery |
+| OpenCode Zen / OpenCode Go | `OPENCODE_API_KEY` (shared) | Chat Completions, Messages | 33 / 25 bundled + live discovery |
 | Ollama (local) | none | native chat | live discovery only |
 | Ollama Cloud | `OLLAMA_API_KEY` | native chat | 52 seeds + live discovery |
 | Custom endpoint | `apiKeyEnv` or none | Chat Completions | user-declared |
@@ -946,13 +997,13 @@ declared in the domain manifest.
 ## Development
 
 ```sh
-make build    # static binary
+make build    # host-toolchain binary at ./ohgo
 make test     # go test ./...
 make vet      # go vet ./...
 make fmt      # gofmt check
 make check    # build + vet + gofmt + full test suite
-make race     # same, with the race detector
-make bench    # glob/grep/agent/ai benchmarks
+make race     # go test -race ./...
+make bench    # structural, retrieval, and tool benchmarks
 make lint     # golangci-lint
 ```
 

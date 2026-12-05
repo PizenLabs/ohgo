@@ -4,7 +4,7 @@
 > **Owner:** `internal/experience`.
 > **Canonical topology:** [`OHGO_ARCHITECTURE_MAP.md`](OHGO_ARCHITECTURE_MAP.md).
 > **Permanent rules:** [`OHGO_ARCHITECTURE_RULES.md`](../migration/OHGO_ARCHITECTURE_RULES.md).
-> **Plan:** [`docs/plans/adaptive-experience-system.md`](../plans/adaptive-experience-system.md).
+> **Historical plan:** [`old_docs/docs/plans/adaptive-experience-system.md`](../../old_docs/docs/plans/adaptive-experience-system.md).
 
 ## 1. What it is
 
@@ -235,4 +235,4 @@ No transcript reconstruction is required.
   evidence.
 - Empirical validation, including the measured limits of the current extractor
   and advisor, is recorded in
-  [`docs/reports/adaptive-experience-benchmark.md`](../reports/adaptive-experience-benchmark.md).
+  [`old_docs/docs/reports/adaptive-experience-benchmark.md`](../../old_docs/docs/reports/adaptive-experience-benchmark.md).

@@ -167,16 +167,20 @@ func TestLiveSessionInsideTmux(t *testing.T) {
 	send("y")
 	waitFor("demo tool finished", 20*time.Second)
 	// The outcome line precedes the follow-up answer, but answer text alone can
-	// still be the live stream: a status card opened before the turn settled
-	// draws over it and the transcript never shows it. The turn footer is the
-	// boundary that seals the answer into scrollback, so wait for it before
-	// opening an overlay that assertNothingPaintedTwice must see through.
+	// still be the live stream: a settled answer reveals its buffered text at a
+	// reading pace, and an overlay replaces the live region, so a card opened
+	// during the reveal hides the answer instead of committing it.
 	waitFor("tool ran and the answer", 20*time.Second)
 	waitSettled("demo tool finished")
 
 	send("/status")
 	send("Enter")
 	waitFor("WORKSPACE STATUS", 20*time.Second)
+	// The card owns the live region, so the answer can be on the terminal only
+	// after the reveal finished and the painter sealed it into scrollback above
+	// the card. Waiting for it here is what makes the duplicate check below
+	// observe a committed transcript rather than the stream it replaced.
+	waitFor("tool ran and the answer", 20*time.Second)
 
 	// The pane capture is the terminal emulator's own screen, so this is where
 	// a duplicated line would surface: the painter must have appended every

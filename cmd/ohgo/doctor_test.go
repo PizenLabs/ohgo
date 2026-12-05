@@ -11,7 +11,29 @@ import (
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/execution/tools"
 	"github.com/PizenLabs/ohgo/internal/intelligence/ast"
+	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
+
+// The global --dir flag must select the directory doctor inspects. A report
+// that prints the process cwd while the user asked about another workspace
+// makes every language, config, and tool finding describe the wrong project.
+func TestDoctorUsesConfiguredWorkdir(t *testing.T) {
+	root := t.TempDir()
+	reports := collectDiagnosis("", ai.NewRegistry(), root).Reports
+	for _, report := range reports {
+		if report.Section != doctorSectionWorkspace || report.Name != "workdir" {
+			continue
+		}
+		if report.Status != doctorStatusOK {
+			t.Fatalf("workdir status = %q, want OK", report.Status)
+		}
+		if report.Detail != root {
+			t.Fatalf("workdir = %q, want the --dir value %q", report.Detail, root)
+		}
+		return
+	}
+	t.Fatal("doctor did not report a workdir check")
+}
 
 // Only ERROR blocks a run. FALLBACK, OPTIONAL, and WARN are honest states, not
 // failures that should turn a healthy optional configuration into a non-zero

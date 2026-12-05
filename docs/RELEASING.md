@@ -330,6 +330,10 @@ so real machine state is untouched:
 Then check the published surface:
 
 - [ ] The GitHub release has all four archives and `sha256sums.txt`.
+- [ ] `GOBIN=$(mktemp -d) go install github.com/PizenLabs/ohgo/cmd/ohgo@<tag>`
+      succeeds from the public module proxy and reports the tag. A path element
+      that Go's module zip rejects (for example a trailing dot) fails only at
+      this step, after the tag is published.
 - [ ] `install.sh` installs the new tag and `ohgo version` reports it, both
       with `OHGO_VERSION=<tag>` and through the default latest-resolution path.
 - [ ] A corrupted archive fails checksum verification before any existing

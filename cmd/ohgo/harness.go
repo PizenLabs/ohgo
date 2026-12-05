@@ -972,7 +972,7 @@ func (h *harness) DoctorLines(args []string) []tui.DoctorLine {
 	if registry == nil {
 		registry = ai.NewRegistry()
 	}
-	diagnosis := collectDiagnosis(h.model.Ref(), registry)
+	diagnosis := collectDiagnosis(h.model.Ref(), registry, h.root)
 
 	if view.JSON {
 		var document strings.Builder

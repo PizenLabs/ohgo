@@ -6,7 +6,7 @@
 > `internal/tui/readiness_runtime_test.go`,
 > `internal/tui/readiness_process_test.go`,
 > `cmd/ohgo/readiness_process_test.go`.
-> **Report:** [`TASK_CONTINUITY_PRODUCT_READINESS.md`](TASK_CONTINUITY_PRODUCT_READINESS.md).
+> **Report:** [`TASK_CONTINUITY_PRODUCT_READINESS.md`](../../old_docs/docs/testing/TASK_CONTINUITY_PRODUCT_READINESS.md).
 
 ## How to read this catalog
 
