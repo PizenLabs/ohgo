@@ -939,6 +939,11 @@ func taskStatusTerminal(status string) bool {
 	}
 }
 
+// taskStatusNeedsReview reports a durable task stopped at a review boundary.
+func taskStatusNeedsReview(status string) bool {
+	return strings.EqualFold(strings.TrimSpace(status), "NEEDS_REVIEW")
+}
+
 // objectiveContinuation reports whether this turn repeats the open task's own
 // objective with the same completion contract.
 //
@@ -1253,6 +1258,21 @@ func conflictRepairFollowUp(text string) bool {
 // taskTurnDecision reports which continuation rule owns the prompt, if any.
 // The task layer makes one decision; routing, prediction, and attachment all
 // consume it instead of each classifying the text separately.
+// reviewedTaskRepeat reports a prompt whose only claim on an archived
+// needs-review task is that it repeats the task's identity.
+//
+// Such a task was restored from a previous process after the runtime ended it
+// without progress. Repeating the same objective is not evidence that the same
+// ledger, evidence, and failure history should be resumed; retrying it is a
+// decision the user makes explicitly (/task resume). An open task in the same
+// session keeps its ordinary continuation contract.
+func reviewedTaskRepeat(current TaskResume, next contract.IntentContract, active string) bool {
+	if !taskStatusNeedsReview(current.Status) {
+		return false
+	}
+	return roleContinuation(current, next, active) || objectiveContinuation(current, next)
+}
+
 func taskTurnDecision(current TaskResume, text, active string, next contract.IntentContract) (string, bool) {
 	switch {
 	case continuationPrompt(text):
@@ -1373,6 +1393,38 @@ func (p *Program) openTask() (TaskResume, bool) {
 	return current, true
 }
 
+// reviewedTaskNotice explains why a reviewed task did not carry the prompt.
+func reviewedTaskNotice(current TaskResume) string {
+	name := strings.TrimSpace(current.ID)
+	if name == "" {
+		name = "the previous task"
+	} else {
+		name = "task " + name
+	}
+	return name + " ended needs review; this prompt starts a new task. Use /task resume to retry the reviewed task."
+}
+
+// reviewedTaskCandidate returns the resumable needs-review task whose identity
+// this prompt would otherwise have repeated. It is a read-only lookup for the
+// user-facing notice; task ownership stays with taskContinuationFor.
+func (p *Program) reviewedTaskCandidate(text, active string) (TaskResume, bool) {
+	if p.task.ListResumable == nil || p.newTaskBoundaryActive() {
+		return TaskResume{}, false
+	}
+	next := workspace.BuildIntentContract(text)
+	candidates := p.task.ListResumable()
+	for i := len(candidates) - 1; i >= 0; i-- {
+		candidate := candidates[i]
+		if candidate.ID == "" || !taskStatusNeedsReview(candidate.Status) {
+			continue
+		}
+		if reviewedTaskRepeat(candidate, next, active) {
+			return candidate, true
+		}
+	}
+	return TaskResume{}, false
+}
+
 // taskContinuationFor resolves task ownership for one prompt under the given
 // authority. It is side-effect-free; the turn boundary records the decision
 // only after this has determined that the task owns the prompt.
@@ -1402,6 +1454,11 @@ func (p *Program) taskContinuationFor(text, active string) (TaskResume, string, 
 	for i := len(candidates) - 1; i >= 0; i-- {
 		candidate := candidates[i]
 		if candidate.ID == "" || taskStatusTerminal(candidate.Status) {
+			continue
+		}
+		if reviewedTaskRepeat(candidate, next, active) {
+			// An archived review is retried only by an explicit decision.
+			// Silently reactivating it reuses the ledger that just failed.
 			continue
 		}
 		decision, owned := taskTurnDecision(candidate, text, active, next)
