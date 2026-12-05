@@ -6067,6 +6067,14 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 
 	freshBoundary := p.newTaskBoundaryActive()
 	taskCurrent, _, taskOwned := p.taskContinuationFor(text, activeAuthority)
+	if !taskOwned && !freshBoundary {
+		// Repeating a reviewed task's objective does not silently resume its
+		// ledger. Name the decision so the new task is not mistaken for a
+		// continuation of the reviewed one.
+		if reviewed, ok := p.reviewedTaskCandidate(text, activeAuthority); ok {
+			p.publish(Notice{Text: reviewedTaskNotice(reviewed)})
+		}
+	}
 	if taskOwned && p.task.Current != nil {
 		if _, active := p.task.Current(); !active {
 			// Matching a persisted candidate is the activation event. Restore

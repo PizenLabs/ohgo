@@ -59,7 +59,10 @@ checkpoint into the detached archive instead of projecting it as the new
 session's current task. A submitted prompt with the same normalized objective
 and contract may attach the matching resumable task; a different or ambiguous
 prompt starts fresh, and older work remains available through `/task list` and
-`/task resume`. `/new` marks a hard boundary for the first prompt in its new
+`/task resume`. A resumable task whose lifecycle is `NEEDS_REVIEW` is not
+silently reattached: the review ended that attempt without progress, so
+repeating its objective starts a new task and says so, while the reviewed task
+stays explicitly resumable. `/new` marks a hard boundary for the first prompt in its new
 session, so even an exact repeat starts a new task without deleting older work.
 The task layer resolves ownership before workspace prediction or routing. A
 terminal task owns no continuation: a repeated verification prompt reports the
@@ -85,14 +88,17 @@ them.
 | a bare depth request on an open informational task (`more info`, `tell me more`, `go deeper`) | the same task continues with its evidence and subject; the request adds depth instead of archiving the task and starting an empty one that repeats the investigation. A request that names a subject (`more info about the auth flow`) is a new objective |
 | the same objective submitted again while the task is open | the same task continues only when the prompt states the objective or the role changed; otherwise it is routed as a new request |
 | the same objective submitted again after the task finished | a new invocation: the terminal task is archived with its proof and a new task identity starts |
-| exact same normalized objective and contract with no live task | the matching resumable task attaches because of the submitted intent; an ambiguous or merely related prompt does not |
+| exact same normalized objective and contract with no live task, task not in review | the matching resumable task attaches because of the submitted intent; an ambiguous or merely related prompt does not |
+| exact same objective with no live task and a `NEEDS_REVIEW` archive | a new task starts and the notice names the reviewed task; retrying it is `/task resume` |
 | continuation wording with no live task | it is an ordinary request, not a silent resurrection of archived work; detached work needs `/task resume` |
 
 The session's workspace is the authority for the session. It is never evidence
 that an open task may run under it; 2.1 restores the task's contract before the
 model is asked. A merely related prompt does not re-attach archived work. The
 only implicit archived-task match is the same normalized objective with the same
-contract kind; vague continuation wording still requires `/task resume`.
+contract kind; a `NEEDS_REVIEW` result is excluded because repeating a reviewed
+objective is a retry decision, and vague continuation wording still requires
+`/task resume`.
 
 An implementation delta belongs to the objective already in progress. When the
 open contract is a mutation objective under BUILD and the next prompt carries no

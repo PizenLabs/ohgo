@@ -84,9 +84,25 @@ type PlanReporter interface {
 	OpenPlanItems() []string
 }
 
-// isPlanTool reports whether a tool is plan bookkeeping.
+// isPlanTool reports whether a tool is plan bookkeeping and nothing else.
+//
+// A tool that also observes the repository (investigate) is evidence even when
+// it carries a plan class. Treating it as bookkeeping withheld one of the
+// strongest read capabilities from a refused plan's reopened surface.
 func isPlanTool(tool Tool) bool {
-	return tool != nil && HasActionClass(tool, ActionPlan)
+	if tool == nil {
+		return false
+	}
+	classes := ToolActionClasses(tool)
+	if len(classes) == 0 {
+		return false
+	}
+	for _, class := range classes {
+		if class != ActionPlan {
+			return false
+		}
+	}
+	return true
 }
 
 // toolNamed returns the capability with the given wire name, or nil.
@@ -126,22 +142,27 @@ func withoutPlanTools(tools []Tool) []Tool {
 	return out
 }
 
-// planEvidenceOutcome reports whether a successful tool outcome observed the
-// subject rather than merely listing it or updating control state. A directory
-// listing, a task-plan update, and the plan itself cannot support or refute a
-// claim; allowing them to pay the debt would re-open the plan surface with the
-// same unsupported claims.
-func planEvidenceOutcome(outcome ToolOutcome) bool {
-	if outcome.Result.IsError || outcome.ToolName == AnswerPlanToolName {
+// planEvidenceOutcome reports whether a successful tool outcome can pay a
+// refused plan's evidence debt.
+//
+// The capability's declared operations decide, not its wire name: a shell that
+// ran a read command and a structural explorer observe the repository even
+// though their names are not on a list, while a plan update or an artifact
+// write observes nothing. The claim audit remains the authority on whether the
+// observation actually supports each claim.
+func planEvidenceOutcome(tool Tool, outcome ToolOutcome) bool {
+	if outcome.Result.IsError || outcome.Refused() || outcome.Result.Rejected() {
 		return false
 	}
-	switch outcome.ToolName {
-	case "read", "grep", "glob", "structure", "investigate",
-		"symbols", "refs", "graph", "search", "retrieve", "web_fetch", "verify":
-		return true
-	default:
+	if tool == nil || tool.Name() == AnswerPlanToolName || isPlanTool(tool) {
 		return false
 	}
+	for _, op := range ToolOperations(tool) {
+		if op == contract.OpRead {
+			return true
+		}
+	}
+	return false
 }
 
 // OpenPlanTools returns the plan-owning tools that still have open items.

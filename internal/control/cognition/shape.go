@@ -1525,7 +1525,11 @@ func requiredKnowledge(shape TaskShape, intent contract.IntentContract) []Knowle
 		if shape.RepositoryScope && (!shape.VCSInspection || structuralAnalysisRequested(shape.Objective)) {
 			add("repository_overview", "the answer is about the repository")
 			if shape.BroadRepositoryAnalysis {
-				add("repository_survey", "a broad overview needs source content and either a followed dependency or the repository's parsed structure")
+				survey := "a broad overview needs source content and either a followed dependency or the repository's parsed structure"
+				if !shape.RepositoryFacts.HasSourceCode() {
+					survey = "a broad overview of a workspace without source files needs a complete file inventory (run structure with view=overview) or documentation content"
+				}
+				add("repository_survey", survey)
 			}
 		}
 		if shape.VCSInspection {

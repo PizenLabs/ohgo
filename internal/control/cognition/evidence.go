@@ -781,7 +781,7 @@ func (s *EvidenceState) Satisfied(key string, execution ExecutionState) bool {
 		value := strings.TrimPrefix(key, "target_coordinates:")
 		return s.containsEvidence("symbol", value)
 	case key == "repository_overview":
-		return s.hasRepositoryOverview()
+		return s.hasRepositoryOverview(s.Facts)
 	case key == "repository_survey":
 		return s.hasRepositorySurvey(s.Facts)
 	case key == "implementation_observation":
@@ -857,7 +857,7 @@ func (s *EvidenceState) hasAnyExact() bool {
 // from filenames alone. A file read or a search that returned matching
 // content is the minimum needed to support a content claim; symbols may
 // establish coordinates for a structural answer.
-func (s *EvidenceState) hasRepositoryOverview() bool {
+func (s *EvidenceState) hasRepositoryOverview(facts RepositoryFacts) bool {
 	for _, item := range s.Items {
 		switch item.Status {
 		case StatusConflicting, StatusUnknown, StatusRequired:
@@ -879,13 +879,35 @@ func (s *EvidenceState) hasRepositoryOverview() bool {
 		case strings.HasPrefix(item.ID, "structure:"), strings.HasPrefix(item.ID, "graph:"),
 			strings.HasPrefix(item.ID, "refs:"):
 			// A structural edge binds two code endpoints and carries content;
-			// an inventory alone does not.
+			// an inventory alone does not. A workspace with no source code has
+			// no endpoints to bind: its complete inventory is the parsed
+			// structure, and demanding content would make the overview
+			// unsatisfiable for an asset-only repository.
 			if itemHasFacet(item, FacetRelationship) || relationshipTextEvidence(item) {
+				return true
+			}
+			if !facts.HasSourceCode() && completeStructuralInventory(item) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// completeStructuralInventory reports a structural observation that enumerated
+// the whole workspace with nothing excluded or truncated. It is the structural
+// fact a source-free repository can produce.
+func completeStructuralInventory(item EvidenceItem) bool {
+	if item.Status == StatusConflicting || item.Status == StatusUnknown || item.Status == StatusRequired {
+		return false
+	}
+	if item.Source.InventoryCompleteness != "COMPLETE" {
+		return false
+	}
+	if item.Source.ScopeCompleteness != "COMPLETE" {
+		return false
+	}
+	return !item.Source.Truncated
 }
 
 // hasImplementationObservation reports whether at least one source-content
@@ -930,6 +952,7 @@ func (s *EvidenceState) hasImplementationObservation() bool {
 // documentation rather than implementation.
 func (s *EvidenceState) hasRepositorySurvey(facts RepositoryFacts) bool {
 	content, implementation, structure := 0, 0, 0
+	inventory := false
 	for _, item := range s.Items {
 		if item.Status == StatusConflicting || item.Status == StatusUnknown || item.Status == StatusRequired {
 			continue
@@ -955,7 +978,17 @@ func (s *EvidenceState) hasRepositorySurvey(facts RepositoryFacts) bool {
 			if structuralObservationIsFactual(item) {
 				structure++
 			}
+			if !facts.HasSourceCode() && completeStructuralInventory(item) {
+				inventory = true
+			}
 		}
+	}
+	if !facts.HasSourceCode() && inventory {
+		// There is no declaration or edge to observe in a source-free
+		// workspace. A complete inventory is its parsed structure, so a
+		// broad account can rest on the inventory and any readable
+		// documentation the model also chose to inspect.
+		return true
 	}
 	if content == 0 {
 		return false

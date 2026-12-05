@@ -978,7 +978,7 @@ func EvaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 		result.Stage = StageExplore
 		for _, requirement := range missing {
 			result.Missing = append(result.Missing, requirement.Key)
-			result.Next = append(result.Next, nextEvidence(requirement.Key))
+			result.Next = append(result.Next, nextRequiredEvidence(shape, requirement.Key))
 			if requirement.Reason != "" {
 				result.Reasons = append(result.Reasons, requirement.Reason)
 			}
@@ -1407,45 +1407,10 @@ func missingForAction(shape TaskShape, evidence *EvidenceState, execution Execut
 		}
 		missing = append(missing, requirement)
 	}
-	if requirement, ok := testSurveyRequirement(shape, evidence); ok {
-		missing = append(missing, requirement)
-	}
 	if requirement, ok := testBehaviorRequirement(shape, evidence); ok {
 		missing = append(missing, requirement)
 	}
 	return missing
-}
-
-// testSurveyRequirement reports the semantic test-inventory query a broad
-// survey owes when the overview already counted test files.
-//
-// A metadata count is enough to know tests exist and not enough to describe
-// them. Without this requirement a project account could stop at
-// "test_files: 5" and then claim tests are absent or unexamined while the
-// inventory already named them. A partial tests view still satisfies the
-// acquisition: the point is to observe the semantic inventory, not to pretend
-// an unparsed snapshot is complete.
-func testSurveyRequirement(shape TaskShape, evidence *EvidenceState) (Requirement, bool) {
-	if evidence == nil || shape.Kind != contract.ObjectiveInformational ||
-		!shape.RepositoryScope || !shape.BroadRepositoryAnalysis {
-		return Requirement{}, false
-	}
-	for _, need := range shape.RequiredKnowledge {
-		if need.Key == "test_inventory" {
-			// The request already asked about tests; its complete-inventory
-			// requirement is stricter and owns the acquisition.
-			return Requirement{}, false
-		}
-	}
-	summary := evidence.ClaimSummary()
-	if summary.TestInventory != "NOT_QUERIED" || !summary.TestFilesKnown || summary.TestFiles <= 0 {
-		return Requirement{}, false
-	}
-	return Requirement{
-		Key: "test_inventory_observed",
-		Reason: "the overview reports " + itoa(summary.TestFiles) +
-			" test file(s); query structure view=tests before describing the suite or its absence",
-	}, true
 }
 
 // testBehaviorRequirement reports the one test-source observation a broad
@@ -1459,6 +1424,13 @@ func testSurveyRequirement(shape TaskShape, evidence *EvidenceState) (Requiremen
 func testBehaviorRequirement(shape TaskShape, evidence *EvidenceState) (Requirement, bool) {
 	if evidence == nil || shape.Kind != contract.ObjectiveInformational ||
 		!shape.RepositoryScope || !shape.BroadRepositoryAnalysis {
+		return Requirement{}, false
+	}
+	// A general project account does not owe a test story. Only a request
+	// that asks about tests makes the suite part of the deliverable; without
+	// this gate a broad analysis that happened to inventory test files was
+	// forced to read one, and a model that did not was closed as stalled.
+	if !wantsTestInventory(shape.Objective) && !testAbsenceQuestion(shape.Objective) {
 		return Requirement{}, false
 	}
 	summary := evidence.ClaimSummary()
@@ -1525,6 +1497,22 @@ func refusalSuffix(record FailureRecord) string {
 		return ""
 	}
 	return ", " + itoa(record.Refusals) + " identical refusal(s)"
+}
+
+// nextRequiredEvidence is nextEvidence with the workspace capability facts.
+//
+// A source-free workspace has no entry point to read and no import to follow.
+// Telling the model to do either is a dead end; its complete inventory is the
+// structural observation the requirement asks for.
+func nextRequiredEvidence(shape TaskShape, key string) string {
+	if shape.RepositoryFacts.HasSourceCode() {
+		return nextEvidence(key)
+	}
+	switch key {
+	case "repository_overview", "repository_survey":
+		return "run the structure tool with view=overview, then read any documentation or configuration it lists; a workspace without source files has no entry point to follow, so a complete file inventory is its repository structure"
+	}
+	return nextEvidence(key)
 }
 
 // nextEvidence renders the highest-value next observation for a requirement.
