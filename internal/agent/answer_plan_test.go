@@ -418,14 +418,15 @@ func TestAcceptedPlanConstrainsFinalAnswerWording(t *testing.T) {
 		Project: func(agent.ProjectionRequest) agent.ProjectionResult {
 			return agent.ProjectionResult{Report: agent.ProjectionReport{AnswerEligible: true, Stage: "answer"}}
 		},
-		Authorize:                 allowRead{},
-		MaxTurns:                  8,
-		AnswerPlanRequest:         "Plan first.",
-		AnswerPlanEvidenceRequest: "Read the missing evidence.",
-		AnswerPlanLedgerRequest:   "Accepted plan ledger:\n{{claims}}",
-		CompletionReviewRequest:   "Completion review: {{reason}}",
-		RepairRequest:             "Repair:\n{{repairs}}\n\n{{reason}}",
-		CorrectionAnswerRequest:   "Write the final answer from the accepted plan.",
+		Authorize:                  allowRead{},
+		MaxTurns:                   8,
+		AnswerPlanRequest:          "Plan first.",
+		AnswerPlanEvidenceRequest:  "Read the missing evidence.",
+		AnswerPlanLedgerRequest:    "Accepted plan ledger:\n{{claims}}",
+		CompletionReviewRequest:    "Completion review: {{reason}}",
+		RepairRequest:              "Repair:\n{{repairs}}\n\n{{reason}}",
+		ConformanceRevisionRequest: "Revise with the accepted wording:\n{{repairs}}\n\n{{reason}}",
+		CorrectionAnswerRequest:    "Write the final answer from the accepted plan.",
 	})
 	if err != nil {
 		t.Fatalf("agent.New: %v", err)
