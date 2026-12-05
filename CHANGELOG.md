@@ -7,6 +7,12 @@ immutable.
 
 ### Changed
 
+- Repeating the objective of a task that a previous process ended in
+  `NEEDS_REVIEW` now starts a new task and names the reviewed one, instead of
+  silently resuming its ledger and failure history. The reviewed task stays
+  resumable through `/task resume`. An open task in the same session keeps its
+  ordinary continuation contract, so repeated turns on one live objective still
+  preserve identity.
 - AUTO reasoning resolves against the model that will receive each request,
   not the harness's last assignment. A model switch or tool-boundary handoff
   selects from the new model's own ladder, an explicit level the current model
