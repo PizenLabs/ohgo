@@ -614,7 +614,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 			"the last observation added no new evidence; repeating the same coordinate cannot close the remaining gap")
 		if len(suff.Next) == 0 {
 			for _, missing := range suff.Missing {
-				suff.Next = append(suff.Next, nextEvidence(missing))
+				suff.Next = append(suff.Next, nextRequiredEvidence(shape, missing))
 			}
 		}
 	}

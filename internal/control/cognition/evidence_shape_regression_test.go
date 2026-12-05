@@ -600,3 +600,46 @@ func TestDocumentationSubjectStillNarrows(t *testing.T) {
 	}
 	requireNeed(t, shape, "repository_survey", false)
 }
+
+// A workspace with no source files cannot produce source content or a
+// declaration graph. Its parsed structure is the complete file inventory, so a
+// broad account must be able to rest on it; otherwise the requirement is
+// unsatisfiable for an asset-only repository and the run closes as stalled.
+func TestSourceFreeCompleteInventorySatisfiesRepositorySurvey(t *testing.T) {
+	const prompt = "Investigate this project and analyze what this project is about?"
+	_, shape := regressionShapeAs(prompt, RepositoryFacts{}, "fuzz")
+	if !shape.BroadRepositoryAnalysis {
+		t.Fatalf("a project-wide account was not classified as broad: %+v", shape)
+	}
+	requireNeed(t, shape, "repository_overview", true)
+	requireNeed(t, shape, "repository_survey", true)
+
+	complete := structureTestOutcome("structure-1", "overview", map[string]any{
+		"view": "overview", "graph_state": "CURRENT",
+		"complete": true, "scope_complete": true,
+		"inventory_complete": true, "structural_complete": true,
+		"truncated": false, "files": 1, "source_files": 0, "symbols": 0,
+	})
+	state := claimState(t, shape, complete)
+	if !state.Satisfied("repository_overview", ExecutionState{}) {
+		t.Fatalf("a complete source-free inventory did not satisfy repository_overview: %+v", state.Items)
+	}
+	if !state.Satisfied("repository_survey", ExecutionState{}) {
+		t.Fatalf("a complete source-free inventory did not satisfy repository_survey: %+v", state.Items)
+	}
+
+	// A truncated or scope-incomplete snapshot observed part of the tree. It
+	// cannot stand in for the repository's structure.
+	partial := claimState(t, shape, structureTestOutcome("structure-2", "overview", map[string]any{
+		"view": "overview", "graph_state": "CURRENT",
+		"complete": true, "scope_complete": false,
+		"inventory_complete": true, "structural_complete": true,
+		"truncated": true, "files": 1, "source_files": 0, "symbols": 0,
+	}))
+	if partial.Satisfied("repository_overview", ExecutionState{}) {
+		t.Fatal("a truncated inventory satisfied repository_overview")
+	}
+	if partial.Satisfied("repository_survey", ExecutionState{}) {
+		t.Fatal("a truncated inventory satisfied repository_survey")
+	}
+}

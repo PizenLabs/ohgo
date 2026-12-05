@@ -9,6 +9,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
 	exectools "github.com/PizenLabs/ohgo/internal/execution/tools"
+	"github.com/PizenLabs/ohgo/internal/jsonschema"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
 
@@ -166,8 +167,10 @@ func TestAnswerPlanGateRunsBeforeProse(t *testing.T) {
 // A refused plan leaves an evidence debt. The next request offers evidence
 // tools only; prose without an observation is withheld as narration and the
 // debt survives, so the model cannot re-plan the same claims or publish prose
-// before reading the subjects the refusal named.
-func TestRefusedAnswerPlanKeepsEvidenceSurfaceUntilRead(t *testing.T) {
+// before reading the subjects the refusal named. The debt is paid by a
+// successful read-capable observation, not by a tool name on a list: the claim
+// audit, not the predicate, decides whether the observation supports the claim.
+func TestRefusedAnswerPlanKeepsEvidenceSurfaceUntilObservation(t *testing.T) {
 	script := []ai.AssistantMessage{
 		{
 			Content: []ai.ContentBlock{ai.ToolCall{
@@ -188,14 +191,6 @@ func TestRefusedAnswerPlanKeepsEvidenceSurfaceUntilRead(t *testing.T) {
 				ID:        "ls-1",
 				Name:      "ls",
 				Arguments: map[string]any{"path": "."},
-			}},
-			StopReason: ai.StopToolUse,
-		},
-		{
-			Content: []ai.ContentBlock{ai.ToolCall{
-				ID:        "read-1",
-				Name:      "read",
-				Arguments: map[string]any{"path": "README.md"},
 			}},
 			StopReason: ai.StopToolUse,
 		},
@@ -222,24 +217,20 @@ func TestRefusedAnswerPlanKeepsEvidenceSurfaceUntilRead(t *testing.T) {
 			if index >= len(script) {
 				t.Fatalf("provider request %d exceeded the script", index+1)
 			}
-			if index == 1 || index == 2 || index == 3 {
-				for _, tool := range req.Tools {
-					if tool.Name == agent.AnswerPlanToolName {
-						t.Fatalf("request %d offered the plan tool while evidence was owed", index+1)
-					}
+			offered := false
+			for _, tool := range req.Tools {
+				offered = offered || tool.Name == agent.AnswerPlanToolName
+			}
+			if index == 1 || index == 2 {
+				if offered {
+					t.Fatalf("request %d offered the plan tool while evidence was owed", index+1)
 				}
 				if req.ToolChoice.Type != "any" {
 					t.Fatalf("request %d tool choice = %q, want any while evidence was owed", index+1, req.ToolChoice.Type)
 				}
 			}
-			if index == 4 {
-				found := false
-				for _, tool := range req.Tools {
-					found = found || tool.Name == agent.AnswerPlanToolName
-				}
-				if !found {
-					t.Fatalf("plan tool did not return after the evidence read")
-				}
+			if index == 3 && !offered {
+				t.Fatalf("plan tool did not return after the evidence observation")
 			}
 			return ai.NewCompletedStream(script[index]), nil
 		},
@@ -266,7 +257,7 @@ func TestRefusedAnswerPlanKeepsEvidenceSurfaceUntilRead(t *testing.T) {
 	loop.SetAnswerPlanReview(func(turns []agent.Turn, plan agent.AnswerPlan) []contract.GroundingIssue {
 		for _, turn := range turns {
 			for _, outcome := range turn.Results {
-				if outcome.ToolName == "read" && !outcome.Result.IsError {
+				if outcome.ToolName == "ls" && !outcome.Result.IsError {
 					return nil
 				}
 			}
@@ -288,11 +279,11 @@ func TestRefusedAnswerPlanKeepsEvidenceSurfaceUntilRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if requests.Load() != 6 {
-		t.Fatalf("provider requests = %d, want plan, prose, ls, read, plan, answer (6)", requests.Load())
+	if requests.Load() != 5 {
+		t.Fatalf("provider requests = %d, want plan, prose, ls, plan, answer (5)", requests.Load())
 	}
-	if len(turns) != 6 {
-		t.Fatalf("turns = %d, want 6", len(turns))
+	if len(turns) != 5 {
+		t.Fatalf("turns = %d, want 5", len(turns))
 	}
 	if turns[1].Answer != agent.AnswerNarration {
 		t.Fatalf("pre-evidence prose disposition = %s, want narration", turns[1].Answer)
@@ -303,14 +294,11 @@ func TestRefusedAnswerPlanKeepsEvidenceSurfaceUntilRead(t *testing.T) {
 	if turns[2].Results[0].ToolName != "ls" || turns[2].Results[0].Result.IsError {
 		t.Fatalf("listing observation = %+v, want a successful ls", turns[2].Results[0])
 	}
-	if turns[3].Results[0].ToolName != "read" || turns[3].Results[0].Result.IsError {
-		t.Fatalf("read observation = %+v, want a successful read", turns[3].Results[0])
+	if turns[3].Results[0].Result.IsError {
+		t.Fatalf("plan after evidence was refused: %+v", turns[3].Results[0].Result)
 	}
-	if turns[4].Results[0].Result.IsError {
-		t.Fatalf("plan after evidence was refused: %+v", turns[4].Results[0].Result)
-	}
-	if turns[5].Answer != agent.AnswerCommitted {
-		t.Fatalf("final disposition = %s, want committed", turns[5].Answer)
+	if turns[4].Answer != agent.AnswerCommitted {
+		t.Fatalf("final disposition = %s, want committed", turns[4].Answer)
 	}
 }
 
@@ -509,5 +497,203 @@ func TestAnswerPlanGatePublishesProseOutsideAnswerBoundary(t *testing.T) {
 	}
 	if got := turns[0].Assistant.Text(); got != "Hello." {
 		t.Fatalf("answer = %q, want Hello.", got)
+	}
+}
+
+// shellObserveTool is a shell capability whose read command observed a file.
+// It declares execution, not observation, so the evidence-debt predicate must
+// follow the capability's operations rather than a hardcoded wire-name list.
+type shellObserveTool struct{ evidenceReadTool }
+
+func (shellObserveTool) Name() string        { return "bash" }
+func (shellObserveTool) Description() string { return "run a shell command" }
+func (shellObserveTool) ActionClasses() []agent.ActionClass {
+	return []agent.ActionClass{agent.ActionExecute}
+}
+
+func (shellObserveTool) Parameters() *jsonschema.Schema {
+	return jsonschema.MustCompile([]byte(`{
+		"type":"object",
+		"properties":{"command":{"type":"string"}},
+		"required":["command"]
+	}`))
+}
+
+// A refused plan is paid by any successful read-capable observation, not only
+// by the wire names a predicate enumerates. A shell read observes the
+// repository; withholding the plan after it would leave a shell-only model
+// unable to re-audit the claim it just supported.
+func TestRefusedAnswerPlanDebtPaidByShellObservation(t *testing.T) {
+	plan := func(id string) ai.AssistantMessage {
+		return ai.AssistantMessage{Content: []ai.ContentBlock{ai.ToolCall{
+			ID: id, Name: agent.AnswerPlanToolName,
+			Arguments: map[string]any{"claims": []any{"The project is a Go coding agent."}},
+		}}, StopReason: ai.StopToolUse}
+	}
+	script := []ai.AssistantMessage{
+		plan("plan-1"),
+		{Content: []ai.ContentBlock{ai.ToolCall{
+			ID:        "shell-1",
+			Name:      "bash",
+			Arguments: map[string]any{"command": "cat README.md"},
+		}}, StopReason: ai.StopToolUse},
+		plan("plan-2"),
+		{Content: []ai.ContentBlock{ai.TextContent{Text: "The project is a Go coding agent."}},
+			StopReason: ai.StopEndTurn},
+	}
+	var requests atomic.Int64
+	loop, err := agent.New(agent.Config{
+		Model: ai.Model{ID: "m", Provider: "p"},
+		Stream: func(_ context.Context, req ai.Request) (*ai.Stream, error) {
+			index := int(requests.Add(1)) - 1
+			if index >= len(script) {
+				t.Fatalf("provider request %d exceeded the script", index+1)
+			}
+			offered := false
+			for _, tool := range req.Tools {
+				offered = offered || tool.Name == agent.AnswerPlanToolName
+			}
+			switch index {
+			case 1:
+				if offered {
+					t.Fatalf("evidence request offered the plan tool")
+				}
+				if req.ToolChoice.Type != "any" {
+					t.Fatalf("evidence request tool choice = %q, want any", req.ToolChoice.Type)
+				}
+			case 2:
+				if !offered {
+					t.Fatalf("plan tool did not return after the shell observation")
+				}
+			}
+			return ai.NewCompletedStream(script[index]), nil
+		},
+		Tools: []agent.Tool{shellObserveTool{}, exectools.NewPrepareAnswerTool()},
+		Project: func(agent.ProjectionRequest) agent.ProjectionResult {
+			return agent.ProjectionResult{Report: agent.ProjectionReport{
+				AnswerEligible: true,
+				Stage:          "answer",
+			}}
+		},
+		Authorize:                 allowRead{},
+		MaxTurns:                  8,
+		AnswerPlanRequest:         "Call prepare_answer before writing the answer.",
+		AnswerPlanEvidenceRequest: "Read the missing evidence.",
+		AnswerPlanLedgerRequest:   "Accepted plan ledger:\n{{claims}}",
+		CompletionReviewRequest:   "Runtime completion review: {{reason}}.",
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	loop.SetAnswerPlanReview(func(turns []agent.Turn, plan agent.AnswerPlan) []contract.GroundingIssue {
+		for _, turn := range turns {
+			for _, outcome := range turn.Results {
+				if outcome.ToolName == "bash" && !outcome.Result.IsError {
+					return nil
+				}
+			}
+		}
+		return []contract.GroundingIssue{{
+			Code:        "unsupported_implementation_claim",
+			Detail:      "the project status has no source observation",
+			Claim:       plan.Claims[0],
+			Requirement: "source content for the named component",
+			Action:      "read the component or narrow the status claim",
+		}}
+	})
+	loop.SetAnswerReview(func([]agent.Turn, string) string { return "" })
+
+	turns, err := loop.Run(context.Background(), []agent.Message{
+		agent.UserMessage{Text: "what is this project?"},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if requests.Load() != 4 {
+		t.Fatalf("provider requests = %d, want plan, bash, plan, answer (4)", requests.Load())
+	}
+	if len(turns) != 4 {
+		t.Fatalf("turns = %d, want 4", len(turns))
+	}
+	if turns[2].Results[0].Result.IsError {
+		t.Fatalf("plan after the shell observation was refused: %+v", turns[2].Results[0].Result)
+	}
+	if turns[3].Answer != agent.AnswerCommitted {
+		t.Fatalf("final disposition = %s, want committed", turns[3].Answer)
+	}
+}
+
+// A host without a projector still enforces the plan gate. Before the gate was
+// shared, a refused plan left prepare_answer offered, so the model could
+// resubmit the identical unsupported plan on every turn until the run stalled
+// with no observation recorded.
+func TestRefusedAnswerPlanWithheldWithoutProjector(t *testing.T) {
+	plan := func(id string) ai.AssistantMessage {
+		return ai.AssistantMessage{Content: []ai.ContentBlock{ai.ToolCall{
+			ID: id, Name: agent.AnswerPlanToolName,
+			Arguments: map[string]any{"claims": []any{"The project is a Go coding agent."}},
+		}}, StopReason: ai.StopToolUse}
+	}
+	answer := ai.AssistantMessage{
+		Content:    []ai.ContentBlock{ai.TextContent{Text: "The project is a Go coding agent."}},
+		StopReason: ai.StopEndTurn,
+	}
+	// The withheld plan is retried until the bounded recovery asks for prose;
+	// every one of those requests must still withhold the plan tool.
+	script := []ai.AssistantMessage{plan("plan-1"), plan("plan-2"), answer, answer, answer}
+	var requests atomic.Int64
+	loop, err := agent.New(agent.Config{
+		Model: ai.Model{ID: "m", Provider: "p"},
+		Stream: func(_ context.Context, req ai.Request) (*ai.Stream, error) {
+			index := int(requests.Add(1)) - 1
+			if index >= len(script) {
+				t.Fatalf("provider request %d exceeded the script", index+1)
+			}
+			for _, tool := range req.Tools {
+				if index > 0 && tool.Name == agent.AnswerPlanToolName {
+					t.Fatalf("request %d offered the plan tool while evidence was owed", index+1)
+				}
+			}
+			if index == 1 && req.ToolChoice.Type != "any" {
+				t.Fatalf("evidence request tool choice = %q, want any", req.ToolChoice.Type)
+			}
+			return ai.NewCompletedStream(script[index]), nil
+		},
+		Tools:                     []agent.Tool{evidenceReadTool{}, exectools.NewPrepareAnswerTool()},
+		Authorize:                 allowRead{},
+		MaxTurns:                  8,
+		AnswerPlanRequest:         "Call prepare_answer before writing the answer.",
+		AnswerPlanEvidenceRequest: "Read the missing evidence.",
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	loop.SetAnswerPlanReview(func(turns []agent.Turn, plan agent.AnswerPlan) []contract.GroundingIssue {
+		return []contract.GroundingIssue{{
+			Code:        "unsupported_implementation_claim",
+			Detail:      "the project status has no source observation",
+			Claim:       plan.Claims[0],
+			Requirement: "source content for the named component",
+			Action:      "read the component or narrow the status claim",
+		}}
+	})
+	loop.SetAnswerReview(func([]agent.Turn, string) string { return "" })
+
+	turns, err := loop.Run(context.Background(), []agent.Message{
+		agent.UserMessage{Text: "what is this project?"},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(turns) < 2 {
+		t.Fatalf("turns = %d, want the repeated plan recorded", len(turns))
+	}
+	second := turns[1].Results[0].Result
+	if strings.Contains(second.Text, "answer plan refused") {
+		t.Fatalf("the refused plan executed again instead of being withheld: %q", second.Text)
+	}
+	if !strings.Contains(second.Text, "not offered") ||
+		!strings.Contains(second.Text, "previous answer plan was refused") {
+		t.Fatalf("withheld plan refusal does not name the debt: %q", second.Text)
 	}
 }
