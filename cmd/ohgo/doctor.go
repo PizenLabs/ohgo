@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sort"
 	"strings"
@@ -369,13 +370,17 @@ func collectDoctorReports(cmd *cobra.Command) []doctorReport {
 // collectDoctorDiagnosis runs every check and collects the drill-down detail
 // from the same live composition.
 func collectDoctorDiagnosis(cmd *cobra.Command) doctorDiagnosis {
-	return collectDiagnosis(flagValue(cmd, "model"), ai.NewRegistry())
+	return collectDiagnosis(flagValue(cmd, "model"), ai.NewRegistry(), flagValue(cmd, "dir"))
 }
 
 // collectDiagnosis returns the checks plus the tool and intelligence detail a
 // drill-down may render. The harness and the CLI both call it, so the summary
 // and the drill-down describe the same live composition.
-func collectDiagnosis(modelFlag string, registry *ai.Registry) doctorDiagnosis {
+//
+// rootFlag is the global --dir value. An empty value means the process working
+// directory. Doctor must diagnose the directory the user selected: a report
+// that names one directory while inspecting another is worse than no report.
+func collectDiagnosis(modelFlag string, registry *ai.Registry, rootFlag string) doctorDiagnosis {
 	var reports []doctorReport
 	add := func(section doctorSection, name string, status doctorStatus, detail, verbose string) {
 		reports = append(reports, doctorReport{
@@ -383,12 +388,30 @@ func collectDiagnosis(modelFlag string, registry *ai.Registry) doctorDiagnosis {
 		})
 	}
 
-	cwd, err := os.Getwd()
-	if err != nil {
-		add(doctorSectionWorkspace, "workdir", doctorStatusError,
-			fmt.Sprintf("cannot locate working directory: %v", err), "")
-		cwd = "."
+	cwd := strings.TrimSpace(rootFlag)
+	workdirOK := true
+	if cwd != "" {
+		abs, err := filepath.Abs(cwd)
+		if err != nil {
+			add(doctorSectionWorkspace, "workdir", doctorStatusError,
+				fmt.Sprintf("cannot resolve working directory: %v", err), "")
+			cwd = "."
+			workdirOK = false
+		} else {
+			cwd = abs
+		}
 	} else {
+		got, err := os.Getwd()
+		if err != nil {
+			add(doctorSectionWorkspace, "workdir", doctorStatusError,
+				fmt.Sprintf("cannot locate working directory: %v", err), "")
+			cwd = "."
+			workdirOK = false
+		} else {
+			cwd = got
+		}
+	}
+	if workdirOK {
 		add(doctorSectionWorkspace, "workdir", doctorStatusOK, cwd, "")
 	}
 

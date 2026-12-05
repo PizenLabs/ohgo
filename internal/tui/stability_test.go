@@ -104,7 +104,7 @@ func TestThoughtHeaderIsMinimalAndExpandable(t *testing.T) {
 // badge had to middle-truncate it. Summary stays bounded; Invocation is the
 // recoverable form the expansion renders.
 func TestExpandedToolShowsFullPath(t *testing.T) {
-	full := "/Users/anvndev/Documents/Project/Golang/go-ecommerce/src/components/checkout/validators/payment.ts"
+	full := "/Users/dev/Documents/Project/Golang/go-ecommerce/src/components/checkout/validators/payment.ts"
 	if got := ToolSummaryForCall("read", map[string]any{"path": full}); got != "read "+full {
 		t.Fatalf("summary = %q, want the complete target", got)
 	}
@@ -135,7 +135,7 @@ func TestExpandedToolShowsFullPath(t *testing.T) {
 // does not fit wraps instead of being middle-cut, while a short path keeps the
 // existing single-row identity.
 func TestExpandedDiffShowsFullPath(t *testing.T) {
-	long := "/Users/anvndev/Documents/Project/Golang/go-ecommerce/backend/services/checkout/internal/domain/order/aggregate/order_aggregate.go"
+	long := "/Users/dev/Documents/Project/Golang/go-ecommerce/backend/services/checkout/internal/domain/order/aggregate/order_aggregate.go"
 	s := New()
 	s.Apply(TerminalResized{Width: 60, Height: 30})
 	now := time.Now()
@@ -154,7 +154,7 @@ func TestExpandedDiffShowsFullPath(t *testing.T) {
 	if strings.Contains(out, "…") {
 		t.Fatalf("expanded diff path was abbreviated:\n%s", out)
 	}
-	if !strings.Contains(out, "/Users/anvndev/Documents/Project/Golang") {
+	if !strings.Contains(out, "/Users/dev/Documents/Project/Golang") {
 		t.Fatalf("expanded diff lost the path head:\n%s", out)
 	}
 	if !strings.Contains(out, "order_aggregate.go") {

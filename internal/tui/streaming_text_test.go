@@ -31,7 +31,7 @@ func TestStreamingTextPreservesCodeAndExactStrings(t *testing.T) {
 	inputs := []string{
 		"```\nteh recieve\n```",
 		"`teh recieve`",
-		"read /Users/teh/project/recieve.go",
+		"read /Users/dev/project/recieve.go",
 		"see https://teh.example/recieve?teh=1",
 		"a **bold** and `teh` mix",
 	}

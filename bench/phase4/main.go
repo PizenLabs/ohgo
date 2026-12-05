@@ -90,7 +90,7 @@ type stage struct {
 }
 
 func main() {
-	root := flag.String("root", "/Users/anvndev/Documents/Project/Golang/ecommerce", "repository root")
+	root := flag.String("root", ".", "repository root")
 	rounds := flag.Int("rounds", 2, "reliability rounds")
 	checks := flag.String("checks", "test,static", "check kinds to run")
 	timeout := flag.Duration("timeout", 2*time.Minute, "per-check timeout")

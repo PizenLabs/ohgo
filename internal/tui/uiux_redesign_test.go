@@ -212,7 +212,7 @@ func TestCancellationLeavesNoLiveTool(t *testing.T) {
 // TestPathTruncationKeepsBasename: a long path is cut in the middle so the
 // operation and the file name both survive, and the result is width-stable.
 func TestPathTruncationKeepsBasename(t *testing.T) {
-	path := "/Users/anvndev/Documents/Project/Golang/go-ecommerce/src/App.tsx"
+	path := "/Users/dev/Documents/Project/Golang/go-ecommerce/src/App.tsx"
 	for width := 12; width <= 50; width++ {
 		got := TruncateMiddleToWidth(path, width)
 		if w := CellWidth(got); w > width {
@@ -328,7 +328,7 @@ func TestCompletedHistoryIsNotRepaintedByTicks(t *testing.T) {
 // TestLongPathSummaryKeepsTarget: the semantic summary keeps the complete
 // target so expansion can reveal it; only the collapsed paint is bounded.
 func TestLongPathSummaryKeepsTarget(t *testing.T) {
-	path := "/Users/anvndev/Documents/Project/Golang/go-ecommerce/src/App.tsx"
+	path := "/Users/dev/Documents/Project/Golang/go-ecommerce/src/App.tsx"
 	got := ToolSummaryForCall("read", map[string]any{"path": path})
 	if got != "read "+path {
 		t.Fatalf("summary = %q, want the complete target", got)

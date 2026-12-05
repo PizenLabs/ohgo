@@ -1,6 +1,6 @@
 # Phase 4 acceptance — Go ecommerce
 
-Repository: `/Users/anvndev/Documents/Project/Golang/ecommerce`
+Repository: `/Users/dev/Documents/Project/Golang/ecommerce`
 
 Commit: `00173f5`
 
