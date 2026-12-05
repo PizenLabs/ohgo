@@ -205,13 +205,13 @@ func TestPlaneEffortOptionsAreModelSpecific(t *testing.T) {
 	})
 	plane.FocusModels()
 	first := plane.EffortOptions()
-	if len(first) != 6 || first[0] != EffortOff || first[1] != "minimal" {
-		t.Fatalf("first options = %v, want off + the first model's ladder", first)
+	if len(first) != 7 || first[0] != EffortAuto || first[1] != EffortOff || first[2] != "minimal" {
+		t.Fatalf("first options = %v, want auto + off + the first model's ladder", first)
 	}
 	plane.Move(1)
 	second := plane.EffortOptions()
-	if len(second) != 3 || second[1] != "standard" || second[2] != "extended" {
-		t.Fatalf("second options = %v, want off + the second model's ladder", second)
+	if len(second) != 4 || second[1] != EffortOff || second[2] != "standard" || second[3] != "extended" {
+		t.Fatalf("second options = %v, want auto + off + the second model's ladder", second)
 	}
 	// Browsing stages no effort: the transaction is empty until a model is
 	// chosen and the flow reaches the effort step.

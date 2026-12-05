@@ -136,7 +136,9 @@ type RoleAssignment struct {
 	// Effort is the effective thinking effort, or "" when none is set.
 	Effort string
 	// Auto reports that the role's effort is selected from the work's demand
-	// rather than a fixed level or the global policy.
+	// rather than a fixed level or the global policy. On an assignment it asks
+	// the authority to preserve or enter Auto mode; on a reported row it is
+	// the effective mode.
 	Auto bool
 	// EffortMode names the authority currently selecting effort: "auto",
 	// "explicit", "off", "invocation", or "global". It is presentation data
@@ -792,13 +794,16 @@ func (p *ModelPlaneState) EffortOptions() []string {
 }
 
 // effortOptions is the ladder a model exposes, derived only from authoritative
-// metadata.
+// metadata. Auto and Off are policy choices, not invented levels: Auto leaves
+// the level to the per-request demand policy, and Off asks the provider to stop
+// reasoning. A model with no ladder offers neither, because the plane has no
+// level to choose and the apply step carries the role's existing mode.
 func effortOptions(model ModelOption) []string {
 	if len(model.ThinkingEfforts) == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(model.ThinkingEfforts)+1)
-	out = append(out, EffortOff)
+	out := make([]string, 0, len(model.ThinkingEfforts)+2)
+	out = append(out, EffortAuto, EffortOff)
 	out = append(out, model.ThinkingEfforts...)
 	return out
 }
@@ -1100,16 +1105,33 @@ func (p *ModelPlaneState) stageEffort() {
 	}
 	p.Stage = PlaneStageEffort
 	p.EffortCursor = 0
-	if role, ok := p.roleByModel(p.ActiveRole); ok && role.Effort != "" {
-		for i, option := range options {
-			if option == role.Effort {
-				p.EffortCursor = i
-				break
+	if index := effortOptionIndex(options, EffortOff); index >= 0 {
+		p.EffortCursor = index
+	}
+	if role, ok := p.roleByModel(p.ActiveRole); ok {
+		switch {
+		case role.Auto:
+			if index := effortOptionIndex(options, EffortAuto); index >= 0 {
+				p.EffortCursor = index
+			}
+		case role.Effort != "":
+			if index := effortOptionIndex(options, role.Effort); index >= 0 {
+				p.EffortCursor = index
 			}
 		}
 	}
 	p.Effort = options[p.EffortCursor]
 	p.ensureModelVisible()
+}
+
+// effortOptionIndex returns the position of a canonical option, or -1.
+func effortOptionIndex(options []string, want string) int {
+	for i, option := range options {
+		if strings.EqualFold(option, want) {
+			return i
+		}
+	}
+	return -1
 }
 
 // PendingAssignment builds the assignment the user is about to apply. It only
@@ -1123,13 +1145,24 @@ func (p *ModelPlaneState) PendingAssignment() (RoleAssignment, bool) {
 		return RoleAssignment{}, false
 	}
 	effort := p.Effort
-	if p.Stage == PlaneStageApply {
+	auto := strings.EqualFold(effort, EffortAuto)
+	if auto {
 		effort = ""
+	}
+	if p.Stage == PlaneStageApply {
+		// A model with no ladder never showed an effort control, so the role's
+		// demand mode is the only thing that can survive the assignment.
+		effort = ""
+		auto = false
+		if role, ok := p.roleByModel(p.ActiveRole); ok && role.Auto {
+			auto = true
+		}
 	}
 	return RoleAssignment{
 		Role:   p.ActiveRole,
 		Model:  p.PendingModel.ID,
 		Effort: effort,
+		Auto:   auto,
 	}, true
 }
 
@@ -1147,10 +1180,16 @@ func (p *ModelPlaneState) Assignment() (RoleAssignment, bool) {
 			role = chosen.Role
 		}
 	}
+	effort := p.Effort
+	auto := strings.EqualFold(effort, EffortAuto)
+	if auto {
+		effort = ""
+	}
 	return RoleAssignment{
 		Role:   role,
 		Model:  model.ID,
-		Effort: p.Effort,
+		Effort: effort,
+		Auto:   auto,
 	}, true
 }
 

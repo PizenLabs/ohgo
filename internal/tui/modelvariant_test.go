@@ -307,12 +307,12 @@ func TestVariantEffortResolvesAgainstTheVariantLadder(t *testing.T) {
 	if plane.Stage != PlaneStageEffort {
 		t.Fatalf("stage = %v, want the effort step for the sibling's ladder", plane.Stage)
 	}
-	if plane.Effort != EffortOff || plane.EffortCursor != 0 {
-		t.Errorf("effort = %q cursor = %d, want the sibling ladder's first option, not the base's level",
+	if plane.Effort != EffortOff || plane.EffortCursor != 1 {
+		t.Errorf("effort = %q cursor = %d, want the sibling ladder's off option, not the base's level",
 			plane.Effort, plane.EffortCursor)
 	}
-	if got := plane.EffortOptions(); len(got) != 2 || got[1] != "ludicrous" {
-		t.Errorf("options = %v, want off + ludicrous", got)
+	if got := plane.EffortOptions(); len(got) != 3 || got[2] != "ludicrous" {
+		t.Errorf("options = %v, want auto + off + ludicrous", got)
 	}
 }
 

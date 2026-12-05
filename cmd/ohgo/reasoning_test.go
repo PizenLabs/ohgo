@@ -112,7 +112,7 @@ func TestAutoReasoningPreservesOverridesAndOmissions(t *testing.T) {
 	}
 
 	unknown := ai.Model{Provider: "test", ID: "unknown", Reasoning: true}
-	h.model = unknown
+	h.applyModel(unknown)
 	h.settings = &config.Settings{}
 	enabled, level = h.reasoningForWork(simple, workspace.AnalyzeRequest("Rename this variable."), nil, unmeteredFacts())
 	if enabled || level != "" {
@@ -121,7 +121,7 @@ func TestAutoReasoningPreservesOverridesAndOmissions(t *testing.T) {
 
 	off := config.Default()
 	off.ReasoningEffort = "off"
-	h.model = model
+	h.applyModel(model)
 	h.settings = &off
 	enabled, level = h.reasoningForWork(simple, workspace.AnalyzeRequest("Rename this variable."), nil, unmeteredFacts())
 	if enabled || level != "" {
@@ -129,7 +129,7 @@ func TestAutoReasoningPreservesOverridesAndOmissions(t *testing.T) {
 	}
 
 	plain := ai.Model{Provider: "test", ID: "plain"}
-	h.model = plain
+	h.applyModel(plain)
 	h.settings = &config.Settings{}
 	enabled, level = h.reasoningForWork(simple, workspace.AnalyzeRequest("Rename this variable."), nil, unmeteredFacts())
 	if enabled || level != "" {

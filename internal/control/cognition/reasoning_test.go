@@ -1,6 +1,7 @@
 package cognition
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/control/contract"
@@ -122,5 +123,100 @@ func TestReasoningSettingRespectsMandatoryAndDisable(t *testing.T) {
 	enabled, level := ReasoningSetting(disable, ReasoningMinimal)
 	if !enabled || level != "none" {
 		t.Fatalf("disable model minimal = %v/%q, want the native disable value", enabled, level)
+	}
+}
+
+// Every demand maps onto the model's own vocabulary. For any model and any
+// valid demand, an enabled setting is one the model publishes (or its native
+// disable token); a value outside the ladder is never returned.
+func TestResolveDemandStaysInsideTheModelsVocabulary(t *testing.T) {
+	models := []ai.Model{
+		reasoningModel("minimal", "low", "medium", "high"),
+		reasoningModel("low", "high"),
+		reasoningModel("high"),
+		reasoningModel(),
+		{Provider: "test", ID: "disable", Reasoning: true, ReasoningDisable: "none"},
+		{Provider: "test", ID: "mandatory", Reasoning: true, ReasoningEfforts: []string{"low", "high"}, ReasoningMandatory: true},
+		{Provider: "test", ID: "plain"},
+	}
+	demands := []ReasoningDemand{ReasoningMinimal, ReasoningModerate, ReasoningHigh}
+	for _, model := range models {
+		for _, demand := range demands {
+			resolution := ResolveDemand(model, demand)
+			if resolution.Effort != "" && !resolvedInsideLadder(model, resolution) {
+				t.Errorf("%s/%s: demand %s resolved to unadvertised %q (ladder %v)",
+					model.Provider, model.ID, demand.Label(), resolution.Effort, model.ReasoningEfforts)
+			}
+			if !resolution.Enabled && resolution.Effort != "" {
+				t.Errorf("%s/%s: omitted setting still carries effort %q", model.Provider, model.ID, resolution.Effort)
+			}
+		}
+	}
+}
+
+// resolvedInsideLadder is the property every demand resolution must hold.
+func resolvedInsideLadder(model ai.Model, resolution ReasoningResolution) bool {
+	if model.ReasoningDisable != "" && strings.EqualFold(resolution.Effort, model.ReasoningDisable) {
+		return true
+	}
+	for _, candidate := range model.ReasoningEfforts {
+		if strings.EqualFold(candidate, resolution.Effort) {
+			return true
+		}
+	}
+	return false
+}
+
+// An explicit level the model does not publish is omitted, not clamped or
+// forwarded. The preference is not rewritten, so it applies again on a model
+// that exposes it.
+func TestResolveExplicitConstrainsToTheModelLadder(t *testing.T) {
+	model := reasoningModel("low", "high")
+	if resolution := ResolveExplicit(model, "medium"); resolution.Enabled || resolution.Effort != "" {
+		t.Fatalf("unsupported explicit level = %+v, want omission", resolution)
+	}
+	if resolution := ResolveExplicit(model, "high"); !resolution.Enabled || resolution.Effort != "high" {
+		t.Fatalf("supported explicit level = %+v, want high", resolution)
+	}
+	if resolution := ResolveExplicit(model, "HIGH"); !resolution.Enabled || resolution.Effort != "high" {
+		t.Fatalf("case-insensitive level = %+v, want the model's own spelling", resolution)
+	}
+
+	// Unknown capability is not proof of absence: the explicit value survives
+	// because the model advertises reasoning, while AUTO still omits.
+	unknown := ai.Model{Provider: "test", ID: "unknown", Reasoning: true}
+	if resolution := ResolveExplicit(unknown, "medium"); !resolution.Enabled || resolution.Effort != "medium" {
+		t.Fatalf("explicit level with no ladder = %+v, want preserved", resolution)
+	}
+	if resolution := ResolveDemand(unknown, ReasoningHigh); resolution.Enabled || resolution.Effort != "" {
+		t.Fatalf("AUTO with no ladder = %+v, want omission", resolution)
+	}
+
+	if resolution := ResolveExplicit(ai.Model{Provider: "test", ID: "plain"}, "high"); resolution.Enabled {
+		t.Fatal("a non-reasoning model accepted an explicit level")
+	}
+}
+
+// A native disable is the provider's own off token. A mandatory model cannot
+// be claimed off, so omission is the only truthful configuration.
+func TestResolveOffUsesNativeDisableOnlyWhenItIsTruthful(t *testing.T) {
+	disable := reasoningModel("low", "high")
+	disable.ReasoningDisable = "none"
+	if resolution := ResolveOff(disable); !resolution.Enabled || resolution.Effort != "none" {
+		t.Fatalf("disable = %+v, want the native off token", resolution)
+	}
+	if resolution := ResolveExplicit(disable, "none"); !resolution.Enabled || resolution.Effort != "none" {
+		t.Fatalf("explicit native disable = %+v, want the native off token", resolution)
+	}
+
+	mandatory := disable
+	mandatory.ReasoningMandatory = true
+	if resolution := ResolveOff(mandatory); resolution.Enabled || resolution.Effort != "" {
+		t.Fatalf("mandatory off = %+v, want omission rather than a false disable", resolution)
+	}
+
+	plain := reasoningModel("low", "high")
+	if resolution := ResolveOff(plain); resolution.Enabled || resolution.Effort != "" {
+		t.Fatalf("off without a native value = %+v, want omission", resolution)
 	}
 }

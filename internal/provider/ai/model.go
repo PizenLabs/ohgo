@@ -1,5 +1,7 @@
 package ai
 
+import "strings"
+
 // Cost is the per-million-token price schedule for one model, in USD.
 //
 // A zero value means "price unknown" and yields a zero computed cost rather
@@ -113,6 +115,38 @@ func (m Model) SupportsImages() bool {
 		}
 	}
 	return false
+}
+
+// NativeEffort returns the model's own spelling of a supported reasoning
+// value, or false when the model does not publish it.
+//
+// A provider-native disable value is a supported value: it is the token that
+// turns reasoning off, not a thinking level. An empty ladder supports nothing,
+// because an unpublished level is unknown capability rather than evidence
+// that the provider accepts it. Callers that preserve an explicit level on an
+// unknown ladder do so deliberately; this method only reports published
+// capability.
+func (m Model) NativeEffort(level string) (string, bool) {
+	level = strings.TrimSpace(level)
+	if level == "" {
+		return "", false
+	}
+	if m.ReasoningDisable != "" && strings.EqualFold(level, m.ReasoningDisable) {
+		return m.ReasoningDisable, true
+	}
+	for _, candidate := range m.ReasoningEfforts {
+		if strings.EqualFold(strings.TrimSpace(candidate), level) {
+			return strings.TrimSpace(candidate), true
+		}
+	}
+	return "", false
+}
+
+// SupportsEffort reports whether the model publishes the level as one of its
+// native reasoning values.
+func (m Model) SupportsEffort(level string) bool {
+	_, ok := m.NativeEffort(level)
+	return ok
 }
 
 // Usage is the token accounting for one completed turn.

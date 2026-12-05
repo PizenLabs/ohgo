@@ -679,6 +679,11 @@ type Loop struct {
 	// spans a session, not a turn.
 	frozen []ai.Message
 	prefix prefixState
+	// reasoningMu guards the applied-reasoning trace. The request goroutine
+	// writes one sample per provider request while a host may read the last
+	// value for diagnostics.
+	reasoningMu   sync.Mutex
+	lastReasoning ReasoningApplied
 	// responseMu guards the one-response transaction audit. The loop is
 	// reused across user turns; Run resets it so a previous commit cannot make
 	// the next turn look already published.
@@ -2080,9 +2085,10 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// remaining count of one means this is the last call the run can make.
 		// It also sees the measured request shape, including the tool and task
 		// surface the provider will bill, not just the conversation.
+		requestModel := l.model()
 		reasoningEnabled, reasoningEffort := l.cfg.Reasoning, l.cfg.ReasoningEffort
 		if l.cfg.ReasoningPolicy != nil {
-			reasoningEnabled, reasoningEffort = l.cfg.ReasoningPolicy(l.RequestFacts(requestMessages))
+			reasoningEnabled, reasoningEffort = l.cfg.ReasoningPolicy(l.requestFacts(requestMessages, requestModel))
 		}
 		// A conversation has nothing to reason about. Keeping extended
 		// thinking spent output tokens and latency on a prompt whose expected
@@ -2090,6 +2096,11 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		if conversational {
 			reasoningEnabled, reasoningEffort = false, ""
 		}
+		// The request, not the resolver, owns the final capability check: a
+		// policy may have resolved against a model that a handoff has since
+		// replaced. Sending a level the current model does not publish would
+		// claim reasoning the provider cannot apply.
+		reasoningEnabled, reasoningEffort = capabilityReasoning(requestModel, reasoningEnabled, reasoningEffort)
 		// A model call is admitted only after every local preparation step has
 		// succeeded. Turn and model-call are charged together, atomically: a
 		// refused model call must not silently spend a turn, and a child that
@@ -2109,7 +2120,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			requestCtx, requestCancel = context.WithDeadline(ctx, deadline)
 		}
 		stream, err := l.openStream(requestCtx, ai.Request{
-			Model:           l.model(),
+			Model:           requestModel,
 			Messages:        converted,
 			System:          requestSystem,
 			Tools:           specs,
@@ -2123,6 +2134,10 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			requestCancel()
 			return turns, fmt.Errorf("%w: %w", ErrProviderRequest, err)
 		}
+		// The trace records only a request that actually reached the provider,
+		// so diagnostics cannot claim a configuration from a refused budget or
+		// a failed transport.
+		l.recordReasoningApplied(requestModel, reasoningEnabled, reasoningEffort)
 
 		assistant, err := l.drain(requestCtx, stream, requestCancel)
 		requestCancel()

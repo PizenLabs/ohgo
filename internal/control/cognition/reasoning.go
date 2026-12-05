@@ -205,6 +205,174 @@ func clampDemand(demand ReasoningDemand, turns, calls int) ReasoningDemand {
 	return demand
 }
 
+// ReasoningRequest names the authority that chose a request's reasoning
+// configuration. It is diagnostic, not durable: AUTO is a policy and an
+// explicit level is a preference, but a resolved native value belongs to one
+// request.
+type ReasoningRequest string
+
+// Reasoning request sources.
+const (
+	// ReasoningAuto is the per-request demand policy.
+	ReasoningAuto ReasoningRequest = "auto"
+	// ReasoningExplicit is a human-selected native level.
+	ReasoningExplicit ReasoningRequest = "explicit"
+	// ReasoningOff asks the model to stop reasoning where it can.
+	ReasoningOff ReasoningRequest = "off"
+	// ReasoningDefault is a global or invocation policy with no role level.
+	ReasoningDefault ReasoningRequest = "default"
+)
+
+// ReasoningResolution is one explainable reasoning decision.
+//
+// Requested names the source, Demand records the AUTO estimate (zero for fixed
+// policies), Supported aliases the model's own ladder, and Enabled/Effort are
+// the native configuration to send. Enabled means "send a reasoning setting",
+// not "the model is thinking": a provider-native disable value is enabled in
+// this sense so the request carries the provider's own off token.
+//
+// Supported is not copied. Callers must treat it as read-only.
+type ReasoningResolution struct {
+	Requested ReasoningRequest
+	Demand    ReasoningDemand
+	Model     string
+	Supported []string
+	Enabled   bool
+	Effort    string
+	Reason    string
+}
+
+// ResolveDemand maps an AUTO demand onto the model's native reasoning
+// controls and explains the choice.
+//
+// Both values are omitted when the model publishes no safe value: a missing
+// ladder is unknown capability, not an invitation to invent "medium". The
+// ladder is the catalog's own ordered list, lowest first, so the selected value
+// is always one the model advertises.
+//
+// A model whose reasoning is mandatory is never reported as disabled. Omitting
+// the configuration is the truthful representation: the caller does not claim
+// to have turned it off.
+func ResolveDemand(model ai.Model, demand ReasoningDemand) ReasoningResolution {
+	resolution := ReasoningResolution{
+		Requested: ReasoningAuto,
+		Demand:    demand,
+		Model:     model.Ref(),
+		Supported: model.ReasoningEfforts,
+	}
+	ladder := model.ReasoningEfforts
+	switch {
+	case !model.Reasoning:
+		resolution.Reason = "model exposes no reasoning control"
+		return resolution
+	case !demand.Valid():
+		resolution.Reason = "unknown reasoning demand"
+		return resolution
+	}
+	if demand == ReasoningMinimal {
+		switch {
+		case model.ReasoningMandatory:
+			resolution.Reason = "model reasons regardless of an effort setting"
+		case model.ReasoningDisable != "":
+			resolution.Enabled = true
+			resolution.Effort = model.ReasoningDisable
+			resolution.Reason = "provider-native disable value"
+		case len(ladder) == 0:
+			resolution.Reason = "model publishes no effort ladder"
+		default:
+			resolution.Enabled = true
+			resolution.Effort = ladder[0]
+			resolution.Reason = "lowest supported effort"
+		}
+		return resolution
+	}
+	if len(ladder) == 0 {
+		resolution.Reason = "model publishes no effort ladder"
+		return resolution
+	}
+	resolution.Enabled = true
+	switch demand {
+	case ReasoningModerate:
+		resolution.Effort = ladder[len(ladder)/2]
+		resolution.Reason = "middle supported effort"
+	case ReasoningHigh:
+		resolution.Effort = ladder[len(ladder)-1]
+		resolution.Reason = "highest supported effort"
+	}
+	return resolution
+}
+
+// ResolveExplicit validates a human-selected level against the model.
+//
+// A level the published ladder does not contain is omitted instead of sent:
+// silently clamping it would spend a different amount of reasoning than the
+// human asked for, and forwarding it would be rejected or ignored by the
+// provider. The preference itself is not rewritten; if the user switches back
+// to a model that exposes it, the level applies again.
+//
+// An empty ladder is unknown capability, not proof of absence. An explicit
+// level is preserved in that case because the user named it and the model
+// advertises a reasoning control; AUTO still omits, because AUTO may not
+// invent a native value.
+func ResolveExplicit(model ai.Model, level string) ReasoningResolution {
+	return resolveFixed(model, ReasoningExplicit, level)
+}
+
+// ResolveOff asks the current model to stop reasoning where a native disable
+// value exists. Omitting the configuration is the only truthful alternative
+// for a model that reasons regardless of an effort setting.
+func ResolveOff(model ai.Model) ReasoningResolution {
+	return resolveFixed(model, ReasoningOff, "off")
+}
+
+// resolveFixed is the one explicit/off mapping. Both paths must agree on what
+// a model's ladder and disable value mean.
+func resolveFixed(model ai.Model, requested ReasoningRequest, level string) ReasoningResolution {
+	resolution := ReasoningResolution{
+		Requested: requested,
+		Model:     model.Ref(),
+		Supported: model.ReasoningEfforts,
+	}
+	level = strings.ToLower(strings.TrimSpace(level))
+	switch {
+	case !model.Reasoning:
+		resolution.Reason = "model exposes no reasoning control"
+		return resolution
+	case level == "":
+		resolution.Reason = "no reasoning level requested"
+		return resolution
+	case level == "off":
+		switch {
+		case model.ReasoningMandatory:
+			resolution.Reason = "model reasons regardless of an effort setting"
+		case model.ReasoningDisable != "":
+			resolution.Enabled = true
+			resolution.Effort = model.ReasoningDisable
+			resolution.Reason = "provider-native disable value"
+		default:
+			resolution.Reason = "omitted; model exposes no native disable"
+		}
+		return resolution
+	}
+	if native, ok := model.NativeEffort(level); ok {
+		resolution.Enabled = true
+		resolution.Effort = native
+		resolution.Reason = "explicit level supported by the model"
+		return resolution
+	}
+	if len(model.ReasoningEfforts) == 0 {
+		// Unknown capability is not proof of absence. The model advertises a
+		// reasoning control but publishes no ladder, so the human's explicit
+		// value is preserved rather than silently dropped.
+		resolution.Enabled = true
+		resolution.Effort = level
+		resolution.Reason = "explicit level preserved; model publishes no ladder"
+		return resolution
+	}
+	resolution.Reason = "requested level is not in the model's ladder; omitted"
+	return resolution
+}
+
 // ReasoningSetting maps a demand onto a model's native reasoning controls.
 //
 // It returns (enabled, effort). Both are omitted when the model publishes no
@@ -216,30 +384,6 @@ func clampDemand(demand ReasoningDemand, turns, calls int) ReasoningDemand {
 // the configuration is the truthful representation: the caller does not claim
 // to have turned it off.
 func ReasoningSetting(model ai.Model, demand ReasoningDemand) (bool, string) {
-	if !model.Reasoning || !demand.Valid() {
-		return false, ""
-	}
-	ladder := model.ReasoningEfforts
-	if demand == ReasoningMinimal {
-		if model.ReasoningMandatory {
-			return false, ""
-		}
-		if model.ReasoningDisable != "" {
-			return true, model.ReasoningDisable
-		}
-		if len(ladder) == 0 {
-			return false, ""
-		}
-		return true, ladder[0]
-	}
-	if len(ladder) == 0 {
-		return false, ""
-	}
-	switch demand {
-	case ReasoningModerate:
-		return true, ladder[len(ladder)/2]
-	case ReasoningHigh:
-		return true, ladder[len(ladder)-1]
-	}
-	return false, ""
+	resolution := ResolveDemand(model, demand)
+	return resolution.Enabled, resolution.Effort
 }
