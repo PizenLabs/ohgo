@@ -310,6 +310,18 @@ func candidateExclusion(shape TaskShape, execution ExecutionState, tool agent.To
 		// failure; the next request is for an answer or a review report.
 		return "a required capability failed; answer from the evidence already established", true
 	}
+	if suff.Stage == StageBlocked && suff.Kind == BlockActionRefused {
+		// Every attempted change was refused or failed. Offering read, edit,
+		// or shell again would repeat the same non-action; the next output is
+		// a report naming the refusal and the recovery action.
+		return "the requested change was not applied; report the refused or failed edit and the recovery action instead of another attempt", true
+	}
+	if suff.Stage == StageBlocked && suff.Kind == BlockVerificationStalled {
+		// The change exists but its check did not establish the requirement.
+		// Another observation cannot close it; the next output is a report of
+		// the change and the missing verification.
+		return "verification did not establish the requested behavior; report the change and the missing check", true
+	}
 	if suff.Stage == StageBlocked && suff.Kind == BlockProgressStalled {
 		// The last several turns did not change the task boundary. Another
 		// observation would repeat the same non-progress, so the next output

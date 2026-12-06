@@ -11,6 +11,94 @@ import (
 	"github.com/PizenLabs/ohgo/internal/agent"
 )
 
+// A progress stall whose evidence list mentions pre-change evidence is not a
+// baseline verdict. The footer must follow the terminal conclusion.
+func TestReviewHeadlineKeepsProgressAndBaselineDistinct(t *testing.T) {
+	progress := "No repository change was observed. Blocked: the run stopped after consecutive turns without a change, a successful check, or a new blocker. Evidence: the required pre-change evidence is known; no meaningful task progress for 6 consecutive turns."
+	if got := reviewHeadline(progress); strings.Contains(got, "baseline") {
+		t.Fatalf("progress headline = %q, want no baseline claim", got)
+	}
+	baseline := "No repository change was observed. Blocked: the requested additive behavior was not observed absent on a static target before the change, so the addition cannot be attributed."
+	if got := reviewHeadline(baseline); !strings.Contains(got, "baseline") {
+		t.Fatalf("baseline headline = %q, want the baseline boundary", got)
+	}
+}
+
+// The terminal conclusion is the authoritative outcome. The projection's
+// generic "no meaningful task progress" review must not override a missing
+// verification in the footer.
+func TestReviewDetailPrefersTheTerminalConclusion(t *testing.T) {
+	conclusion := &agent.RunConclusion{
+		Status:  agent.ConclusionUnresolved,
+		Reason:  agent.ConclusionVerificationNotEstablished,
+		Summary: "the requested verification was not established after 9 turns at the verification boundary; missing: verification.",
+	}
+	detail := reviewDetail("no meaningful task progress: a change was observed", conclusion)
+	if detail != conclusion.Summary {
+		t.Fatalf("detail = %q, want the terminal conclusion", detail)
+	}
+	footer := reviewFooter(detail, nil, "task-1")
+	if !strings.Contains(footer.Headline, "verification") {
+		t.Fatalf("headline = %q, want the verification boundary", footer.Headline)
+	}
+	if !strings.Contains(footer.Next, "Run the required check") || !strings.Contains(footer.Next, "/task resume task-1") {
+		t.Fatalf("next = %q, want the verification recovery", footer.Next)
+	}
+}
+
+// A shell mutation the journal attributed is a changed file even though the
+// bash tool itself did not name the path. Counting only native edits made a
+// live four-file change look like one file.
+func TestFooterCountsJournalAttributedShellChanges(t *testing.T) {
+	turns := []agent.Turn{{Results: []agent.ToolOutcome{
+		{
+			ToolName: "bash",
+			Args:     map[string]any{"command": "python3 rewrite.py"},
+			Result: agent.Result{
+				Text:          "done",
+				Mutates:       true,
+				AffectedPaths: []string{"styles.css", "script.js"},
+			},
+		},
+		{
+			ToolName: "edit",
+			Args:     map[string]any{"path": "index.html"},
+			Result:   agent.Result{Text: "edited", Mutates: true},
+		},
+	}}}
+	facts := collectTurnFacts(turns)
+	if len(facts.changed) != 3 {
+		t.Fatalf("changed = %v, want the shell paths and the edit", facts.changed)
+	}
+	footer := verifiedFooter(turns, "build")
+	if !strings.Contains(footer.Detail, "3 files changed") {
+		t.Fatalf("footer = %q, want all attributed files", footer.Detail)
+	}
+}
+
+// A refused edit is not a verification gap. The handoff must name the change
+// failure and the recovery action, while the counts stay factual.
+func TestReviewFooterNamesARefusedEditAndItsRecovery(t *testing.T) {
+	turns := []agent.Turn{{Results: []agent.ToolOutcome{
+		{ToolName: "edit", Args: map[string]any{"path": "index.html"}, Result: agent.Result{Mutates: true}},
+	}}}
+	footer := reviewFooter(
+		"the requested change was not applied: 3 consecutive turns of edit or shell attempts were refused or failed; last: approval rejected (approval_rejected): the operation was not approved",
+		turns, "task-1")
+	if footer.Kind != FooterReview {
+		t.Fatalf("kind = %q, want review", footer.Kind)
+	}
+	if !strings.Contains(footer.Headline, "not applied") {
+		t.Fatalf("headline = %q, want the change failure", footer.Headline)
+	}
+	if !strings.Contains(footer.Next, "Approve the edit") || !strings.Contains(footer.Next, "/task resume task-1") {
+		t.Fatalf("next = %q, want the edit recovery and resume path", footer.Next)
+	}
+	if !strings.Contains(footer.Progress, "Checks: 0") || !strings.Contains(footer.Progress, "Edits: 1 file") {
+		t.Fatalf("progress = %q, want factual zero checks and one successful edit", footer.Progress)
+	}
+}
+
 // A clean turn closes with one deterministic verified line: counts from
 // observed outcomes, never the model's closing prose.
 func TestCleanTurnFooterIsDeterministicTelemetry(t *testing.T) {

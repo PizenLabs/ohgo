@@ -92,6 +92,12 @@ type Result struct {
 	// model text, and is the runtime evidence completion uses to decide whether
 	// a change still needs verification.
 	Mutates bool
+	// MutationAttempt reports that the call was a workspace-change attempt even
+	// though it failed or was refused. It is not proof that anything changed:
+	// it lets the control plane count consecutive failed edits or shell
+	// rewrites and stop a retry loop without treating the attempt as evidence
+	// or as a successful mutation.
+	MutationAttempt bool
 	// AffectedPaths are the repository-relative paths the tool deterministically
 	// changed or wrote. A shell command can set this when its own syntax names
 	// the targets (a redirect, rm, cp, mv). It is execution evidence, not a

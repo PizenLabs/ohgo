@@ -477,6 +477,13 @@ func (t *VerifyTool) execute(ctx agent.Context, args map[string]any) agent.Resul
 	}
 	elapsed := t.now().Sub(started)
 	text := renderVerification(plan, service, results, verdict, cleanup, elapsed)
+	if verdict.Status == "PASS" && !anyCheckAsserts(results) {
+		// The measurement is a legitimate observation, but it is not a
+		// verification. Saying only PASS made a model repeat the same
+		// measurement while the control plane correctly refused to count it.
+		text += "\nreview: this plan only measured the page; a measurement is an observation, not verification evidence. " +
+			"Add an expected value (contains, geometry min/max, or motion) and rerun.\n"
+	}
 	verification := verificationEvidence(plan, results)
 	if verification != nil {
 		verification.CandidateID = plan.Candidate
@@ -492,12 +499,13 @@ func (t *VerifyTool) execute(ctx agent.Context, args map[string]any) agent.Resul
 		Verification: verification,
 		Mutates:      anyCheckMutated(results),
 	}
-	if service != nil && verdict.Status == "PASS" {
+	if service != nil && verdict.Status == "PASS" && anyCheckAsserts(results) {
 		// A passing plan with a service is the observation a runtime objective
 		// needs: the process reached readiness, checks ran against it while it
 		// was alive, and it did not exit mid-verification (a PASS whose service
 		// exited is downgraded above). A finished command without this is not
-		// the same evidence.
+		// the same evidence. A measurement-only plan asserts nothing, so it
+		// cannot establish a runtime objective either.
 		if passed := passedChecks(results); passed > 0 {
 			base.Runtime = &agent.RuntimeEvidence{
 				Command: plan.Service.Command,
@@ -1785,7 +1793,11 @@ func verificationCheckRank(check contract.VerificationCheck) int {
 
 func renderVerification(plan verifyPlan, service *verifyService, results []verifyCheckResult, verdict verificationOutcome, cleanup string, elapsed time.Duration) string {
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "verification: %s (%s)\n", verdict.Status, elapsed.Round(time.Millisecond))
+	status := verdict.Status
+	if status == "PASS" && !anyCheckAsserts(results) {
+		status = "PASS (observation only; no assertion)"
+	}
+	fmt.Fprintf(&sb, "verification: %s (%s)\n", status, elapsed.Round(time.Millisecond))
 	if service != nil {
 		state := service.stateValue()
 		fmt.Fprintf(&sb, "service: %s (pid %d, state %s", plan.Service.Command, service.pid(), state)

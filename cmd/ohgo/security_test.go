@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -132,6 +133,58 @@ func TestGateApproveForWorkspaceWrite(t *testing.T) {
 	}
 	if d.Risk != security.RiskMedium {
 		t.Errorf("risk = %s, want MEDIUM", d.Risk)
+	}
+}
+
+// A mutation whose own preview is invalid is a bad edit, not a human
+// approval question. The recorded failure showed `approval rejected
+// (risk_medium)` for a stale or ambiguous anchor, so the model retried the
+// same edit and then improvised a broken shell rewrite. The anchor error must
+// be the denial reason, and no approval prompt may run.
+func TestGateDeniesInvalidEditBeforeApproval(t *testing.T) {
+	asked := 0
+	gate, root := gateFor(t, workspace.Build, func(ai.ToolCall, agent.Approval) (bool, string) {
+		asked++
+		return true, ""
+	})
+	body := ".contact__actions {\n  display: flex;\n}\n.contact__actions {\n  margin-top: 1rem;\n}\n"
+	if err := os.WriteFile(filepath.Join(root, "styles.css"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	call := ai.ToolCall{ID: "edit-1", Name: "edit", Arguments: map[string]any{
+		"path":       "styles.css",
+		"old_string": ".contact__actions {",
+		"new_string": ".contact__actions {\n  position: relative;",
+	}}
+	decision := gate.Evaluate(call, tools.NewEditTool(root))
+	if decision.Outcome != security.OutcomeDeny || decision.Rule != security.RuleInvalidMutation {
+		t.Fatalf("decision = %+v, want DENY/%s", decision, security.RuleInvalidMutation)
+	}
+	if !strings.Contains(decision.Reason, "appears 2 times") {
+		t.Fatalf("reason = %q, want the ambiguous-anchor detail", decision.Reason)
+	}
+	if asked != 0 {
+		t.Fatalf("an invalid edit reached the approval prompt %d time(s)", asked)
+	}
+
+	// The approval path can still race a file change. It must report the
+	// preview error instead of leaving only the risk classification.
+	if _, ok := gate.Approve(call, decision); ok {
+		t.Fatal("an invalid edit was granted")
+	}
+	if failure := gate.ApprovalFailure(call); !strings.Contains(failure, "could not be previewed") {
+		t.Fatalf("approval failure = %q, want the preview error", failure)
+	}
+
+	// A valid edit is still admitted; pre-validation must not become a new
+	// blanket refusal.
+	valid := ai.ToolCall{ID: "edit-2", Name: "edit", Arguments: map[string]any{
+		"path":       "styles.css",
+		"old_string": "  display: flex;\n}\n.contact__actions {",
+		"new_string": "  display: flex;\n}\n.contact__actions {\n  position: relative;",
+	}}
+	if d := gate.Evaluate(valid, tools.NewEditTool(root)); d.Outcome != security.OutcomeApprove {
+		t.Fatalf("valid edit decision = %+v, want APPROVE", d)
 	}
 }
 

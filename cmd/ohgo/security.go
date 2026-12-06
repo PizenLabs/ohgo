@@ -128,6 +128,12 @@ type securityGate struct {
 	humanDecisions map[string]humanDecisionPattern
 	humanRules     map[string]bool
 	humanPrompt    *HumanLearningPrompt
+	// approvalFailures records a mutation preview error by call id. Evaluate
+	// normally denies an invalid plan before approval, so this is the race
+	// path: the file changed between evaluation and the human's decision. The
+	// loop reads it to explain the refusal instead of reporting only the risk
+	// classification.
+	approvalFailures map[string]string
 }
 
 // humanDecisionPattern is the observed approve/deny history for one action
@@ -227,6 +233,19 @@ func (g *securityGate) Evaluate(call ai.ToolCall, tool agent.Tool) (decision sec
 	// both the caller and the record see the outcome that actually applies.
 	// It can only upgrade APPROVE to AUTO; DENY never reaches execution.
 	defer func() {
+		// A mutation whose preview cannot be built is a bad edit, not a human
+		// approval question. Without this check the preview error was returned
+		// from Approve as a bare `approval rejected (risk_medium)`, which hid
+		// the actual anchor error and made models retry the same invalid call.
+		// A policy denial or guard stays authoritative: only an admitted
+		// mutation is previewed.
+		if decision.Outcome != security.OutcomeDeny && decision.Outcome != security.OutcomeGuarded {
+			if reason, invalid := g.invalidMutationPlan(call); invalid {
+				decision.Outcome = security.OutcomeDeny
+				decision.Rule = security.RuleInvalidMutation
+				decision.Reason = reason
+			}
+		}
 		class, verdict := g.assess(req)
 		decision = applyVerdict(decision, verdict)
 		g.recordDecision(req, decision, class)
@@ -526,6 +545,44 @@ func executionCommand(req security.Request) string {
 	return strings.TrimSpace(req.Summary)
 }
 
+// invalidMutationPlan reports a write/edit/delete whose own preview cannot be
+// built. The preview is the runtime's own validation, not model prose: an edit
+// with a missing or ambiguous anchor cannot become a valid mutation by being
+// approved, so it is denied with the concrete anchor error before any prompt.
+func (g *securityGate) invalidMutationPlan(call ai.ToolCall) (string, bool) {
+	_, applicable, err := tools.MutationPreviewForTool(call.Name, g.root, call.Arguments)
+	if !applicable || err == nil {
+		return "", false
+	}
+	return fmt.Sprintf(
+		"the %s could not be applied: %v. Re-read the target and retry with an exact, unique anchor; do not repeat the same call.",
+		call.Name, err), true
+}
+
+// recordApprovalFailure remembers a preview error observed at the approval
+// boundary. It is read once by ApprovalFailure, so the map cannot grow with
+// successful calls.
+func (g *securityGate) recordApprovalFailure(callID, reason string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.approvalFailures == nil {
+		g.approvalFailures = make(map[string]string)
+	}
+	g.approvalFailures[callID] = reason
+}
+
+// ApprovalFailure returns and clears the preview error for a call whose
+// approval could not be granted. The loop uses it to replace a misleading
+// risk-only refusal with the actual reason. A call with no recorded failure
+// returns "".
+func (g *securityGate) ApprovalFailure(call ai.ToolCall) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	reason := g.approvalFailures[call.ID]
+	delete(g.approvalFailures, call.ID)
+	return reason
+}
+
 // Approve implements agent.Authorizer.
 func (g *securityGate) Approve(call ai.ToolCall, decision security.Decision) (security.Grant, bool) {
 	g.mu.Lock()
@@ -538,6 +595,7 @@ func (g *securityGate) Approve(call ai.ToolCall, decision security.Decision) (se
 	// rather than being approved on metadata alone.
 	preview, applicable, err := tools.MutationPreviewForTool(call.Name, g.root, call.Arguments)
 	if applicable && err != nil {
+		g.recordApprovalFailure(call.ID, fmt.Sprintf("the %s could not be previewed: %v", call.Name, err))
 		return security.Grant{}, false
 	}
 	if !applicable {

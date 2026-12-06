@@ -34,6 +34,10 @@ const (
 	RuleWorkspaceGuarded = "workspace_guarded"
 	// RuleApprovalRejected marks a human refusal at the approval boundary.
 	RuleApprovalRejected = "approval_rejected"
+	// RuleInvalidMutation marks a mutation whose preview could not be built, so
+	// the call was denied before any approval prompt. The edit's own anchor or
+	// argument is the blocker, not a human decision.
+	RuleInvalidMutation = "invalid_mutation"
 	// RuleOutsideWorkspace marks a filesystem target outside the workspace.
 	RuleOutsideWorkspace = "outside_workspace"
 	// RuleGrant marks a decision satisfied by an existing grant.

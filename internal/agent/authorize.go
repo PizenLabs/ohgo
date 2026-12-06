@@ -25,6 +25,15 @@ type Authorizer interface {
 	Approve(call ai.ToolCall, decision security.Decision) (security.Grant, bool)
 }
 
+// ApprovalFailureReporter is an optional Authorizer capability: it explains why
+// an approval could not be granted when the reason is a mutation-preview error
+// rather than a human decision. The loop reads it once and puts the actual
+// blocker in the model-facing refusal, so a bad edit anchor is not reported as
+// a generic risk classification.
+type ApprovalFailureReporter interface {
+	ApprovalFailure(call ai.ToolCall) string
+}
+
 // CapabilityNamer lets a tool name the security capability it exercises when
 // its approval tier alone would misclassify it.
 //

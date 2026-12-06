@@ -20,6 +20,7 @@ type scriptedAuthorizer struct {
 	evaluated     []ai.ToolCall
 	approved      []ai.ToolCall
 	approveResult bool
+	failure       string
 }
 
 func (a *scriptedAuthorizer) Evaluate(call ai.ToolCall, _ Tool) security.Decision {
@@ -43,6 +44,8 @@ func (a *scriptedAuthorizer) Approve(call ai.ToolCall, _ security.Decision) (sec
 	}
 	return security.Grant{}, false
 }
+
+func (a *scriptedAuthorizer) ApprovalFailure(ai.ToolCall) string { return a.failure }
 
 func (a *scriptedAuthorizer) counts() (evaluated, approved int) {
 	a.mu.Lock()
@@ -145,6 +148,41 @@ func TestAuthorizeDenyNeverExecutes(t *testing.T) {
 // A workspace guard is terminal and produces a model-facing directive, not an
 // execution failure. The call must not run, and the result must not be an
 // error the transcript would paint red.
+// A human refusal must name the refusal rule and the recovery action, not
+// restate the risk classification. The old text was
+// "approval rejected (risk_medium): a workspace-scoped operation ...", which
+// looked like a policy verdict and invited the same call again.
+func TestAuthorizeApprovalRejectionNamesTheRuleAndNextAction(t *testing.T) {
+	tool := newScriptedTool("edit", "edited")
+	authorizer := &scriptedAuthorizer{
+		decisions: []security.Decision{{
+			Outcome: security.OutcomeApprove,
+			Rule:    security.RuleRiskMedium,
+			Reason:  "a workspace-scoped operation that changes state or runs a process",
+			Risk:    security.RiskMedium,
+		}},
+		approveResult: false,
+		failure:       "the edit could not be previewed: old_string appears 2 times",
+	}
+	turns, scripted := runWithAuthorizer(t, tool, authorizer)
+	if got := len(scripted.invoked()); got != 0 {
+		t.Fatalf("a refused edit executed %d time(s)", got)
+	}
+	outcome := turns[0].Results[0]
+	if !outcome.Declined() {
+		t.Fatalf("outcome = %+v, want a declined authorization", outcome)
+	}
+	text := outcome.Result.Text
+	for _, want := range []string{
+		"approval_rejected", "could not be previewed", "risk_medium",
+		"Do not retry the same call", "approve it, change the target",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("refusal = %q, want %q", text, want)
+		}
+	}
+}
+
 func TestAuthorizeGuardedNeverExecutesAndReturnsDirective(t *testing.T) {
 	tool := newScriptedTool("bash", "ran")
 	authorizer := &scriptedAuthorizer{decisions: []security.Decision{{

@@ -148,6 +148,12 @@ type progressTracker struct {
 	missing  string
 	kind     BlockKind
 	stalled  int
+	// failedActionTurns counts consecutive turns that attempted a workspace
+	// change and had every attempt refused or fail. A successful edit or check
+	// resets it; a read does not, because reading the same file again does not
+	// repair a stale edit anchor or an approval refusal.
+	failedActionTurns int
+	lastActionFailure string
 }
 
 // trackProgress records whether the completed turns since the last projection
@@ -194,6 +200,10 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 	// status does not change that: a completed non-zero command is a negative
 	// observation the next turn can use, and a shell write is often opaque.
 	executionProgress := preActionObservation(shape, suff)
+	actionAttempts := 0
+	actionSucceeded := false
+	actionFailed := false
+	lastActionFailure := ""
 	// A turn the provider aborted with malformed tool syntax produced neither
 	// an attempt nor an answer. The loop spends its one recovery on it, so
 	// charging it to a semantic window shortens the model's budget for a
@@ -212,6 +222,11 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 		for _, outcome := range turn.Results {
 			sawOutcome = true
 			if outcome.Refused() {
+				if mutationAction(outcome) {
+					actionAttempts++
+					actionFailed = true
+					lastActionFailure = outcome.Result.Text
+				}
 				continue
 			}
 			allRefused = false
@@ -232,6 +247,18 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 			if executionProgress && outcome.Result.Executes && outcome.Result.Finished {
 				advanced = true
 			}
+			if mutationAction(outcome) {
+				actionAttempts++
+				if outcome.Result.IsError || !outcome.Result.Mutates {
+					actionFailed = true
+					lastActionFailure = outcome.Result.Text
+				} else {
+					actionSucceeded = true
+				}
+			}
+			if outcome.Result.Verifies && !outcome.Result.IsError {
+				actionSucceeded = true
+			}
 			if outcome.Result.IsError {
 				continue
 			}
@@ -251,6 +278,18 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 	// safe form. A batch that also contains real work still counts.
 	activity.refusedOnly = sawOutcome && allRefused
 	activity.action = action
+	activity.failedActionOnly = actionAttempts > 0 && !actionSucceeded && actionFailed
+	activity.actionSucceeded = actionSucceeded
+	activity.actionFailure = lastActionFailure
+	if !activity.seeded {
+		if activity.failedActionOnly {
+			tracker.failedActionTurns++
+			tracker.lastActionFailure = activity.actionFailure
+		} else if actionSucceeded {
+			tracker.failedActionTurns = 0
+			tracker.lastActionFailure = ""
+		}
+	}
 	if suff.Stage != tracker.stage || strings.Join(suff.Missing, "\x00") != tracker.missing ||
 		suff.Kind != tracker.kind ||
 		(suff.Stage != StageVerify && novel > 0) {
@@ -266,6 +305,21 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 	tracker.missing = strings.Join(suff.Missing, "\x00")
 	tracker.kind = suff.Kind
 	return activity
+}
+
+// mutationAction reports whether one outcome attempted to change the
+// workspace. The attempt flag is load-bearing for a failed inline shell
+// rewrite: the command's own syntax does not name a file, so without it a
+// failed python heredoc would look like an ordinary probe and never bound.
+func mutationAction(outcome agent.ToolOutcome) bool {
+	switch outcome.ToolName {
+	case "edit", "write", "delete":
+		return true
+	}
+	if outcome.Result.MutationAttempt || outcome.Result.Mutates {
+		return true
+	}
+	return outcome.Authorization != nil && outcome.Authorization.Mutates
 }
 
 // turnActivity is what the completed turns definitely did, as opposed to what
@@ -292,10 +346,51 @@ type turnActivity struct {
 	// changed the target. It resets the verification action window; a survey
 	// does not.
 	action bool
+	// failedActionOnly reports that this batch attempted a workspace change
+	// and every such attempt was refused or failed. It is not a verification
+	// attempt, so it must not consume the verification wait.
+	failedActionOnly bool
+	// actionSucceeded reports a successful mutation or check in this batch. It
+	// resets the consecutive failed-action counter.
+	actionSucceeded bool
+	// actionFailure is the last model-facing failure text, for the stop reason.
+	actionFailure string
 	// seeded reports that this projection established the progress baseline. A
 	// resumed or first projection is context re-establishment, not a survey
 	// turn, so it must not open the convergence window.
 	seeded bool
+}
+
+// blockFailedActions closes a run whose only change attempts were refused or
+// failed. It is separate from the verification wait: there is no change to
+// verify, so reporting a missing check would describe a different failure.
+func (p *Projector) blockFailedActions(suff *Sufficiency) {
+	if suff == nil || p.progress.failedActionTurns < MaxFailedActionTurns {
+		return
+	}
+	if suff.Kind != BlockNone && suff.Kind != BlockProgressStalled {
+		return
+	}
+	detail := bound(strings.Join(strings.Fields(p.progress.lastActionFailure), " "), 300)
+	if detail == "" {
+		detail = "the last workspace edit or shell rewrite failed"
+	}
+	suff.State = Blocked
+	suff.Stage = StageBlocked
+	suff.Kind = BlockActionRefused
+	suff.Reasons = append(suff.Reasons, fmt.Sprintf(
+		"the requested change was not applied: %d consecutive turns of edit or shell attempts were refused or failed; last: %s",
+		p.progress.failedActionTurns, detail))
+	suff.Next = []string{
+		"approve the edit or correct its target and anchor, then resume; do not repeat the same refused call",
+	}
+	suff.Conclusion = &agent.RunConclusion{
+		Status: agent.ConclusionUnresolved,
+		Reason: agent.ConclusionChangeNotApplied,
+		Summary: fmt.Sprintf(
+			"the requested change was not applied: %d consecutive turns of edit or shell attempts were refused or failed. No successful verification check followed; the task remains resumable. Last failure: %s.",
+			p.progress.failedActionTurns, detail),
+	}
 }
 
 // stall applies the semantic stop to a sufficiency verdict that has not
@@ -341,6 +436,14 @@ func terminalRunConclusion(suff *Sufficiency, execution ExecutionState) *agent.R
 		reason = agent.ConclusionCapabilityUnavailable
 		blocked = "the runtime cannot perform a capability the objective requires."
 		next = "Change the runtime capability or narrow the objective; another turn cannot change the limit."
+	case suff.Kind == BlockActionRefused:
+		reason = agent.ConclusionChangeNotApplied
+		blocked = "the requested change was not applied: consecutive edit or shell attempts were refused or failed."
+		next = "Approve the edit or correct the target and anchor, then resume; do not repeat the refused call."
+	case suff.Kind == BlockVerificationStalled:
+		reason = agent.ConclusionVerificationNotEstablished
+		blocked = "the requested verification was not established within the bounded verification window."
+		next = "Run the required check on the changed target; if the endpoint is already serving, call verify without a service block."
 	case missingBaseline(suff.Missing) && !execution.Mutated:
 		reason = agent.ConclusionBaselineNotEstablished
 		blocked = "the requested additive behavior was not observed absent on a static target before the change, so the addition cannot be attributed."
@@ -471,6 +574,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	suff = workspaceUnreadable(p.Facts, suff)
 	activity := p.trackProgress(shape, req.Turns, suff, novel)
 	p.stall(&suff, execution)
+	p.blockFailedActions(&suff)
 	if len(suff.Missing) == 1 && suff.Missing[0] == "investigation_conclusion" &&
 		suff.State == Insufficient && suff.Stage != StageAnswer && suff.Stage != StageComplete {
 		// An explicit progress observation is not a terminal attempt and must
@@ -553,14 +657,18 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	if activity.mutated {
 		p.verifyTurns = 0
 	}
-	if suff.Stage == StageVerify && suff.Kind == BlockNone && !activity.onlyProtocolFailure && !activity.refusedOnly {
+	if suff.Stage == StageVerify && suff.Kind == BlockNone && !activity.onlyProtocolFailure && !activity.refusedOnly && !activity.failedActionOnly {
 		p.verifyTurns++
 		if p.verifyTurns > MaxVerifyObservationTurns {
 			suff.State = Blocked
 			suff.Stage = StageBlocked
-			suff.Kind = BlockProgressStalled
+			suff.Kind = BlockVerificationStalled
+			missing := strings.Join(suff.Missing, ", ")
+			if missing == "" {
+				missing = "the requested check"
+			}
 			suff.Reasons = append(suff.Reasons,
-				fmt.Sprintf("the requested verification was not established in %d verification turns; another turn cannot establish it", p.verifyTurns))
+				fmt.Sprintf("the requested verification was not established after %d turns at the verification boundary; missing: %s", p.verifyTurns, missing))
 			suff.Next = []string{"report the change and the missing verification; do not repeat the same observation or check"}
 			// The lifecycle needs a semantic outcome, not only a stop reason:
 			// a run that ends here must report UNRESOLVED even when the model
@@ -570,8 +678,8 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 				Status: agent.ConclusionUnresolved,
 				Reason: agent.ConclusionVerificationNotEstablished,
 				Summary: fmt.Sprintf(
-					"the requested verification was not established in %d verification turns. No further turn in this run can establish it; the task remains resumable.",
-					p.verifyTurns),
+					"the requested verification was not established after %d turns at the verification boundary; missing: %s. No further turn in this run can establish it; the task remains resumable.",
+					p.verifyTurns, missing),
 			}
 		}
 	} else if suff.Stage != StageVerify {
@@ -596,7 +704,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		if p.verificationActionTurns > MaxVerificationActionTurns {
 			suff.State = Blocked
 			suff.Stage = StageBlocked
-			suff.Kind = BlockProgressStalled
+			suff.Kind = BlockVerificationStalled
 			suff.Reasons = append(suff.Reasons, fmt.Sprintf(
 				"the runtime supplied a %s verification candidate (%s) and the check path, but the model continued observing for %d turns without running the check or changing the target",
 				observation, candidate.Selector, p.verificationActionTurns))
@@ -625,7 +733,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		(req.ForceAnswer || actionAnswerBoundary(shape, suff) || informationalEvidenceBoundary(shape, suff) ||
 			suff.Stage == StageComplete ||
 			(shape.Kind == contract.ObjectiveInformational && suff.Kind == BlockCapabilityFailure)) &&
-		suff.Kind != BlockCapabilityFailure && suff.Kind != BlockProgressStalled {
+		suff.Kind != BlockCapabilityFailure && suff.Kind != BlockProgressStalled && suff.Kind != BlockActionRefused && suff.Kind != BlockVerificationStalled {
 		answerPlanTool = toolNamed(req.Tools, agent.AnswerPlanToolName)
 	}
 	toolSet := req.Tools
@@ -695,7 +803,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	correcting := false
 	correctionSpent := false
 	if req.Correcting && len(gaps) == 0 &&
-		suff.Kind != BlockCapabilityFailure && suff.Kind != BlockProgressStalled {
+		suff.Kind != BlockCapabilityFailure && suff.Kind != BlockProgressStalled && suff.Kind != BlockActionRefused && suff.Kind != BlockVerificationStalled {
 		if req.CorrectionBudget <= 0 {
 			// The allowance belongs to the answer lifecycle. Once it is spent,
 			// the loop refuses every non-terminal call, so offering the
@@ -753,7 +861,8 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	if correctionSpent {
 		answerEligible = true
 	}
-	terminalNow := suff.Kind == BlockCapabilityFailure || suff.Kind == BlockProgressStalled
+	terminalNow := suff.Kind == BlockCapabilityFailure || suff.Kind == BlockProgressStalled ||
+		suff.Kind == BlockActionRefused || suff.Kind == BlockVerificationStalled
 	// A missing baseline is the one progress stall whose recovery is a concrete
 	// check action, not another survey. Keep the check tool open for a bounded
 	// window; a terminal closure here contradicted the runtime block that told
@@ -891,6 +1000,8 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		report.StopReason = capabilityGapReason(gaps)
 	case suff.Kind == BlockProgressStalled:
 		report.StopReason = "no meaningful task progress: " + strings.Join(suff.Reasons, "; ")
+	case suff.Kind == BlockVerificationStalled:
+		report.StopReason = "verification not established: " + strings.Join(suff.Reasons, "; ")
 	case report.Terminal:
 		report.StopReason = "the task is blocked: " + strings.Join(suff.Reasons, "; ")
 	}

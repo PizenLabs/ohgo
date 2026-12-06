@@ -42,6 +42,12 @@ const (
 	// ConclusionProgressStalled means consecutive turns did not change the
 	// workspace, establish a check, or name a new blocker.
 	ConclusionProgressStalled = "progress_stalled"
+	// ConclusionChangeNotApplied means the run kept attempting a workspace
+	// change but every attempt was refused or failed, so no change exists for a
+	// check to verify. It is distinct from a missing verification: reporting
+	// the verification window here would misstate what actually blocked the
+	// run.
+	ConclusionChangeNotApplied = "change_not_applied"
 	// ConclusionRepetitionStalled means the model repeated the same status text
 	// instead of taking the offered action. The run stopped before spending
 	// more requests on text that cannot change the task.

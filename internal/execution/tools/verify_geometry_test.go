@@ -199,6 +199,43 @@ func TestVerifyToolBrowserGeometryPassesAndReportsMeasurements(t *testing.T) {
 	}
 }
 
+// A plan that only measures selectors has no claim to establish. It is a
+// successful observation, never verification evidence, and its text must say
+// so instead of a bare PASS.
+func TestVerifyMeasurementOnlyPlanIsAnObservation(t *testing.T) {
+	tool := NewVerifyTool(t.TempDir())
+	tool.GeometryProbe = func(_ context.Context, _ string, _ verifyViewport, _ []string, _ *verifyMotionSpec, _ time.Duration) (verifyGeometryProbeResult, error) {
+		return verifyGeometryProbeResult{Rects: map[string]*verifyRect{
+			".row": {Left: 20, Right: 380, Width: 360},
+		}}, nil
+	}
+	plan := map[string]any{
+		"checks": []any{map[string]any{
+			"kind": "browser",
+			"url":  "http://127.0.0.1:1/",
+			"viewports": []any{
+				map[string]any{"width": float64(1280), "height": float64(800)},
+			},
+			"measure": []any{".row"},
+		}},
+	}
+	result := tool.Execute(agent.Context{Ctx: context.Background()}, plan)
+	if result.IsError {
+		t.Fatalf("a measurement observation failed: %s", result.Text)
+	}
+	if result.Verifies {
+		t.Fatal("a measurement-only plan was recorded as verification")
+	}
+	if result.Verification != nil {
+		t.Fatalf("a measurement-only plan carried verification evidence: %+v", result.Verification)
+	}
+	for _, want := range []string{"PASS (observation only; no assertion)", "measurement is an observation", "Add an expected value"} {
+		if !strings.Contains(result.Text, want) {
+			t.Fatalf("result = %q, want %q", result.Text, want)
+		}
+	}
+}
+
 // A missing browser capability remains UNSUPPORTED, not a failed assertion.
 func TestVerifyToolBrowserGeometryReportsUnsupported(t *testing.T) {
 	tool := NewVerifyTool(t.TempDir())

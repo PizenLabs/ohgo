@@ -4193,7 +4193,16 @@ func (l *Loop) authorize(call ai.ToolCall, tool Tool) (security.Decision, string
 			denied.Outcome = security.OutcomeDeny
 			denied.Rule = security.RuleApprovalRejected
 			denied.Reason = "the operation was not approved"
-			return denied, refusalText("approval rejected", decision), false
+			failure := refusalText("approval rejected", denied)
+			if reporter, ok := l.cfg.Authorize.(ApprovalFailureReporter); ok {
+				if detail := strings.TrimSpace(reporter.ApprovalFailure(call)); detail != "" {
+					failure += ": " + detail
+				}
+			}
+			failure += fmt.Sprintf(
+				"; classified %s (%s). Do not retry the same call: approve it, change the target, or report the blocker.",
+				decision.Risk, decision.Rule)
+			return denied, failure, false
 		}
 		confirmed := l.cfg.Authorize.Evaluate(call, tool)
 		if confirmed.Outcome != security.OutcomeAuto {
