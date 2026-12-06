@@ -202,6 +202,46 @@ func (l *Loop) planContinuationDirective(reason string) string {
 	return completionReviewDirective(l.cfg.CompletionReviewRequest, reason)
 }
 
+// verificationOutstandingReason reports a repository change the last successful
+// check did not cover. It is empty for an informational run, when nothing
+// changed, or when a later check established the changed tree.
+func (l *Loop) verificationOutstandingReason(turns []Turn) string {
+	if l == nil || l.cfg.Grounding == nil || !l.cfg.Grounding.MutationIntent {
+		return ""
+	}
+	mutated, verified := CompletionEvidence(turns, true)
+	if !mutated || verified {
+		return ""
+	}
+	reason := "a repository change followed the last successful verification"
+	if provenance := l.LastMutation(); len(provenance.Changes) > 0 {
+		paths := make([]string, 0, len(provenance.Changes))
+		for _, change := range provenance.Changes {
+			if path := strings.TrimSpace(change.Path); path != "" {
+				paths = append(paths, path)
+			}
+		}
+		if len(paths) > 0 {
+			reason += " (" + strings.Join(paths, ", ") + ")"
+		}
+	}
+	return reason + "; re-run the check that covers the changed target"
+}
+
+// verificationContinuationDirective renders the one bounded re-verification
+// request. An empty host directive disables the nudge rather than inventing
+// wording at the call site.
+func (l *Loop) verificationContinuationDirective(turns []Turn) string {
+	if l == nil {
+		return ""
+	}
+	reason := l.verificationOutstandingReason(turns)
+	if reason == "" {
+		return ""
+	}
+	return completionReviewDirective(l.cfg.VerificationContinuationRequest, reason)
+}
+
 // answerPlanLedgerReason renders the accepted plan ledger for the next
 // request. It is empty before a plan is accepted or when the host installed no
 // ledger directive.
@@ -370,19 +410,49 @@ func (l *Loop) remainingCorrectionCalls() int {
 	if l == nil || !l.correctionActive.Load() {
 		return 0
 	}
-	remaining := l.correctionToolBudget() - int(l.correctionCalls.Load())
+	remaining := l.correctionActionLimit() - int(l.correctionCalls.Load())
 	if remaining < 0 {
 		return 0
 	}
 	return remaining
 }
 
-// correctionToolBudget returns the per-correction tool-call bound.
+// correctionActionLimit is the allowance frozen when the current correction
+// window opened. A zero limit means no window has opened in this run, so the
+// caller gets the desired budget for the current plan.
+func (l *Loop) correctionActionLimit() int {
+	if l == nil {
+		return DefaultCorrectionToolCalls
+	}
+	if limit := l.correctionLimit.Load(); limit > 0 {
+		return int(limit)
+	}
+	return l.correctionToolBudget()
+}
+
+// correctionToolBudget returns the action allowance for one correction.
+//
+// An explicit CorrectionToolCalls is the host's bound and wins. Otherwise the
+// default scales with the open plan: a continuation with N open items needs
+// enough actions to apply each item and check the result, and a fixed
+// four-action window closed a three-item UI task before its verification.
+// Reads do not consume this allowance, so the scaling covers edits and checks
+// only. The plan-continuation count and the model-turn budget still bound the
+// total work.
 func (l *Loop) correctionToolBudget() int {
-	if l != nil && l.cfg.CorrectionToolCalls > 0 {
+	if l == nil {
+		return DefaultCorrectionToolCalls
+	}
+	if l.cfg.CorrectionToolCalls > 0 {
 		return l.cfg.CorrectionToolCalls
 	}
-	return DefaultCorrectionToolCalls
+	budget := DefaultCorrectionToolCalls
+	if open := len(OpenPlanItems(l.cfg.Tools)); open > 0 {
+		if wanted := 2*open + 2; wanted > budget {
+			budget = wanted
+		}
+	}
+	return budget
 }
 
 // completionReviewDirective renders the one correction instruction. An empty
@@ -715,6 +785,23 @@ func (l *Loop) SetInformationalReviews(intent contract.IntentContract, provenanc
 			return EvidenceProvenance{}
 		}
 		return provenance()
+	}
+	if intent.Kind != contract.ObjectiveInformational {
+		// A mutation answer is judged by the same deterministic gate the host
+		// runs after the turn. Installing it here gives the model one bounded
+		// correction before an unsupported claim becomes NEEDS_REVIEW.
+		l.cfg.AnswerReview = func(turns []Turn, answer string) string {
+			audit := FinalizeAnswer(intent, turns, answer, summary(), "").Audit
+			if audit.Approved() {
+				return ""
+			}
+			return AnswerAuditReview(audit.Issues)
+		}
+		l.cfg.AnswerRepairs = func(turns []Turn, answer string) []contract.GroundingIssue {
+			return FinalizeAnswer(intent, turns, answer, summary(), "").Audit.Issues
+		}
+		l.cfg.AnswerPlanReview = nil
+		return
 	}
 	l.cfg.AnswerReview = func(turns []Turn, answer string) string {
 		// The projection's frontier verdict outranks the prose audit. A model

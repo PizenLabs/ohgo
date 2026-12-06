@@ -205,10 +205,12 @@ func TestStatedFailureOutcomeRequiresExecution(t *testing.T) {
 	}
 }
 
-// A timing or performance requirement has no producing capability. Motion and
-// geometry evidence must not satisfy it, and the verdict must name the
-// unmeasurable requirement instead of asking for a check that cannot exist.
-func TestPerformanceRequirementIsUnmeasurable(t *testing.T) {
+// A timing or performance requirement has no producing capability. It cannot
+// be a mandatory check: withholding completion forever over an observation no
+// tool can produce kept every successful fix in NEEDS_REVIEW. The verdict is a
+// completion whose limitation names the unmeasured quality, while the claim
+// audit still refuses an answer that asserts the timing was measured.
+func TestPerformanceRequirementCompletesWithAnExplicitLimitation(t *testing.T) {
 	intent := workspace.BuildIntentContract("Fix the scroll so it does not lag.")
 	if intent.Kind != contract.ObjectiveMutation {
 		t.Fatalf("contract = %+v, want a mutation", intent)
@@ -220,11 +222,40 @@ func TestPerformanceRequirementIsUnmeasurable(t *testing.T) {
 		Turns:    modalityTurns(agent.VerificationLoop, "The row now loops continuously; timing was not measured."),
 		Contract: intent,
 	})
-	if verdict.Complete() {
-		t.Fatalf("a loop observation completed a performance requirement: %+v", verdict)
+	if !verdict.Complete() || verdict.State != agent.CompletionCompletedLimited {
+		t.Fatalf("state=%s complete=%v reason=%s, want a limited completion", verdict.State, verdict.Complete(), verdict.Reason)
 	}
-	if !strings.Contains(strings.ToLower(verdict.Reason), "performance") {
-		t.Fatalf("reason = %q, want the performance limitation", verdict.Reason)
+	if !strings.Contains(strings.ToLower(verdict.Limitation), "performance") {
+		t.Fatalf("limitation = %q, want the performance observation named", verdict.Limitation)
+	}
+	if !verdict.Proof.BehaviorVerified {
+		t.Fatalf("proof = %+v, want the behavioral check retained", verdict.Proof)
+	}
+	classified := agent.ClassifyRunOutcome(nil, agent.CompletionInput{
+		Turns:    modalityTurns(agent.VerificationLoop, "The row now loops continuously; timing was not measured."),
+		Contract: intent,
+	}, false)
+	if classified.Verdict != agent.RunCompletedLimited {
+		t.Fatalf("verdict = %s (%s), want COMPLETED_LIMITED_VERIFICATION", classified.Verdict, classified.Reason)
+	}
+}
+
+// An answer that claims the timing was measured is still refused: the
+// limitation is what makes the completion honest, not a licence for a claim
+// the runtime cannot support.
+func TestUnmeasuredPerformanceClaimStillNeedsReview(t *testing.T) {
+	intent := workspace.BuildIntentContract("Fix the scroll so it does not lag.")
+	verdict := agent.EvaluateTaskCompletion(agent.CompletionInput{
+		Turns: modalityTurns(agent.VerificationLoop,
+			"The row now loops continuously and the scroll runs smoothly with no lag."),
+		Contract: intent,
+	})
+	if verdict.Complete() {
+		t.Fatalf("an unmeasured performance claim completed: %+v", verdict)
+	}
+	if !strings.Contains(strings.ToLower(verdict.Reason), "performance") &&
+		!strings.Contains(strings.ToLower(verdict.Reason), "timing") {
+		t.Fatalf("reason = %q, want the performance claim named", verdict.Reason)
 	}
 }
 

@@ -96,10 +96,76 @@ func TestJournalOpensBeforeTheMutatingBatchAndCommitsAtTheEnd(t *testing.T) {
 	if journal.boundary.Turn != 0 || len(journal.boundary.Tools) != 1 || journal.boundary.Tools[0] != "write" {
 		t.Errorf("boundary = %+v, want turn 0 with the write tool", journal.boundary)
 	}
+	if !journal.boundary.HasOutcomeIndex || journal.boundary.OutcomeIndex != 0 {
+		t.Errorf("boundary position = %+v, want the first run outcome", journal.boundary)
+	}
 	// The point of the order is that the file did not exist when the journal
 	// opened; the tool wrote it afterwards.
 	if got, err := os.ReadFile(path); err != nil || string(got) != "package a\n" {
 		t.Errorf("file = %q (%v)", got, err)
+	}
+}
+
+// The boundary carries the absolute run position of the first mutating call,
+// not a turn index. Completion and the evidence log use that position to keep a
+// baseline check that preceded the mutation ahead of it.
+func TestJournalBoundaryCarriesTheAbsoluteMutationPosition(t *testing.T) {
+	dir := t.TempDir()
+	readPath := filepath.Join(dir, "a.go")
+	if err := os.WriteFile(readPath, []byte("package a\n"), 0o600); err != nil {
+		t.Fatalf("seed read target: %v", err)
+	}
+	writePath := filepath.Join(dir, "b.go")
+	journal := &recordingJournal{}
+	loop, _ := newTestLoop(t, journal, []Tool{&fileReadTool{}, &fileWriteTool{}},
+		toolCallMessage(
+			ai.ToolCall{ID: "r1", Name: "read", Arguments: map[string]any{"path": readPath}},
+			ai.ToolCall{ID: "w1", Name: "write", Arguments: map[string]any{
+				"path": writePath, "content": "package b\n",
+			}},
+		),
+		textMessage("done"),
+	)
+	if _, err := loop.Run(context.Background(), []Message{UserMessage{Text: "go"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !journal.boundary.HasOutcomeIndex || journal.boundary.OutcomeIndex != 1 {
+		t.Fatalf("boundary = %+v, want outcome index 1 after the read", journal.boundary)
+	}
+}
+
+// readOnlyVerifyTool is a structured verification capability: it executes a
+// check and a service, but the runtime can see that it only observes.
+type readOnlyVerifyTool struct{ verificationTool }
+
+func (t *readOnlyVerifyTool) Name() string { return "verify" }
+func (t *readOnlyVerifyTool) ReadOnlyExecution(map[string]any) bool {
+	return true
+}
+
+// A verification service is an execution, not an opaque mutation. Opening the
+// journal at the baseline check would record a later shell edit before the
+// baseline that actually preceded it.
+func TestReadOnlyVerificationDoesNotOpenTheJournal(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "b.go")
+	journal := &recordingJournal{}
+	loop, _ := newTestLoop(t, journal, []Tool{&readOnlyVerifyTool{}, &fileWriteTool{}},
+		toolCallMessage(ai.ToolCall{ID: "v1", Name: "verify"}),
+		toolCallMessage(ai.ToolCall{ID: "w1", Name: "write", Arguments: map[string]any{
+			"path": path, "content": "package b\n",
+		}}),
+		textMessage("done"),
+	)
+	loop.SetGrounding(&contract.IntentGrounding{MutationIntent: true})
+	if _, err := loop.Run(context.Background(), []Message{UserMessage{Text: "go"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if journal.begins != 1 {
+		t.Fatalf("BeginEdit calls = %d, want only the write batch", journal.begins)
+	}
+	if journal.boundary.Turn != 1 || journal.boundary.OutcomeIndex != 1 {
+		t.Fatalf("boundary = %+v, want the write turn at outcome 1", journal.boundary)
 	}
 }
 

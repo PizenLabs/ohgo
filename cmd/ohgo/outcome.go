@@ -327,7 +327,20 @@ func runHeadlessTurnAs(ctx context.Context, loop *agent.Loop, root string, out i
 		unresolved = lastReport.Unresolved
 		verificationLimited = lastReport.VerificationLimited
 	}
-	outcome := projectRun(err, turns, intent, snapshot, resolver, deadlineExpired, review, provenance, loop.LastMutation(), unresolved, verificationLimited)
+	// The journal is the host's own evidence for a shell mutation the command
+	// text never named. The durable TUI folds it into the task evidence at the
+	// turn boundary; the stateless path must do the same before completion, or
+	// a real shell-only diff is invisible to the projection and the final
+	// verdict reports "no change observed".
+	mutations := loop.LastMutation()
+	if mutations.Captured {
+		position := agent.MutationTurnPosition(turns, mutations.Turn)
+		if mutations.HasOutcomeIndex {
+			position = mutations.OutcomeIndex + 1
+		}
+		projector.Evidence.ObserveJournal(mutations, position)
+	}
+	outcome := projectRun(err, turns, intent, snapshot, resolver, deadlineExpired, review, provenance, mutations, unresolved, verificationLimited)
 	if responseAuditEnabled() {
 		audit := struct {
 			Response       agent.ResponseAudit `json:"response"`

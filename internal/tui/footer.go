@@ -77,6 +77,17 @@ func collectTurnFacts(turns []agent.Turn) turnFacts {
 			facts.calls++
 			name := strings.ToLower(strings.TrimSpace(outcome.ToolName))
 			if name == "bash" {
+				// The edit journal attributes an opaque shell write to its
+				// paths after the batch. The footer must count those changes:
+				// a live run changed four files through shell/edits and the
+				// footer reported only the one native edit.
+				if !outcome.Refused() {
+					for _, path := range outcome.Result.AffectedPaths {
+						if path = strings.TrimSpace(path); path != "" {
+							facts.changed = appendUnique(facts.changed, path)
+						}
+					}
+				}
 				command := footerStringArg(outcome.Args, "command")
 				if command == "" {
 					continue
@@ -160,7 +171,13 @@ func turnFooterForOutcomeWithTask(action taskAction, reason, reviewNotice string
 		return nil
 	}
 	switch action {
-	case taskActionComplete, taskActionCompleteLimited, taskActionPhaseComplete:
+	case taskActionCompleteLimited:
+		// The objective completed with an observation this runtime could not
+		// produce. The footer stays a clean completion, and the deterministic
+		// limitation is appended so the terminal line cannot read as an
+		// unqualified proof.
+		return verifiedFooterWithLimitation(turns, authority, reason)
+	case taskActionComplete, taskActionPhaseComplete:
 		return verifiedFooter(turns, authority)
 	case taskActionReview:
 		if detail := strings.TrimSpace(reason); detail != "" {
@@ -183,8 +200,29 @@ func reviewFooter(detail string, turns []agent.Turn, taskID string) *TurnFooter 
 		Detail:   strings.TrimSpace(detail),
 		Headline: reviewHeadline(detail),
 		Progress: reviewProgress(turns),
-		Next:     reviewNext(taskID),
+		Next:     reviewNextFor(detail, taskID),
 	}
+}
+
+// reviewNextFor names the recovery action the stop reason actually requires.
+// A refused or failed edit is not repaired by resuming the same call; the user
+// must approve it or the model must correct the target/anchor first.
+func reviewNextFor(detail, taskID string) string {
+	lower := strings.ToLower(strings.TrimSpace(detail))
+	if strings.Contains(lower, "not applied") || strings.Contains(lower, "edit was refused") ||
+		strings.Contains(lower, "approval rejected") || strings.Contains(lower, "consecutive turns of edit") {
+		if id := strings.TrimSpace(taskID); id != "" {
+			return "Approve the edit or correct the target and anchor, then /task resume " + id + " · /new starts fresh"
+		}
+		return "Approve the edit or correct the target and anchor, then /retry · /new starts fresh"
+	}
+	if strings.Contains(lower, "verification was not established") || strings.Contains(lower, "verification did not establish") {
+		if id := strings.TrimSpace(taskID); id != "" {
+			return "Run the required check on the changed target, then /task resume " + id + " · /new starts fresh"
+		}
+		return "Run the required check on the changed target, then /retry · /new starts fresh"
+	}
+	return reviewNext(taskID)
 }
 
 // reviewHeadline translates an evidence-boundary reason into the one sentence
@@ -193,10 +231,19 @@ func reviewFooter(detail string, turns []agent.Turn, taskID string) *TurnFooter 
 func reviewHeadline(detail string) string {
 	lower := strings.ToLower(strings.TrimSpace(detail))
 	switch {
-	case strings.Contains(lower, "baseline") || strings.Contains(lower, "pre-change"):
+	case strings.Contains(lower, "not applied") || strings.Contains(lower, "edit was refused") ||
+		strings.Contains(lower, "approval rejected") || strings.Contains(lower, "consecutive turns of edit"):
+		return "Paused — the requested change was not applied: the edit was refused or failed."
+	case strings.HasPrefix(lower, "baseline") || strings.Contains(lower, "baseline:") ||
+		strings.Contains(lower, "pre-change baseline") || strings.Contains(lower, "additive behavior was not observed"):
+		// A progress stall may mention "pre-change evidence" in its evidence
+		// list; that is not a baseline conclusion. Match the baseline verdict's
+		// own phrases so the footer does not relabel a progress stall.
 		return "Paused — the agent kept checking but never established the required pre-change baseline."
 	case strings.Contains(lower, "no meaningful task progress"):
 		return "Paused — repeated checks did not move the task forward."
+	case strings.Contains(lower, "repetitive") || strings.Contains(lower, "repeated status"):
+		return "Paused — the model repeated status text without taking the offered action."
 	case strings.Contains(lower, "turn limit") || strings.Contains(lower, "limit reached"):
 		return "Paused — the turn limit was reached before the task finished."
 	case strings.Contains(lower, "visual work verified"):
@@ -293,6 +340,13 @@ func reviewWorkPrefix(proof agent.Proof) string {
 // claim a completion the verifier did not observe, and the same run always
 // renders the same line.
 func verifiedFooter(turns []agent.Turn, authority string) *TurnFooter {
+	return verifiedFooterWithLimitation(turns, authority, "")
+}
+
+// verifiedFooterWithLimitation is verifiedFooter plus the runtime-authored
+// limitation a completed-limited objective carries. It never reads the model's
+// answer: the limitation comes from the completion verdict.
+func verifiedFooterWithLimitation(turns []agent.Turn, authority, limitation string) *TurnFooter {
 	facts := collectTurnFacts(turns)
 	parts := []string{countLabel(facts.calls, "tool call")}
 
@@ -325,6 +379,9 @@ func verifiedFooter(turns []agent.Turn, authority string) *TurnFooter {
 		parts = append(parts, "no checks run")
 	default:
 		parts = append(parts, "all checks clean")
+	}
+	if limitation = strings.TrimSpace(limitation); limitation != "" {
+		parts = append(parts, "limitation: "+limitation)
 	}
 
 	return &TurnFooter{Kind: FooterVerified, Detail: strings.Join(parts, " · ")}

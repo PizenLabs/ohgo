@@ -96,21 +96,11 @@ func (t *EditTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	// preserved; what it adds is a near match, so a model that mis-transcribes
 	// one character of a long line gets a correction instead of a failure.
 	found := edit.Find(original, old, edit.Options{AllowFuzzy: true})
-	switch {
-	case found.Matched != nil:
-		// Fall through to the replace below.
-	case found.Occurrences > 1:
-		// Refusing an ambiguous match is safer than guessing, because a wrong
-		// guess silently corrupts a file.
-		return agent.ErrorResult("old_string appears %d times in %q; include more context to make it unique",
-			found.Occurrences, raw)
-	case found.Closest != nil:
-		return agent.ErrorResult(
-			"old_string not found in %q; closest match was line %d (confidence %.2f): %q",
-			raw, found.Closest.StartLine, found.Closest.Confidence,
-			firstLine(found.Closest.ActualText))
-	default:
-		return agent.ErrorResult("old_string not found in %q", raw)
+	if found.Matched == nil {
+		// The preview and the execution must give the same correction. A
+		// generic "not found" hid whether the anchor was missing or ambiguous,
+		// which is exactly the feedback a model needs to fix it.
+		return agent.ErrorResult("%v", editMatchError(raw, found))
 	}
 
 	match := found.Matched
@@ -159,6 +149,25 @@ func (t *EditTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			"status":            "success",
 			"mutation_evidence": ev,
 		},
+	}
+}
+
+// editMatchError explains why an edit's old_string did not locate one span.
+// The ambiguity case is deliberately distinct from absence: a model that sees
+// "appears N times" can add context, while "not found" plus the closest line
+// tells it the anchor is stale.
+func editMatchError(raw string, found edit.Outcome) error {
+	switch {
+	case found.Occurrences > 1:
+		return fmt.Errorf("old_string appears %d times in %q; include more context to make it unique",
+			found.Occurrences, raw)
+	case found.Closest != nil:
+		return fmt.Errorf(
+			"old_string not found in %q; closest match was line %d (confidence %.2f): %q",
+			raw, found.Closest.StartLine, found.Closest.Confidence,
+			firstLine(found.Closest.ActualText))
+	default:
+		return fmt.Errorf("old_string not found in %q", raw)
 	}
 }
 

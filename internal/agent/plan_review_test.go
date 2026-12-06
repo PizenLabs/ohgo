@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -250,5 +251,29 @@ func TestOpenPlanContinuationIsBounded(t *testing.T) {
 	}
 	if !strings.Contains(turns[len(turns)-1].AnswerReview, "task plan still has 1 open item") {
 		t.Fatalf("final review = %q, want the open plan reason", turns[len(turns)-1].AnswerReview)
+	}
+}
+
+// After a draft is withdrawn because the plan still has open work, the next
+// turn must take the offered action. A bare "Applying … now" announcement is
+// not work: it earns the one canonical-call request, and a repeated
+// announcement stops the run at a review boundary instead of looping on prose.
+func TestWithdrawnDraftRequiresTheActionNotAnotherPromise(t *testing.T) {
+	plan := &scriptedPlanTool{items: []string{"apply the motion edit"}}
+	promise := ai.AssistantMessage{
+		Content: []ai.ContentBlock{ai.TextContent{
+			Text: "Applying the smooth-motion edits now and re-verifying on the same target.",
+		}},
+		StopReason: ai.StopEndTurn,
+	}
+	stream := &reviewStream{responses: []ai.AssistantMessage{promise, promise, promise}}
+	loop := planContinuationLoop(t, stream.fn(), plan, reviewIntent())
+
+	_, err := loop.Run(context.Background(), []Message{UserMessage{Text: "what is this project?"}})
+	if !errors.Is(err, ErrExecutionIntentWithoutTool) {
+		t.Fatalf("Run error = %v, want ErrExecutionIntentWithoutTool", err)
+	}
+	if len(stream.requests) != 2 {
+		t.Fatalf("requests = %d, want the prompt plus one recovery, not another correction loop", len(stream.requests))
 	}
 }

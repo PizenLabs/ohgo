@@ -141,7 +141,7 @@ func (t *EditTool) MutationPreview(args map[string]any) (agent.MutationPreview, 
 	original := string(data)
 	found := edit.Find(original, old, edit.Options{AllowFuzzy: true})
 	if found.Matched == nil {
-		return agent.MutationPreview{}, true, fmt.Errorf("old_string not found in %q", raw)
+		return agent.MutationPreview{}, true, editMatchError(raw, found)
 	}
 	updated, _, err := edit.Apply(original, *found.Matched, replacement)
 	if err != nil {

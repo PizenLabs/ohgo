@@ -66,6 +66,19 @@ type Approval struct {
 	PreviewMutation MutationPreview
 }
 
+// invalidInvocationAcquiredNoEvidence reports a call the tool refused before
+// executing because its arguments did not satisfy the tool contract.
+//
+// It is request-level: no process started, no file was read, and no repository
+// state was observed. Such a refusal cannot be evidence for the correction and
+// must not consume the repair window's action allowance; the model has to
+// submit a corrected invocation. Executed failures (a failed check, a probe
+// that ran and returned an error) are evidence and remain charged.
+func invalidInvocationAcquiredNoEvidence(result Result) bool {
+	return result.IsError && result.FailureClass == ToolFailureInvalidArgument &&
+		!result.Executes && !result.Finished
+}
+
 // Result is what a tool returns.
 type Result struct {
 	// Text is the content the model sees.
@@ -79,6 +92,12 @@ type Result struct {
 	// model text, and is the runtime evidence completion uses to decide whether
 	// a change still needs verification.
 	Mutates bool
+	// MutationAttempt reports that the call was a workspace-change attempt even
+	// though it failed or was refused. It is not proof that anything changed:
+	// it lets the control plane count consecutive failed edits or shell
+	// rewrites and stop a retry loop without treating the attempt as evidence
+	// or as a successful mutation.
+	MutationAttempt bool
 	// AffectedPaths are the repository-relative paths the tool deterministically
 	// changed or wrote. A shell command can set this when its own syntax names
 	// the targets (a redirect, rm, cp, mv). It is execution evidence, not a

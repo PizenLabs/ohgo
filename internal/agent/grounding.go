@@ -341,7 +341,7 @@ func AssessGrounding(intent contract.IntentContract, turns []Turn, answer string
 			return len(claims[i].Subject) > len(claims[j].Subject)
 		})
 		for _, claim := range claims {
-			if coverage.supports(claim) {
+			if coverage.supports(claim, claimCoverageContext(answer, claim.Start, claim.End)) {
 				continue
 			}
 			detail := fmt.Sprintf("the answer treats %q as absent without evidence covering the claim", claim.Subject)
@@ -830,6 +830,24 @@ func claimContextIsGlobal(answer string, start, end int) bool {
 	return globalScopePattern.MatchString(window)
 }
 
+// claimCoverageContext returns the paragraph around a claim for evidence
+// matching. It is intentionally wider than the repair location: a selector
+// contains dots, so sentence punctuation would cut ".hero__title-accent" before
+// the target name and make an executed failure look unrelated to the sentence
+// that reports it.
+func claimCoverageContext(answer string, start, end int) string {
+	if start < 0 || end <= start || end > len(answer) {
+		return ""
+	}
+	left := strings.LastIndex(answer[:start], "\n")
+	left++
+	right := len(answer)
+	if index := strings.Index(answer[end:], "\n"); index >= 0 {
+		right = end + index
+	}
+	return strings.TrimSpace(answer[left:right])
+}
+
 // claimLocationAt returns the sentence containing one specific claim
 // occurrence. The match offsets are authoritative; searching for the subject
 // again would locate the first occurrence, which may be a different claim.
@@ -1115,6 +1133,19 @@ type groundingCoverage struct {
 	// outright ("No commits yet"). A git inspection is bounded evidence, so an
 	// answer reporting its empty result is not an unproven absence.
 	vcsAbsence map[string]bool
+	// failedBehaviors are executed checks that ran and failed. A failed check
+	// is not positive proof, but it is an observation of the target falling
+	// short; an answer that honestly reports the failure as a limitation may
+	// use it as negative coverage. It never satisfies a positive claim.
+	failedBehaviors []failedBehaviorObservation
+}
+
+// failedBehaviorObservation is one executed check that observed a target
+// falling short of its assertion.
+type failedBehaviorObservation struct {
+	class  VerificationClass
+	target TargetIdentity
+	text   string
 }
 
 // globScan is one complete recursive scan.
@@ -1242,10 +1273,13 @@ func pathStem(value string) string {
 // file or the claimed name. A concept ("documentation", "tests") cannot be
 // proved absent by a file search: documentation may live in comments, and a
 // test may have another name. Those remain review.
-func (c groundingCoverage) supports(claim negativeClaim) bool {
+func (c groundingCoverage) supports(claim negativeClaim, sentence string) bool {
 	claim.Subject = strings.ToLower(strings.TrimSpace(claim.Subject))
 	if claim.Subject == "" {
 		return false
+	}
+	if c.supportsBehavioral(claim.Subject, sentence) {
+		return true
 	}
 	if c.supportsVCS(claim.Subject) {
 		return true
@@ -1263,6 +1297,69 @@ func (c groundingCoverage) supports(claim negativeClaim) bool {
 		}
 		if strings.Contains(pattern, "**") && strings.Contains(pattern, claim.Subject) {
 			return isFileClaim(claim.Subject)
+		}
+	}
+	return false
+}
+
+// supportsBehavioral reports an executed failure of the claimed modality as
+// negative evidence. The chain is deliberately strict: the failed record must
+// have executed and finished, its class must match the claim's modality, and it
+// must be tied to the claim by the target selector the same sentence names (or
+// be the run's single failure of that modality when the sentence explicitly
+// reports a check). A passing or unrun check never reaches this list.
+func (c groundingCoverage) supportsBehavioral(subject, sentence string) bool {
+	if len(c.failedBehaviors) == 0 {
+		return false
+	}
+	sentence = strings.ToLower(sentence)
+	matches := 0
+	unbound := false
+	for _, failure := range c.failedBehaviors {
+		if !modalityMatchesNegativeClaim(failure.class, subject) {
+			continue
+		}
+		matches++
+		primary := strings.ToLower(strings.TrimSpace(failure.target.Primary))
+		if primary != "" && strings.Contains(sentence, primary) {
+			return true
+		}
+		if primary == "" {
+			unbound = true
+		}
+		if strings.Contains(strings.ToLower(failure.text), subject) {
+			return true
+		}
+	}
+	// A check that named no subject can still back a summary that explicitly
+	// reports the run's check failing. A check with a different named target
+	// cannot: the claim would be transferred to an unobserved object.
+	return unbound && matches == 1 && strings.Contains(sentence, "check")
+}
+
+// modalityMatchesNegativeClaim maps a negative subject to the observation
+// family that can establish it. A failed motion check can confirm missing
+// motion; it cannot confirm a missing file, a failed build, or a visual defect.
+func modalityMatchesNegativeClaim(class VerificationClass, subject string) bool {
+	switch class.EffectiveClass() {
+	case VerificationMotion, VerificationLoop, VerificationCoverage:
+		return containsAny(subject, "motion", "animation", "animat", "movement", "move", "keyframe", "loop", "coverage")
+	case VerificationVisual:
+		return containsAny(subject, "visual", "appearance", "look", "style")
+	case VerificationPerformance:
+		return containsAny(subject, "performance", "fps", "speed", "timing", "latency")
+	case VerificationBehavioral:
+		return containsAny(subject, "behavior", "behaviour", "interaction", "function")
+	default:
+		return false
+	}
+}
+
+// containsAny reports whether text contains one of the lowercase tokens.
+func containsAny(text string, tokens ...string) bool {
+	for _, token := range tokens {
+		if strings.Contains(text, token) {
+			return true
 		}
 	}
 	return false
@@ -1413,6 +1510,21 @@ func collectGroundingCoverage(turns []Turn) groundingCoverage {
 						}
 						coverage.vcsAbsence[namespace] = true
 					}
+				}
+			}
+			if outcome.Result.IsError && !outcome.Refused() &&
+				outcome.Result.FailureClass == ToolFailureVerification &&
+				outcome.Result.Finished {
+				evidence := outcome.Result.Diagnosis
+				if evidence == nil {
+					evidence = outcome.Result.Verification
+				}
+				if evidence != nil {
+					coverage.failedBehaviors = append(coverage.failedBehaviors, failedBehaviorObservation{
+						class:  evidence.EffectiveClass(),
+						target: evidence.Target,
+						text:   outcome.Result.Text,
+					})
 				}
 			}
 			if outcome.Result.IsError || outcome.Refused() {

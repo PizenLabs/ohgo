@@ -216,3 +216,57 @@ func TestVerificationLimitationDoesNotStandInForAnObservationClass(t *testing.T)
 			current.Status, current.ObjectiveState())
 	}
 }
+
+// An unmeasurable quality (timing, frame cost) is a limitation the durable
+// proof records, not a mandatory modality the completion boundary can refuse.
+// The change and its successful behavioral check are still the evidence; the
+// proof must say what could not be measured.
+func TestCompleteWithEvidenceRecordsUnmeasurableQualityLimitation(t *testing.T) {
+	controller := NewController(NewStore(t.TempDir()), nil)
+	intent := workspace.BuildIntentContract("Update styles.css so the projects scroll runs smoothly.")
+	if intent.Kind != workspace.ObjectiveMutation {
+		t.Fatalf("intent = %s, want mutation", intent.Kind)
+	}
+	if _, err := controller.Begin(intent, nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	controller.ObserveTurns([]agent.Turn{
+		{Results: []agent.ToolOutcome{{
+			CallID: "write-1", ToolName: "write", Args: map[string]any{"path": "styles.css"},
+			Result: agent.Result{Text: "wrote", Mutates: true, Details: map[string]any{
+				"path": "styles.css", "bytes": 10, "diff": "changed",
+			}},
+		}}},
+		{Results: []agent.ToolOutcome{{
+			CallID: "verify-1", ToolName: "verify", Args: map[string]any{"checks": []any{}},
+			Result: agent.Result{
+				Text: "verification: PASS", Executes: true, Finished: true, Verifies: true,
+				Verification: &agent.VerificationEvidence{Command: "verify", Class: agent.VerificationBehavioral},
+			},
+		}}},
+	})
+	const limitation = "the request asks for a timing or performance observation; no capability in this runtime measures it"
+	completed, err := controller.CompleteWithEvidence(CompletionEvidence{
+		Complete:               true,
+		VerificationLimitation: limitation,
+	})
+	if err != nil {
+		t.Fatalf("CompleteWithEvidence: %v", err)
+	}
+	if state := completed.ObjectiveState(); state != ObjectiveCompletedLimited {
+		t.Fatalf("objective state = %s, want %s", state, ObjectiveCompletedLimited)
+	}
+	proof, ok := completed.CompletionProof()
+	if !ok {
+		t.Fatal("no completion proof")
+	}
+	if len(proof.Verified) == 0 {
+		t.Fatal("the successful behavioral check was dropped")
+	}
+	if !strings.Contains(proof.Limitation, "performance") {
+		t.Fatalf("proof limitation = %q, want the unmeasured quality recorded", proof.Limitation)
+	}
+	if summary := completed.CompletionSummary(); !strings.Contains(summary, "limited verification") || !strings.Contains(summary, "performance") {
+		t.Fatalf("completion summary = %q, want the recorded limitation", summary)
+	}
+}

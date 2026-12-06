@@ -25,6 +25,12 @@ var (
 	// about to take but emitted no tool call, even after the bounded protocol
 	// recovery request. The prose is never executed.
 	ErrExecutionIntentWithoutTool = errors.New("agent: EXECUTION_INTENT_WITHOUT_TOOL")
+	// ErrRepetitiveOutput means the model repeated the same status text
+	// instead of taking the offered action: either verbatim inside one stream,
+	// or across consecutive tool-free turns. The turn produced no result and
+	// changed no task state, so the run stops at a review boundary rather than
+	// spending further requests on the loop.
+	ErrRepetitiveOutput = errors.New("agent: REPETITIVE_OUTPUT")
 	// ErrToolNormalizationFailed means provider tool-call syntax could not be
 	// normalized into canonical calls after the bounded recovery request.
 	ErrToolNormalizationFailed = errors.New("agent: TOOL_NORMALIZATION_FAILED")

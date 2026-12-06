@@ -39,11 +39,12 @@ type ProjectionRequest struct {
 	// It never widens authority; every call still crosses grounding and the
 	// security gate.
 	Correcting bool
-	// CorrectionBudget is the number of tool calls this correction may still
-	// execute. It is a control-plane fact, not a hint: the loop refuses calls
-	// beyond it. The projector states the consequence of an exhausted window
-	// and never narrates the remaining count, so the model reasons about the
-	// evidence instead of the scheduler.
+	// CorrectionBudget is the number of actions this correction may still
+	// execute. It is a control-plane fact, not a hint: the loop refuses
+	// actions beyond it, while read-only observations remain available. The
+	// projector states the consequence of an exhausted window and never
+	// narrates the remaining count, so the model reasons about the evidence
+	// instead of the scheduler.
 	CorrectionBudget int
 	// PlanGateArmed reports that the pre-prose answer-plan gate is still open:
 	// the loop will offer the answer-plan tool when this projection reaches

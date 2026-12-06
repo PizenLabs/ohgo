@@ -7,6 +7,59 @@ immutable.
 
 ### Fixed
 
+- Shell-only mutations now reach completion evidence in both the durable TUI
+  and the stateless `ohgo run` path. A verify command check opens the journal;
+  the headless projector folds the journal diff in before the verdict. Runtime
+  paths under `.ohgo/` are excluded, and an explicit mutation outcome keeps its
+  position instead of being moved back to an earlier journal boundary.
+- A new quantified UI objective ("add 3 social icons to the contact section")
+  is a bounded mutation, not an unknown READ delta. A paused or needs-review
+  task is detached and a fresh task opens with its own write surface.
+- A baseline on a static element is accepted even when `targets` enumerated
+  only animated components; the enumeration is a discovery hint unless a
+  reference or named topic narrows it.
+- A negative instruction ("do not claim a continuous loop") no longer adds the
+  loop observation it forbids. Only non-negated clauses define the required
+  outcome.
+- Mutation answers are reviewed in-run by the same deterministic claim audit
+  the host runs at finalization, so an overstrong claim gets one bounded
+  correction instead of ending the turn at a review boundary.
+- Verification target identity now keys on the subject (family, modality,
+  selector/URL/command, normalized viewport) and excludes sampling counts,
+  tolerances, max-gap knobs, and timeouts. A stricter or adjusted post-change
+  check on the same selector and viewport matches its baseline instead of
+  forcing `NEEDS_REVIEW`.
+- An executed check that failed is accepted as negative coverage for an honest
+  limitation on the same selector/modality. Positive claims still require a
+  successful post-change check.
+- A trailing edit after the last passing check now earns one targeted
+  re-verification continuation when budget and tool surface remain. A second
+  edit or an ignored directive falls back to `NEEDS_REVIEW`.
+- The answer-correction window now charges actions, not observations. Reads,
+  searches, listings, target inventories, and plan reconciliation no longer
+  consume `CorrectionToolCalls`, and an invocation rejected before execution
+  (such as a malformed verify plan) is refunded. The default action allowance
+  scales with the open plan (two per item plus headroom), so a three-item UI
+  continuation can apply its edits and re-verify instead of closing with
+  `Edits: 0`. The turn grant, the no-progress projection, and the explicit
+  `CorrectionToolCalls` bound still close a model that only observes or only
+  submits invalid requests.
+- A model that stops acting and repeats a progress sentence is now stopped
+  inside the first message. Four identical normalized status lines abort the
+  stream before the rest of the text is generated, and three consecutive
+  tool-free turns of similar filler (or four of any text) end the run at a
+  `NEEDS_REVIEW` boundary with `repetition_stalled`, instead of spending minutes
+  and hundreds of thousands of tokens. A bare "Applying … now" announcement is
+  a plan, not an answer: it gets one canonical-call request, and a repeated
+  announcement stops the run. A result sentence that opens with a runtime verb
+  remains a normal answer.
+- A successful change followed by its required check now completes even when
+  the request also names a quality this runtime cannot measure (frame timing,
+  latency, load cost). The unmeasured quality is recorded as the completion's
+  limitation and shown in the verified footer instead of forcing
+  `NEEDS_REVIEW` forever; an answer that claims the measurement happened is
+  still withheld by the claim audit, and a request for a measurable modality
+  (motion, loop, coverage, appearance) still needs that observation.
 - Final-answer instructions now scope evidence to the current task. A check
   from an earlier task cannot be cited as this task's verification; the answer
   must repeat the check or state the claim as unverified.

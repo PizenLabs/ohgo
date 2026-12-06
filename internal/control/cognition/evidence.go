@@ -2637,6 +2637,7 @@ func (s *EvidenceState) ObserveJournal(provenance agent.MutationProvenance, posi
 	if position < 0 {
 		position = 0
 	}
+	position = s.journalOrder(position)
 	if position > s.Seq {
 		s.Seq = position
 	}
@@ -2667,6 +2668,51 @@ func (s *EvidenceState) ObserveJournal(provenance agent.MutationProvenance, posi
 		s.LastMutationSeq[path] = position
 	}
 	s.trim()
+}
+
+// journalOrder keeps a run-level journal diff from being ordered before a
+// diagnosis that already observed the pre-change state. The host now supplies
+// the mutating call's absolute position; older checkpoints carry a turn prefix,
+// which can precede a baseline check in the same turn. The first explicit
+// mutation is the batch the journal was opened for, so its position is the
+// truthful fallback.
+func (s *EvidenceState) journalOrder(position int) int {
+	firstMutation := -1
+	for _, item := range s.Items {
+		if !strings.HasPrefix(item.ID, "mutation:") || strings.HasPrefix(item.ID, "mutation:journal:") {
+			continue
+		}
+		if firstMutation < 0 || item.Seq < firstMutation {
+			firstMutation = item.Seq
+		}
+	}
+	if firstMutation <= position {
+		return position
+	}
+	for _, item := range s.Items {
+		if strings.HasPrefix(item.ID, "diagnosis:") && item.Seq >= position && item.Seq < firstMutation {
+			return firstMutation
+		}
+	}
+	return position
+}
+
+// Normalize repairs observation order written by an older checkpoint. A
+// journal diff could be stamped at the mutating turn's prefix, before the
+// baseline diagnosis that actually preceded the batch. The explicit mutation
+// is the batch's own position, so a journal item before it is moved to it.
+func (s *EvidenceState) Normalize() {
+	if s == nil {
+		return
+	}
+	for i := range s.Items {
+		if !strings.HasPrefix(s.Items[i].ID, "mutation:journal:") {
+			continue
+		}
+		if ordered := s.journalOrder(s.Items[i].Seq); ordered != s.Items[i].Seq {
+			s.Items[i].Seq = ordered
+		}
+	}
 }
 
 // addDiagnosis records a failed check that observed a target's defect. It is a

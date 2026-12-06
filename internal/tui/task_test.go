@@ -648,6 +648,139 @@ func TestResumedReviewRefusesDifferentObjective(t *testing.T) {
 	}
 }
 
+// A paused colour/motion task must not claim a new quantified UI addition as
+// an implementation refinement. The old contract is detached, the new one is a
+// mutation, and the new task begins with its own tool surface.
+func TestPausedTaskDoesNotAbsorbANewQuantifiedUIObjective(t *testing.T) {
+	loop, err := agent.New(agent.Config{
+		Model: ai.Model{ID: "m", Provider: "p"},
+		Stream: func(context.Context, ai.Request) (*ai.Stream, error) {
+			return ai.NewCompletedStream(ai.AssistantMessage{
+				Content: []ai.ContentBlock{ai.TextContent{Text: "ok"}},
+			}), nil
+		},
+		Tools: []agent.Tool{&idleTool{}},
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	p := NewProgram(loop, "test", 0)
+	var (
+		detached bool
+		began    bool
+	)
+	p.SetTaskHooks(TaskHooks{
+		Current: func() (TaskResume, bool) {
+			return TaskResume{
+				ID: "t1", Status: "NEEDS_REVIEW",
+				Objective: "change the main color and add smooth motion", HasContract: true,
+				Contract: contract.IntentContract{
+					Objective: "change the main color and add smooth motion",
+					Kind:      contract.ObjectiveMutation,
+					Targets:   []contract.Target{{Kind: contract.TargetPath, Value: "styles.css"}},
+				},
+			}, true
+		},
+		Detach: func() TaskProjection {
+			detached = true
+			return TaskProjection{ID: "t1", Status: "PAUSED", Objective: "change the main color and add smooth motion"}
+		},
+		Begin: func(intent contract.IntentContract, _ *agent.TargetSnapshot) TaskProjection {
+			began = true
+			if intent.Kind != contract.ObjectiveMutation {
+				t.Errorf("new task kind = %s, want mutation", intent.Kind)
+			}
+			if !strings.Contains(strings.ToLower(intent.Objective), "social icons") {
+				t.Errorf("new task objective = %q, want the social icons request", intent.Objective)
+			}
+			if intent.Ambiguous {
+				t.Errorf("new task contract is ambiguous: %+v", intent)
+			}
+			return TaskProjection{ID: "t2", Status: "RUNNING", Objective: intent.Objective}
+		},
+		Pause: func(string) TaskProjection { return TaskProjection{ID: "t1", Status: "PAUSED"} },
+		NeedsReview: func(string, []contract.GroundingIssue) TaskProjection {
+			return TaskProjection{ID: "t2", Status: "NEEDS_REVIEW"}
+		},
+	})
+
+	p.runTurn("I want to add 3 social icons (Facebook, X, Telegram) to the contact section.")
+
+	if !detached {
+		t.Error("the paused task was not detached for the new objective")
+	}
+	if !began {
+		t.Error("the new social icons objective did not begin a task")
+	}
+}
+
+// A colour/motion task that ends paused must not absorb the next social-icons
+// objective. The second turn opens its own mutation task and records both
+// boundaries in order.
+func TestSequentialTasksStartANewBoundaryForTheFollowUpObjective(t *testing.T) {
+	loop, err := agent.New(agent.Config{
+		Model: ai.Model{ID: "m", Provider: "p"},
+		Stream: func(context.Context, ai.Request) (*ai.Stream, error) {
+			return ai.NewCompletedStream(ai.AssistantMessage{
+				Content: []ai.ContentBlock{ai.TextContent{Text: "ok"}},
+			}), nil
+		},
+		Tools: []agent.Tool{&idleTool{}},
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	p := NewProgram(loop, "test", 0)
+	current := TaskResume{}
+	var began []contract.IntentContract
+	p.SetTaskHooks(TaskHooks{
+		Current: func() (TaskResume, bool) {
+			if current.ID == "" {
+				return TaskResume{}, false
+			}
+			return current, true
+		},
+		Detach: func() TaskProjection {
+			detached := current
+			current = TaskResume{}
+			return TaskProjection{ID: detached.ID, Status: "PAUSED", Objective: detached.Objective}
+		},
+		Begin: func(intent contract.IntentContract, _ *agent.TargetSnapshot) TaskProjection {
+			began = append(began, intent)
+			id := "t1"
+			if len(began) > 1 {
+				id = "t2"
+			}
+			current = TaskResume{
+				ID: id, Status: "RUNNING", Objective: intent.Objective,
+				HasContract: true, Contract: intent,
+			}
+			return TaskProjection{ID: id, Status: "RUNNING", Objective: intent.Objective}
+		},
+		Pause: func(string) TaskProjection {
+			current.Status = "PAUSED"
+			return TaskProjection{ID: current.ID, Status: current.Status, Objective: current.Objective}
+		},
+		NeedsReview: func(string, []contract.GroundingIssue) TaskProjection {
+			current.Status = "NEEDS_REVIEW"
+			return TaskProjection{ID: current.ID, Status: current.Status, Objective: current.Objective}
+		},
+	})
+
+	p.runTurn("change the main color to pink red and add some smooth motion effects")
+	p.runTurn("I want to add 3 social icons (Facebook, X, Telegram) to the contact section.")
+
+	if len(began) != 2 {
+		t.Fatalf("task boundaries = %d, want a colour/motion task then a social-icons task: %+v", len(began), began)
+	}
+	if began[1].Kind != contract.ObjectiveMutation || began[1].Ambiguous {
+		t.Fatalf("second boundary = %+v, want a bounded mutation", began[1])
+	}
+	if !strings.Contains(strings.ToLower(began[1].Objective), "social icons") {
+		t.Fatalf("second objective = %q, want the social-icons request", began[1].Objective)
+	}
+}
+
 // /task cancel is the explicit abandonment path: it never reports completion.
 func TestTaskCommandCancelDoesNotComplete(t *testing.T) {
 	p := NewProgram(nil, "test", 0)

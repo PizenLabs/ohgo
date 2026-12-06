@@ -613,8 +613,7 @@ func requiresDiagnosisChain(intent *contract.IntentContract) bool {
 		return false
 	}
 	required := requiredObservation(intent)
-	return required != "" && required != contract.ObservePerformance &&
-		required.Rank() >= contract.ObserveBehavioral.Rank()
+	return required != "" && required.Rank() >= contract.ObserveBehavioral.Rank()
 }
 
 // checkDiagnosisChain refuses a durable completion whose recovery is not bound
@@ -1122,13 +1121,21 @@ func isVerificationEvidence(record EvidenceRecord) bool {
 }
 
 // requiredObservation returns the strongest observation class the contract
-// requires, or "" when every requirement accepts any successful check.
+// requires and this runtime can measure, or "" when every requirement accepts
+// any successful check.
+//
+// A performance requirement is deliberately excluded: no capability samples
+// timing or frame cost, so it can never be satisfied by a recorded check. It is
+// the completion's stated limitation, not a missing mandatory modality.
 func requiredObservation(intent *contract.IntentContract) contract.Observation {
 	if intent == nil {
 		return ""
 	}
 	best := contract.Observation("")
 	for _, requirement := range intent.Verification {
+		if requirement.Observation == contract.ObservePerformance {
+			continue
+		}
 		if requirement.Observation.Rank() > best.Rank() {
 			best = requirement.Observation
 		}
@@ -1150,6 +1157,13 @@ func (c *Controller) verificationsCoverContract(records []EvidenceRecord) bool {
 		return true
 	}
 	for _, requirement := range requirements {
+		if requirement.Observation == contract.ObservePerformance {
+			// No capability measures timing or frame cost, so this requirement
+			// can never be covered by a recorded check. It is recorded as the
+			// completion's limitation instead of refusing a proof the runtime
+			// cannot produce.
+			continue
+		}
 		covered := false
 		for _, record := range records {
 			if verificationCovers(record, requirement) {

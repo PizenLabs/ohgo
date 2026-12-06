@@ -96,6 +96,25 @@ func isFacetIssue(issue contract.GroundingIssue) bool {
 	return issue.Category == "facet" || strings.HasPrefix(issue.Code, "required_facet_")
 }
 
+// AnswerAuditReview renders the first uncertified claim for the bounded
+// answer-correction turn. The same audit runs after the run ends; installing it
+// before publication lets the model revise an overstrong claim instead of
+// spending the turn on a review boundary it could not repair.
+func AnswerAuditReview(issues []contract.GroundingIssue) string {
+	if len(issues) == 0 {
+		return ""
+	}
+	issue := issues[0]
+	reason := strings.TrimSpace(issue.Detail)
+	if action := strings.TrimSpace(issue.Action); action != "" {
+		if reason != "" {
+			reason += "; "
+		}
+		reason += action
+	}
+	return boundRepair(reason, maxAnswerReviewReason)
+}
+
 // auditAnswerClaims is the one deterministic claim audit used by the final
 // gate and by the correction review.
 func auditAnswerClaims(intent contract.IntentContract, turns []Turn, answer string, provenance EvidenceProvenance) []contract.GroundingIssue {

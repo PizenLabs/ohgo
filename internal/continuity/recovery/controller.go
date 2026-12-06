@@ -149,29 +149,33 @@ func (c *Controller) BeginEdit(ctx context.Context, boundary agent.EditBoundary)
 	// The before-state is durable now. Only after this point may the loop
 	// authorize a mutation.
 	return &editTransaction{
-		controller: c,
-		id:         checkpointID(c.scope, sequence, before.Hash(), startedAt),
-		sequence:   sequence,
-		startedAt:  startedAt,
-		before:     before,
-		metadata:   boundaryMetadata(boundary),
-		turn:       boundary.Turn,
+		controller:      c,
+		id:              checkpointID(c.scope, sequence, before.Hash(), startedAt),
+		sequence:        sequence,
+		startedAt:       startedAt,
+		before:          before,
+		metadata:        boundaryMetadata(boundary),
+		turn:            boundary.Turn,
+		outcomeIndex:    boundary.OutcomeIndex,
+		hasOutcomeIndex: boundary.HasOutcomeIndex,
 	}, nil
 }
 
 // editTransaction is one captured but unpublised edit boundary.
 type editTransaction struct {
-	controller *Controller
-	id         string
-	sequence   int64
-	startedAt  string
-	before     *Tree
-	after      *Tree
-	metadata   map[string]string
-	turn       int
-	changes    []Change
-	published  bool
-	done       bool
+	controller      *Controller
+	id              string
+	sequence        int64
+	startedAt       string
+	before          *Tree
+	after           *Tree
+	metadata        map[string]string
+	turn            int
+	outcomeIndex    int
+	hasOutcomeIndex bool
+	changes         []Change
+	published       bool
+	done            bool
 	// observed is the workspace tree the last Observe returned. It is
 	// separate from before: the checkpoint keeps the run-start state for its
 	// undo point, while an observation advances only the attribution
@@ -225,12 +229,14 @@ func (t *editTransaction) Mutation() (agent.MutationProvenance, bool) {
 		})
 	}
 	return agent.MutationProvenance{
-		CheckpointID: t.id,
-		Turn:         t.turn,
-		Source:       "recovery.edit",
-		Captured:     true,
-		FinalTree:    t.after.Hash(),
-		Changes:      changes,
+		CheckpointID:    t.id,
+		Turn:            t.turn,
+		OutcomeIndex:    t.outcomeIndex,
+		HasOutcomeIndex: t.hasOutcomeIndex,
+		Source:          "recovery.edit",
+		Captured:        true,
+		FinalTree:       t.after.Hash(),
+		Changes:         changes,
 	}, true
 }
 

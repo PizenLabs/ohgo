@@ -67,6 +67,47 @@ func CommandMutatesInRoot(command, root string) bool {
 	return commandWritesInRoot(command, root)
 }
 
+// CommandMayRewriteWorkspace reports whether a command is shaped like a
+// workspace rewrite even when its write targets are opaque to the static
+// classifier.
+//
+// It is deliberately a conservative *attempt* signal, not authority: an inline
+// interpreter heredoc can write a file without naming it in argv, so a failed
+// python script would otherwise look like an ordinary failed probe and a model
+// could retry it forever. The security boundary still classifies the command
+// itself; this only lets the control plane count failed edit/shell attempts.
+func CommandMayRewriteWorkspace(command, root string) bool {
+	if CommandMutatesInRoot(command, root) {
+		return true
+	}
+	lower := strings.ToLower(command)
+	if !strings.Contains(lower, "<<") {
+		return false
+	}
+	interpreter := false
+	for _, name := range []string{"python", "python3", "node", "perl", "ruby", "php", "awk", "gawk", "sh", "bash", "zsh"} {
+		if strings.Contains(lower, name) {
+			interpreter = true
+			break
+		}
+	}
+	if !interpreter {
+		return false
+	}
+	if strings.Contains(lower, ".write(") || strings.Contains(lower, "writefile") ||
+		strings.Contains(lower, "file.write") || strings.Contains(lower, "replace(") {
+		return true
+	}
+	if strings.Contains(lower, "open(") {
+		for _, mode := range []string{"'w'", `"w"`, "'a'", `"a"`} {
+			if strings.Contains(lower, mode) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // CommandAbsence reports whether a finished shell command's non-zero exit is a
 // successful negative observation rather than an execution failure.
 //

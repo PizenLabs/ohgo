@@ -72,6 +72,16 @@ const (
 	// moved the evidence boundary. The next request is a report or review,
 	// not another observation. It is a semantic bound, not a resource bound.
 	BlockProgressStalled BlockKind = "progress_stalled"
+	// BlockActionRefused means the model kept attempting a workspace change
+	// that was refused by policy/approval or failed at the tool. There is no
+	// change to verify, so the truthful next request names the edit failure,
+	// not a missing check.
+	BlockActionRefused BlockKind = "action_refused"
+	// BlockVerificationStalled means a change waited for a check that the run
+	// could not establish within its bounded window. The missing evidence is
+	// verification, not general progress; the stop reason must not collapse it
+	// into "no meaningful task progress".
+	BlockVerificationStalled BlockKind = "verification_stalled"
 	// BlockCandidateAmbiguity means more than one enumerated target reproduced
 	// the defect, or the request did not identify which component to repair.
 	// Selecting one would be an unjustified guess.
@@ -168,6 +178,12 @@ const MaxVerifyObservationTurns = 8
 // surveying; the candidate is enough information to construct the check, so
 // further observation is path divergence, not evidence acquisition.
 const MaxVerificationActionTurns = 3
+
+// MaxFailedActionTurns bounds consecutive turns that attempted a workspace
+// change and had every attempt refused or fail. It is deliberately small: an
+// approval denial or a stale edit anchor cannot be repaired by repeating the
+// same call, and the verification window does not own this failure.
+const MaxFailedActionTurns = 3
 
 // MaxConclusionAttempts bounds a provisional conclusion that names the same
 // unresolved code coordinate. It lives with the other semantic bounds because

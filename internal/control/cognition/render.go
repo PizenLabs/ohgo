@@ -181,7 +181,8 @@ func renderState(shape TaskShape, evidence *EvidenceState, execution ExecutionSt
 	if len(candidates.Tools) == 0 &&
 		(candidates.AnswerOnly || suff.Stage == StageAnswer ||
 			suff.Stage == StageComplete || suff.Kind == BlockCapabilityFailure ||
-			suff.Kind == BlockProgressStalled) {
+			suff.Kind == BlockProgressStalled || suff.Kind == BlockActionRefused ||
+			suff.Kind == BlockVerificationStalled) {
 		// This is runtime state, not a provider prompt: the evidence lifecycle
 		// is at the answer/report boundary, so the only correct next output is
 		// prose. Stating it removes an ambiguity some models resolve by naming
@@ -193,6 +194,10 @@ func renderState(shape TaskShape, evidence *EvidenceState, execution ExecutionSt
 			suffLine.WriteString("Next action: final visible report: completed, blocked capability, next step. No tool is available.\n")
 		case suff.Kind == BlockProgressStalled:
 			suffLine.WriteString("Next action: final visible report: completed, remaining gap, next step. no tool is available.\n")
+		case suff.Kind == BlockActionRefused:
+			suffLine.WriteString("Next action: final visible report: completed, change not applied, next step. no tool is available.\n")
+		case suff.Kind == BlockVerificationStalled:
+			suffLine.WriteString("Next action: final visible report: completed, verification missing, next step. no tool is available.\n")
 		default:
 			suffLine.WriteString("Next action: final visible answer: completed, limitation, next step. No tool is available.\n")
 		}

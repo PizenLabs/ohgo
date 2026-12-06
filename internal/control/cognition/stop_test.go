@@ -318,7 +318,7 @@ func TestProjectorStopsAfterVerificationWindowWithoutAChange(t *testing.T) {
 	if len(projected.Tools) != 0 {
 		t.Fatalf("the stalled projection still offered %d tool(s)", len(projected.Tools))
 	}
-	if !strings.Contains(projected.Report.StopReason, "verification turns") {
+	if !strings.Contains(projected.Report.StopReason, "verification") {
 		t.Fatalf("stop reason = %q, want the verification window", projected.Report.StopReason)
 	}
 	if projected.Report.VerificationTurns <= MaxVerifyObservationTurns {

@@ -170,3 +170,94 @@ func TestJournalRepublishesTheObservedDiffToTheTranscript(t *testing.T) {
 		t.Fatalf("no final progress report carried the observed diff: %+v", events)
 	}
 }
+
+// behavioralVerifyTool returns a behavioral observation after a shell edit.
+type behavioralVerifyTool struct{ verificationTool }
+
+func (t *behavioralVerifyTool) Name() string { return "verify" }
+func (t *behavioralVerifyTool) Execute(ctx Context, args map[string]any) Result {
+	return Result{
+		Text:     "verification: PASS",
+		Executes: true,
+		Finished: true,
+		Verifies: true,
+		Verification: &VerificationEvidence{
+			Command: "verify",
+			Class:   VerificationBehavioral,
+		},
+	}
+}
+
+// A shell-only change is completion evidence even when no explicit edit tool
+// ran. The journal observation enriches the opaque outcome with Mutates and
+// its path, so the headless/completion scan must not report "no change".
+func TestShellOnlyMutationIsAttributedToCompletion(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "styles.css")
+	if err := os.WriteFile(path, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	journal := &observingJournal{observations: []WorkspaceObservation{{
+		Changes: []MutationChange{{Path: "styles.css", Status: "M"}},
+		Diff:    "diff --git a/styles.css b/styles.css\n--- a/styles.css\n+++ b/styles.css\n@@ -1 +1 @@\n-old\n+changed\n",
+	}}}
+	loop, _ := newTestLoop(t, journal, []Tool{&shellWriteTool{path: path}, &behavioralVerifyTool{}},
+		toolCallMessage(ai.ToolCall{ID: "c1", Name: "bash", Arguments: map[string]any{"command": "python3 edit.py"}}),
+		toolCallMessage(ai.ToolCall{ID: "c2", Name: "verify"}),
+		textMessage("changed the color"),
+	)
+	loop.SetGrounding(&contract.IntentGrounding{MutationIntent: true})
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "change the color"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	verdict := EvaluateTaskCompletion(CompletionInput{
+		Turns: turns,
+		Contract: contract.IntentContract{
+			Kind:                contract.ObjectiveMutation,
+			Objective:           "change the color",
+			BehavioralObjective: true,
+			Verification: []contract.VerificationRequirement{
+				{Observation: contract.ObserveBehavioral},
+			},
+		},
+	})
+	if !verdict.Complete() {
+		t.Fatalf("shell-only change did not complete: %s", verdict.Reason)
+	}
+}
+
+// Runtime state is not a repository change. A journal that only observed
+// .ohgo files must not satisfy a mutation objective.
+func TestRuntimeArtifactChangeIsNotARepositoryMutation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".ohgo", "state")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("state\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	journal := &observingJournal{observations: []WorkspaceObservation{{
+		Changes: []MutationChange{{Path: ".ohgo/state", Status: "M"}},
+		Diff:    "diff --git a/.ohgo/state b/.ohgo/state\n",
+	}}}
+	loop, _ := newTestLoop(t, journal, []Tool{&shellWriteTool{path: path}},
+		toolCallMessage(ai.ToolCall{ID: "c1", Name: "bash", Arguments: map[string]any{"command": "python3 write-state.py"}}),
+		textMessage("done"),
+	)
+	loop.SetGrounding(&contract.IntentGrounding{MutationIntent: true})
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "change the color"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	verdict := EvaluateTaskCompletion(CompletionInput{
+		Turns: turns,
+		Contract: contract.IntentContract{
+			Kind:      contract.ObjectiveMutation,
+			Objective: "change the color",
+		},
+	})
+	if verdict.Complete() || !strings.Contains(strings.ToLower(verdict.Reason), "no change was observed") {
+		t.Fatalf("runtime artifact satisfied the mutation: %+v", verdict)
+	}
+}

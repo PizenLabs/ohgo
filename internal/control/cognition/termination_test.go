@@ -546,7 +546,7 @@ func TestVerificationWaitIsBoundedByItsOwnWindow(t *testing.T) {
 	if !terminal {
 		t.Fatalf("the verification window never closed: %+v", projected.Report)
 	}
-	if !strings.Contains(projected.Report.StopReason, "verification turns") {
+	if !strings.Contains(projected.Report.StopReason, "verification") {
 		t.Fatalf("stop reason = %q, want the verification window", projected.Report.StopReason)
 	}
 	if strings.Contains(projected.Report.StopReason, "consecutive turns") {

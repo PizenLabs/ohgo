@@ -245,6 +245,7 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	}
 
 	mutates := t.Capability(args) == agent.TierWrite && !ctx.ReadOnly
+	mutationAttempt := mutates || CommandMayRewriteWorkspace(command, t.Root)
 	affectedPaths := []string(nil)
 	if mutates {
 		affectedPaths = CommandAffectedPaths(command, t.Root)
@@ -334,13 +335,13 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			return agent.Result{
 				Text: fmt.Sprintf("command timed out after %s", timeout), IsError: true,
-				Mutates: mutates, AffectedPaths: affectedPaths, Executes: true, Finished: true,
+				Mutates: mutates, MutationAttempt: mutationAttempt, AffectedPaths: affectedPaths, Executes: true, Finished: true,
 				FailureClass: agent.ToolFailureTimeout, FailureRetryable: true,
 			}
 		}
 		return agent.Result{
 			Text: "command cancelled", IsError: true,
-			Mutates: mutates, AffectedPaths: affectedPaths, Executes: true, Finished: true,
+			Mutates: mutates, MutationAttempt: mutationAttempt, AffectedPaths: affectedPaths, Executes: true, Finished: true,
 			FailureClass: agent.ToolFailureCancelled,
 		}
 	case errors.As(runErr, &exitErr):
@@ -348,7 +349,7 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	default:
 		return agent.Result{
 			Text: fmt.Sprintf("run command: %v", runErr), IsError: true,
-			Mutates: mutates, AffectedPaths: affectedPaths, Executes: true, Finished: true,
+			Mutates: mutates, MutationAttempt: mutationAttempt, AffectedPaths: affectedPaths, Executes: true, Finished: true,
 			FailureClass: agent.ToolFailureRuntime,
 		}
 	}
@@ -377,6 +378,7 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 
 	if exitCode != 0 {
 		absence := CommandAbsence(command, exitCode)
+		text += shellRewriteHint(mutationAttempt, exitCode)
 		result := agent.Result{
 			Text: text,
 			// A command that reported a proven empty namespace established an
@@ -386,6 +388,7 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			IsError:         true,
 			ObservedAbsence: absence || len(gitAbsent) > 0,
 			Mutates:         mutates,
+			MutationAttempt: mutationAttempt,
 			AffectedPaths:   affectedPaths,
 			Executes:        true,
 			Finished:        true,
@@ -416,15 +419,29 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	}
 	verification := VerificationForIn(t.Root, command)
 	return agent.Result{
-		Text:          text,
-		Mutates:       mutates,
-		AffectedPaths: affectedPaths,
-		Executes:      true,
-		Finished:      true,
-		Verifies:      verification != nil,
-		Verification:  verification,
-		Details:       details,
+		Text:            text,
+		Mutates:         mutates,
+		MutationAttempt: mutationAttempt,
+		AffectedPaths:   affectedPaths,
+		Executes:        true,
+		Finished:        true,
+		Verifies:        verification != nil,
+		Verification:    verification,
+		Details:         details,
 	}
+}
+
+// shellRewriteHint tells the model the concrete recovery after a failed
+// inline file rewrite. The command output usually names the script's own
+// assertion or syntax error, which explains the failure but not the better
+// tool; the hint keeps a non-compliant model from retrying another heredoc.
+func shellRewriteHint(mutationAttempt bool, exitCode int) string {
+	if !mutationAttempt || exitCode == 0 {
+		return ""
+	}
+	return "\n\n[rewrite hint] This shell rewrite failed and no repository change was observed. " +
+		"Prefer the edit tool for a targeted change: re-read the file and use a unique, exact old_string; " +
+		"do not rerun the same script."
 }
 
 // effectiveDeadline is the stricter of the context's deadline and the root

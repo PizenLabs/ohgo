@@ -1194,6 +1194,7 @@ func (c *Controller) ensureLoaded() error {
 	}
 	if snap.Progress.EvidenceState != nil {
 		c.evidence = snap.Progress.EvidenceState.Clone()
+		c.evidence.Normalize()
 	}
 	if snap.Progress.Audit != "" {
 		c.auditMu.Lock()
@@ -1594,6 +1595,7 @@ func (c *Controller) ResumeTask(id string) (Task, error) {
 	}
 	if progress.EvidenceState != nil {
 		c.evidence = progress.EvidenceState.Clone()
+		c.evidence.Normalize()
 	} else if c.evidence == nil {
 		c.evidence = cognition.NewEvidenceState()
 	}
