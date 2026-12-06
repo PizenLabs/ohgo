@@ -87,7 +87,7 @@ them.
 | Situation | What happens |
 | --- | --- |
 | `/new` | the live task is detached (archived, resumable), and the first prompt in the new session starts a fresh task even if its wording matches an older objective; history remains available |
-| a prompt that names a new subject | the live task is detached (archived, resumable) and a new task starts under the live role; no objective, evidence, proof, role, or budget is inherited |
+| a prompt that names a new subject | the live task is detached (archived, resumable) and a new task starts under the live role; no objective, evidence, proof, role, or budget is inherited. A substantive quantified UI addition ("add 3 social icons to the contact section") is a mutation with a bounded rendered scope, not an unclassified delta, so a paused task cannot absorb it as an implementation refinement |
 | explicit continuation (`continue`, `carry on`) on a non-terminal live task | the same task and objective continue; its persisted authority is restored (2.1) and its evidence, budget, and timeline are reused |
 | verification wording on an execution or mutation task (`check whether the fix worked`) | the same task continues at its verification boundary; an informational task does not acquire a result it never had |
 | a short follow-up to the task's own object (`fix it`, `implement the fix`) | the same task continues; the follow-up does not replace the task's completion contract with a targetless one |
@@ -971,15 +971,17 @@ requirement:
 | `informational` | a non-empty finalized answer that passed the claim/evidence audit | an answer was produced and unsupported claims were removed or bounded; independent semantic correctness is not claimed |
 | `execution` (`ExecutionCommand`) | a current, attributable execution observation, or the contract's required verification | a process or check reached a successful terminal state |
 | `execution` (`ExecutionRuntime`) | a current live-runtime observation: the service reached readiness, a check passed while it was alive, and it did not exit | the project runtime was observed running, not merely a command that finished |
-| `mutation` | an observed definite change **and** a current verification that followed it and covers the contract's declared check kind, scope, and observation class — or, when the workspace has no supported check and the contract requires no observation class, a recorded `Limitation` | the named change was made; it was checked afterwards with the required observation, or `COMPLETED_LIMITED_VERIFICATION` states that the workspace could not check a plain requirement |
+| `mutation` | an observed definite change **and** a current verification that followed it and covers the contract's declared check kind, scope, and observation class — or, when the workspace has no supported check and the contract requires no measurable observation class, a recorded `Limitation` | the named change was made; it was checked afterwards with the required observation, or `COMPLETED_LIMITED_VERIFICATION` states which non-blocking observation (unavailable check, unmeasurable timing, unrequested appearance) the runtime could not produce |
 | unsupported | refused | no claim |
 
 A required observation class is not a plain check. When the contract names one
 and no check of that class followed the change, the workspace's lack of a
 supported check command is not a `Limitation`: the run stays in review, and
 sufficiency asks for the class the outcome requires. A `PERFORMANCE`
-requirement has no producing capability, so the control plane stages the answer
-immediately and completion records the limitation as review.
+requirement has no producing capability: it is not a mandatory modality, so the
+control plane stages the answer immediately and completion records a
+`COMPLETED_LIMITED_VERIFICATION` naming the unmeasured quality. The claim audit
+still refuses an answer that presents the timing as measured.
 
 The four evidence notions stay distinct: `Answered` is answer production,
 `Executed` is a successful terminal execution, `Observed` is a definite change,

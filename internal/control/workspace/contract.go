@@ -299,6 +299,18 @@ func BuildIntentContract(text string) IntentContract {
 			contract.Issues = append(contract.Issues,
 				"the request does not name a verifiable target or behavioural check")
 		}
+		if contract.Ambiguous && quantifiedMutationPattern.MatchString(objective) &&
+			uiAdditionSurface(objective) {
+			// "I want to add 3 social icons to the contact section" is a
+			// concrete rendered addition even though no file is named. Treating
+			// it as an unknown READ made an open paused task claim it as an
+			// implementation refinement, so the new request inherited a closed
+			// evidence boundary and never reached the write surface.
+			contract.Ambiguous = false
+			contract.BehavioralObjective = true
+			contract.Issues = removeIssue(contract.Issues,
+				"the request does not name a verifiable target or behavioural check")
+		}
 	}
 	// The stated outcome decides what the check must observe, not merely that
 	// one ran. This applies to an execution objective too: "run the site and
@@ -324,6 +336,24 @@ func BuildIntentContract(text string) IntentContract {
 		contract.BaselineRequired = true
 	}
 	return contract
+}
+
+// uiAdditionSurface reports a named rendered surface for a quantified
+// addition. It is a bounded scope: a page, section, header, footer, nav, card,
+// button, icon set, or the site itself. A quantified change with no such
+// surface still needs an explicit target or check.
+func uiAdditionSurface(text string) bool {
+	lower := strings.ToLower(text)
+	for _, noun := range []string{
+		"section", "page", "site", "header", "footer", "nav", "navbar",
+		"menu", "hero", "card", "button", "icon", "form", "panel", "modal",
+		"sidebar", "contact", "layout", "ui",
+	} {
+		if strings.Contains(lower, noun) {
+			return true
+		}
+	}
+	return false
 }
 
 // visualVerificationRequested delegates to the contract vocabulary without
@@ -881,7 +911,10 @@ func expectedOutcomeObjective(text string) bool {
 // properties need multiple observations; a timing requirement is not implied
 // by a cycle measurement.
 func expectedOutcomeObservations(text string) []contract.Observation {
-	normalized := strings.TrimSpace(text)
+	// A negative instruction is not a requested outcome. "Do not claim a
+	// continuous loop" used to add a loop requirement, so an honest answer that
+	// stated the missing cycle as a limitation still stopped at NEEDS_REVIEW.
+	normalized := strings.TrimSpace(positiveRequestText(text))
 	found := map[contract.Observation]bool{}
 	for _, entry := range expectedOutcomePatterns {
 		if entry.pattern.MatchString(normalized) {
@@ -894,6 +927,46 @@ func expectedOutcomeObservations(text string) []contract.Observation {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Rank() > out[j].Rank() })
 	return out
+}
+
+// positiveRequestText keeps the non-negated, non-question clauses of a
+// request. Observation patterns are about the result the user asked for, not a
+// result they explicitly forbade or a question they asked.
+func positiveRequestText(text string) string {
+	request := stripPoliteness(normalizeRequest(text))
+	if request == "" {
+		return text
+	}
+	var b strings.Builder
+	for _, entry := range requestClauses(request) {
+		if entry.asked || negatedClause(entry.text) {
+			continue
+		}
+		clause := strings.TrimSpace(stripProhibitionTail(entry.text))
+		if clause == "" {
+			continue
+		}
+		b.WriteString(clause)
+		b.WriteString(". ")
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return b.String()
+}
+
+// stripProhibitionTail removes a trailing "do not"/"never" instruction. It
+// deliberately keeps "without": "loop without a gap" and "scroll without lag"
+// state the required outcome, not a prohibition.
+func stripProhibitionTail(clause string) string {
+	lower := strings.ToLower(clause)
+	cut := len(clause)
+	for _, marker := range []string{" do not ", " don't ", " dont ", " never "} {
+		if index := strings.Index(lower, marker); index >= 0 && index < cut {
+			cut = index
+		}
+	}
+	return strings.TrimSpace(clause[:cut])
 }
 
 // expectedOutcomePattern is one stated-result shape and the observation class
@@ -1389,6 +1462,9 @@ func extractPathTargets(text string, commandSpans [][2]int, semantic map[string]
 			continue
 		}
 		value = canonicalDotfileName(value)
+		if cssSelectorToken(text, match[0], match[1], value) {
+			continue
+		}
 		if semantic[strings.ToLower(value)] {
 			// "Next.js" and "Node.js" end in a source-file extension but name
 			// a technology. The semantic reading wins; a path target demands
@@ -1414,6 +1490,39 @@ func extractPathTargets(text string, commandSpans [][2]int, semantic map[string]
 		out = appendPathTarget(out, pathTarget{value: value, directory: directory})
 	}
 	return out
+}
+
+// cssSelectorToken reports a CSS selector, not a repository path. A class
+// selector begins with a dot and no slash, and is either BEM-shaped
+// (.hero__title--accent) or appears in animation/style context. Treating it as
+// a dotfile made a rendered motion target a mandatory source path: the runtime
+// waited for a file named ".brand__accent" that can never exist.
+func cssSelectorToken(text string, start, end int, value string) bool {
+	if !strings.HasPrefix(value, ".") || strings.Contains(value, "/") {
+		return false
+	}
+	if strings.Contains(value, "__") || strings.Contains(value, "--") {
+		return true
+	}
+	lo := start - 80
+	if lo < 0 {
+		lo = 0
+	}
+	hi := end + 80
+	if hi > len(text) {
+		hi = len(text)
+	}
+	context := strings.ToLower(text[lo:hi])
+	for _, cue := range []string{
+		"selector", "css", "animation", "animated", "motion", "keyframe",
+		"transition", "hover", "class ", "class=", "element", "style",
+		"palette", "color", "colour",
+	} {
+		if strings.Contains(context, cue) {
+			return true
+		}
+	}
+	return false
 }
 
 // pathTarget is one filesystem coordinate with its directory hint. The hint

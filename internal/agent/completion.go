@@ -16,11 +16,46 @@ import (
 // action surface is closed that promised observation cannot happen, so the
 // sentence cannot be the result the user asked for.
 //
-// The verb list is deliberately limited to observation/execution verbs. An
-// explanatory lead ("let me summarise…") is an answer, and "let me know…" is a
-// closing courtesy; neither is a deferred action.
+// The verb list covers observation, execution, and change verbs: "I will add
+// the animation" is as much a plan as "let me check". An explanatory lead ("let
+// me summarise…") is an answer, and "let me know…" is a closing courtesy;
+// neither is a deferred action.
 var deferredAnswerPattern = regexp.MustCompile(
-	`(?i)^(?:so|first|next|now)?[,:]?\s*(?:(?:let\s+me|let['’]s)|i(?:['’]ll|\s+will|\s+am\s+going\s+to|['’]m\s+going\s+to|\s+need\s+to)|we(?:['’]ll|\s+will|\s+are\s+going\s+to|['’]re\s+going\s+to))\s+(?:now\s+|first\s+|also\s+|quickly\s+|just\s+)?(?:go\s+ahead\s+and\s+)?(?:explore|check|look|inspect|read|search|find|list|examine|investigate|scan|try|run|gather|review|open|locate|analy[sz]e|probe|walk|use|start|serve|launch|spin|boot|host|test|verify)\b`)
+	`(?i)^(?:so|first|next|now)?[,:]?\s*(?:(?:let\s+me|let['’]s)|i(?:['’]ll|\s+will|\s+am\s+going\s+to|['’]m\s+going\s+to|\s+need\s+to)|we(?:['’]ll|\s+will|\s+are\s+going\s+to|['’]re\s+going\s+to))\s+(?:now\s+|first\s+|also\s+|quickly\s+|just\s+)?(?:go\s+ahead\s+and\s+)?(?:explore|check|look|inspect|read|search|find|list|examine|investigate|scan|try|run|gather|review|open|locate|analy[sz]e|probe|walk|use|start|serve|launch|spin|boot|host|test|verify|
+		apply|add|update|edit|implement|change|modify|create|write|refactor|prepare|fix)\b`)
+
+// actionAnnouncementPattern matches a bare progress line that announces work
+// without stating a result: "Applying the smooth-motion edits now and
+// re-verifying on the same target." It is the gerund/imperative form of
+// deferredAnswerPattern, which requires a first-person subject.
+//
+// The forward marker ("now", "then", "next", "first", or a same-target re-run)
+// is required so a result sentence such as "Running the check confirmed the row
+// is centered" is not withheld as a plan. A substantive clause after a colon is
+// still an answer; answerIsDeferredPlan applies that rule after this match.
+var actionAnnouncementPattern = regexp.MustCompile(
+	`(?i)^(?:now\s+|next\s+|then\s+)?(?:applying|adding|updating|editing|implementing|` +
+		`changing|modifying|creating|writing|refactoring|preparing|building|running|re-?running|` +
+		`verifying|checking|continuing|proceeding|working\s+on)\b[^.]{0,160}\b` +
+		`(?:now|then|next|first|on\s+the\s+same\s+target|and\s+re-?verif)`)
+
+// actionAnnouncementAfterStatusPattern catches the same announcement after a
+// short status prefix: "Palette is in — now adding smooth animations and
+// re-verifying on the same target." The prefix is bounded and the same forward
+// marker is required, so a result sentence with no announced next action is not
+// withheld.
+var actionAnnouncementAfterStatusPattern = regexp.MustCompile(
+	`(?i)^[^.]{0,80}\b(?:now|then|next)\s+(?:applying|adding|updating|editing|` +
+		`implementing|changing|modifying|creating|writing|running|re-?running|` +
+		`verifying|checking|continuing|proceeding)\b`)
+
+// resultCuePattern names a past-tense or observational result. A sentence with
+// one of these cues is reporting what happened, even when it opens with a
+// runtime verb ("Applying the new palette, the page now shows…"). The
+// gerund-only announcement patterns must not withhold such a result.
+var resultCuePattern = regexp.MustCompile(
+	`(?i)\b(?:passed|passes|failed|fails|confirmed|verified|shows?|renders?|` +
+		`returns?|completed|fixed|applied|updated|changed)\b`)
 
 // answerSentenceBoundary splits an answer into the clauses that must each be
 // substantive. The separator requires whitespace so a period inside a path or
@@ -42,7 +77,12 @@ func answerIsDeferredPlan(answer string) bool {
 			continue
 		}
 		seen = true
-		if !deferredAnswerPattern.MatchString(clause) {
+		announcement := actionAnnouncementPattern.MatchString(clause) ||
+			actionAnnouncementAfterStatusPattern.MatchString(clause)
+		if !deferredAnswerPattern.MatchString(clause) && !announcement {
+			return false
+		}
+		if announcement && resultCuePattern.MatchString(clause) {
 			return false
 		}
 		if colon := strings.IndexByte(clause, ':'); colon >= 0 &&
@@ -387,14 +427,29 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 // start of the turn whose batch first could mutate, so a check that ran before
 // that turn cannot satisfy the verification obligation.
 func applyMutationProvenance(evidence *completionEvidence, turns []Turn, provenance MutationProvenance) {
-	if evidence == nil || !provenance.Captured || len(provenance.Changes) == 0 {
+	if evidence == nil || !provenance.Captured {
+		return
+	}
+	changes := repositoryChanges(provenance.Changes)
+	if len(changes) == 0 {
 		return
 	}
 	evidence.mutated = true
 	position := MutationTurnPosition(turns, provenance.Turn)
+	if provenance.HasOutcomeIndex {
+		// The mutation's own run position is stable. A turn index is not: the
+		// turn list may be compacted by the time completion runs, which used
+		// to move the journal before a baseline check that actually preceded
+		// it.
+		position = provenance.OutcomeIndex
+	}
 	if position > evidence.lastPotentialMutation {
 		evidence.lastPotentialMutation = position
 	}
+	// An explicit mutation outcome is the authoritative position. The journal
+	// is opened before the first call that *can* mutate, which can be an
+	// earlier read-only verify; moving the change back to that boundary would
+	// put it before a baseline that actually preceded the write.
 	if evidence.firstMutation < 0 {
 		evidence.firstMutation = position
 	}
@@ -744,13 +799,12 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 		}
 		return needsReview("%s", reason)
 	}
-	if unmeasurable := unmeasurableObservation(effective.Verification); unmeasurable != "" {
-		// Performance is a required property with no producing capability.
-		// Reporting it as an ordinary missing check would invite a motion or
-		// geometry sample to stand in for a timing measurement, which is
-		// exactly the cross-modality inference the contract forbids.
-		return needsReview("the request requires a %s observation, and no capability in this runtime measures it", string(unmeasurable))
-	}
+	// Performance is a stated quality with no producing capability. It can
+	// never become a successful check, so it is recorded as the completion's
+	// limitation after every mandatory, measurable requirement is evaluated.
+	// Returning a review here forced an unresolvable boundary even when the
+	// change and its required check had succeeded.
+	unmeasurable := unmeasurableObservation(effective.Verification)
 	if effective.Kind == contract.ObjectiveInformational && answerIsDeferredPlan(answer) {
 		// A plan is not a result. The model says "let me check…" because it
 		// intends to keep acting; on a closed surface that action is refused,
@@ -782,8 +836,10 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 		// "No supported check command" is a property of the workspace's test
 		// tooling, not of a rendered or animated outcome. It cannot stand in
 		// for an observation the outcome requires: a workspace with no build
-		// command is not evidence that a page loops.
-		if required := requiredObservationClass(effective.Verification); required != "" {
+		// command is not evidence that a page loops. An unmeasurable quality
+		// (timing, frame cost) is not such an obligation: no check command
+		// could have established it, so the completion records it instead.
+		if required := requiredObservationClass(measurableRequirements(effective.Verification)); required != "" {
 			return needsReview("the request's outcome requires a %s observation, and no supported verification command cannot establish it", string(required))
 		}
 	} else {
@@ -977,23 +1033,25 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 		verdict.Proof = proof
 		return verdict
 	}
+	// Every mandatory, measurable requirement passed. Each remaining gap is a
+	// non-blocking limitation: an unavailable workspace check, a quality no
+	// capability measures, or an appearance observation the request never
+	// required. They are recorded together, because a later turn can close none
+	// of them.
+	var limitations []string
 	if limited != "" {
-		return Completion{State: CompletionCompletedLimited, Limitation: limited, Proof: proof}
+		limitations = append(limitations, limited)
+	}
+	if unmeasurable != "" {
+		limitations = append(limitations, unmeasurableLimitation(unmeasurable))
 	}
 	if proof.VisualMissing() {
-		// The change exists and the contract's check passed. The rendered
-		// appearance was never observed, and the request only asked for the
-		// result, not a visual verification. Report the completed fix with the
-		// missing observation instead of turning a valid fix into a review.
-		limitation := "visual appearance was not directly observed"
-		if proof.BehaviorVerified {
-			limitation += "; implementation and behavior passed"
-		} else {
-			limitation += "; the change was verified only statically"
-		}
+		limitations = append(limitations, visualLimitation(proof))
+	}
+	if len(limitations) > 0 {
 		return Completion{
 			State:      CompletionCompletedLimited,
-			Limitation: limitation,
+			Limitation: strings.Join(limitations, "; "),
 			Proof:      proof,
 		}
 	}
@@ -1181,6 +1239,49 @@ func unmeasurableObservation(requirements []contract.VerificationRequirement) co
 	return ""
 }
 
+// measurableRequirements returns the contract's verification requirements this
+// runtime can actually produce evidence for.
+//
+// A performance requirement is unmeasurable by construction: no capability
+// samples frame timing, latency, or load cost. Keeping it in the mandatory set
+// made the evaluator demand an observation that cannot exist, so a run with a
+// successful change and check still ended in NEEDS_REVIEW. Dropping it here
+// does not weaken the contract: the completion records it as a limitation, and
+// the claim audit still refuses an answer that asserts the timing was measured.
+func measurableRequirements(requirements []contract.VerificationRequirement) []contract.VerificationRequirement {
+	out := make([]contract.VerificationRequirement, 0, len(requirements))
+	for _, requirement := range requirements {
+		if requirement.Observation == contract.ObservePerformance {
+			continue
+		}
+		out = append(out, requirement)
+	}
+	return out
+}
+
+// unmeasurableLimitation states the quality the runtime could not observe.
+//
+// It is runtime-authored limitation text, never a success claim: the answer may
+// report the requested change and its checks, and this sentence names the
+// property no capability measured.
+func unmeasurableLimitation(observation contract.Observation) string {
+	if observation == contract.ObservePerformance {
+		return "the request asks for a timing or performance observation (frame timing, latency, or load cost); " +
+			"no capability in this runtime measures it"
+	}
+	return "the request asks for a " + string(observation) + " observation; no capability in this runtime measures it"
+}
+
+// visualLimitation states the appearance gap a completed fix carries when the
+// request only asked for the result, not a visual verification.
+func visualLimitation(proof Proof) string {
+	limitation := "visual appearance was not directly observed"
+	if proof.BehaviorVerified {
+		return limitation + "; implementation and behavior passed"
+	}
+	return limitation + "; the change was verified only statically"
+}
+
 // requiredObservationClass returns the strongest observation class the
 // contract's requirements demand, or "" when none names a modality.
 func requiredObservationClass(requirements []contract.VerificationRequirement) contract.Observation {
@@ -1232,7 +1333,7 @@ func AssessBehavior(intent contract.IntentContract, snapshot *TargetSnapshot, ev
 	}
 
 	var needs []verificationNeed
-	for _, requirement := range intent.Verification {
+	for _, requirement := range measurableRequirements(intent.Verification) {
 		need := verificationNeed{
 			check: requirement.EffectiveCheck(),
 			class: ObservationClass(requirement.Observation),
@@ -1365,7 +1466,7 @@ type diagnosisAssessment struct {
 // behavior before the change, so a pre-existing effect cannot be presented as
 // the requested addition.
 func assessDiagnosis(intent contract.IntentContract, evidence completionEvidence, after []verificationRecord, needs []verificationNeed, baseline bool) diagnosisAssessment {
-	required := ObservationClass(requiredObservationClass(intent.Verification))
+	required := ObservationClass(requiredObservationClass(measurableRequirements(intent.Verification)))
 	if required == "" || required.Rank() <= VerificationStatic.Rank() {
 		// A test check with no explicit observation still has a failing test as
 		// its natural diagnosis. A build/static repair is not observable as a
@@ -1455,13 +1556,15 @@ func assessDiagnosis(intent contract.IntentContract, evidence completionEvidence
 	failedBefore := map[string]string{}
 	failedAfter := map[string]string{}
 	scopedForDiagnosis := scopedCandidates(intent, evidence.candidates)
+	filterDiagnosisScope := len(scopedForDiagnosis) < len(evidence.candidates)
 	if referenceScopeApplies(intent, scopedForDiagnosis, evidence.candidates) {
 		scopedForDiagnosis = referenceScopedCandidates(evidence, scopedForDiagnosis)
+		filterDiagnosisScope = true
 	}
 	for _, diagnosis := range evidence.diagnoses {
 		if diagnosis.evidence == nil || diagnosis.evidence.Target.Empty() ||
 			!diagnosis.evidence.EffectiveClass().CoversClass(required) ||
-			!diagnosisInScope(diagnosis.evidence, scopedForDiagnosis) {
+			(filterDiagnosisScope && !diagnosisInScope(diagnosis.evidence, scopedForDiagnosis)) {
 			continue
 		}
 		target := diagnosis.evidence.Target
@@ -2282,7 +2385,7 @@ func candidateArbitrationIssue(intent contract.IntentContract, hard bool, eviden
 			obligation = firstObservedCandidate(evidence, candidates)
 		}
 	}
-	required := ObservationClass(requiredObservationClass(intent.Verification))
+	required := ObservationClass(requiredObservationClass(measurableRequirements(intent.Verification)))
 	if required == "" || !required.CoversClass(VerificationBehavioral) {
 		return ""
 	}

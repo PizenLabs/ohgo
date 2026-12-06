@@ -166,6 +166,7 @@ func ClassifyRunOutcome(err error, input CompletionInput, deadlineExpired bool) 
 		}
 		return RunClassification{Verdict: RunNeedsReview, Reason: reason}
 	case errors.Is(err, ErrNoModelOutput), errors.Is(err, ErrExecutionIntentWithoutTool),
+		errors.Is(err, ErrRepetitiveOutput),
 		errors.Is(err, ErrToolNormalizationFailed), errors.Is(err, ErrToolCallIncomplete),
 		errors.Is(err, ErrOutputTruncated),
 		errors.Is(err, ErrProviderStalled), errors.Is(err, ai.ErrStreamStalled):

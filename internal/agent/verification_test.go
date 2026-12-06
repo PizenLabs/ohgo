@@ -66,3 +66,34 @@ func TestUnscopedVerificationDoesNotCoverATarget(t *testing.T) {
 		t.Fatal("an unscoped check claimed coverage")
 	}
 }
+
+// The identity is the subject under test: observation family, modality,
+// selector/URL/command, and viewport. Thresholds and sampling settings describe
+// how precisely the same subject was observed, so a stricter post-change check
+// must still match its baseline.
+func TestTargetIdentityKeyIgnoresThresholdTuning(t *testing.T) {
+	base := TargetIdentity{
+		Kind: "browser", Modality: "motion",
+		Primary: ".hero__title-accent", Viewport: "1280x800",
+		Supporting: "property=transform,tolerance=0.1,maxGap=0",
+	}
+	stricter := TargetIdentity{
+		Kind: "browser", Modality: "motion",
+		Primary: ".hero__title-accent", Viewport: "1280x800",
+		Supporting: "property=drop-shadow,tolerance=0.9,maxGap=12",
+	}
+	if base.Key() != stricter.Key() {
+		t.Fatalf("threshold changes split the target:\n%s\n%s", base.Key(), stricter.Key())
+	}
+	distinct := []TargetIdentity{
+		{Kind: "browser", Modality: "motion", Primary: ".other", Viewport: "1280x800"},
+		{Kind: "browser", Modality: "motion", Primary: ".hero__title-accent", Viewport: "390x844"},
+		{Kind: "browser", Modality: "geometry", Primary: ".hero__title-accent", Viewport: "1280x800"},
+		{Kind: "http", Modality: "page", Primary: ".hero__title-accent", Viewport: "1280x800"},
+	}
+	for _, candidate := range distinct {
+		if candidate.Key() == base.Key() {
+			t.Fatalf("distinct subject collided with the base identity: %+v", candidate)
+		}
+	}
+}

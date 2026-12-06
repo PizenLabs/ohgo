@@ -1410,3 +1410,71 @@ func TestNoApplicationOrTestRunIsNotAnAbsenceClaim(t *testing.T) {
 		t.Fatal("a genuine repository absence was accepted")
 	}
 }
+
+// A check that executed and failed is an observation of the target falling
+// short. An answer that honestly reports the failure as a limitation may use
+// that record as negative coverage; the same record can never prove a positive
+// claim.
+func TestExecutedFailedCheckBacksAnHonestNegativeClaim(t *testing.T) {
+	answer := "The hero accent motion is absent; the browser motion check failed on .hero__title-accent."
+	intent := informationalContract(&contract.IntentGrounding{Objective: "add a smooth motion effect to the hero title"})
+	failed := Turn{Results: []ToolOutcome{{
+		ToolName: "verify",
+		Result: Result{
+			Text:    "verification: FAIL; .hero__title-accent does not move across its timeline",
+			IsError: true, Executes: true, Finished: true,
+			FailureClass: ToolFailureVerification,
+			Diagnosis: &VerificationEvidence{
+				Class: VerificationMotion,
+				Target: TargetIdentity{
+					Kind: "browser", Modality: "motion",
+					Primary: ".hero__title-accent", Viewport: "1280x800",
+				},
+			},
+		},
+	}}}
+
+	without := AssessGrounding(intent, nil, answer)
+	if !hasGroundingIssue(without, "unsupported_negative_conclusion") {
+		t.Fatalf("the negative claim was accepted with no executed check: %+v", without.Issues)
+	}
+	with := AssessGrounding(intent, []Turn{failed}, answer)
+	if hasGroundingIssue(with, "unsupported_negative_conclusion") {
+		t.Fatalf("an executed FAIL did not cover the honest negative claim: %+v", with.Issues)
+	}
+}
+
+// A failed check on one selector cannot back a negative claim about another.
+func TestFailedCheckOnAnotherSelectorDoesNotCoverNegativeClaim(t *testing.T) {
+	intent := informationalContract(&contract.IntentGrounding{Objective: "add a smooth motion effect to the hero title"})
+	failed := Turn{Results: []ToolOutcome{{
+		ToolName: "verify",
+		Result: Result{
+			Text:    "verification: FAIL; .signal-card does not move across its timeline",
+			IsError: true, Executes: true, Finished: true,
+			FailureClass: ToolFailureVerification,
+			Diagnosis: &VerificationEvidence{
+				Class: VerificationMotion,
+				Target: TargetIdentity{
+					Kind: "browser", Modality: "motion",
+					Primary: ".signal-card", Viewport: "1280x800",
+				},
+			},
+		},
+	}}}
+	assessment := AssessGrounding(intent, []Turn{failed},
+		"The hero accent motion is absent; the browser motion check failed on .hero__title-accent.")
+	if !hasGroundingIssue(assessment, "unsupported_negative_conclusion") {
+		t.Fatalf("a failure on another selector covered the claim: %+v", assessment.Issues)
+	}
+}
+
+// hasGroundingIssue reports whether the assessment carries a code.
+func hasGroundingIssue(assessment contract.GroundingAssessment, code string) bool {
+	for _, issue := range assessment.Issues {
+		if issue.Code == code {
+			return true
+		}
+	}
+	return false
+}

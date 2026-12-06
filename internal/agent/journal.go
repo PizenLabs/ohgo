@@ -46,9 +46,26 @@ type EditBoundary struct {
 	// Turn is the zero-based model turn within the run that first proposed a
 	// mutating call.
 	Turn int
+	// OutcomeIndex is the zero-based run position of the first call in this
+	// batch that required the boundary. It is absolute within the run, so a
+	// compacted turn list cannot move the mutation before a baseline check
+	// that actually preceded it.
+	OutcomeIndex int
+	// HasOutcomeIndex distinguishes a real first outcome from a boundary built
+	// without one (tests, older hosts).
+	HasOutcomeIndex bool
 	// Tools names the tools in that batch, in the order the model emitted
 	// them.
 	Tools []string
+}
+
+// ReadOnlyExecutionReporter reports that a structured capability's executing
+// invocation only observes the workspace. The journal still covers a
+// write-classified invocation through Capability; this suppresses the opaque
+// process fallback that exists for shell interpreters, whose syntax cannot
+// prove what they will change.
+type ReadOnlyExecutionReporter interface {
+	ReadOnlyExecution(args map[string]any) bool
 }
 
 // VerificationMarker is an optional journal capability: it captures the

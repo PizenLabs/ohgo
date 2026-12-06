@@ -153,9 +153,11 @@ func TestRegression1183FirstPassIsNotBlockedBeforeTheChange(t *testing.T) {
 		}
 	}
 
-	// The recorded request also asked for "without any lag". The loop is
-	// measured, but no capability measures frame timing, so the truthful
-	// verdict is review with the performance limitation — never COMPLETED.
+	// The recorded request asks to add an infinite loop. The loop check cannot
+	// attribute the new behavior on its own: the same target must be observed
+	// lacking it before the change. A run that never sampled the pre-change
+	// state is a genuine evidence gap, not a performance caveat, so it stays a
+	// review with the missing baseline named.
 	if lastReport.Stage != string(cognition.StageAnswer) {
 		t.Fatalf("final stage = %q, want answer (missing=%v): %+v",
 			lastReport.Stage, lastReport.Missing, lastReport)
@@ -163,9 +165,10 @@ func TestRegression1183FirstPassIsNotBlockedBeforeTheChange(t *testing.T) {
 	outcome := projectRun(nil, turns, intent, nil, nil, false, lastReport.EvidenceReview(),
 		lastReport.Provenance, loop.LastMutation(), lastReport.Unresolved, lastReport.VerificationLimited)
 	if outcome.State != runNeedsReview {
-		t.Fatalf("outcome = %s (%s), want review for the unmeasured performance requirement", outcome.State, outcome.Reason)
+		t.Fatalf("outcome = %s (%s), want review for the missing pre-change observation", outcome.State, outcome.Reason)
 	}
-	if !strings.Contains(strings.ToLower(outcome.Reason), "performance") {
-		t.Fatalf("outcome reason = %q, want the performance limitation", outcome.Reason)
+	reason := strings.ToLower(outcome.Reason)
+	if !strings.Contains(reason, "preceded the change") && !strings.Contains(reason, "baseline") {
+		t.Fatalf("outcome reason = %q, want the missing baseline named", outcome.Reason)
 	}
 }

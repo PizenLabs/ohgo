@@ -216,6 +216,36 @@ func (t *VerifyTool) Capability(args map[string]any) agent.Tier {
 	return agent.TierExec
 }
 
+// ReadOnlyExecution implements agent.ReadOnlyExecutionReporter. A plan whose
+// checks are browser/HTTP assertions only samples the served result; the
+// service it launches is not an opaque mutation. A command check is an
+// arbitrary process: the classifier may not name its write (an inline script),
+// so the journal must cover it. Treating the whole plan as read-only made a
+// shell rewrite performed by a check invisible to completion.
+func (t *VerifyTool) ReadOnlyExecution(args map[string]any) bool {
+	return len(verifyCheckCommands(args)) == 0
+}
+
+// verifyCheckCommands returns the command checks in a verify plan. Service
+// commands are excluded: the service is the observation fixture, not a check.
+func verifyCheckCommands(args map[string]any) []string {
+	checks, ok := args["checks"].([]any)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, raw := range checks {
+		check, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if command, ok := check["command"].(string); ok && strings.TrimSpace(command) != "" {
+			out = append(out, command)
+		}
+	}
+	return out
+}
+
 // verifyCommands collects every command the plan could execute.
 func verifyCommands(args map[string]any) []string {
 	var out []string
@@ -2269,6 +2299,7 @@ func verifyCommandTarget(command string) agent.TargetIdentity {
 // elements. Viewports, samples, and thresholds are not part of the identity:
 // changing them observes the same object more or less precisely.
 func verifyBrowserTarget(check verifyCheckPlan) agent.TargetIdentity {
+	viewport := verifyViewportKey(check.Viewports)
 	if check.Motion != nil {
 		supporting := make([]string, 0, 8)
 		for _, value := range []string{check.Motion.Repeat, check.Motion.Cover, check.Motion.Items} {
@@ -2276,11 +2307,10 @@ func verifyBrowserTarget(check verifyCheckPlan) agent.TargetIdentity {
 				supporting = append(supporting, value)
 			}
 		}
-		// The claim's thresholds are part of the identity. A check that fails a
-		// healthy target only because it demanded maxGap=0, then passes after
-		// widening the tolerance, did not repair the target; it weakened the
-		// proposition. Including the threshold in the key makes the diagnosis
-		// and recovery incomparable.
+		// Thresholds and property describe how the subject was observed. They
+		// are retained as descriptive evidence but are not part of the identity
+		// key, so a stricter or adjusted post-change check still matches its
+		// baseline on the same selector and viewport.
 		supporting = append(supporting,
 			"property="+strings.TrimSpace(check.Motion.Property),
 			"tolerance="+formatTargetFloat(check.Motion.Tolerance),
@@ -2288,7 +2318,9 @@ func verifyBrowserTarget(check verifyCheckPlan) agent.TargetIdentity {
 		)
 		return agent.TargetIdentity{
 			Kind:       "browser",
+			Modality:   "motion",
 			Primary:    strings.TrimSpace(check.Motion.Selector),
+			Viewport:   viewport,
 			Supporting: strings.Join(supporting, ","),
 		}
 	}
@@ -2306,7 +2338,9 @@ func verifyBrowserTarget(check verifyCheckPlan) agent.TargetIdentity {
 		sort.Strings(selectors)
 		return agent.TargetIdentity{
 			Kind:       "browser",
+			Modality:   "visual",
 			Primary:    strings.Join(selectors, ","),
+			Viewport:   viewport,
 			Supporting: strings.Join(offsets, ","),
 		}
 	}
@@ -2315,7 +2349,14 @@ func verifyBrowserTarget(check verifyCheckPlan) agent.TargetIdentity {
 		selectors = append(selectors, check.Measure...)
 	}
 	if len(selectors) == 0 {
-		return verifyURLTarget(check.URL)
+		base := verifyURLTarget(check.URL)
+		// A rendered page is a browser observation, not a raw HTTP probe; the
+		// modality and viewport keep it distinct from an HTTP check on the same
+		// path.
+		base.Kind = "browser"
+		base.Modality = "page"
+		base.Viewport = viewport
+		return base
 	}
 	sort.Strings(selectors)
 	out := selectors[:0]
@@ -2342,9 +2383,32 @@ func verifyBrowserTarget(check verifyCheckPlan) agent.TargetIdentity {
 	sort.Strings(assertions)
 	return agent.TargetIdentity{
 		Kind:       "browser",
+		Modality:   "geometry",
 		Primary:    strings.Join(out, ","),
+		Viewport:   viewport,
 		Supporting: strings.Join(assertions, "|"),
 	}
+}
+
+// verifyViewportKey renders the sorted, deduplicated viewport set the check
+// observed. An empty plan uses the runner's default viewport, so the identity
+// matches a check that named the default explicitly.
+func verifyViewportKey(viewports []verifyViewport) string {
+	if len(viewports) == 0 {
+		viewports = []verifyViewport{{Width: DefaultVerifyViewportWidth, Height: DefaultVerifyViewportHeight}}
+	}
+	parts := make([]string, 0, len(viewports))
+	seen := make(map[string]bool, len(viewports))
+	for _, viewport := range viewports {
+		key := fmt.Sprintf("%dx%d", viewport.Width, viewport.Height)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		parts = append(parts, key)
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, ",")
 }
 
 // formatTargetFloat renders a threshold into a stable identity. Numbers are

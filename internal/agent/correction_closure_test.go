@@ -7,20 +7,28 @@ import (
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/jsonschema"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
 
-// countedRepairRead counts the calls that cross the execution boundary so the
-// test can distinguish a closed repair window from one that merely narrates a
-// closure.
-type countedRepairRead struct {
-	evidenceReadTool
+// countedRepairEdit counts the actions that cross the execution boundary so
+// the test can distinguish a closed repair window from one that merely
+// narrates a closure. It is an action, not an observation: observations do not
+// spend the repair allowance.
+type countedRepairEdit struct {
 	calls *atomic.Int64
 }
 
-func (tool countedRepairRead) Execute(ctx agent.Context, args map[string]any) agent.Result {
+func (tool countedRepairEdit) Name() string        { return "edit" }
+func (tool countedRepairEdit) Description() string { return "edit fixture" }
+func (tool countedRepairEdit) Parameters() *jsonschema.Schema {
+	return jsonschema.MustCompile([]byte(`{"type":"object"}`))
+}
+func (tool countedRepairEdit) Approval() agent.Approval      { return agent.Approval{Tier: agent.TierWrite} }
+func (tool countedRepairEdit) Exclusive(map[string]any) bool { return false }
+func (tool countedRepairEdit) Execute(agent.Context, map[string]any) agent.Result {
 	tool.calls.Add(1)
-	return tool.evidenceReadTool.Execute(ctx, args)
+	return agent.Result{Text: "edited", Mutates: true, AffectedPaths: []string{"README.md"}}
 }
 
 // A projector that has spent the repair allowance closes the action surface.
@@ -30,17 +38,17 @@ func (tool countedRepairRead) Execute(ctx agent.Context, args map[string]any) ag
 // is the failure mode in the observed investigation transcript.
 func TestSpentRepairWindowDoesNotReopenTheToolSurface(t *testing.T) {
 	var calls atomic.Int64
-	read := countedRepairRead{calls: &calls}
+	edit := countedRepairEdit{calls: &calls}
 	var toolCounts []int
 
 	script := []ai.AssistantMessage{
 		{Content: []ai.ContentBlock{ai.TextContent{Text: "Unsupported claim."}}, StopReason: ai.StopEndTurn},
 		{Content: []ai.ContentBlock{ai.ToolCall{
-			ID: "repair-read", Name: "read", Arguments: map[string]any{"path": "README.md"},
+			ID: "repair-edit", Name: "edit", Arguments: map[string]any{"path": "README.md"},
 		}}, StopReason: ai.StopToolUse},
 		{Content: []ai.ContentBlock{
 			ai.TextContent{Text: "Supported final answer."},
-			ai.ToolCall{ID: "stale-read", Name: "read", Arguments: map[string]any{"path": "go.mod"}},
+			ai.ToolCall{ID: "stale-edit", Name: "edit", Arguments: map[string]any{"path": "go.mod"}},
 		}, StopReason: ai.StopToolUse},
 		{Content: []ai.ContentBlock{ai.TextContent{Text: "Supported final answer."}}, StopReason: ai.StopEndTurn},
 	}
@@ -55,9 +63,10 @@ func TestSpentRepairWindowDoesNotReopenTheToolSurface(t *testing.T) {
 			}
 			return ai.NewCompletedStream(script[index]), nil
 		},
-		Tools:                   []agent.Tool{read},
+		Tools:                   []agent.Tool{edit},
 		MaxTurns:                8,
 		CorrectionToolCalls:     1,
+		Approve:                 func(ai.ToolCall, agent.Approval) (bool, string) { return true, "" },
 		CompletionReviewRequest: "Repair the answer: {{reason}}",
 		AnswerReview: func(_ []agent.Turn, answer string) string {
 			if strings.Contains(answer, "Unsupported") {
@@ -76,7 +85,7 @@ func TestSpentRepairWindowDoesNotReopenTheToolSurface(t *testing.T) {
 					},
 				}
 			}
-			return agent.ProjectionResult{Tools: []agent.Tool{read}}
+			return agent.ProjectionResult{Tools: []agent.Tool{edit}}
 		},
 	})
 	if err != nil {
@@ -94,7 +103,7 @@ func TestSpentRepairWindowDoesNotReopenTheToolSurface(t *testing.T) {
 		t.Fatalf("closed-window request offered %d tools, want 0", got)
 	}
 	if got := calls.Load(); got != 1 {
-		t.Fatalf("executed calls = %d, want only the call admitted before the window closed", got)
+		t.Fatalf("executed actions = %d, want only the call admitted before the window closed", got)
 	}
 	if len(turns) != 3 || turns[2].Answer != agent.AnswerCommitted {
 		t.Fatalf("turns = %+v, want the final answer committed after the stale call was dropped", turns)

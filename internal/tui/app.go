@@ -6936,7 +6936,14 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 	// command text names no paths. It is recorded at the mutating batch's run
 	// position so a later check remains ordered after the change.
 	if !ephemeral && p.task.ObserveJournal != nil && mutations.Captured {
-		p.task.ObserveJournal(mutations, agent.MutationTurnPosition(turns, mutations.Turn))
+		position := agent.MutationTurnPosition(turns, mutations.Turn)
+		if mutations.HasOutcomeIndex {
+			// The journal covers the first mutating call; its absolute run
+			// position (1-based in the evidence log) keeps a baseline that
+			// preceded it ahead of the change even after context compaction.
+			position = mutations.OutcomeIndex + 1
+		}
+		p.task.ObserveJournal(mutations, position)
 	}
 	// Artifacts are captured on the tool goroutine during the run. Project
 	// them at this boundary, where task state has one writer, so a FUZZ finding
@@ -7373,6 +7380,9 @@ func runtimeFinalizationConclusion(reason string, turns []agent.Turn, proof agen
 	case strings.Contains(lower, "baseline"):
 		state = agent.ConclusionBaselineNotEstablished
 		next = "Run the required check on a target that currently lacks the behavior; if the page is already served, call verify without a service block against that URL, then apply the change and run the same check again."
+	case strings.Contains(lower, "repetitive") || strings.Contains(lower, "repeated status"):
+		state = agent.ConclusionRepetitionStalled
+		next = "Take the offered edit or verify action instead of restating the plan; no result was recorded."
 	case strings.Contains(lower, "verification"):
 		state = agent.ConclusionVerificationNotEstablished
 		next = "Run the required check after the change; if the endpoint is already serving, call verify without a service block."

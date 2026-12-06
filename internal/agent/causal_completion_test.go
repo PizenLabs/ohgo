@@ -185,9 +185,10 @@ func TestHealthyWrongTargetIsNotAReproduction(t *testing.T) {
 	}
 }
 
-// Widening the tolerance between the diagnosis and the recovery is not a
-// repair. The target identity includes the claim's threshold.
-func TestLoosenedThresholdIsNotTheSameTarget(t *testing.T) {
+// The subject, not the threshold tuning, is the identity. A stricter baseline
+// and an adjusted post-change check on the same selector/viewport are the same
+// target, so the recovery completes.
+func TestThresholdTuningKeepsTheSameSubject(t *testing.T) {
 	strict := agent.TargetIdentity{
 		Kind: "browser", Primary: ".carousel__track",
 		Supporting: "tolerance=2,maxGap=0",
@@ -200,11 +201,8 @@ func TestLoosenedThresholdIsNotTheSameTarget(t *testing.T) {
 		Turns:    causalRun([]agent.TargetIdentity{strict}, loose, false),
 		Contract: causalContract(),
 	})
-	if verdict.Complete() {
-		t.Fatalf("a widened threshold completed the defect: %+v", verdict)
-	}
-	if !strings.Contains(strings.ToLower(verdict.Reason), "same target") {
-		t.Fatalf("reason = %q, want the target mismatch named", verdict.Reason)
+	if !verdict.Complete() {
+		t.Fatalf("a threshold-adjusted check on the same subject did not complete: %s", verdict.Reason)
 	}
 }
 
@@ -471,9 +469,9 @@ func TestNamedScopeIgnoresUnrelatedBrokenCandidate(t *testing.T) {
 	}
 }
 
-// Candidate checks must ask the same defect question. A stricter tolerance on
-// one candidate and a looser one on another is not arbitration.
-func TestCandidateArbitrationRejectsThresholdWidening(t *testing.T) {
+// Candidate checks bind to a subject, not to their tuning. A stricter failed
+// check and a looser passing check on the same candidate are the same target.
+func TestCandidateArbitrationMatchesTheSameSubjectAcrossThresholds(t *testing.T) {
 	strictTicker := agent.TargetIdentity{
 		Kind: "browser", Primary: ".ticker__track",
 		Supporting: "property=transform,tolerance=2,maxGap=0",
@@ -504,11 +502,8 @@ func TestCandidateArbitrationRejectsThresholdWidening(t *testing.T) {
 		Turns:    turns,
 		Contract: noNamedReferenceContract(),
 	})
-	if verdict.Complete() {
-		t.Fatalf("different thresholds completed arbitration: %+v", verdict)
-	}
-	if !strings.Contains(strings.ToLower(verdict.Reason), "different target") {
-		t.Fatalf("reason = %q, want the target mismatch", verdict.Reason)
+	if !verdict.Complete() {
+		t.Fatalf("threshold tuning split the same candidate: %s", verdict.Reason)
 	}
 }
 

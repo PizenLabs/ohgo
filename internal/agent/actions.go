@@ -229,6 +229,33 @@ func policySensitive(tool Tool) bool {
 	return false
 }
 
+// readOnlyInvocation reports whether one call can only observe.
+//
+// The approval tier is the tool's default; a CapabilityReporter refines it
+// from the arguments (bash is exec-classified for every invocation). The
+// action classes are checked separately so a tool that declares a mutating
+// surface cannot be exempted by a permissive tier. This is used to keep repair-window accounting on actions,
+// not on the observations that are required to correct an answer.
+func readOnlyInvocation(tool Tool, args map[string]any) bool {
+	if tool == nil {
+		return false
+	}
+	tier := tool.Approval().Tier
+	if reporter, ok := tool.(CapabilityReporter); ok {
+		tier = reporter.Capability(args)
+	}
+	if tier != TierRead {
+		return false
+	}
+	for _, class := range ToolActionClasses(tool) {
+		switch class {
+		case ActionMutate, ActionExecute, ActionDelegate, ActionExternal:
+			return false
+		}
+	}
+	return true
+}
+
 // ToolActionClasses returns the declared classes, or the approval-tier default.
 func ToolActionClasses(tool Tool) []ActionClass {
 	if classifier, ok := tool.(ActionClassifier); ok {

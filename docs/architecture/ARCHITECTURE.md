@@ -182,9 +182,14 @@ fails when a viewport-spanning hole exceeds its tolerance. Completion is also
 causal, not merely existential: a request that repairs a stated rendered or
 runtime defect must carry a failing observation of one target before the change
 and a successful observation of that same target after it. Check evidence carries a target
-identity derived from its selectors, URL path, or command, and from the claim's
-thresholds; a passing check on a healthy sibling, or the same check with a
-widened tolerance, is evidence for a different proposition. A negative target
+identity derived from the subject under test: the observation family, the check
+modality (motion, geometry, visual, page), the selector/URL/command, and the
+normalized viewport set. Sampling counts, tolerances, max-gap knobs, and
+timeouts are deliberately excluded from the key: they change how precisely the
+same subject was observed, not which subject it is, so a stricter or adjusted
+post-change check still matches its baseline. Distinct selectors, viewports,
+modalities, or families still produce distinct identities. A passing check on a
+healthy sibling is evidence for a different proposition. A negative target
 constraint ("do not change the ticker") rejects a recovery on that component
 even when its causal chain is internally consistent. A visual fix with an
 attached reference must enumerate plausible animated components with `targets`,
@@ -193,7 +198,7 @@ reference-bound candidate selects the scope for a broad enumeration,
 so unrelated animated elements do not become obligations. Every candidate in
 that scope must be observed on the defect check before the first change;
 exactly one must fail. No failure means no reproduced defect; multiple failures
-are ambiguous. The recovery must match the full target identity, including its
+are ambiguous. The recovery must match the subject identity, not its tuning
 thresholds. Completion validates the unique candidate against the enumeration,
 the observed selector, the reference artifact, and the component the request
 names. Multiple distinct
@@ -775,9 +780,16 @@ user's request before execution and the evidence the runtime observed.
   command text cannot prove otherwise — and observes the workspace again after
   that batch (`agent.WorkspaceObserver`), so an opaque interpreter's write is
   attributed to the call that ran it while the run is still in progress, with
-  the changed paths and a unified diff on its tool result. `agent.MutationProvenance`
-  carries the run's diff, the checkpoint identity, and the mutating turn into
-  completion. Each change is classified `EXPECTED`, `UNEXPECTED`,
+  the changed paths and a unified diff on its tool result. A verify command
+  check is an arbitrary process and therefore opens the journal; a browser,
+  HTTP, or service-only verify plan is observation-only and does not. The
+  journal carries the absolute run position of the first mutating call
+  (`OutcomeIndex`), not a compacted turn index, so an earlier read-only batch
+  cannot move a later change before a baseline. Runtime-owned paths under
+  `.ohgo/` (and `.git/`) are filtered from attribution: a checkpoint or ledger
+  write is not the requested repository change. `agent.MutationProvenance`
+  carries the run's diff, the checkpoint identity, and the mutation position
+  into completion. Each change is classified `EXPECTED`, `UNEXPECTED`,
   `UNATTRIBUTED`, or `OUTSIDE_WORKSPACE`. A tool's own `AffectedPaths` is direct
   evidence; the journal observation attributes the rest. An execution the
   journal did not cover leaves the change unattributed and `NEEDS_REVIEW`,
@@ -809,6 +821,11 @@ user's request before execution and the evidence the runtime observed.
   otherwise a pre-existing effect could be reported as the addition. The
   mutation surface stays closed until that baseline exists; a baseline taken
   after the change cannot establish attribution and the run is `NEEDS_REVIEW`.
+  The baseline target need not appear in the `targets` enumeration: that list
+  is a discovery hint over animated components, and only a reference-bound or
+  explicitly narrowed scope filters the diagnosis. A negative instruction
+  ("do not claim a continuous loop") is not a requested observation; only the
+  non-negated clauses define the outcome the check must measure.
   The check tool stays offered for that baseline even after the no-progress
   window closes, because a URL or service error is recoverable; pure
   observation tools stay closed. The recovery is bounded: after
@@ -868,7 +885,12 @@ user's request before execution and the evidence the runtime observed.
   `ls` and `glob` publish the names they observed, and a claim whose subject
   matches one — preferring the specific subject over the bare noun a pattern
   matched — names that observation instead of asking for coverage the run
-  already has. A
+  already has. An executed check that ran and failed is the opposite kind of
+  coverage: it is an observation of the target falling short, so an answer that
+  explicitly reports the failed check and the missing behavior on that
+  selector/modality may use it as a negative limitation. It never satisfies a
+  positive claim ("verified", "passes", "smoothly animates"); those still need
+  a successful check after the change. A
   concrete line count needs the read's measurement — a named file, or a
   whole-file read under a named brace-expanded component set — an
   independent-deployment conclusion needs a deployment artifact, and a
@@ -1175,7 +1197,12 @@ the model said. Two properties keep the loop honest and small:
   the loop would refuse. The allowance is enforced, not narrated: the runtime
   block names the closed window but never the remaining call count, because a
   model told the counter reasons about the control plane instead of the
-  evidence. A correction also withholds the generic evidence
+  evidence. The allowance counts actions, not observations: a read, search,
+  listing, target inventory, or plan reconciliation is admitted without
+  spending it, and an invocation rejected at the request boundary (a malformed
+  verify plan, an invalid argument) is refunded because it observed nothing.
+  Observation remains bounded by the turn grant and the no-progress projection,
+  which resets on new evidence. A correction also withholds the generic evidence
   frontier: the review's named claims are the actionable list, and an unrelated
   component list spends a bounded repair on work the answer audit did not
   request.
@@ -1201,6 +1228,15 @@ the model said. Two properties keep the loop honest and small:
   statement about what this run did not read ("no test source was read") is a
   run limitation, not a repository absence, and a positive test inventory does
   not contradict it.
+- **A change after the last passing check earns one re-verification.** When an
+  otherwise publishable answer follows a repository change the last successful
+  check did not cover, the loop withholds the answer once and appends the
+  verification continuation. It asks for the check on the modified target, not
+  another edit or a rewritten answer. If the check passes, the next answer is
+  evaluated normally; if the model edits again or never re-checks, the nudge is
+  spent and completion reports the outstanding verification as `NEEDS_REVIEW`.
+  The continuation is installed by the host (`VerificationContinuationRequest`);
+  an absent directive leaves completion's existing boundary in force.
 - **A claim-strength mismatch is a revision, not a new investigation.** When
   the accepted plan's conformance audit is the only finding, the plan already
   fixed the claim's evidence class and no observation is missing. The loop
@@ -1223,12 +1259,18 @@ the model said. Two properties keep the loop honest and small:
   first for the missing observation and forbids only a repeat whose result
   already contains the required evidence. A reused observation is answered
   from the loop's replay cache and does not consume the correction allowance.
-  `CorrectionToolCalls` (default `DefaultCorrectionToolCalls`, 4) is enforced
-  before tool execution and survives concurrent batches; calls beyond it fail
-  closed with `ToolFailureCorrectionBudget` and the model must answer with the
-  evidence it has. The pre-answer review includes the documentation-only
-  provenance audit when the host supplies the last projection summary, so a
-  documented claim is repaired before completion rather than after it.
+  `CorrectionToolCalls` (default `DefaultCorrectionToolCalls`, 4) bounds
+  actions before tool execution and survives concurrent batches; calls beyond
+  it fail closed with `ToolFailureCorrectionBudget` and the model must answer
+  with the evidence it has. With no explicit host bound, the default scales to
+  two actions per open plan item plus two, so a three-item continuation can
+  edit each item and re-verify instead of spending its window on observations.
+  The scaled value is frozen when the window opens: completing a plan item
+  inside the window does not shrink an allowance the model has already spent.
+  Reads and request-level rejections do not consume the bound. The pre-answer
+  review includes the documentation-only provenance audit when the host
+  supplies the last projection summary, so a documented claim is repaired
+  before completion rather than after it.
 - **A paged read keeps the document's opening identity.** A later window of the
   same file no longer overwrites the opening window in the evidence ledger. The
   merged value is bounded and not completeness evidence, but it preserves the
@@ -1292,9 +1334,12 @@ the model said. Two properties keep the loop honest and small:
   carefully worded answer cannot bypass a missing modality. A rendered-text
   browser check proves what the page rendered, not that an animation moved; a
   movement sample does not prove the seam closes; and timing or performance is
-  its own class with no producing capability. A performance requirement ends
-  in review with the limitation named, and no motion or geometry sample stands
-  in for it.
+  its own class with no producing capability. A performance requirement is a
+  non-blocking limitation, never a mandatory check: the change and any
+  measurable check complete as `COMPLETED_LIMITED_VERIFICATION` with the
+  unmeasured quality named, because no later turn could produce that
+  observation. The claim audit still refuses an answer that presents the
+  timing as measured, and no motion or geometry sample stands in for it.
 - **A user contradiction is an explicit verification conflict, not a fresh
   discovery.** When the user reports observed behavior that disputes a
   current successful check, the task layer records a contradiction against the
@@ -1325,6 +1370,20 @@ the model said. Two properties keep the loop honest and small:
   runtime-authored final explanation when the model produced no committed
   answer. The lifecycle stays `NEEDS_REVIEW` and resumable — the conclusion is
   the outcome of this run, not a failure of the task or its observed change.
+- **Repeated status text is a loop, not progress.** A model can stop acting and
+  restate the action it intends to take. The stream aborts as soon as one
+  visible message repeats the same normalized status line four times (fenced
+  code is exempt), so a runaway paragraph cannot spend minutes and hundreds of
+  thousands of tokens. Across requests, three consecutive tool-free turns with
+  substantially the same status text, or four consecutive tool-free turns of
+  any text, end at the same review boundary. A bare progress announcement
+  ("Applying the smooth-motion edits now and re-verifying on the same target")
+  is classified as a deferred plan, not an answer: it earns the one
+  canonical-call recovery and a repeated announcement stops with
+  `REPETITIVE_OUTPUT`. The stop is `NEEDS_REVIEW` with the terminal conclusion
+  `repetition_stalled`; the task remains resumable, no tool ran, and no
+  completion is claimed. A substantive sentence that merely opens with a
+  runtime verb ("Running the check confirmed…") is still an answer.
 - **The stop is evidence-driven, not a call budget.** The action surface closes
   when sufficiency reaches `answer` or `complete`, when a required capability is
   blocked, or when consecutive turns no longer advance the task. A completed

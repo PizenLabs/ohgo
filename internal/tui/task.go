@@ -1683,7 +1683,8 @@ func taskLines(projection *TaskProjection, pal *Palette, layout Layout) []string
 	if projection.Status != "" {
 		header += "  " + strings.ToLower(projection.Status)
 	}
-	if state := strings.ToUpper(strings.TrimSpace(projection.ObjectiveState)); state == "PROVEN" || state == "COMPLETED_UNPROVEN" {
+	if state := strings.ToUpper(strings.TrimSpace(projection.ObjectiveState)); state == "PROVEN" ||
+		state == "COMPLETED_UNPROVEN" || state == "COMPLETED_LIMITED_VERIFICATION" {
 		header += "  · " + strings.ToLower(state)
 	}
 	// A review is a stop that needs a human: the header and its reason take

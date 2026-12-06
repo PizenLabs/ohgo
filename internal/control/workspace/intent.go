@@ -1128,6 +1128,13 @@ var mutationHeads = map[string]bool{
 	"redraw": true, "reimplement": true, "rearchitect": true,
 }
 
+// quantifiedMutationPattern names a change verb followed by a counted or
+// indefinite object ("add 3 social icons", "insert two rows"). The phrase list
+// cannot enumerate every noun, but the verb plus a determiner is the signal.
+var quantifiedMutationPattern = regexp.MustCompile(
+	`(?i)\b(?:add|insert|create|remove|delete|update|change|replace|move|rename|append|prepend|introduce|set)\s+` +
+		`(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|a|an|the|new|more|some|another)\b`)
+
 // mutationPhrases are the multi-word forms that carry a change request even
 // when their head is not a mutation verb ("make sure", "tidy up").
 var mutationPhrases = []string{
@@ -1268,6 +1275,13 @@ func clauseRequestsMutation(entry clause) bool {
 	}
 	head := clauseHead(entry.text)
 	if headMatches(mutationHeads, head) {
+		return true
+	}
+	if !headMatches(readHeads, head) && quantifiedMutationPattern.MatchString(entry.text) {
+		// "I want to add 3 social icons to the contact section" has a desire
+		// head, not the mutation verb. The counted object is still a concrete
+		// repository change, not an unclassified delta that may inherit an
+		// unrelated open task.
 		return true
 	}
 	if visualMutationRequest(entry.text) {

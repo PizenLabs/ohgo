@@ -96,6 +96,12 @@ Guidelines:
   editing, read back the markup and count the copies before re-running the
   check; a fraction that does not match the count leaves a seam.
 - Never guess a file's contents. Read it before editing it.
+- Change files with the edit or write tool, not a shell heredoc or a bulk
+  script. An edit carries the exact path and both texts, so the runtime can
+  attribute the diff and report an ambiguous match in one line; a shell
+  rewrite hides which file changed and turns a bad match into a second
+  debugging task. Use bash for execution and observation, not as a file
+  editor.
 - A screenshot or image the user attaches is symptom evidence, not proof of a
   target or of the final state. When it reaches you as image input, use what
   you actually see to choose the target and describe the defect, then prove the
@@ -251,6 +257,14 @@ const CompletionReviewRequest = `Runtime completion review: the previous answer 
 // placeholder is the plan reason, which names the items. It is runtime-authored,
 // never persisted as a user turn, and never shown in the transcript.
 const PlanContinuationRequest = `Runtime plan continuation: the answer cannot be published because {{reason}}. The open items are unfinished work, not a checklist to clear. Do not restate or revise the answer. Continue the task now: make the next necessary tool call for the first open item, then keep working until every item is either done or removed because it is no longer required. Mark an item done only after its work is complete. If an item cannot be completed, state what blocks it.`
+
+// VerificationContinuationRequest is the one bounded re-verification the loop
+// appends when an otherwise publishable answer follows a repository change the
+// last passing check did not cover. It asks for the check, not another edit or
+// a rewritten answer; the placeholder is the runtime's evidence reason. It is
+// runtime-authored, never persisted as a user turn, and never shown in the
+// transcript.
+const VerificationContinuationRequest = `Runtime verification continuation: the answer cannot be published because {{reason}}. Do not rewrite the answer and do not make another edit. Re-run the check that covers the modified target at the same target and viewport. If it passes, answer from that result; if it fails, state the observed limitation and what remains unverified.`
 
 // ClaimRepairRequest is the bounded, claim-level correction. It is used in
 // place of CompletionReviewRequest when the review can name the rejected

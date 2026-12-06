@@ -32,11 +32,52 @@ func (t *reviewReadTool) Execute(Context, map[string]any) Result {
 	return Result{Text: t.text, Details: map[string]any{"path": "components/TerminalBlog.tsx"}}
 }
 
-// orderedRepairRead records which calls in a correction batch executed. It
-// closes twoRan after the second execution so a parked call can tell whether
-// the rest of the batch spent the allowance while it was waiting.
-type orderedRepairRead struct {
-	text   string
+// reviewActionTool is a mutating capability. The repair window's action
+// allowance is tested against this, not against observations: reads are
+// exempt so a correction can gather the evidence it was asked to repair.
+type reviewActionTool struct {
+	n atomic.Int64
+}
+
+func (t *reviewActionTool) Name() string        { return "write" }
+func (t *reviewActionTool) Description() string { return "write fixture" }
+func (t *reviewActionTool) Parameters() *jsonschema.Schema {
+	return jsonschema.MustCompile([]byte(`{"type":"object"}`))
+}
+func (t *reviewActionTool) Approval() Approval            { return Approval{Tier: TierWrite} }
+func (t *reviewActionTool) Exclusive(map[string]any) bool { return false }
+func (t *reviewActionTool) Execute(Context, map[string]any) Result {
+	t.n.Add(1)
+	return Result{Text: "written", Mutates: true, AffectedPaths: []string{"styles.css"}}
+}
+
+// sequenceVerifyTool replays scripted verification outcomes so a test can
+// model the observed order: a baseline failure, malformed plans, then a real
+// check after the edits.
+type sequenceVerifyTool struct {
+	outcomes []Result
+	calls    atomic.Int64
+}
+
+func (t *sequenceVerifyTool) Name() string        { return "verify" }
+func (t *sequenceVerifyTool) Description() string { return "verify fixture" }
+func (t *sequenceVerifyTool) Parameters() *jsonschema.Schema {
+	return jsonschema.MustCompile([]byte(`{"type":"object"}`))
+}
+func (t *sequenceVerifyTool) Approval() Approval            { return Approval{Tier: TierExec} }
+func (t *sequenceVerifyTool) Exclusive(map[string]any) bool { return false }
+func (t *sequenceVerifyTool) Execute(Context, map[string]any) Result {
+	index := int(t.calls.Add(1)) - 1
+	if index >= len(t.outcomes) {
+		return t.outcomes[len(t.outcomes)-1]
+	}
+	return t.outcomes[index]
+}
+
+// orderedRepairAction records which action calls in a correction batch
+// executed. It closes twoRan after the second execution so a parked call can
+// tell whether the rest of the batch spent the allowance while it was waiting.
+type orderedRepairAction struct {
 	n      atomic.Int64
 	mu     sync.Mutex
 	paths  []string
@@ -44,14 +85,14 @@ type orderedRepairRead struct {
 	twoRan chan struct{}
 }
 
-func (t *orderedRepairRead) Name() string        { return "read" }
-func (t *orderedRepairRead) Description() string { return "read fixture" }
-func (t *orderedRepairRead) Parameters() *jsonschema.Schema {
+func (t *orderedRepairAction) Name() string        { return "write" }
+func (t *orderedRepairAction) Description() string { return "write fixture" }
+func (t *orderedRepairAction) Parameters() *jsonschema.Schema {
 	return jsonschema.MustCompile([]byte(`{"type":"object"}`))
 }
-func (t *orderedRepairRead) Approval() Approval            { return Approval{Tier: TierRead} }
-func (t *orderedRepairRead) Exclusive(map[string]any) bool { return false }
-func (t *orderedRepairRead) Execute(_ Context, args map[string]any) Result {
+func (t *orderedRepairAction) Approval() Approval            { return Approval{Tier: TierWrite} }
+func (t *orderedRepairAction) Exclusive(map[string]any) bool { return false }
+func (t *orderedRepairAction) Execute(_ Context, args map[string]any) Result {
 	path, _ := args["path"].(string)
 	t.mu.Lock()
 	t.paths = append(t.paths, path)
@@ -61,9 +102,9 @@ func (t *orderedRepairRead) Execute(_ Context, args map[string]any) Result {
 	if ran >= 2 {
 		t.once.Do(func() { close(t.twoRan) })
 	}
-	return Result{Text: t.text}
+	return Result{Text: "written", Mutates: true, AffectedPaths: []string{"styles.css"}}
 }
-func (t *orderedRepairRead) countFor(path string) int {
+func (t *orderedRepairAction) countFor(path string) int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	count := 0
@@ -73,6 +114,42 @@ func (t *orderedRepairRead) countFor(path string) int {
 		}
 	}
 	return count
+}
+
+// reviewVerifyTool rejects its first invalid calls at the request boundary and
+// executes the rest. It models the observed sequence: several malformed plans
+// before the first edit, none of which acquired evidence.
+type reviewVerifyTool struct {
+	invalid int
+	calls   atomic.Int64
+	ran     atomic.Int64
+}
+
+func (t *reviewVerifyTool) Name() string        { return "verify" }
+func (t *reviewVerifyTool) Description() string { return "verify fixture" }
+func (t *reviewVerifyTool) Parameters() *jsonschema.Schema {
+	return jsonschema.MustCompile([]byte(`{"type":"object"}`))
+}
+func (t *reviewVerifyTool) Approval() Approval            { return Approval{Tier: TierExec} }
+func (t *reviewVerifyTool) Exclusive(map[string]any) bool { return false }
+func (t *reviewVerifyTool) Execute(Context, map[string]any) Result {
+	if int(t.calls.Add(1)) <= t.invalid {
+		return Result{
+			Text:         "invalid verification plan: viewports requires at least one check",
+			IsError:      true,
+			FailureClass: ToolFailureInvalidArgument,
+		}
+	}
+	t.ran.Add(1)
+	return Result{
+		Text:     "verification: PASS",
+		Executes: true,
+		Finished: true,
+		Verifies: true,
+		Verification: &VerificationEvidence{
+			Command: "verify", Check: contract.CheckAny, Class: VerificationStatic,
+		},
+	}
 }
 
 type reviewStream struct {
@@ -126,6 +203,36 @@ func newReviewLoop(t *testing.T, stream ai.StreamFn, tool Tool, intent contract.
 		CompletionReviewRequest: directive,
 		AnswerReview: func(turns []Turn, answer string) string {
 			return ReviewInformationalAnswer(intent, turns, answer)
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return loop
+}
+
+// newActionReviewLoop installs a mutation grounding so the correction window
+// can authorize the edit the repair actually needs. The review rejects only the
+// deliberately unsupported candidate; the correction tests are about the tool
+// allowance, not facet extraction.
+func newActionReviewLoop(t *testing.T, stream ai.StreamFn, tools []Tool, directive string) *Loop {
+	t.Helper()
+	grounding := &contract.IntentGrounding{
+		Action:         contract.GroundingMutate,
+		Actions:        []contract.GroundingAction{contract.GroundingMutate, contract.GroundingExecute},
+		MutationIntent: true,
+	}
+	loop, err := New(Config{
+		Model:                   catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream:                  stream,
+		Tools:                   tools,
+		Grounding:               grounding,
+		CompletionReviewRequest: directive,
+		AnswerReview: func(_ []Turn, answer string) string {
+			if strings.Contains(answer, "Unsupported") {
+				return "the answer contains an unsupported claim"
+			}
+			return ""
 		},
 	})
 	if err != nil {
@@ -298,47 +405,33 @@ func TestRepairInstructionCarriesThePermittedWording(t *testing.T) {
 // reopen the whole investigation after one rejected claim executes only the
 // allowance; the remaining calls are refused before the tool runs.
 func TestCorrectionBudgetBoundsToolCalls(t *testing.T) {
-	intent := reviewIntent(contract.FacetTests)
-	read := &reviewReadTool{text: "source body"}
+	write := &reviewActionTool{}
 	var calls []ai.ContentBlock
 	for index := 0; index < 5; index++ {
 		calls = append(calls, ai.ToolCall{
-			ID: fmt.Sprintf("call-%d", index), Name: "read",
+			ID: fmt.Sprintf("call-%d", index), Name: "write",
 			Arguments: map[string]any{"path": fmt.Sprintf("src/%d.go", index)},
 		})
 	}
 	stream := &reviewStream{responses: []ai.AssistantMessage{
-		reviewAnswer("This is a Next.js blog."),
+		reviewAnswer("Unsupported claim."),
 		{Content: calls, StopReason: ai.StopToolUse},
 		reviewAnswer("Tests: 4 associated test files."),
 	}}
-	loop := newReviewLoop(t, stream.fn(), read, intent, testReviewDirective)
-	loop.cfg.RepairRequest = "Repairs: {{count}}; budget: {{budget}}\n{{repairs}}\nreason: {{reason}}"
+	loop := newActionReviewLoop(t, stream.fn(), []Tool{write}, testReviewDirective)
 	loop.cfg.CorrectionToolCalls = 2
-	loop.SetInformationalRepairs(intent)
 	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "report the tests"}})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if read.n.Load() != 2 {
-		t.Fatalf("correction executed %d tool calls, want 2", read.n.Load())
+	if write.n.Load() != 2 {
+		t.Fatalf("correction executed %d tool calls, want 2", write.n.Load())
 	}
 	if len(turns) != 3 {
 		t.Fatalf("turns = %d, want answer, bounded correction, answer", len(turns))
 	}
 	if got := turns[len(turns)-1].Assistant.Text(); !strings.Contains(got, "Tests: 4") {
-		t.Fatalf("final answer = %q, want the repaired facet", got)
-	}
-	// The correction request carries the claim list and the budget, not just
-	// the prose reason.
-	found := false
-	for _, request := range stream.requests {
-		if strings.Contains(strings.Join(messageTexts(request.Messages), "\n"), "Repairs: 1; budget: 2") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("the correction request did not carry the claim-level directive: %+v", stream.requests)
+		t.Fatalf("final answer = %q, want the accepted repaired answer", got)
 	}
 }
 
@@ -349,21 +442,20 @@ func TestCorrectionBudgetBoundsToolCalls(t *testing.T) {
 // the first call before its admission while the rest of the batch runs; a
 // serialized correction window still admits it.
 func TestCorrectionBudgetAdmitsCallsInModelOrder(t *testing.T) {
-	intent := reviewIntent(contract.FacetTests)
 	var calls []ai.ContentBlock
 	for index := range 5 {
 		calls = append(calls, ai.ToolCall{
-			ID: fmt.Sprintf("call-%d", index), Name: "read",
+			ID: fmt.Sprintf("call-%d", index), Name: "write",
 			Arguments: map[string]any{"path": fmt.Sprintf("src/%d.go", index)},
 		})
 	}
-	read := &orderedRepairRead{text: "source body", twoRan: make(chan struct{})}
+	write := &orderedRepairAction{twoRan: make(chan struct{})}
 	stream := &reviewStream{responses: []ai.AssistantMessage{
-		reviewAnswer("This is a Next.js blog."),
+		reviewAnswer("Unsupported claim."),
 		{Content: calls, StopReason: ai.StopToolUse},
 		reviewAnswer("Tests: 4 associated test files."),
 	}}
-	loop := newReviewLoop(t, stream.fn(), read, intent, testReviewDirective)
+	loop := newActionReviewLoop(t, stream.fn(), []Tool{write}, testReviewDirective)
 	loop.cfg.CorrectionToolCalls = 2
 	loop.cfg.Approve = func(call ai.ToolCall, _ Approval) (bool, string) {
 		if path, _ := call.Arguments["path"].(string); path != "src/0.go" {
@@ -375,24 +467,184 @@ func TestCorrectionBudgetAdmitsCallsInModelOrder(t *testing.T) {
 		timer := time.NewTimer(250 * time.Millisecond)
 		defer timer.Stop()
 		select {
-		case <-read.twoRan:
+		case <-write.twoRan:
 		case <-timer.C:
 		}
 		return true, ""
 	}
-	loop.SetInformationalRepairs(intent)
 	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "report the tests"}})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if got := read.countFor("src/0.go"); got != 1 {
+	if got := write.countFor("src/0.go"); got != 1 {
 		t.Fatalf("first correction call executed %d times, want model-order admission", got)
 	}
-	if got := read.n.Load(); got != 2 {
+	if got := write.n.Load(); got != 2 {
 		t.Fatalf("correction executed %d tool calls, want 2", got)
 	}
 	if len(turns) != 3 {
 		t.Fatalf("turns = %d, want answer, bounded correction, answer", len(turns))
+	}
+}
+
+// The repair allowance is for actions, not observations. A rejected answer
+// that needs several reads before the edit must still be able to write and
+// re-verify; charging reads to the same small allowance closed the window with
+// Edits: 0 in the observed UI task.
+func TestRepairWindowChargesActionsNotObservations(t *testing.T) {
+	read := &reviewReadTool{text: "source body"}
+	write := &reviewActionTool{}
+	verify := &reviewVerifyTool{}
+	stream := &reviewStream{responses: []ai.AssistantMessage{
+		reviewAnswer("Unsupported claim."),
+		{Content: []ai.ContentBlock{
+			ai.ToolCall{ID: "read-a", Name: "read", Arguments: map[string]any{"path": "styles.css"}},
+			ai.ToolCall{ID: "read-b", Name: "read", Arguments: map[string]any{"path": "script.js"}},
+			ai.ToolCall{ID: "read-c", Name: "read", Arguments: map[string]any{"path": "index.html"}},
+		}, StopReason: ai.StopToolUse},
+		{Content: []ai.ContentBlock{
+			ai.ToolCall{ID: "write", Name: "write", Arguments: map[string]any{"path": "styles.css"}},
+		}, StopReason: ai.StopToolUse},
+		{Content: []ai.ContentBlock{
+			ai.ToolCall{ID: "verify", Name: "verify", Arguments: map[string]any{"check": "motion"}},
+		}, StopReason: ai.StopToolUse},
+		reviewAnswer("Tests: 4 associated test files."),
+	}}
+	loop := newActionReviewLoop(t, stream.fn(), []Tool{read, write, verify}, testReviewDirective)
+	loop.cfg.CorrectionToolCalls = 2
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "change the colour and add motion"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if read.n.Load() != 3 {
+		t.Fatalf("correction reads = %d, want all three observations offered", read.n.Load())
+	}
+	if write.n.Load() != 1 {
+		t.Fatalf("correction writes = %d, want the edit admitted after the reads", write.n.Load())
+	}
+	if verify.ran.Load() != 1 {
+		t.Fatalf("correction verifies = %d, want the post-edit check admitted", verify.ran.Load())
+	}
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			if outcome.Result.FailureClass == ToolFailureCorrectionBudget {
+				t.Fatalf("the repair window closed on an observation: %s", outcome.Result.Text)
+			}
+		}
+	}
+	if len(turns) != 5 || turns[len(turns)-1].Answer != AnswerCommitted {
+		t.Fatalf("turns = %d, final = %v, want the corrected answer committed", len(turns), turns[len(turns)-1].Answer)
+	}
+}
+
+// A malformed verification plan is rejected at the request boundary: it
+// executes nothing and observes nothing. It must not spend the window the
+// model needs to submit a corrected plan, apply the edit, and check it.
+func TestInvalidVerifyPlanDoesNotSpendRepairWindow(t *testing.T) {
+	write := &reviewActionTool{}
+	verify := &reviewVerifyTool{invalid: 2}
+	stream := &reviewStream{responses: []ai.AssistantMessage{
+		reviewAnswer("Unsupported claim."),
+		{Content: []ai.ContentBlock{
+			ai.ToolCall{ID: "verify-a", Name: "verify", Arguments: map[string]any{"check": "a"}},
+			ai.ToolCall{ID: "verify-b", Name: "verify", Arguments: map[string]any{"check": "b"}},
+		}, StopReason: ai.StopToolUse},
+		{Content: []ai.ContentBlock{
+			ai.ToolCall{ID: "write", Name: "write", Arguments: map[string]any{"path": "styles.css"}},
+		}, StopReason: ai.StopToolUse},
+		{Content: []ai.ContentBlock{
+			ai.ToolCall{ID: "verify", Name: "verify", Arguments: map[string]any{"check": "motion"}},
+		}, StopReason: ai.StopToolUse},
+		reviewAnswer("Tests: 4 associated test files."),
+	}}
+	loop := newActionReviewLoop(t, stream.fn(), []Tool{write, verify}, testReviewDirective)
+	loop.cfg.CorrectionToolCalls = 2
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "change the colour and add motion"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if verify.calls.Load() != 3 {
+		t.Fatalf("verify calls = %d, want the two rejected plans plus the executed check", verify.calls.Load())
+	}
+	if verify.ran.Load() != 1 || write.n.Load() != 1 {
+		t.Fatalf("verify ran = %d, writes = %d; want both the edit and its check admitted", verify.ran.Load(), write.n.Load())
+	}
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			if outcome.Result.FailureClass == ToolFailureCorrectionBudget {
+				t.Fatalf("an invalid plan spent the repair window: %s", outcome.Result.Text)
+			}
+		}
+	}
+	if len(turns) != 5 || turns[len(turns)-1].Answer != AnswerCommitted {
+		t.Fatalf("turns = %d, final = %v, want the corrected answer committed", len(turns), turns[len(turns)-1].Answer)
+	}
+}
+
+// The observed UI sequence: a failed baseline, malformed verify plans, and
+// several greps before the first edit. None of the failed plans or
+// observations may close the window; the default action allowance must still
+// admit both edits and their post-change check.
+func TestRepairWindowSurvivesBaselineAndInvalidVerifyTurns(t *testing.T) {
+	const baselineFail = "verification: FAIL; baseline element does not move"
+	read := &reviewReadTool{text: "source body"}
+	write := &reviewActionTool{}
+	verify := &sequenceVerifyTool{outcomes: []Result{
+		{Text: baselineFail, IsError: true, Executes: true, Finished: true,
+			FailureClass: ToolFailureVerification,
+			Verification: &VerificationEvidence{Command: "verify", Check: contract.CheckAny, Class: VerificationMotion}},
+		{Text: "invalid verification plan: viewports requires at least one check", IsError: true, FailureClass: ToolFailureInvalidArgument},
+		{Text: "invalid verification plan: selector requires a check", IsError: true, FailureClass: ToolFailureInvalidArgument},
+		{Text: "verification: PASS; motion sampled", Executes: true, Finished: true, Verifies: true,
+			Verification: &VerificationEvidence{Command: "verify", Check: contract.CheckAny, Class: VerificationMotion}},
+	}}
+	stream := &reviewStream{responses: []ai.AssistantMessage{
+		reviewAnswer("Unsupported claim."),
+		{Content: []ai.ContentBlock{
+			ai.ToolCall{ID: "baseline", Name: "verify", Arguments: map[string]any{"check": "baseline"}},
+		}, StopReason: ai.StopToolUse},
+		{Content: []ai.ContentBlock{
+			ai.ToolCall{ID: "invalid-a", Name: "verify", Arguments: map[string]any{"check": "a"}},
+			ai.ToolCall{ID: "invalid-b", Name: "verify", Arguments: map[string]any{"check": "b"}},
+		}, StopReason: ai.StopToolUse},
+		{Content: []ai.ContentBlock{
+			ai.ToolCall{ID: "grep-a", Name: "read", Arguments: map[string]any{"path": "styles.css"}},
+			ai.ToolCall{ID: "grep-b", Name: "read", Arguments: map[string]any{"path": "script.js"}},
+			ai.ToolCall{ID: "grep-c", Name: "read", Arguments: map[string]any{"path": "index.html"}},
+		}, StopReason: ai.StopToolUse},
+		{Content: []ai.ContentBlock{
+			ai.ToolCall{ID: "edit-a", Name: "write", Arguments: map[string]any{"path": "styles.css"}},
+			ai.ToolCall{ID: "edit-b", Name: "write", Arguments: map[string]any{"path": "script.js"}},
+		}, StopReason: ai.StopToolUse},
+		{Content: []ai.ContentBlock{
+			ai.ToolCall{ID: "check", Name: "verify", Arguments: map[string]any{"check": "motion"}},
+		}, StopReason: ai.StopToolUse},
+		reviewAnswer("Tests: 4 associated test files."),
+	}}
+	loop := newActionReviewLoop(t, stream.fn(), []Tool{read, write, verify}, testReviewDirective)
+	// Leave the default action allowance: this is the path a live run takes.
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "change the colour and add motion"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if read.n.Load() != 3 {
+		t.Fatalf("observations = %d, want all three greps admitted", read.n.Load())
+	}
+	if write.n.Load() != 2 {
+		t.Fatalf("edits = %d, want both edits admitted after the early failures", write.n.Load())
+	}
+	if verify.calls.Load() != 4 {
+		t.Fatalf("verify calls = %d, want baseline, two invalid plans, and the post-edit check", verify.calls.Load())
+	}
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			if outcome.Result.FailureClass == ToolFailureCorrectionBudget {
+				t.Fatalf("an early failure closed the repair window: %s", outcome.Result.Text)
+			}
+		}
+	}
+	if turns[len(turns)-1].Answer != AnswerCommitted {
+		t.Fatalf("final answer = %v, want committed after the post-edit check", turns[len(turns)-1].Answer)
 	}
 }
 
@@ -486,5 +738,128 @@ func TestReviewInformationalAnswerRejectsAPlanOnlyMessage(t *testing.T) {
 	}
 	if got := ReviewInformationalAnswer(intent, nil, "This project is a Go coding agent."); got != "" {
 		t.Fatalf("a substantive answer was rejected: %q", got)
+	}
+}
+
+// A plan continuation is unfinished work: the default action allowance must
+// cover an edit and a check for each open item. The explicit host bound still
+// wins, so a caller that wants a tighter window keeps it.
+func TestCorrectionActionBudgetScalesWithOpenPlan(t *testing.T) {
+	plan := &scriptedPlanTool{items: []string{"recolour the palette", "add motion", "re-verify"}}
+	loop := &Loop{cfg: Config{Tools: []Tool{plan}}}
+	if got := loop.correctionToolBudget(); got != 2*3+2 {
+		t.Fatalf("default plan budget = %d, want one edit and one check per open item plus headroom", got)
+	}
+	loop.cfg.CorrectionToolCalls = 3
+	if got := loop.correctionToolBudget(); got != 3 {
+		t.Fatalf("explicit budget = %d, want the host's bound", got)
+	}
+
+	// The limit belongs to the window, not to the current checklist. Completing
+	// items inside the window must not shrink the allowance already spent.
+	free := &Loop{cfg: Config{Tools: []Tool{plan}}}
+	free.correctionLimit.Store(int64(free.correctionToolBudget()))
+	free.correctionActive.Store(true)
+	free.correctionCalls.Store(6)
+	plan.items = []string{"recolour the palette"}
+	if got := free.remainingCorrectionCalls(); got != 2 {
+		t.Fatalf("remaining after the plan shrank = %d, want the frozen window's 2", got)
+	}
+}
+
+// An answer after an edit but before any passing check is withheld once for a
+// targeted re-verification. The model must re-run the check; if it passes, the
+// next answer is committed.
+func TestTrailingEditAfterPassGetsOneReverify(t *testing.T) {
+	write := &reviewActionTool{}
+	verify := &reviewVerifyTool{}
+	stream := &reviewStream{responses: []ai.AssistantMessage{
+		{Content: []ai.ContentBlock{ai.ToolCall{ID: "edit", Name: "write", Arguments: map[string]any{"path": "styles.css"}}}, StopReason: ai.StopToolUse},
+		reviewAnswer("done"),
+		{Content: []ai.ContentBlock{ai.ToolCall{ID: "check", Name: "verify", Arguments: map[string]any{"check": "motion"}}}, StopReason: ai.StopToolUse},
+		reviewAnswer("done"),
+	}}
+	loop := newActionReviewLoop(t, stream.fn(), []Tool{write, verify}, testReviewDirective)
+	loop.cfg.VerificationContinuationRequest = "Runtime verification continuation: {{reason}}"
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "change the colour and add motion"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if verify.ran.Load() != 1 {
+		t.Fatalf("re-verifications = %d, want the one targeted check", verify.ran.Load())
+	}
+	if len(turns) != 4 {
+		t.Fatalf("turns = %d, want edit, withheld answer, check, final answer", len(turns))
+	}
+	if turns[len(turns)-1].Answer != AnswerCommitted {
+		t.Fatalf("final answer = %v, want committed after the re-check", turns[len(turns)-1].Answer)
+	}
+	if len(stream.requests) != 4 {
+		t.Fatalf("requests = %d, want one continuation", len(stream.requests))
+	}
+	state := strings.Join(messageTexts(stream.requests[2].Messages), "\n")
+	if !strings.Contains(state, "Runtime verification continuation:") {
+		t.Fatalf("the re-verify continuation was not carried:\n%s", state)
+	}
+	if !strings.Contains(state, "repository change followed") {
+		t.Fatalf("the continuation did not name the outstanding verification:\n%s", state)
+	}
+}
+
+// A clean edit → check → answer sequence earns no continuation.
+func TestVerifiedAnswerGetsNoReverifyContinuation(t *testing.T) {
+	write := &reviewActionTool{}
+	verify := &reviewVerifyTool{}
+	stream := &reviewStream{responses: []ai.AssistantMessage{
+		{Content: []ai.ContentBlock{ai.ToolCall{ID: "edit", Name: "write", Arguments: map[string]any{"path": "styles.css"}}}, StopReason: ai.StopToolUse},
+		{Content: []ai.ContentBlock{ai.ToolCall{ID: "check", Name: "verify", Arguments: map[string]any{"check": "motion"}}}, StopReason: ai.StopToolUse},
+		reviewAnswer("done"),
+	}}
+	loop := newActionReviewLoop(t, stream.fn(), []Tool{write, verify}, testReviewDirective)
+	loop.cfg.VerificationContinuationRequest = "Runtime verification continuation: {{reason}}"
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "change the colour and add motion"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(turns) != 3 || len(stream.requests) != 3 {
+		t.Fatalf("turns = %d, requests = %d; want no continuation after the check", len(turns), len(stream.requests))
+	}
+	if !strings.Contains(turns[len(turns)-1].Assistant.Text(), "done") {
+		t.Fatalf("final answer = %q", turns[len(turns)-1].Assistant.Text())
+	}
+}
+
+// A trailing edit after a passing check is the exact unsafe shape: the answer
+// follows a change that the earlier PASS did not cover. It gets one targeted
+// re-check, and the same target/viewport check then commits the answer.
+func TestEditAfterPassGetsOneReverify(t *testing.T) {
+	write := &reviewActionTool{}
+	verify := &reviewVerifyTool{}
+	stream := &reviewStream{responses: []ai.AssistantMessage{
+		{Content: []ai.ContentBlock{ai.ToolCall{ID: "edit-a", Name: "write", Arguments: map[string]any{"path": "styles.css"}}}, StopReason: ai.StopToolUse},
+		{Content: []ai.ContentBlock{ai.ToolCall{ID: "check-a", Name: "verify", Arguments: map[string]any{"check": "motion"}}}, StopReason: ai.StopToolUse},
+		{Content: []ai.ContentBlock{ai.ToolCall{ID: "edit-b", Name: "write", Arguments: map[string]any{"path": "styles.css"}}}, StopReason: ai.StopToolUse},
+		reviewAnswer("done"),
+		{Content: []ai.ContentBlock{ai.ToolCall{ID: "check-b", Name: "verify", Arguments: map[string]any{"check": "motion"}}}, StopReason: ai.StopToolUse},
+		reviewAnswer("done"),
+	}}
+	loop := newActionReviewLoop(t, stream.fn(), []Tool{write, verify}, testReviewDirective)
+	loop.cfg.VerificationContinuationRequest = "Runtime verification continuation: {{reason}}"
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "change the colour and add motion"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if verify.ran.Load() != 2 {
+		t.Fatalf("checks = %d, want the pre-edit pass and the post-edit re-check", verify.ran.Load())
+	}
+	if len(turns) != 6 {
+		t.Fatalf("turns = %d, want edit, check, edit, withheld answer, check, answer", len(turns))
+	}
+	if turns[len(turns)-1].Answer != AnswerCommitted {
+		t.Fatalf("final answer = %v, want committed after the targeted re-check", turns[len(turns)-1].Answer)
+	}
+	state := strings.Join(messageTexts(stream.requests[4].Messages), "\n")
+	if !strings.Contains(state, "Runtime verification continuation:") {
+		t.Fatalf("the trailing edit earned no re-verify continuation:\n%s", state)
 	}
 }

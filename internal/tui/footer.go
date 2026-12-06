@@ -160,7 +160,13 @@ func turnFooterForOutcomeWithTask(action taskAction, reason, reviewNotice string
 		return nil
 	}
 	switch action {
-	case taskActionComplete, taskActionCompleteLimited, taskActionPhaseComplete:
+	case taskActionCompleteLimited:
+		// The objective completed with an observation this runtime could not
+		// produce. The footer stays a clean completion, and the deterministic
+		// limitation is appended so the terminal line cannot read as an
+		// unqualified proof.
+		return verifiedFooterWithLimitation(turns, authority, reason)
+	case taskActionComplete, taskActionPhaseComplete:
 		return verifiedFooter(turns, authority)
 	case taskActionReview:
 		if detail := strings.TrimSpace(reason); detail != "" {
@@ -197,6 +203,8 @@ func reviewHeadline(detail string) string {
 		return "Paused — the agent kept checking but never established the required pre-change baseline."
 	case strings.Contains(lower, "no meaningful task progress"):
 		return "Paused — repeated checks did not move the task forward."
+	case strings.Contains(lower, "repetitive") || strings.Contains(lower, "repeated status"):
+		return "Paused — the model repeated status text without taking the offered action."
 	case strings.Contains(lower, "turn limit") || strings.Contains(lower, "limit reached"):
 		return "Paused — the turn limit was reached before the task finished."
 	case strings.Contains(lower, "visual work verified"):
@@ -293,6 +301,13 @@ func reviewWorkPrefix(proof agent.Proof) string {
 // claim a completion the verifier did not observe, and the same run always
 // renders the same line.
 func verifiedFooter(turns []agent.Turn, authority string) *TurnFooter {
+	return verifiedFooterWithLimitation(turns, authority, "")
+}
+
+// verifiedFooterWithLimitation is verifiedFooter plus the runtime-authored
+// limitation a completed-limited objective carries. It never reads the model's
+// answer: the limitation comes from the completion verdict.
+func verifiedFooterWithLimitation(turns []agent.Turn, authority, limitation string) *TurnFooter {
 	facts := collectTurnFacts(turns)
 	parts := []string{countLabel(facts.calls, "tool call")}
 
@@ -325,6 +340,9 @@ func verifiedFooter(turns []agent.Turn, authority string) *TurnFooter {
 		parts = append(parts, "no checks run")
 	default:
 		parts = append(parts, "all checks clean")
+	}
+	if limitation = strings.TrimSpace(limitation); limitation != "" {
+		parts = append(parts, "limitation: "+limitation)
 	}
 
 	return &TurnFooter{Kind: FooterVerified, Detail: strings.Join(parts, " · ")}

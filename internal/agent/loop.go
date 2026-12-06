@@ -50,11 +50,12 @@ var ErrCapabilityUnavailable = errors.New("agent: capability unavailable")
 // small enough that a runaway loop is visible rather than open-ended.
 const DefaultMaxTurns = 100
 
-// DefaultCorrectionToolCalls bounds the evidence the answer lifecycle's repairs
-// may gather. Four calls is enough to read a cited file, inspect a declaration,
-// or run one check after the model has spent a previous request correcting the
-// claim. A larger number turns the bounded repair back into the investigation
-// that already failed to support the claim.
+// DefaultCorrectionToolCalls bounds the actions the answer lifecycle's repairs
+// may take. Four actions is enough to apply a small edit, run its check, and
+// repair one of the two; reads and searches do not spend this allowance
+// because the correction cannot be made without seeing the evidence the review
+// names. A larger action bound turns the bounded repair back into the
+// investigation that already failed to support the claim.
 const DefaultCorrectionToolCalls = 4
 
 // AnswerDisposition is the runtime's classification of a turn's assistant
@@ -312,6 +313,13 @@ type Config struct {
 	// rewritten answer. Empty falls back to CompletionReviewRequest, so a host
 	// that installed only the answer-repair seam still gets a continuation.
 	PlanContinuationRequest string
+	// VerificationContinuationRequest is the one bounded continuation carried
+	// when an otherwise publishable answer follows a repository change that
+	// the last successful check did not cover. It may contain {{reason}}. The
+	// directive asks for a re-run of the check, not another edit or a rewritten
+	// answer. Empty disables the nudge, leaving completion to report the
+	// outstanding verification.
+	VerificationContinuationRequest string
 	// CorrectionAnswerRequest is the directive carried after a correction's
 	// tool allowance is spent. The earlier candidate was withheld, not
 	// delivered, so the model must write the complete answer instead of a
@@ -369,11 +377,14 @@ type Config struct {
 	// an action or complete a task; completion still evaluates the finalized
 	// text and the durable evidence.
 	FinalizeAnswer func(turns []Turn, answer, evidenceGap string) FinalizedAnswer
-	// CorrectionToolCalls bounds the tool execution the answer lifecycle may
-	// spend on repairs. Zero uses DefaultCorrectionToolCalls. The bound is per
-	// answer lifecycle, not per correction request: a second repair pass may
-	// still answer, but it cannot reopen the investigation the tree budget
-	// already paid for.
+	// CorrectionToolCalls bounds the actions (edits, executions, and real
+	// checks) the answer lifecycle may take on repairs. Zero uses
+	// DefaultCorrectionToolCalls. Read-only observations and invocations
+	// rejected before execution do not consume it: a correction must be able
+	// to read the evidence the review names and retry a malformed invocation.
+	// The bound is per answer lifecycle, not per correction request: a second
+	// repair pass may still answer, but it cannot reopen the investigation the
+	// tree budget already paid for.
 	CorrectionToolCalls int
 	// Tools are offered to the model.
 	Tools []Tool
@@ -635,6 +646,12 @@ type Loop struct {
 	// atomic.
 	correctionActive atomic.Bool
 	correctionCalls  atomic.Int64
+	// correctionLimit is the action allowance frozen when the current window
+	// opened. Recomputing it from the live plan would shrink the budget as the
+	// model completes items, closing a window the model has already spent part
+	// of; the allowance is a property of the window, not of the remaining
+	// checklist.
+	correctionLimit atomic.Int64
 	// admissionMu guards admissionErr. Tool calls dispatch concurrently, so
 	// the first failed admission is recorded under the mutex and surfaced to
 	// Run after the batch joins.
@@ -1383,7 +1400,18 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// missing-output protocol failure; NO_MODEL_OUTPUT is reserved for a run
 	// that never produced text or a call at all.
 	activityObserved := false
+	// proseOnlyTurns and repeatedProseTurns bound a model that keeps answering
+	// with status text instead of taking an offered action. A tool call resets
+	// both: work is progress even when its result needs another turn.
+	proseOnlyTurns := 0
+	repeatedProseTurns := 0
+	lastProseFingerprint := ""
+	lastProseStatusLike := false
 	stopReason := ""
+	// reverifyNudged bounds the trailing-edit continuation to one per run. A
+	// second edit after the re-check is a real review boundary, not another
+	// opportunity to loop.
+	reverifyNudged := false
 	// lastEvidenceReview is the projection's frontier verdict for the request
 	// that produced the current candidate. It is the control plane's
 	// statement that the answer may be premature, not a model judgement.
@@ -1570,6 +1598,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 						supersede()
 						l.noteRejected()
 						l.correctionCalls.Store(0)
+						l.correctionLimit.Store(int64(l.correctionToolBudget()))
 						planContinuations++
 						correctionPending = true
 						correctionDirective = directive
@@ -1602,7 +1631,9 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 						// Zero remaining calls: the execution gate refuses a
 						// call with "the repair window is closed" while the
 						// directive still asks for the answer.
-						l.correctionCalls.Store(int64(l.correctionToolBudget()))
+						budget := int64(l.correctionToolBudget())
+						l.correctionLimit.Store(budget)
+						l.correctionCalls.Store(budget)
 						answerRevisions++
 						lastRevisionKey = key
 						correctionPending = true
@@ -1628,6 +1659,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 						// lifecycle, not to each repair: a second pass must
 						// not double the investigation budget.
 						l.correctionCalls.Store(0)
+						l.correctionLimit.Store(int64(l.correctionToolBudget()))
 					}
 					answerCorrections++
 					lastRepairKey = key
@@ -1676,6 +1708,32 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			finish()
 			return true
 		}
+		// A repository change after the last passing check makes this answer
+		// unverified. One targeted continuation may re-run the check before the
+		// host falls back to NEEDS_REVIEW; the answer itself is withheld so it
+		// cannot be published as complete. A second trailing edit is not
+		// nudged again.
+		if !reverifyNudged && len(turns) < l.cfg.MaxTurns {
+			if directive := l.verificationContinuationDirective(turns); directive != "" {
+				reverifyNudged = true
+				if haveDraft {
+					draft.State = AnswerDraftSuperseded
+					ledger.supersede(draft.Version)
+					last.Draft = &draft
+				}
+				l.reopenResponseForCorrection()
+				supersede()
+				l.noteRejected()
+				l.correctionCalls.Store(0)
+				l.correctionLimit.Store(int64(l.correctionToolBudget()))
+				correctionPending = true
+				answerOnlyCorrection = false
+				correctionDirective = directive
+				l.correctionActive.Store(true)
+				finish()
+				return false
+			}
+		}
 		// A revision may pass review but be materially poorer than the
 		// strongest draft it replaced. Prefer the strong draft with only its
 		// unsupported claims removed over a rewrite that discarded valid
@@ -1708,7 +1766,9 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 						l.reopenResponseForCorrection()
 						supersede()
 						l.noteRejected()
-						l.correctionCalls.Store(int64(l.correctionToolBudget()))
+						budget := int64(l.correctionToolBudget())
+						l.correctionLimit.Store(budget)
+						l.correctionCalls.Store(budget)
 						answerRevisions++
 						lastRevisionKey = key
 						correctionPending = true
@@ -2262,6 +2322,12 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		assistant, err := l.drain(requestCtx, stream, requestCancel)
 		requestCancel()
 		if err != nil {
+			if errors.Is(err, ErrRepetitiveOutput) {
+				// The model looped on status text before emitting a call or an
+				// answer. Nothing executed, so this is a recoverable review
+				// boundary, not a provider or task failure.
+				return turns, err
+			}
 			// A tool call whose arguments never completed is not an executed
 			// action and not a failed task. Nothing from that turn was
 			// dispatched, so one bounded re-emission with complete arguments
@@ -2325,6 +2391,10 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// no longer a missing or malformed representation.
 			normalizationPending = false
 			executionIntentPending = false
+			proseOnlyTurns = 0
+			repeatedProseTurns = 0
+			lastProseFingerprint = ""
+			lastProseStatusLike = false
 		}
 		if len(calls) == 0 {
 			turn.Assistant = SanitizeAssistantMessage(turn.Assistant)
@@ -2525,6 +2595,34 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				reportTurn()
 				return turns, fmt.Errorf("%w: the provider produced no visible text and no tool call",
 					ErrNoModelOutput)
+			}
+			// A tool-free turn that repeats the previous status text is not
+			// progress. The stream guard bounds repetition inside one message;
+			// this bounds the same filler across requests, so a model cannot
+			// spend the turn grant restating an action it never takes. The
+			// execution-intent recovery above runs first, because an action
+			// announcement gets one canonical-call request before the run is
+			// closed.
+			if fingerprint := statusTextFingerprint(assistant.Text()); fingerprint != "" {
+				statusLike := statusLikeProse(assistant.Text())
+				if statusLike && lastProseStatusLike && similarStatusText(fingerprint, lastProseFingerprint) {
+					repeatedProseTurns++
+				} else {
+					repeatedProseTurns = 1
+					lastProseFingerprint = fingerprint
+				}
+				lastProseStatusLike = statusLike
+				proseOnlyTurns++
+				if (statusLike && repeatedProseTurns >= MaxRepeatedProseTurns) ||
+					proseOnlyTurns >= MaxConsecutiveProseTurns {
+					// The turn is already appended; classify the appended copy
+					// so the host never publishes repeated filler as a candidate.
+					turns[len(turns)-1].Answer = AnswerNarration
+					reportTurn()
+					return turns, fmt.Errorf(
+						"%w: the model repeated status text across %d tool-free turns without taking an action",
+						ErrRepetitiveOutput, proseOnlyTurns)
+				}
 			}
 			// A visible text turn ends any correction tool window. The
 			// publication gate reviews it, spends a correction pass when the
@@ -3103,9 +3201,26 @@ func (l *Loop) convert(messages []Message, origins []ai.Provenance) ([]ai.Messag
 func (l *Loop) drain(ctx context.Context, stream *ai.Stream, cancel context.CancelFunc) (ai.AssistantMessage, error) {
 	var textSanitizer, thinkingSanitizer *answerStreamSanitizer
 	hooks := ai.DrainHooks{}
+	// The repetition guard runs on the raw visible text before publication, and
+	// it cancels the request as soon as the bound is crossed. A model that
+	// restates a status line indefinitely must not be allowed to finish the
+	// message: the wait is billed in output tokens and context, and the text
+	// can never become an action. The guard is independent of the UI so a
+	// headless run is bounded the same way.
+	guard := newRepetitionGuard()
+	repetitive := false
 	if l.cfg.OnTextDelta != nil {
 		textSanitizer = newAnswerStreamSanitizer()
-		hooks.OnText = func(delta string) {
+	}
+	hooks.OnText = func(delta string) {
+		if guard.Observe(delta) {
+			repetitive = true
+			if cancel != nil {
+				cancel()
+			}
+			return
+		}
+		if textSanitizer != nil {
 			if public := textSanitizer.Write(delta); public != "" {
 				l.cfg.OnTextDelta(public)
 			}
@@ -3124,6 +3239,15 @@ func (l *Loop) drain(ctx context.Context, stream *ai.Stream, cancel context.Canc
 		}
 	}
 	message, err := ai.DrainStreamHooksIdle(ctx, stream, hooks, l.cfg.StreamIdleTimeout)
+	if repetitive {
+		// The context cancellation is the mechanism, not the cause: the run
+		// stopped because the message repeated itself. Returning the sentinel
+		// keeps the outcome a review instead of a user cancellation.
+		if cancel != nil {
+			cancel()
+		}
+		return ai.AssistantMessage{}, ErrRepetitiveOutput
+	}
 	// An idle transport is aborted before returning: the provider goroutine
 	// must not keep reading a response the run has stopped waiting for. A
 	// parent cancellation has its own cause and is not reclassified.
@@ -3198,11 +3322,15 @@ func (l *Loop) dispatch(
 	// trade a recoverable mistake for an unrecoverable one. A write-capable
 	// process counts: an opaque interpreter names no path, and only the
 	// captured boundary can attribute what it changed.
-	if edit != nil && edit.txn == nil && edit.journal != nil && l.journalCovers(byName, calls) {
-		txn, err := edit.journal.BeginEdit(ctx, EditBoundary{
-			Turn:  turnIndex,
-			Tools: batchToolNames(calls),
-		})
+	if index, covered := l.mutationBoundaryIndex(byName, calls); covered &&
+		edit != nil && edit.txn == nil && edit.journal != nil {
+		boundary := EditBoundary{
+			Turn:            turnIndex,
+			Tools:           batchToolNames(calls),
+			OutcomeIndex:    outcomeCount(history) + index,
+			HasOutcomeIndex: true,
+		}
+		txn, err := edit.journal.BeginEdit(ctx, boundary)
 		if err != nil {
 			out := make([]ToolOutcome, len(calls))
 			for i, call := range calls {
@@ -3320,54 +3448,69 @@ func (l *Loop) builtTool(name string) (Tool, bool) {
 // so the only way to be skipped is a tool that is provably read-only.
 func batchMayMutate(byName map[string]Tool, calls []ai.ToolCall) bool {
 	for _, call := range calls {
-		tool, ok := byName[call.Name]
-		if !ok {
-			continue
-		}
-		// A capability may refine its tier from this invocation's arguments
-		// (verify runs a service and checks that can include a mutating
-		// command). The journal must cover that per-call possibility even when
-		// the static action surface is execution-only.
-		if reporter, ok := tool.(CapabilityReporter); ok {
-			if reporter.Capability(call.Arguments) == TierWrite {
-				return true
-			}
-		}
-		for _, class := range ToolActionClasses(tool) {
-			if class == ActionMutate || class == ActionDelegate {
-				return true
-			}
+		if callMayMutate(byName, call) {
+			return true
 		}
 	}
 	return false
 }
 
-// journalCovers reports whether a batch needs a recovery point and a workspace
-// observation.
-//
-// A mutating call always does. So does an executing call in a repository-change
-// run: the runtime classifies a shell command by its syntax, and an opaque
-// interpreter (a python heredoc, a formatter, a generator) changes files
-// without naming one. Only the captured boundary can attribute what it did, so
-// the transaction must open before the batch and be asked what changed after
-// it.
-func (l *Loop) journalCovers(byName map[string]Tool, calls []ai.ToolCall) bool {
-	if batchMayMutate(byName, calls) {
-		return true
-	}
-	if l.cfg.Grounding == nil || !l.cfg.Grounding.MutationIntent {
+// callMayMutate reports whether one call can change the workspace.
+func callMayMutate(byName map[string]Tool, call ai.ToolCall) bool {
+	tool, ok := byName[call.Name]
+	if !ok {
 		return false
 	}
-	for _, call := range calls {
-		tool, ok := byName[call.Name]
-		if !ok {
-			continue
+	// A capability may refine its tier from this invocation's arguments
+	// (verify runs a service and checks that can include a mutating
+	// command). The journal must cover that per-call possibility even when
+	// the static action surface is execution-only.
+	if reporter, ok := tool.(CapabilityReporter); ok {
+		if reporter.Capability(call.Arguments) == TierWrite {
+			return true
 		}
-		if invocationExecutes(tool, call.Arguments) {
+	}
+	for _, class := range ToolActionClasses(tool) {
+		if class == ActionMutate || class == ActionDelegate {
 			return true
 		}
 	}
 	return false
+}
+
+// mutationBoundaryIndex returns the first call in a batch that requires the
+// recovery boundary, or false when the batch is provably read-only. The index
+// is the call's position in the model's order, which is also its run position.
+func (l *Loop) mutationBoundaryIndex(byName map[string]Tool, calls []ai.ToolCall) (int, bool) {
+	for index, call := range calls {
+		if callMayMutate(byName, call) {
+			return index, true
+		}
+		if l.cfg.Grounding == nil || !l.cfg.Grounding.MutationIntent {
+			continue
+		}
+		tool, ok := byName[call.Name]
+		if !ok {
+			continue
+		}
+		if reporter, ok := tool.(ReadOnlyExecutionReporter); ok && reporter.ReadOnlyExecution(call.Arguments) {
+			continue
+		}
+		if invocationExecutes(tool, call.Arguments) {
+			return index, true
+		}
+	}
+	return -1, false
+}
+
+// outcomeCount is the number of tool outcomes in the completed turns. It is
+// the run position of the next outcome, unaffected by context compaction.
+func outcomeCount(turns []Turn) int {
+	total := 0
+	for _, turn := range turns {
+		total += len(turn.Results)
+	}
+	return total
 }
 
 // observeWorkspace attributes a batch's observed workspace change to the
@@ -3409,7 +3552,11 @@ func (l *Loop) observeWorkspace(ctx context.Context, edit *runEdit, outcomes []T
 		return
 	}
 	observation, err := observer.Observe(ctx)
-	if err != nil || len(observation.Changes) == 0 {
+	if err != nil {
+		return
+	}
+	changes := repositoryChanges(observation.Changes)
+	if len(changes) == 0 {
 		return
 	}
 	if target < 0 {
@@ -3417,7 +3564,7 @@ func (l *Loop) observeWorkspace(ctx context.Context, edit *runEdit, outcomes []T
 	}
 	outcome := &outcomes[target]
 	outcome.Result.Mutates = true
-	for _, change := range observation.Changes {
+	for _, change := range changes {
 		if change.Path != "" {
 			outcome.Result.AffectedPaths = appendUniquePath(outcome.Result.AffectedPaths, change.Path)
 		}
@@ -3426,8 +3573,8 @@ func (l *Loop) observeWorkspace(ctx context.Context, edit *runEdit, outcomes []T
 	if details == nil {
 		details = map[string]any{}
 	}
-	details["path"] = observation.Changes[0].Path
-	details["operation"] = mutationOperationForStatus(observation.Changes[0].Status)
+	details["path"] = changes[0].Path
+	details["operation"] = mutationOperationForStatus(changes[0].Status)
 	details["diff"] = observation.Diff
 	outcome.Result.Details = details
 	// The tool's own final report ran before this observation existed, so a UI
@@ -3900,18 +4047,28 @@ func (l *Loop) execute(
 	// second investigation, which is the cost this window exists to prevent.
 	// Authority still runs first: a denied call never consumes the correction
 	// allowance.
+	//
+	// The bound is on actions, not observations. A rejected answer is repaired
+	// by reading the evidence the review names and then changing or checking
+	// it; charging reads and greps to the same allowance closed the window
+	// after four observations and refused the edit the correction existed to
+	// enable. Observation remains bounded by the turn grant and by the
+	// control-plane no-progress projection, which resets on new evidence.
 	// Conclude records a control observation, not evidence. It must remain
 	// available after the evidence allowance is spent; refusing it forces
 	// another full answer and turns the terminal control action into a failure.
 	// A plan tool is the same kind of control action: it records the model's own
 	// guidance and acquires no evidence, so spending the investigation allowance
 	// must not make an open plan impossible to reconcile before the answer.
-	if l.correctionActive.Load() && call.Name != "conclude" && !isPlanTool(tool) {
-		limit := int64(l.correctionToolBudget())
+	correctionCharged := false
+	if l.correctionActive.Load() && call.Name != "conclude" && !isPlanTool(tool) &&
+		!readOnlyInvocation(tool, call.Arguments) {
+		limit := int64(l.correctionActionLimit())
 		if used := l.correctionCalls.Add(1); used > limit {
 			return failClass(ToolFailureCorrectionBudget,
 				"the repair window is closed. Answer with the evidence already observed; qualify or remove any claim that remains unsupported")
 		}
+		correctionCharged = true
 	}
 	// Authority has admitted the operation; budget now decides whether the
 	// tree can still afford it. The two are deliberately separate: a grant is
@@ -3965,6 +4122,14 @@ func (l *Loop) execute(
 	}
 
 	result := tool.Execute(toolCtx, args)
+	if correctionCharged && invalidInvocationAcquiredNoEvidence(result) {
+		// A request rejected before execution acquired no evidence and ran no
+		// action. Charging it let a malformed verify plan spend the repair
+		// window the model still needed for a corrected plan. The failure
+		// ledger still refuses an identical repeat, and the turn/no-progress
+		// bounds still close a model that only submits invalid requests.
+		l.correctionCalls.Add(-1)
+	}
 	if result.Exhausted != nil {
 		// The tool enforced a dimension the loop cannot see directly (a
 		// background job slot, a child execution). Record the same stop the

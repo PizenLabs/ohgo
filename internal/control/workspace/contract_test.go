@@ -123,6 +123,54 @@ func TestBuildIntentContractRecognizesBareGitignoreAsTheDotfile(t *testing.T) {
 	}
 }
 
+// A desire frame around a counted object is a concrete change request. It
+// must not fall back to the READ/unknown action, which would let an open paused
+// task claim it as an implementation refinement.
+func TestBuildIntentContractRecognisesAQuantifiedAddition(t *testing.T) {
+	contract := BuildIntentContract("I want to add 3 social icons (Facebook, X, Telegram) to the contact section.")
+	if contract.Kind != ObjectiveMutation {
+		t.Fatalf("kind = %s, want mutation for a quantified addition", contract.Kind)
+	}
+	if !contract.BehavioralObjective {
+		t.Fatalf("contract = %+v, want a behavioral mutation", contract)
+	}
+}
+
+// A negative instruction is not a requested loop. Otherwise "do not claim a
+// continuous loop" adds the exact loop requirement the honest answer says was
+// not measured.
+func TestNegativeLoopInstructionDoesNotRequireALoopObservation(t *testing.T) {
+	contract := BuildIntentContract("Add a smooth motion effect. Do not make it loop or claim a continuous loop.")
+	for _, requirement := range contract.Verification {
+		if requirementObservation(requirement) == ObserveLoop {
+			t.Fatalf("negative loop instruction became a loop requirement: %+v", contract.Verification)
+		}
+	}
+	positive := BuildIntentContract("Change the project row so it loops continuously.")
+	found := false
+	for _, requirement := range positive.Verification {
+		if requirementObservation(requirement) == ObserveLoop {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("a positive loop request lost its loop requirement: %+v", positive.Verification)
+	}
+}
+
+// A CSS class is a rendered target, not a repository path. Treating the
+// selector as a dotfile made completion wait for a file named
+// ".brand__accent" and report that the requested target never changed.
+func TestBuildIntentContractDoesNotTreatCSSSelectorsAsPaths(t *testing.T) {
+	request := "add a motion effect to .brand__accent and change the main color to pink red"
+	contract := BuildIntentContract(request)
+	for _, target := range contract.Targets {
+		if target.Kind == TargetPath {
+			t.Fatalf("selector became a path target: %+v", target)
+		}
+	}
+}
+
 // Fixing the failing tests is bounded by the check itself: the user named no
 // file, but did name the oracle. This must not be marked ambiguous.
 func TestBuildIntentContractAcceptsBehaviouralMutationObjective(t *testing.T) {

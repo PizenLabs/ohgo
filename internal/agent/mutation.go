@@ -1,6 +1,10 @@
 package agent
 
-import "sort"
+import (
+	"path/filepath"
+	"sort"
+	"strings"
+)
 
 // MutationOp identifies a filesystem mutation kind.
 type MutationOp string
@@ -116,6 +120,13 @@ type MutationProvenance struct {
 	// CheckpointID and Turn identify the captured edit boundary.
 	CheckpointID string
 	Turn         int
+	// OutcomeIndex is the zero-based run position of the first mutating call
+	// the boundary covered, and HasOutcomeIndex reports whether it is known.
+	// The run position is stable when the turn list has been compacted, so a
+	// baseline observation that preceded the mutation is not re-ordered after
+	// it.
+	OutcomeIndex    int
+	HasOutcomeIndex bool
 	// Source names the capturing mechanism, e.g. "recovery.edit".
 	Source string
 	// Captured reports that a journal observed the run, even when Changes is
@@ -134,12 +145,38 @@ type MutationProvenance struct {
 	Changes []MutationChange
 }
 
+// isRuntimeArtifactPath reports state the runtime owns rather than the user's
+// repository. A journal can observe .ohgo checkpoints, ledgers, and task state;
+// those are not the change the objective asked for.
+func isRuntimeArtifactPath(path string) bool {
+	path = strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(path)), "./")
+	if path == ".ohgo" || strings.HasPrefix(path, ".ohgo/") {
+		return true
+	}
+	if path == ".git" || strings.HasPrefix(path, ".git/") {
+		return true
+	}
+	return false
+}
+
+// repositoryChanges drops runtime-owned paths from a journal diff.
+func repositoryChanges(changes []MutationChange) []MutationChange {
+	out := make([]MutationChange, 0, len(changes))
+	for _, change := range changes {
+		if isRuntimeArtifactPath(change.Path) {
+			continue
+		}
+		out = append(out, change)
+	}
+	return out
+}
+
 // Paths returns the unique changed paths in sorted order.
 func (p MutationProvenance) Paths() []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, change := range p.Changes {
-		if change.Path == "" || seen[change.Path] {
+		if change.Path == "" || isRuntimeArtifactPath(change.Path) || seen[change.Path] {
 			continue
 		}
 		seen[change.Path] = true

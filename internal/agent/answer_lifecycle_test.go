@@ -8,6 +8,7 @@ import (
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
+	"github.com/PizenLabs/ohgo/internal/jsonschema"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
 
@@ -97,6 +98,24 @@ func TestUnapprovedAnswerIsNotCommitted(t *testing.T) {
 // A correction can spend its tool allowance and still need the answer. The
 // earlier candidate was withheld, so the final request must say so; otherwise
 // the model treats its own draft as delivered and returns a confirmation.
+// lifecycleVerifyTool is an executing capability: a real check consumes the
+// repair window, unlike the observations that a correction may freely read.
+type lifecycleVerifyTool struct{}
+
+func (lifecycleVerifyTool) Name() string        { return "verify" }
+func (lifecycleVerifyTool) Description() string { return "verify fixture" }
+func (lifecycleVerifyTool) Parameters() *jsonschema.Schema {
+	return jsonschema.MustCompile([]byte(`{"type":"object"}`))
+}
+func (lifecycleVerifyTool) Approval() agent.Approval      { return agent.Approval{Tier: agent.TierExec} }
+func (lifecycleVerifyTool) Exclusive(map[string]any) bool { return false }
+func (lifecycleVerifyTool) Execute(agent.Context, map[string]any) agent.Result {
+	return agent.Result{
+		Text: "verification: PASS", Executes: true, Finished: true, Verifies: true,
+		Verification: &agent.VerificationEvidence{Command: "verify", Check: contract.CheckAny, Class: agent.VerificationStatic},
+	}
+}
+
 func TestSpentCorrectionRequiresTheCompleteAnswer(t *testing.T) {
 	const rich = "The repository has a Go backend. The repository has a React frontend. The project uses UNSUPPORTED."
 	const terse = "The investigation is complete. The analysis above summarizes the project."
@@ -104,12 +123,15 @@ func TestSpentCorrectionRequiresTheCompleteAnswer(t *testing.T) {
 	intent := contract.IntentContract{
 		Objective: "analyze this project",
 		Kind:      contract.ObjectiveInformational,
-		Grounding: &contract.IntentGrounding{},
+		Grounding: &contract.IntentGrounding{
+			Action:  contract.GroundingExecute,
+			Actions: []contract.GroundingAction{contract.GroundingExecute},
+		},
 	}
 	script := []ai.AssistantMessage{
 		{Content: []ai.ContentBlock{ai.TextContent{Text: rich}}, StopReason: ai.StopEndTurn},
 		{Content: []ai.ContentBlock{ai.ToolCall{
-			ID: "call-1", Name: "read", Arguments: map[string]any{"path": "README.md"},
+			ID: "call-1", Name: "verify", Arguments: map[string]any{"check": "interface"},
 		}}, StopReason: ai.StopToolUse},
 		{Content: []ai.ContentBlock{ai.TextContent{Text: terse}}, StopReason: ai.StopEndTurn},
 		{Content: []ai.ContentBlock{ai.TextContent{Text: full}}, StopReason: ai.StopEndTurn},
@@ -118,7 +140,7 @@ func TestSpentCorrectionRequiresTheCompleteAnswer(t *testing.T) {
 	loop, err := agent.New(agent.Config{
 		Model:                   ai.Model{ID: "m", Provider: "p"},
 		MaxTurns:                8,
-		Tools:                   []agent.Tool{evidenceReadTool{}},
+		Tools:                   []agent.Tool{lifecycleVerifyTool{}},
 		CorrectionToolCalls:     1,
 		CorrectionAnswerRequest: "The earlier candidate was withheld; write the complete final answer, not a confirmation.",
 		CompletionReviewRequest: "Repair the answer: {{reason}}",

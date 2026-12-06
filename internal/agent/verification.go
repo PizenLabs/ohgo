@@ -237,19 +237,29 @@ func (c VerificationClass) SatisfiesObservation(observation contract.Observation
 // model prose, and is carried on both a failing diagnosis and the later
 // passing check so the evaluator can require the same object.
 //
-// The identity is deliberately coarse: it identifies the observed component,
-// not the viewport, sample count, tolerance, or assertion threshold. Re-running
-// the same target at another width is still the same target; changing the
-// selector is a different one.
+// The identity names the subject under test: family, modality, primary
+// selector/URL/command, and viewport set. Sample counts, tolerances, and
+// assertion thresholds are excluded because they change how precisely the same
+// subject was observed, not which subject it is. A different selector,
+// viewport, or modality is a different identity.
 type TargetIdentity struct {
 	// Kind is the observation family: browser, http, or command.
 	Kind string `json:"kind,omitempty"`
 	// Primary is the component's primary selector, URL path, or command. It is
 	// the identity that must match across the diagnosis and the recovery.
 	Primary string `json:"primary,omitempty"`
-	// Supporting names selectors that describe the same component (the cover
-	// viewport and repeated items for a motion check). It is informational
-	// identity, not a second primary key.
+	// Modality is the check family within Kind: motion, visual, geometry, or
+	// page. A geometry assertion and a motion sample on the same selector are
+	// different observations, so they must not share an identity.
+	Modality string `json:"modality,omitempty"`
+	// Viewport is the normalized, sorted viewport set the check observed. An
+	// identity observed at 1280x800 is not the same observation as one at
+	// 390x844; changing the sampling threshold while keeping the viewport is.
+	Viewport string `json:"viewport,omitempty"`
+	// Supporting names selectors and thresholds that describe how the same
+	// component was observed. It is descriptive evidence, not identity:
+	// sample counts, tolerances, and max-gap knobs are deliberately excluded
+	// from Key so a stricter post-change check still matches its baseline.
 	Supporting string `json:"supporting,omitempty"`
 }
 
@@ -259,16 +269,20 @@ func (t TargetIdentity) Empty() bool {
 }
 
 // Key returns the comparable identity. Two checks observed the same target
-// only when their keys are equal. Viewport, samples, and tolerances are
-// excluded because changing them does not change the object.
+// only when their keys are equal. The key is the subject: observation family,
+// modality, primary selector/URL/command, and viewport set. Sampling counts,
+// tolerances, thresholds, timeouts, and supporting selectors are excluded
+// because changing them changes how precisely the same object was observed,
+// not which object it is.
 func (t TargetIdentity) Key() string {
 	if t.Empty() {
 		return ""
 	}
 	return strings.Join([]string{
 		strings.TrimSpace(t.Kind),
+		strings.TrimSpace(t.Modality),
 		strings.TrimSpace(t.Primary),
-		strings.TrimSpace(t.Supporting),
+		strings.TrimSpace(t.Viewport),
 	}, "\x00")
 }
 
