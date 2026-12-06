@@ -70,11 +70,15 @@ func TestDiscoverOpenRouterMapsRichEntries(t *testing.T) {
 }
 
 // TestDiscoverGatewayMergesMinimalEntries proves minimal OpenAI ids merge
-// with bundled facts, while unknown minimal ids are skipped rather than
-// fabricated: without a context window there is nothing true to serve.
+// with bundled facts, while an unknown minimal id is still served: the live
+// upstream roster is authoritative, so a delayed aggregate snapshot must not
+// hide a model the gateway already offers.
 func TestDiscoverGatewayMergesMinimalEntries(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/models" {
+			t.Errorf("path = %q, want the upstream roster endpoint", r.URL.Path)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"data":[{"id":"deepseek-v4-pro"},{"id":"brand-new-model"}]}`)
 	}))
@@ -94,13 +98,67 @@ func TestDiscoverGatewayMergesMinimalEntries(t *testing.T) {
 		}
 		if model.ID == "brand-new-model" {
 			foundNew = true
+			if model.ContextWindow <= 0 || model.MaxOutputTokens <= 0 {
+				t.Errorf("synthesized model lacks usable limits: %+v", model)
+			}
+			if len(model.InputModalities) == 0 || model.API != ai.APIOpenAIChatCompletions {
+				t.Errorf("synthesized model lacks a callable route: %+v", model)
+			}
 		}
 	}
 	if !foundBundled {
 		t.Error("the bundled id vanished from discovery")
 	}
-	if foundNew {
-		t.Error("a minimal id with no bundled facts was fabricated into a model")
+	if !foundNew {
+		t.Error("an upstream id missing from bundled metadata was dropped")
+	}
+}
+
+// TestDiscoverGatewayInfersFreeModels proves the three free signals a live
+// gateway can publish: zero prompt/completion pricing, a zero Console cost
+// map, and the gateway's "-free" id convention on a minimal entry.
+func TestDiscoverGatewayInfersFreeModels(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"data":[
+			{"id":"brand-new-free"},
+			{"id":"priced/model","name":"Priced Model",
+			 "context_length":131072,"top_provider":{"max_completion_tokens":16384},
+			 "pricing":{"prompt":"0","completion":"0","input_cache_read":"0.5"},
+			 "supported_parameters":["tools"]},
+			{"id":"console-zero","name":"Console Zero",
+			 "limit":{"context":65536,"output":8192},
+			 "cost":{"text":{"input":{"price":0},"output":{"price":0}}},
+			 "modalities":{"input":["text"]},
+			 "api":{"chat-completions":{"base_url":"https://example.test/v1"}}},
+			{"id":"paid/model","name":"Paid Model",
+			 "context_length":131072,"top_provider":{"max_completion_tokens":16384},
+			 "pricing":{"prompt":"0.0001","completion":"0.0002"},
+			 "supported_parameters":["tools"]}
+		]}`)
+	}))
+	defer server.Close()
+
+	models, err := DiscoverModels(context.Background(), server.Client(), "opencode-go", server.URL, "k")
+	if err != nil {
+		t.Fatalf("DiscoverModels: %v", err)
+	}
+	byID := map[string]ai.Model{}
+	for _, model := range models {
+		byID[model.ID] = model
+	}
+	for _, id := range []string{"brand-new-free", "priced/model", "console-zero"} {
+		model, ok := byID[id]
+		if !ok {
+			t.Fatalf("%s missing from the live roster: %v", id, byID)
+		}
+		if !model.Priced || model.Cost.Input != 0 || model.Cost.Output != 0 {
+			t.Errorf("%s = priced:%v cost:%+v, want verified free", id, model.Priced, model.Cost)
+		}
+	}
+	if model := byID["paid/model"]; !model.Priced || model.Cost.Input == 0 {
+		t.Errorf("paid/model = priced:%v cost:%+v, want its published price kept", model.Priced, model.Cost)
 	}
 }
 

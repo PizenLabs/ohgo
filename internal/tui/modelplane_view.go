@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/PizenLabs/ohgo/internal/tui/design"
 	"github.com/charmbracelet/lipgloss"
@@ -596,6 +597,9 @@ func roleFlowRows(plane *ModelPlaneState, pal *Palette, width int) []string {
 			marker = pal.Selected.Render("> ")
 		}
 		name := strings.ToUpper(sanitizeInline(role.Role))
+		if plane.roleUnavailable(role) {
+			name += " (unavailable)"
+		}
 		row := marker + pal.Bold.Render(name)
 		model := sanitizeInline(planeModelNameFromRole(role))
 		if model != "" {
@@ -676,11 +680,11 @@ func fitPane(lines []string, height int) []string {
 }
 
 // planeFooter names the keys that actually work and the last outcome, so the
-// user always knows where they are and what an action did. Printable
-// shortcuts are deliberately absent: with a search input on screen, only
-// non-printable navigation keys are advertised.
+// user always knows where they are and what an action did. With a search
+// input on screen, printable commands only run from the list panes; `r`
+// refreshes there and stays text in the query, while Ctrl+R works everywhere.
 func planeFooter(plane *ModelPlaneState, pal *Palette, width int) string {
-	hints := "←→ pane  ·  ↑↓ select  ·  Enter choose  ·  Tab roles  ·  Esc exit"
+	hints := "←→ pane  ·  ↑↓ select  ·  Enter choose  ·  r/Ctrl+R refresh  ·  Tab roles  ·  Esc exit"
 	if plane.Auth != nil {
 		hints = "Enter save  ·  Esc cancel"
 	} else if plane.CustomDelete != nil {
@@ -693,7 +697,7 @@ func planeFooter(plane *ModelPlaneState, pal *Palette, width int) string {
 		if plane.CustomView == CustomViewEndpoints && len(plane.Endpoints) == 0 {
 			hints = "Enter add endpoint · Esc exit"
 		} else {
-			hints = "←→ pane · ↑↓ provider · Enter endpoints · a add · Esc exit"
+			hints = "←→ pane · ↑↓ provider · r refresh · Enter endpoints · a add · Esc exit"
 		}
 	} else if plane.CustomActive() && plane.Stage == PlaneStageBrowse && plane.CustomView == CustomViewEndpoint {
 		if len(plane.VisibleModels()) > 0 {
@@ -706,17 +710,17 @@ func planeFooter(plane *ModelPlaneState, pal *Palette, width int) string {
 	} else if plane.Variant != nil {
 		hints = "↑↓ choose variant · Enter confirm · Esc cancel"
 	} else if plane.Stage == PlaneStageRole {
-		hints = "↑↓ role · Enter choose · Esc back"
+		hints = "↑↓ role · Enter choose · Ctrl+R refresh · Esc back"
 	} else if plane.Stage == PlaneStageModel {
-		hints = "type to filter · ↑↓ model · Enter choose · Esc back"
+		hints = "type to filter · ↑↓ model · Enter choose · Ctrl+R refresh · Esc back"
 	} else if plane.Stage == PlaneStageEffort {
-		hints = "↑↓ effort · Enter apply · Esc back"
+		hints = "↑↓ effort · Enter apply · Ctrl+R refresh · Esc back"
 	} else if plane.Stage == PlaneStageApply {
-		hints = "Enter apply · Esc back"
+		hints = "Enter apply · Ctrl+R refresh · Esc back"
 	} else if plane.Mode == PlaneRoles {
-		hints = "↑↓ role · Enter assign model · Tab models · Esc back"
+		hints = "↑↓ role · Enter assign model · Ctrl+R refresh · Tab models · Esc back"
 	} else if plane.Stage == PlaneStageBrowse && plane.Mode == PlaneModels && plane.Focus == PlaneFocusProviders {
-		hints = "←→ pane  ·  Ctrl+E configure key  ·  ↑↓ select  ·  Esc exit"
+		hints = "←→ pane  ·  Ctrl+E configure key  ·  r refresh  ·  ↑↓ select  ·  Esc exit"
 	}
 	if width < 50 {
 		// Narrow dialogs cannot fit the full contract: abbreviate rather
@@ -724,37 +728,88 @@ func planeFooter(plane *ModelPlaneState, pal *Palette, width int) string {
 		hints = "↑↓ · Enter · Esc"
 	}
 	status := plane.Notice
-	if status == "" {
-		status = planeCatalogStatus(plane)
+	if telemetry := planeCatalogStatus(plane); telemetry != "" {
+		if status == "" {
+			status = telemetry
+		} else {
+			status += " · " + telemetry
+		}
+	}
+	// The status block is telemetry and confirmation; it must not disappear
+	// because the hints grew. Abbreviate the hints to reserve its space.
+	if status != "" && CellWidth(hints)+CellWidth(status)+2 > width {
+		hints = "↑↓ · Enter · Esc · Ctrl+R refresh"
+		if CellWidth(hints)+CellWidth(status)+2 > width {
+			hints = "↑↓ · Enter · Esc"
+		}
 	}
 	line := pal.Muted.Render(hints)
 	if status != "" {
 		gap := width - CellWidth(hints) - CellWidth(status) - 2
 		if gap >= 1 {
 			line += strings.Repeat(" ", gap) + pal.Muted.Render(status)
+		} else if CellWidth(hints)+2 < width {
+			// Even a long notice yields rather than hiding the key contract
+			// or painting past the modal edge.
+			hints = TruncateToWidth(hints, maxInt(width-CellWidth(status)-2, 0))
+			line = pal.Muted.Render(hints + strings.Repeat(" ", 2) + status)
+		} else {
+			status = TruncateToWidth(status, width)
+			line = pal.Muted.Render(status)
 		}
 	}
 	return TruncateToWidth(line, width)
 }
 
-// planeCatalogStatus reports roster freshness in words, matching the picker.
+// planeCatalogStatus reports roster freshness in words. The sync line is
+// telemetry, not decoration: it names when the newest provider fetch landed,
+// what it changed, and whether some providers kept cached rows after a failed
+// refresh.
 func planeCatalogStatus(plane *ModelPlaneState) string {
+	if plane.Refreshing {
+		return "refreshing providers…"
+	}
 	if plane.Loading {
 		return "loading catalog…"
 	}
-	var parts []string
+	origin := ""
 	switch plane.Origin {
 	case "live":
-		parts = append(parts, "live catalog")
+		origin = "live"
 	case "cached":
-		parts = append(parts, "cached catalog")
+		origin = "cached"
 	case "bundled":
-		parts = append(parts, "bundled catalog")
+		origin = "bundled"
 	}
-	if plane.Refreshing {
-		parts = append(parts, "refreshing…")
+	var parts []string
+	if !plane.SyncedAt.IsZero() {
+		age := time.Since(plane.SyncedAt)
+		if age < 0 {
+			age = 0
+		}
+		switch {
+		case age < time.Minute:
+			synced := "synced just now"
+			if plane.SyncAdded > 0 || plane.SyncRemoved > 0 {
+				synced += fmt.Sprintf(" (+%d / -%d)", plane.SyncAdded, plane.SyncRemoved)
+			}
+			parts = append(parts, synced)
+		default:
+			parts = append(parts, "synced "+plane.SyncedAt.Format("15:04"))
+		}
+		if origin != "" {
+			parts = append(parts, origin)
+		}
+	} else if origin != "" {
+		parts = append(parts, origin+" catalog")
 	}
-	if plane.ErrMsg != "" {
+	if plane.SyncFailed > 0 {
+		parts = append(parts, fmt.Sprintf("%d failed", plane.SyncFailed))
+	}
+	if plane.ActiveMissing != "" {
+		parts = append(parts, "active unavailable")
+	}
+	if plane.ErrMsg != "" && plane.SyncFailed == 0 {
 		parts = append(parts, "refresh failed ("+sanitizeInline(plane.ErrMsg)+")")
 	}
 	return strings.Join(parts, " · ")
@@ -1219,6 +1274,9 @@ func planeModelDetailFor(plane *ModelPlaneState, model ModelOption, pal *Palette
 		add("Thinking", planeThinking(model))
 		add("Price", planePriceDetail(model))
 		add("Role", planeRoleLine(plane, pal))
+		if warning := planeAvailabilityWarning(plane); warning != "" {
+			lines = append(lines, pal.ToolError.Render(TruncateToWidth("  "+warning, width)))
+		}
 		if radio := planeEffortRadioFor(plane, model, pal, width); len(radio) > 0 {
 			lines = append(lines, radio...)
 		}
@@ -1255,6 +1313,9 @@ func planeModelDetailFor(plane *ModelPlaneState, model ModelOption, pal *Palette
 		lines = append(lines, TruncateToWidth(left+strings.Repeat(" ", gridGapWidth)+rightCell, width))
 	}
 	lines = append(lines, TruncateToWidth("  "+pal.Muted.Render(padDetailLabel("Role"))+planeRoleLineShort(plane, pal), width))
+	if warning := planeAvailabilityWarning(plane); warning != "" {
+		lines = append(lines, pal.ToolError.Render(TruncateToWidth("  "+warning, width)))
+	}
 
 	if radio := planeEffortRadioFor(plane, model, pal, width); len(radio) > 0 {
 		lines = append(lines, radio...)
@@ -1407,6 +1468,30 @@ func planePriceDetail(model ModelOption) string {
 	return out
 }
 
+// planeAvailabilityWarning names active or role-bound models the current
+// roster no longer lists. A refresh prunes upstream removals, and the user's
+// configuration is deliberately left untouched; this is the visible warning
+// that the stored choice is now unavailable.
+func planeAvailabilityWarning(plane *ModelPlaneState) string {
+	var parts []string
+	seen := make(map[string]bool, 2)
+	if plane.ActiveMissing != "" {
+		seen[plane.ActiveMissing] = true
+		parts = append(parts, "active model "+sanitizeInline(plane.ActiveMissing)+" is no longer listed")
+	}
+	for _, role := range plane.Roles {
+		if !strings.EqualFold(role.Role, plane.ActiveRole) || !plane.roleUnavailable(role) {
+			continue
+		}
+		if seen[role.Model] {
+			continue
+		}
+		seen[role.Model] = true
+		parts = append(parts, strings.ToUpper(sanitizeInline(role.Role))+" model "+sanitizeInline(role.Model)+" is no longer listed")
+	}
+	return strings.Join(parts, " · ")
+}
+
 // planeRoleLine names the role an Enter applies to and how to change it.
 func planeRoleLine(plane *ModelPlaneState, pal *Palette) string {
 	role := strings.ToUpper(sanitizeInline(plane.ActiveRole))
@@ -1468,6 +1553,11 @@ func renderPlaneRolesPane(plane *ModelPlaneState, pal *Palette, width int) []str
 			marker = pal.Selected.Render("> ")
 		}
 		name := strings.ToUpper(sanitizeInline(role.Role))
+		if plane.roleUnavailable(role) {
+			// The left pane is narrow; the marker belongs on the role name
+			// so it survives even when the model tail cannot fit.
+			name += " (unavailable)"
+		}
 		model := sanitizeInline(role.Name)
 		if model == "" {
 			model = sanitizeInline(role.Model)
@@ -1518,6 +1608,10 @@ func renderPlaneAssignmentPane(plane *ModelPlaneState, pal *Palette, width int) 
 	}
 	if role.Err != "" {
 		lines = append(lines, pal.ToolError.Render(TruncateToWidth("  "+sanitizeInline(role.Err), width)))
+	}
+	if plane.roleUnavailable(role) {
+		lines = append(lines, pal.ToolError.Render(TruncateToWidth(
+			"  unavailable: no longer listed by its provider — pick another model", width)))
 	}
 	lines = append(lines, pal.Muted.Render(TruncateToWidth(strings.Repeat("─", maxInt(width, 1)), width)))
 	lines = append(lines, TruncateToWidth(

@@ -118,10 +118,17 @@ type PickerItem struct {
 	Error string
 	// Pending reports an unapplied MCP enable/disable change on this row.
 	Pending bool
+
+	// searchBlob is the lowercase match corpus, precomputed when a picker
+	// roster is built. Empty falls back to building it on demand.
+	searchBlob string
 }
 
 // searchText folds every matchable field of an item into one haystack.
 func (item PickerItem) searchText() string {
+	if item.searchBlob != "" {
+		return item.searchBlob
+	}
 	name := item.Name
 	if name == "" {
 		name = item.Title
@@ -129,6 +136,13 @@ func (item PickerItem) searchText() string {
 	return strings.ToLower(strings.Join([]string{
 		item.Title, item.Detail, item.Value, item.Provider, name,
 	}, "\n"))
+}
+
+// indexPickerSearch precomputes every row's corpus in one pass.
+func indexPickerSearch(items []PickerItem) {
+	for i := range items {
+		items[i].searchBlob = items[i].searchText()
+	}
 }
 
 // PickerState is an open selection overlay.
@@ -172,7 +186,9 @@ type PickerState struct {
 
 // NewPicker opens an overlay over items.
 func NewPicker(kind, title string, items []PickerItem) *PickerState {
-	return &PickerState{Kind: kind, Title: title, Items: append([]PickerItem(nil), items...)}
+	picker := &PickerState{Kind: kind, Title: title, Items: append([]PickerItem(nil), items...)}
+	indexPickerSearch(picker.Items)
+	return picker
 }
 
 // queryTokens splits the filter on whitespace for AND matching. Empty query
@@ -419,6 +435,7 @@ func (p *PickerState) SetItems(items []PickerItem) {
 		selected = chosen.Value
 	}
 	p.Items = append([]PickerItem(nil), items...)
+	indexPickerSearch(p.Items)
 	p.Cursor = 0
 	if selected != "" {
 		for i, item := range p.Filtered() {
@@ -677,6 +694,7 @@ func optionsToItems(options []ModelOption) []PickerItem {
 			Active:     opt.Active,
 		})
 	}
+	indexPickerSearch(items)
 	return items
 }
 

@@ -25,6 +25,13 @@ import (
 // existing switcher without aliasing or fabrication.
 func catalogSnapshot(registry *ai.Registry) tui.CatalogSnapshot {
 	entries, stale := catalog.SnapshotAll()
+	return buildCatalogSnapshot(registry, entries, stale)
+}
+
+// buildCatalogSnapshot normalizes one already-loaded roster into the TUI
+// snapshot. It performs no disk or network I/O: the harness keeps the result
+// behind an atomic pointer, and a refresh replaces that pointer once.
+func buildCatalogSnapshot(registry *ai.Registry, entries []catalog.SnapshotEntry, stale bool) tui.CatalogSnapshot {
 	options := make([]tui.ModelOption, 0, len(entries))
 	for _, entry := range entries {
 		model := entry.Model
@@ -123,7 +130,94 @@ func catalogSnapshot(registry *ai.Registry) tui.CatalogSnapshot {
 	if len(options) == 0 {
 		origin = "loading"
 	}
-	return tui.CatalogSnapshot{Options: options, Origin: origin, Stale: stale}
+	sync := catalog.CatalogSyncStatus()
+	return tui.CatalogSnapshot{
+		Options:  options,
+		Origin:   origin,
+		Stale:    stale,
+		SyncedAt: sync.LastSyncedAt,
+		Added:    sync.Added,
+		Removed:  sync.Removed,
+	}.PrepareSearch()
+}
+
+// catalogView is one immutable catalog generation behind an atomic pointer.
+// Entries feed provider counts and role facts; snapshot feeds the picker and
+// control plane. Nothing mutates either after publication.
+type catalogView struct {
+	entries  []catalog.SnapshotEntry
+	snapshot tui.CatalogSnapshot
+}
+
+// loadCatalogView returns the current catalog generation, building it from the
+// pre-normalized disk cache on first use. Construction is disk-only: no
+// provider is contacted, and a slow network can never block the first frame.
+func (h *harness) loadCatalogView() *catalogView {
+	if view := h.catalogCache.Load(); view != nil {
+		return view
+	}
+	h.catalogMu.Lock()
+	defer h.catalogMu.Unlock()
+	if view := h.catalogCache.Load(); view != nil {
+		return view
+	}
+	entries, stale := catalog.SnapshotAll()
+	view := &catalogView{
+		entries:  entries,
+		snapshot: buildCatalogSnapshot(h.registry, entries, stale),
+	}
+	h.catalogCache.Store(view)
+	return view
+}
+
+// primeCatalog loads the disk catalog before the TUI starts. It is the cold
+// path the requirement allows to touch disk; it never touches the network.
+func (h *harness) primeCatalog() {
+	h.loadCatalogView()
+}
+
+// catalogSnapshot returns the cached immutable roster for /model.
+func (h *harness) catalogSnapshot() tui.CatalogSnapshot {
+	return h.loadCatalogView().snapshot
+}
+
+// catalogEntries returns the cached immutable snapshot rows.
+func (h *harness) catalogEntries() []catalog.SnapshotEntry {
+	return h.loadCatalogView().entries
+}
+
+// refreshCatalogView replaces the cached generation after a provider sync.
+// It is the only writer on the refresh path; successful and partial failures
+// both publish the roster SnapshotAll now serves.
+func (h *harness) refreshCatalogView() tui.CatalogSnapshot {
+	h.catalogMu.Lock()
+	defer h.catalogMu.Unlock()
+	entries, stale := catalog.SnapshotAll()
+	snapshot := buildCatalogSnapshot(h.registry, entries, stale)
+	h.catalogCache.Store(&catalogView{entries: entries, snapshot: snapshot})
+	return snapshot
+}
+
+// publishCatalogSnapshot replaces the TUI snapshot while keeping the cached
+// rows. It carries the refresh report (diff counts, failures, sync time) to
+// the next /model open instead of letting the status fall back to stale
+// per-provider numbers.
+func (h *harness) publishCatalogSnapshot(snapshot tui.CatalogSnapshot) {
+	h.catalogMu.Lock()
+	defer h.catalogMu.Unlock()
+	view := h.catalogCache.Load()
+	if view == nil {
+		return
+	}
+	h.catalogCache.Store(&catalogView{entries: view.entries, snapshot: snapshot})
+}
+
+// invalidateCatalogView drops the cached generation after a mutation that
+// changes the underlying roster (a discovery cache write or endpoint edit).
+func (h *harness) invalidateCatalogView() {
+	h.catalogMu.Lock()
+	defer h.catalogMu.Unlock()
+	h.catalogCache.Store(nil)
 }
 
 // refreshModelCatalog fetches every dynamic provider's live roster off the
@@ -142,8 +236,9 @@ func refreshModelCatalog(parent context.Context, held *harness, seq int) tea.Cmd
 		// behind a closed UI.
 		ctx, cancel := context.WithTimeout(parent, 90*time.Second)
 		defer cancel()
-		var failures []string
-		for _, provider := range catalog.DynamicProviders() {
+		providers := catalog.DynamicProviders()
+		targets := make([]catalog.RefreshTarget, 0, len(providers))
+		for _, provider := range providers {
 			baseURL, _ := catalog.ProviderBaseURL(provider)
 			if override, ok := held.registry.BaseURLOverride(provider); ok {
 				baseURL = override
@@ -151,28 +246,50 @@ func refreshModelCatalog(parent context.Context, held *harness, seq int) tea.Cmd
 			// A missing credential browses public metadata anonymously;
 			// only inference requires authentication.
 			key, _ := held.registry.ResolveAPIKey(provider)
-			pctx, pcancel := context.WithTimeout(ctx, 20*time.Second)
-			_, err := catalog.DiscoverModelsFresh(pctx, nil, provider, baseURL, key)
-			pcancel()
-			if err != nil {
-				failures = append(failures, provider+": "+shortCatalogError(err))
+			targets = append(targets, catalog.RefreshTarget{
+				Provider: provider,
+				BaseURL:  baseURL,
+				APIKey:   key,
+			})
+		}
+		report := catalog.RefreshProviders(ctx, nil, targets)
+		var failures []string
+		for _, outcome := range report.Providers {
+			if outcome.Failed {
+				failures = append(failures, outcome.Provider+": "+shortCatalogError(outcome.Err))
 			}
 		}
-		snapshot := catalogSnapshot(held.registry)
+		snapshot := held.refreshCatalogView()
 		snapshot.Origin = "live"
 		snapshot.Stale = false
+		snapshot.SyncedAt = report.SyncedAt
+		snapshot.Added = report.Added
+		snapshot.Removed = report.Removed
+		snapshot.Failed = report.Failed
 		errMsg := ""
 		if len(failures) > 0 {
 			errMsg = strings.Join(failures, "; ")
 			// Partial failure: refreshed providers are live, the rest keep
 			// cached rows. Claim "live" only when everything refreshed.
-			if len(failures) == len(catalog.DynamicProviders()) {
+			if report.Failed == len(targets) {
 				snapshot.Origin = "cached"
 				snapshot.Stale = true
 			}
 		}
+		held.publishCatalogSnapshot(snapshot)
 		return tui.NewModelsRefreshedMsg(seq, snapshot, errMsg)
 	}
+}
+
+// warmModelCatalog revalidates the disk catalog after the first frame when any
+// dynamic provider is stale or has never synced. Fresh caches return nil, so
+// startup does no network work at all in the common case.
+func warmModelCatalog(parent context.Context, held *harness, seq int) tea.Cmd {
+	sync := catalog.CatalogSyncStatus()
+	if sync.Source == catalog.SyncSourceLive && len(sync.Providers) == len(catalog.DynamicProviders()) {
+		return nil
+	}
+	return refreshModelCatalog(parent, held, seq)
 }
 
 // shortCatalogError compresses a fetch failure to one picker-status line.
@@ -186,6 +303,9 @@ func shortCatalogError(err error) string {
 	}
 	if strings.Contains(msg, "no live discovery") {
 		return "no live catalog"
+	}
+	if strings.Contains(msg, "empty model list") {
+		return "empty roster"
 	}
 	if strings.Contains(msg, "context deadline") || strings.Contains(msg, "timeout") {
 		return "timed out"
@@ -308,6 +428,7 @@ func (h *harness) validateProvider(ctx context.Context, provider, key string) ([
 		// Fall back to bundled rows so setup can proceed.
 		return h.bundledModelIDs(provider, probe.Detail)
 	}
+	h.invalidateCatalogView()
 	var ids []string
 	for _, model := range models {
 		ids = append(ids, model.ID)

@@ -603,5 +603,6 @@ func (p *ModelPlaneState) customModelOptions() []ModelOption {
 			ReasoningKnown:     false,
 		})
 	}
+	indexModelSearch(out)
 	return out
 }

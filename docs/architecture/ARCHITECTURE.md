@@ -2175,14 +2175,28 @@ approval, shutting down) are computed per render, never stored.
   value-preserving `SetItems` under a generation guard). The model picker
   resolves native `provider/id` through the catalog with caller-built
   detail (context/price/local/caps).
-- Catalog freshness (`internal/provider/catalog/dynamic.go`, `snapshot`): `SnapshotAll`
-  merges bundled + cached rows per (provider, id) with origins;
-  `DiscoverModelsFresh` re-fetches one provider (24h disk cache in
-  `~/.ohgo/cache`, stale fallback); pricing presence travels with each
-  record so unknown is never presented as free. Dynamic set: `ollama`,
-  `ollama-cloud`, `openrouter`, `opencode-zen`, `opencode-go` (plain `ollama`
-  is part of the provider count with no bundled rows — local models exist
-  only on the user's machine).
+- Catalog freshness (`internal/provider/catalog/dynamic.go`, `snapshot`): a
+  successful live fetch is authoritative for its provider. `SnapshotAll`
+  serves that roster exactly and does not re-inject bundled rows upstream
+  dropped; providers with no live roster fall back to bundled rows, flagged
+  stale. `RefreshProviders` force-fetches every target, replaces successful
+  rosters completely, and preserves a failed provider's rows while recording
+  the error. Cached rosters carry `last_synced_at`, source
+  (`live`/`cached`/`fallback`), and added/removed counts; the 24h disk cache
+  lives in `~/.ohgo/cache`. Gateway discovery reads the provider's own
+  `/models` endpoint, synthesizes a callable row for every returned id (no
+  bundled row required), and marks a row free when upstream prices prompt and
+  completion at zero or its id/name carries the gateway's free convention.
+  Pricing presence travels with each record so unknown is never presented as
+  free; only routes this build can speak are synthesized. `/model` exposes `r`
+  and `Ctrl+R`, re-runs the active query on refresh, and reports sync telemetry
+  in the modal footer. The TUI catalog is one immutable generation behind an
+  `atomic.Pointer`: the disk cache is normalized once at startup, stale
+  providers revalidate through a first-frame command, and each row carries its
+  lowercase `searchBlob` so typing filters precomputed text. Dynamic set:
+  `ollama`, `ollama-cloud`, `openrouter`, `opencode-zen`, `opencode-go` (plain
+  `ollama` is part of the provider count with no bundled rows — local models
+  exist only on the user's machine).
 
 ## Credentials and discovery
 

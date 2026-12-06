@@ -797,6 +797,11 @@ type CatalogHooks struct {
 	// modelsRefreshedMsg. It must not touch Program state: the message
 	// path owns that.
 	Refresh func(ctx context.Context, seq int) tea.Cmd
+	// Warm runs once after the first frame and revalidates a stale disk
+	// catalog in the background. It returns nil when every provider is fresh,
+	// so a warm start performs no network work. The result is ignored when no
+	// surface is open; the backend still publishes the refreshed generation.
+	Warm func(ctx context.Context, seq int) tea.Cmd
 }
 
 // SetCatalogHooks installs live catalog sourcing behind the /model picker.
@@ -1054,7 +1059,22 @@ func NewProgram(loop *agent.Loop, model string, window int, opts ...ProgramOptio
 
 // Init implements tea.Model.
 func (p *Program) Init() tea.Cmd {
-	return tea.Batch(p.waitForEvent(), p.waitForApproval(), tick())
+	cmds := []tea.Cmd{p.waitForEvent(), p.waitForApproval(), tick()}
+	// Stale-while-revalidate: the cached snapshot is already usable, and this
+	// command runs alongside the first frame instead of delaying it.
+	if p.catalog.Warm != nil {
+		ctx := p.catalogCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		seq := p.modelSeq + 1
+		if cmd := p.catalog.Warm(ctx, seq); cmd != nil {
+			p.modelSeq = seq
+			p.modelRefreshing = true
+			cmds = append(cmds, cmd)
+		}
+	}
+	return tea.Batch(cmds...)
 }
 
 // Update implements tea.Model.
@@ -1428,15 +1448,23 @@ func (p *Program) onModelsRefreshed(m modelsRefreshedMsg) (tea.Model, tea.Cmd) {
 	// A refresh supplies catalog facts, not runtime authority: recompute the
 	// active marker from what the loop is actually calling so replacing the
 	// roster cannot erase the current-model highlight.
+	missing := ""
 	if p.currentModel != nil && len(m.snapshot.Options) > 0 {
 		active := p.currentModel()
 		options := append([]ModelOption(nil), m.snapshot.Options...)
+		listed := false
 		for i := range options {
 			options[i].Active = options[i].ID == active
+			if options[i].Active {
+				listed = true
+			}
 		}
 		m.snapshot.Options = options
+		if active != "" && !listed {
+			missing = active
+		}
 	}
-	p.apply(ModelsRefreshed{Seq: m.seq, Snapshot: m.snapshot, Err: m.errMsg})
+	p.apply(ModelsRefreshed{Seq: m.seq, Snapshot: m.snapshot, Err: m.errMsg, MissingActive: missing})
 	return p, nil
 }
 
@@ -3271,8 +3299,18 @@ func (p *Program) openModelControl() tea.Cmd {
 	if p.currentModel != nil {
 		active = p.currentModel()
 	}
+	listed := false
 	for i := range snapshot.Options {
 		snapshot.Options[i].Active = snapshot.Options[i].ID == active
+		if snapshot.Options[i].Active {
+			listed = true
+		}
+	}
+	// An empty or partial roster is not proof the active model vanished: only
+	// a non-stale snapshot may claim it is unavailable.
+	activeMissing := ""
+	if active != "" && len(snapshot.Options) > 0 && !listed && !snapshot.Stale {
+		activeMissing = active
 	}
 	var providers []ProviderRow
 	if p.modelControl.Providers != nil {
@@ -3292,14 +3330,19 @@ func (p *Program) openModelControl() tea.Cmd {
 	}
 	loading := snapshot.Origin == "loading" || (len(snapshot.Options) == 0 && p.catalog.Refresh != nil)
 	p.state.Apply(ModelPlaneOpened{
-		Providers:  providers,
-		Models:     snapshot.Options,
-		Roles:      roles,
-		Endpoints:  endpoints,
-		ActiveRole: activeRole,
-		Loading:    loading,
-		Origin:     snapshot.Origin,
-		Stale:      snapshot.Stale,
+		Providers:     providers,
+		Models:        snapshot.Options,
+		Roles:         roles,
+		Endpoints:     endpoints,
+		ActiveRole:    activeRole,
+		Loading:       loading,
+		Origin:        snapshot.Origin,
+		Stale:         snapshot.Stale,
+		SyncedAt:      snapshot.SyncedAt,
+		Added:         snapshot.Added,
+		Removed:       snapshot.Removed,
+		Failed:        snapshot.Failed,
+		ActiveMissing: activeMissing,
 	})
 	if p.state.Plane != nil {
 		p.state.Plane.SetVisibleRows(planeRowsFor(p.state))
@@ -3325,6 +3368,15 @@ func (p *Program) closePlane() {
 // modes. Search owns printable input, so no letter ever executes a command.
 func (p *Program) handlePlaneKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	plane := p.state.Plane
+	// Ctrl+R is the escape hatch from every modal state, including the
+	// search box and the strict prompts below: refreshing rows never edits
+	// the staged transaction, so it cannot half-apply anything.
+	if msg.String() == "ctrl+r" {
+		if cmd := p.refreshPlaneCatalog(); cmd != nil {
+			return p, cmd
+		}
+		return p, nil
+	}
 	// The inline key prompt owns the keyboard while open: typing masks,
 	// Enter saves through the credential seam, Esc abandons the input.
 	if plane.Auth != nil {
@@ -3489,11 +3541,16 @@ func (p *Program) handleModelBrowseKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			p.stagePlaneModel()
 		}
 		return p, nil
-	case "ctrl+r":
-		if cmd := p.refreshPlaneCatalog(); cmd != nil {
-			return p, cmd
+	case "r":
+		// r refreshes from the provider/model lists. In the search box it is
+		// text: typing must never trigger network I/O.
+		if plane.Focus == PlaneFocusProviders || plane.Focus == PlaneFocusModels {
+			if cmd := p.refreshPlaneCatalog(); cmd != nil {
+				return p, cmd
+			}
+			return p, nil
 		}
-		return p, nil
+		fallthrough
 	default:
 		if msg.Type != tea.KeyRunes && msg.Type != tea.KeySpace {
 			return p, nil
@@ -4259,7 +4316,11 @@ func describeAssignment(result RoleAssignment) string {
 // lister second, the legacy id list last.
 func (p *Program) modelSnapshot() (CatalogSnapshot, bool) {
 	if p.catalog.Snapshot != nil {
-		return p.catalog.Snapshot(), true
+		snapshot := p.catalog.Snapshot()
+		// Callers annotate Active in place. The hook returns an immutable
+		// generation shared with the backend, so copy the slice first.
+		snapshot.Options = append([]ModelOption(nil), snapshot.Options...)
+		return snapshot, true
 	}
 	if p.listModelOptions != nil {
 		options := p.listModelOptions()
