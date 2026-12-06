@@ -173,6 +173,10 @@ func installTaskContinuity(program *tui.Program, root string, toolSet []agent.To
 			recorded, err := controller.CancelResumable(id, "cancelled by user")
 			return taskProjection(recorded, err)
 		},
+		MarkUndone: func(id, reason string) tui.TaskProjection {
+			recorded, err := controller.MarkUndone(id, reason)
+			return taskProjection(recorded, err)
+		},
 		PreviewHandoff: func(target workspace.Workspace) (tui.HandoffView, error) {
 			recorded, err := controller.PreviewHandoff(task.HandoffInput{To: target})
 			return handoffView(recorded), err

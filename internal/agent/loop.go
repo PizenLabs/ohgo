@@ -4168,6 +4168,15 @@ func joinReason(existing, addition string) string {
 	return existing + "; " + addition
 }
 
+func containsName(values []string, name string) bool {
+	for _, value := range values {
+		if value == name {
+			return true
+		}
+	}
+	return false
+}
+
 func sorted(values []string) []string {
 	out := append([]string(nil), values...)
 	for i := 1; i < len(out); i++ {
@@ -4202,9 +4211,12 @@ func withheldSurfaceRefusal(name string, surface actionSurface, available []stri
 	}
 	if len(available) > 0 {
 		sb.WriteString(" Available actions: " + strings.Join(available, ", ") + ".")
-		sb.WriteString(" Choose an available action, or answer from the evidence already observed.")
+		if containsName(available, "verify") {
+			sb.WriteString(" If the target endpoint is already serving, call verify without a service block against that URL; do not use bash to probe it.")
+		}
+		sb.WriteString(" Choose an available action, or write the final report from the evidence already observed.")
 	} else {
-		sb.WriteString(" No action is available; answer from the evidence already observed.")
+		sb.WriteString(" No action is available; write the final visible report from the evidence already observed.")
 	}
 	return sb.String()
 }
@@ -4217,7 +4229,7 @@ func closedSurfaceRefusal(name string, surface actionSurface) string {
 	if reason := strings.TrimSpace(surface.withheld[name]); reason != "" {
 		text += " Runtime reason: " + reason + "."
 	}
-	text += fmt.Sprintf(" Answer from the evidence already established. Ignored call: %q.", name)
+	text += fmt.Sprintf(" Write the final visible report from the evidence already established, including what completed, the blocker, and the next concrete step. Ignored call: %q.", name)
 	return text
 }
 

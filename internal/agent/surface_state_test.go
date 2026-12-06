@@ -544,3 +544,61 @@ func TestClosedSurfacePolicyRefusalStaysVisible(t *testing.T) {
 		t.Fatalf("projected results = %+v, want the policy refusal preserved", projected.Results)
 	}
 }
+
+// A stage-locked probe must name the concrete allowed action. The model can
+// then call the offered action and finish instead of repeating the withheld
+// probe until the no-progress bound closes the run.
+func TestWithheldStageProbeRecoversThroughNamedVerifyAction(t *testing.T) {
+	bash := namedSurfaceTool("bash")
+	verify := namedSurfaceTool("verify")
+	result := runSurface(t,
+		[]agent.Tool{bash, verify},
+		[]ai.AssistantMessage{
+			surfaceCall("probe-1", "bash", map[string]any{"command": "curl http://127.0.0.1:8765/"}),
+			surfaceCall("verify-1", "verify", map[string]any{"checks": []any{}}),
+			surfaceAnswer("Baseline recorded; the next step is the color and motion edit."),
+		},
+		func(agent.ProjectionRequest) agent.ProjectionResult {
+			return agent.ProjectionResult{
+				Tools: []agent.Tool{verify},
+				Report: agent.ProjectionReport{
+					Stage: "verify",
+					Excluded: []agent.CandidateExclusion{{
+						Tool: "bash", Reason: "the current stage only offers verification",
+					}},
+				},
+			}
+		}, 6)
+
+	if result.err != nil {
+		t.Fatalf("Run: %v", result.err)
+	}
+	if result.requests != 3 {
+		t.Fatalf("model requests = %d, want probe, offered verify, answer", result.requests)
+	}
+	if len(result.turns) < 3 || len(result.turns[0].Results) != 1 {
+		t.Fatalf("turns = %+v, want the refused probe", result.turns)
+	}
+	text := result.turns[0].Results[0].Result.Text
+	for _, want := range []string{"Available actions: verify", "call verify without a service block", "do not use bash"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("refusal is missing %q:\n%s", want, text)
+		}
+	}
+	if got := result.turns[2].Assistant.Text(); !strings.Contains(got, "Baseline recorded") {
+		t.Fatalf("final answer = %q", got)
+	}
+}
+
+type namedSurfaceTool string
+
+func (t namedSurfaceTool) Name() string        { return string(t) }
+func (t namedSurfaceTool) Description() string { return "test tool " + string(t) }
+func (t namedSurfaceTool) Parameters() *jsonschema.Schema {
+	return jsonschema.MustCompile([]byte(`{"type":"object","properties":{"command":{"type":"string"},"checks":{"type":"array"}}}`))
+}
+func (t namedSurfaceTool) Approval() agent.Approval      { return agent.Approval{Tier: agent.TierRead} }
+func (t namedSurfaceTool) Exclusive(map[string]any) bool { return false }
+func (t namedSurfaceTool) Execute(agent.Context, map[string]any) agent.Result {
+	return agent.Result{Text: string(t) + " ran"}
+}

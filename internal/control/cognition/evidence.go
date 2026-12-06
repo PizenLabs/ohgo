@@ -2602,6 +2602,22 @@ func (s *EvidenceState) addMutation(outcome agent.ToolOutcome, path string, deta
 	return changed
 }
 
+// hasExplicitMutation reports whether a tool outcome already attributed a
+// change to path. The journal remains useful for a path no tool named, but it
+// must not reposition a change the tool itself observed.
+func (s *EvidenceState) hasExplicitMutation(path string) bool {
+	if s == nil || path == "" {
+		return false
+	}
+	id := "mutation:" + path
+	for _, item := range s.Items {
+		if item.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 // ObserveJournal records the host edit journal's workspace diff as mutation
 // evidence.
 //
@@ -2627,6 +2643,15 @@ func (s *EvidenceState) ObserveJournal(provenance agent.MutationProvenance, posi
 	for _, change := range provenance.Changes {
 		path := cleanPath(change.Path)
 		if path == "" {
+			continue
+		}
+		// A verify or other executing batch can open the journal before the
+		// baseline even when it changes nothing. That boundary turn is not the
+		// observation order of a later explicit edit: the tool outcome already
+		// carries the actual mutation position. The journal is fallback
+		// evidence for a path no outcome attributed; when an outcome did
+		// attribute it, keep the outcome's position.
+		if s.hasExplicitMutation(path) {
 			continue
 		}
 		id := "mutation:journal:" + path

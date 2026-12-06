@@ -616,7 +616,8 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 			// the port, and repeats the same plan until the run gives up.
 			text: fmt.Sprintf("service refused: readiness endpoint %s was already accepting connections before the service started "+
 				"and the service did not advertise it; refusing to observe a process this plan does not own. "+
-				"Stop the process on %s and retry, or omit the service block and name %s in each check to verify the endpoint that is already running.",
+				"Stop the process on %s and retry, or omit the service block and name %s in each check to verify the endpoint that is already running. "+
+				"verify remains available: call it again without a service block; do not use bash to probe the endpoint.",
 				endpoint, endpointURL, endpointURL),
 			details: map[string]any{
 				"state":    string(verifyFailed),

@@ -188,13 +188,13 @@ func renderState(shape TaskShape, evidence *EvidenceState, execution ExecutionSt
 		// a tool anyway.
 		switch {
 		case candidates.AnswerOnly:
-			suffLine.WriteString("Next action: answer from the evidence above; the runtime refused the last proposed actions and no tool is available. Report the refusal and any remaining gap.\n")
+			suffLine.WriteString("Next action: final visible report: completed, blocker, next step. no tool is available.\n")
 		case suff.Kind == BlockCapabilityFailure:
-			suffLine.WriteString("Next action: report the block and the evidence gap. No tool is available.\n")
+			suffLine.WriteString("Next action: final visible report: completed, blocked capability, next step. No tool is available.\n")
 		case suff.Kind == BlockProgressStalled:
-			suffLine.WriteString("Next action: report the lack of meaningful progress and the remaining evidence gap. Do not repeat the same observation; no tool is available.\n")
+			suffLine.WriteString("Next action: final visible report: completed, remaining gap, next step. no tool is available.\n")
 		default:
-			suffLine.WriteString("Next action: answer from the evidence above. No tool is available.\n")
+			suffLine.WriteString("Next action: final visible answer: completed, limitation, next step. No tool is available.\n")
 		}
 	} else if (suff.Stage == StageAnswer || suff.Stage == StageComplete) && onlyPlanTools(candidates.Tools) {
 		// The answer boundary closed every evidence tool but kept the plan

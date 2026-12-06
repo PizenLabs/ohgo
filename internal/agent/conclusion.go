@@ -35,6 +35,19 @@ const (
 	// past the runtime's bounded observation window. Another read or repeat of
 	// the same check cannot close the gap.
 	ConclusionVerificationNotEstablished = "verification_not_established"
+	// ConclusionBaselineNotEstablished means a requested additive behavior was
+	// never observed absent before the change, so the addition cannot be
+	// attributed. The task remains resumable with a corrected baseline.
+	ConclusionBaselineNotEstablished = "baseline_not_established"
+	// ConclusionProgressStalled means consecutive turns did not change the
+	// workspace, establish a check, or name a new blocker.
+	ConclusionProgressStalled = "progress_stalled"
+	// ConclusionCapabilityUnavailable means the runtime cannot perform a
+	// capability the objective requires.
+	ConclusionCapabilityUnavailable = "capability_unavailable"
+	// ConclusionToolSurfaceClosed means the run reached a tool-less boundary
+	// without producing publishable prose.
+	ConclusionToolSurfaceClosed = "tool_surface_closed"
 )
 
 // RunConclusion is the terminal semantic outcome of a run that did not prove

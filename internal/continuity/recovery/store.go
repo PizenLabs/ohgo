@@ -346,6 +346,9 @@ type Checkpoint struct {
 	Root string
 	// Sequence is its ordinal in the session's timeline.
 	Sequence int64
+	// TaskID is the durable task this edit belongs to, or empty for a legacy
+	// or unattached checkpoint. It is metadata, never authorization.
+	TaskID string
 	// Parent is the checkpoint applied before it, or empty for the baseline.
 	Parent string
 	// CreatedAt is when it was published.
@@ -510,6 +513,7 @@ func scanCheckpoint(row rowScanner) (Checkpoint, error) {
 	if err := json.Unmarshal([]byte(meta), &checkpoint.Metadata); err != nil {
 		return Checkpoint{}, fmt.Errorf("%w: checkpoint metadata: %v", ErrCorrupt, err)
 	}
+	checkpoint.TaskID = strings.TrimSpace(checkpoint.Metadata["task"])
 	return checkpoint, nil
 }
 

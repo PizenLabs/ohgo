@@ -41,6 +41,21 @@ var performanceClaimPattern = regexp.MustCompile(
 // smoothPerformancePattern names smoothness that actually describes motion or
 // a running process. Without one of those subjects, "smooth" is a surface
 // quality the appearance verifier can observe.
+
+// implementationClaimPattern names an edit report ("Changed the accent and
+// added a smooth motion effect") rather than an observation of the rendered
+// result. Smoothness in an implementation sentence restates what was added;
+// it is not a claim that frame timing was measured.
+var implementationClaimPattern = regexp.MustCompile(
+	`(?i)^\s*(?:[-*•]\s*)?(?:i\s+)?(?:changed|updated|added|implemented|created|applied|replaced|adjusted|modified|extended|set|wrote)\b`)
+
+// runtimeMotionVerbPattern names a sentence that asserts the runtime motion
+// itself, not the edit that produced it. A leading implementation report may
+// name a smooth effect; if it also says the result runs/animates/scrolls, the
+// observation is still a claim.
+var runtimeMotionVerbPattern = regexp.MustCompile(
+	`(?i)\b(?:runs?|running|animates?|animating|scrolls?|scrolling|plays?|playing|loops?|looping|loads?|loading)\b`)
+
 var smoothPerformancePattern = regexp.MustCompile(
 	`(?i)(?:` +
 		`\b(?:runs?|running|animat(?:e|es|ed|ing|ion)|scrolls?|scrolling|scrolled|` +
@@ -281,8 +296,12 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 		coverage := gapClaimPattern.MatchString(prose)
 		loop := loopClaimPattern.MatchString(prose) ||
 			(motion && seamClaimPattern.MatchString(prose))
-		performance := performanceClaimPattern.MatchString(prose) ||
-			smoothPerformancePattern.MatchString(prose)
+		implementationSmooth := implementationClaimPattern.MatchString(prose) &&
+			!runtimeMotionVerbPattern.MatchString(prose) &&
+			!performanceClaimPattern.MatchString(prose)
+		performance := !implementationSmooth &&
+			(performanceClaimPattern.MatchString(prose) ||
+				smoothPerformancePattern.MatchString(prose))
 		page := runtimePagePattern.MatchString(prose)
 		// A hedged or causative sentence states the implementation's intent,
 		// and a restatement of the request is not a result. Neither is an

@@ -279,6 +279,10 @@ type TaskHooks struct {
 	// CancelResumable closes one resumable task by ID, or the latest when id
 	// is empty. It never claims completion and the task stops being resumable.
 	CancelResumable func(id string) TaskProjection
+	// MarkUndone closes the task whose workspace changes an explicit /undo
+	// reverted. The task becomes terminal and is never resumable. Nil leaves
+	// the task state untouched; recovery still restores the workspace.
+	MarkUndone func(id, reason string) TaskProjection
 	// PreviewHandoff describes the transition that would be recorded for a
 	// target role, without creating it. It is used to show what will be
 	// carried before the human approves. Nil disables the preview, not the
@@ -568,6 +572,7 @@ func (p *Program) taskCommand(args []string) {
 			p.state.Apply(Notice{Text: "task resume: " + projection.Err})
 			return
 		}
+		p.clearParkedTask(projection.ID)
 		p.PublishTask(projection)
 		p.restoreResumedAuthority()
 		p.state.Apply(Notice{Text: "resumed task: " + projection.Objective})
@@ -619,6 +624,18 @@ func (p *Program) taskCommand(args []string) {
 		return
 	case "status":
 		current, ok := p.task.Current()
+		if ok && p.taskIsParked(current) {
+			if p.task.ListResumable != nil {
+				if resumable := p.task.ListResumable(); len(resumable) > 0 {
+					p.state.Apply(Notice{Text: fmt.Sprintf(
+						"no active task in this session — task %s is parked at %s; %s available (see /task list)",
+						shortTaskID(current.ID), current.Status, formatTaskCount(len(resumable)))})
+					return
+				}
+			}
+			p.state.Apply(Notice{Text: "no active task in this session — the reviewed task is parked; use /task list or /task resume"})
+			return
+		}
 		if !ok {
 			// No active task in this session is not an error: a durable task
 			// may still be resumable. Point at the explicit recovery path.
@@ -932,7 +949,7 @@ func formatTaskCount(n int) string {
 // taskStatusTerminal reports whether the task's status absorbs further work.
 func taskStatusTerminal(status string) bool {
 	switch strings.ToUpper(strings.TrimSpace(status)) {
-	case "COMPLETED", "FAILED", "CANCELLED":
+	case "COMPLETED", "FAILED", "CANCELLED", "UNDONE":
 		return true
 	default:
 		return false
@@ -1390,6 +1407,9 @@ func (p *Program) openTask() (TaskResume, bool) {
 	if !ok || current.ID == "" || taskStatusTerminal(current.Status) {
 		return TaskResume{}, false
 	}
+	if p.taskIsParked(current) {
+		return TaskResume{}, false
+	}
 	return current, true
 }
 
@@ -1450,6 +1470,11 @@ func (p *Program) taskContinuationFor(text, active string) (TaskResume, string, 
 	candidates := p.task.ListResumable()
 	var selected TaskResume
 	selectedDecision := ""
+	type weakMatch struct {
+		task     TaskResume
+		decision string
+	}
+	var weak []weakMatch
 	next := workspace.BuildIntentContract(text)
 	for i := len(candidates) - 1; i >= 0; i-- {
 		candidate := candidates[i]
@@ -1457,16 +1482,28 @@ func (p *Program) taskContinuationFor(text, active string) (TaskResume, string, 
 			continue
 		}
 		if reviewedTaskRepeat(candidate, next, active) {
-			// An archived review is retried only by an explicit decision.
-			// Silently reactivating it reuses the ledger that just failed.
+			// Repeating a reviewed objective is not an explicit retry. The
+			// archived task is available through /task resume (or /retry), and
+			// silently reactivating it would reuse the ledger that just failed.
 			continue
 		}
 		decision, owned := taskTurnDecision(candidate, text, active, next)
-		// Archived tasks need a strong intent match. Continuation words such
-		// as "continue" rely on a live task's subject and must not guess which
-		// historical task the user meant; those remain available through the
-		// explicit resume path.
-		if !owned || (decision != "OBJECTIVE_CONTINUATION" && decision != "ROLE_CONTINUATION") {
+		if !owned {
+			continue
+		}
+		if decision != "OBJECTIVE_CONTINUATION" && decision != "ROLE_CONTINUATION" {
+			// An unclassified delta ("make it green") has no explicit referent;
+			// only wording that names continuation, verification, execution, or
+			// a repair of the task's result may reopen archived work.
+			if decision == "IMPLEMENTATION_REFINEMENT" {
+				continue
+			}
+			// Weaker but explicit continuation words ("continue", "fix it",
+			// "check that it worked") still cannot disambiguate between several
+			// resumable tasks. They attach only when exactly one archived task
+			// matches; otherwise the prompt starts a new task and the user can
+			// choose through /task resume.
+			weak = append(weak, weakMatch{candidate, decision})
 			continue
 		}
 		if selectedDecision == "" {
@@ -1482,6 +1519,9 @@ func (p *Program) taskContinuationFor(text, active string) (TaskResume, string, 
 			continue
 		}
 		return TaskResume{}, "", false
+	}
+	if selectedDecision == "" && len(weak) == 1 {
+		selected, selectedDecision = weak[0].task, weak[0].decision
 	}
 	return selected, selectedDecision, selectedDecision != ""
 }

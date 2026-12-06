@@ -133,3 +133,38 @@ func TestBaselineAndRecoveryMustNameTheSameTarget(t *testing.T) {
 		t.Fatalf("reason = %q, want the target mismatch named", verdict.Reason)
 	}
 }
+
+// A layout-alignment defect whose geometry failure and recovery name the same
+// targets is a verifiable objective. The request names no file, but it is not
+// ambiguous: the rendered geometry is the oracle.
+func TestLayoutAlignmentObjectiveCompletesWithGeometry(t *testing.T) {
+	target := agent.TargetIdentity{
+		Kind:    "browser",
+		Primary: ".projects .section-heading,.projects__viewport",
+	}
+	failed := agent.ToolOutcome{ToolName: "verify", Result: agent.Result{
+		Text: "verification: FAIL; viewport does not align", IsError: true,
+		FailureClass: agent.ToolFailureVerification,
+		Diagnosis:    &agent.VerificationEvidence{Class: agent.VerificationBehavioral, Target: target},
+	}}
+	passed := agent.ToolOutcome{ToolName: "verify", Result: agent.Result{
+		Text: "verification: PASS; geometry aligned", Verifies: true,
+		Verification: &agent.VerificationEvidence{Class: agent.VerificationBehavioral, Target: target},
+	}}
+	contract := workspace.BuildIntentContract("currently the project display part is stuck to the screen edge, I want it to be adjusted symmetrically with the website")
+	if contract.Ambiguous || !contract.BehavioralObjective {
+		t.Fatalf("layout contract = ambiguous:%v behavioral:%v", contract.Ambiguous, contract.BehavioralObjective)
+	}
+	verdict := agent.EvaluateTaskCompletion(agent.CompletionInput{
+		Turns: []agent.Turn{
+			{Results: []agent.ToolOutcome{failed}},
+			editTurn(),
+			{Results: []agent.ToolOutcome{passed}},
+			answer("Completed: centered the projects display within the website column.\n\nVerified: the alignment check passed.\n\nLimitation: the continuous scrolling animation was not motion-sampled in this check, so seamless looping is not established."),
+		},
+		Contract: contract,
+	})
+	if !verdict.Complete() {
+		t.Fatalf("layout completion = state=%s reason=%s", verdict.State, verdict.Reason)
+	}
+}

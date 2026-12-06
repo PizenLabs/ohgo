@@ -41,6 +41,9 @@ const (
 	TimelineFailed TimelineKind = "failed"
 	// TimelineCancelled is a deliberate abandon.
 	TimelineCancelled TimelineKind = "cancelled"
+	// TimelineUndone records that explicit recovery reverted the task's
+	// workspace changes. It is terminal history, not a resumable checkpoint.
+	TimelineUndone TimelineKind = "undone"
 	// TimelineDetached is durable work leaving the live session slot.
 	TimelineDetached TimelineKind = "detached"
 	// TimelineEvidence is one task-linked observation.
@@ -76,7 +79,7 @@ func (k TimelineKind) Valid() bool {
 	switch k {
 	case TimelineCreated, TimelineResumed, TimelineCheckpoint, TimelinePaused,
 		TimelineReview, TimelineCompleted, TimelineFailed, TimelineCancelled,
-		TimelineDetached, TimelineEvidence, TimelineVerification, TimelineFinding, TimelineFact,
+		TimelineUndone, TimelineDetached, TimelineEvidence, TimelineVerification, TimelineFinding, TimelineFact,
 		TimelineHypothesis, TimelineQuestion, TimelineHypothesisConfirmed,
 		TimelineHypothesisRejected, TimelineHypothesisSuperseded,
 		TimelineFactSuperseded, TimelineEvidenceInvalidated,

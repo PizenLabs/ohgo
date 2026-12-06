@@ -187,7 +187,7 @@ func ChatBlocks() []ai.SystemPromptBlock {
 // is what breaks a model out of a tool-call loop that has no tool left to call.
 // It is runtime-authored, never persisted as a user turn, and never shown in
 // the transcript.
-const AnswerRequest = `Runtime: no tool is available for this response. Provide the final answer to the user's request now, using the observations already gathered where they apply. Do not propose or describe another tool call. Keep the answer substantive. Name only a specific limitation that materially bounds it; do not add a generic coverage disclaimer.`
+const AnswerRequest = `Runtime: no tool is available for this response. Write the final visible answer to the user now, using the observations already gathered. Do not emit internal planning, a tool-selection thought, or a promise to continue. State what the run completed, the specific blocker or evidence gap that remains, and the next concrete step. Do not propose or describe another tool call. Evidence is scoped to this task: do not cite a check from an earlier task as verification here; repeat the check or state the claim as unverified. Keep the answer substantive; name only a limitation that materially bounds it and do not add a generic coverage disclaimer.`
 
 // AnswerPlanRequest is the directive carried when the control plane has
 // reached its answer boundary but the pre-prose claim preflight has not
@@ -289,7 +289,7 @@ Audit reason: {{reason}}`
 // withheld and never delivered. Without this statement a model treats the
 // draft as a previous answer and returns a completion confirmation instead of
 // the full answer.
-const CorrectionAnswerRequest = `Runtime answer correction: your earlier candidate answer was withheld and was not shown to the user. It is an internal draft, not a delivered answer. The repair tool allowance is spent. Write the complete final answer now from the evidence already observed. Keep every supported section, finding, and structural detail; qualify or remove only the claims the review named. Do not write a completion confirmation, do not refer to "the analysis above" or to a previous answer, and do not assume the user has seen any draft.`
+const CorrectionAnswerRequest = `Runtime answer correction: your earlier candidate answer was withheld and was not shown to the user. It is an internal draft, not a delivered answer. The repair tool allowance is spent. Write the complete final answer now from the evidence already observed. Keep every supported section, finding, and structural detail; qualify or remove only the claims the review named. Do not cite a check from an earlier task as this task's verification. Do not write a completion confirmation, do not refer to "the analysis above" or to a previous answer, and do not assume the user has seen any draft.`
 
 // WorkspaceContract returns the semantic contract for a workspace, or "" for
 // an unknown name.
