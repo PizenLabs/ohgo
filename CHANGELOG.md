@@ -107,10 +107,14 @@ immutable.
   discovered free model appears without clearing the query.
 - OpenCode Go and Zen discovery reads the gateway's own `/models` endpoint and
   synthesizes a callable row for every upstream id, including ids absent from
-  bundled metadata. Rows priced at zero, or named with the gateway's `free`
-  convention, are verified free. The TUI catalog is normalized once into an
-  immutable atomic snapshot, stale providers revalidate after the first frame,
-  and per-row lowercase search text is precomputed for instant filtering.
+  bundled metadata. Admission is provider-scoped: Zen stays paid-only, while
+  Go keeps every callable model and routes `responses` and Google
+  `generate-content` entries through its OpenAI-compatible chat bridge, so
+  newly released free models such as SubQ Savant 1.4 Free appear after
+  `Ctrl+R`. Rows priced at zero, or named with the gateway's `free` convention,
+  are verified free. The TUI catalog is normalized once into an immutable
+  atomic snapshot, stale providers revalidate after the first frame, and
+  per-row lowercase search text is precomputed for instant filtering.
 - A tool-less terminal turn now ends with a runtime-authored
   `UNRESOLVED` conclusion that states what completed, what is blocked, and the
   next concrete step. A missing-baseline stall keeps the check surface open for

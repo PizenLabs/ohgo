@@ -2187,8 +2187,12 @@ approval, shutting down) are computed per render, never stored.
   `/models` endpoint, synthesizes a callable row for every returned id (no
   bundled row required), and marks a row free when upstream prices prompt and
   completion at zero or its id/name carries the gateway's free convention.
-  Pricing presence travels with each record so unknown is never presented as
-  free; only routes this build can speak are synthesized. `/model` exposes `r`
+  Admission is provider-scoped: Zen is paid-only because its free tier is
+  restricted to the OpenCode client, while Go keeps every callable model and
+  bridges `responses`/Google `generate-content` entries through its
+  OpenAI-compatible chat route; only entries declaring no reachable protocol
+  (System One decisions, embeddings) are refused. Pricing presence travels
+  with each record so unknown is never presented as free. `/model` exposes `r`
   and `Ctrl+R`, re-runs the active query on refresh, and reports sync telemetry
   in the modal footer. The TUI catalog is one immutable generation behind an
   `atomic.Pointer`: the disk cache is normalized once at startup, stale
