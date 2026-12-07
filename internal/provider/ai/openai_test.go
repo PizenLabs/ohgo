@@ -662,11 +662,12 @@ func TestOpenAIReasoningSendsTheNativeEffort(t *testing.T) {
 	}
 }
 
-// TestOpenAIGoToolResultsUseOutputString pins the OpenCode Go shim contract:
-// its Chat Completions translator validates a Responses-style output string and
-// rejects a non-empty content on the same tool message. Parallel results must
-// still carry their exact call ids and a string output even when empty.
-func TestOpenAIGoToolResultsUseOutputString(t *testing.T) {
+// TestOpenAIGoToolResultsUseStandardContent pins the OpenCode Go Chat
+// Completions contract after the Responses split: tool output travels in the
+// standard content string (the relay delivers no non-standard output field),
+// the call id is preserved, and the optional name is omitted because the
+// gateway's validator rejects it.
+func TestOpenAIGoToolResultsUseStandardContent(t *testing.T) {
 	messages := []Message{
 		UserMessage{Content: []ContentBlock{TextContent{Text: "run both"}}},
 		AssistantMessage{Content: []ContentBlock{
@@ -692,8 +693,8 @@ func TestOpenAIGoToolResultsUseOutputString(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, want := range []struct {
-		id     string
-		output string
+		id      string
+		content string
 	}{
 		{"call_a", "a.go"},
 		{"call_b", ""},
@@ -702,16 +703,46 @@ func TestOpenAIGoToolResultsUseOutputString(t *testing.T) {
 		if msg["tool_call_id"] != want.id {
 			t.Errorf("tool[%d] call id = %#v, want %q", i, msg["tool_call_id"], want.id)
 		}
-		output, ok := msg["output"].(string)
-		if !ok || output != want.output {
-			t.Errorf("tool[%d] output = %#v, want non-null string %q", i, msg["output"], want.output)
+		content, ok := msg["content"].(string)
+		if !ok || content != want.content {
+			t.Errorf("tool[%d] content = %#v, want %q", i, msg["content"], want.content)
 		}
-		if content, exists := msg["content"]; !exists || content != "" {
-			t.Errorf("tool[%d] content = %#v, want explicit empty string", i, content)
+		if _, present := msg["output"]; present {
+			t.Errorf("tool[%d] sent the non-spec output field; the relay drops it", i)
 		}
 		if _, named := msg["name"]; named {
-			t.Errorf("tool[%d] sent name; the Go bridge rejects it on translated models", i)
+			t.Errorf("tool[%d] sent name; the Go validator rejects it", i)
 		}
+	}
+}
+
+// A standard OpenAI-compatible provider keeps the optional tool name.
+func TestOpenAIToolResultsCarryNameOutsideOpenCode(t *testing.T) {
+	messages := []Message{
+		UserMessage{Content: []ContentBlock{TextContent{Text: "run"}}},
+		AssistantMessage{Content: []ContentBlock{
+			ToolCall{ID: "call_a", Name: "ls", Arguments: map[string]any{"path": "."}},
+		}},
+		ToolResultMessage{ToolCallID: "call_a", ToolName: "ls", Content: []ContentBlock{TextContent{Text: "a.go"}}},
+	}
+	converted, err := toOpenAIMessagesFor("openai", messages, nil)
+	if err != nil {
+		t.Fatalf("toOpenAIMessagesFor: %v", err)
+	}
+	raw, err := json.Marshal(converted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire []map[string]any
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatal(err)
+	}
+	tool := wire[2]
+	if tool["name"] != "ls" {
+		t.Errorf("tool name = %#v, want ls", tool["name"])
+	}
+	if tool["content"] != "a.go" {
+		t.Errorf("tool content = %#v, want a.go", tool["content"])
 	}
 }
 
@@ -892,10 +923,9 @@ func TestOpenAIGoToolChoiceAfterParallelResults(t *testing.T) {
 			Function struct{ Name string } `json:"function"`
 		} `json:"tools"`
 		Messages []struct {
-			Role       string  `json:"role"`
-			ToolCallID string  `json:"tool_call_id"`
-			Content    any     `json:"content"`
-			Output     *string `json:"output"`
+			Role       string `json:"role"`
+			ToolCallID string `json:"tool_call_id"`
+			Content    string `json:"content"`
 		} `json:"messages"`
 	}
 	if err := json.Unmarshal([]byte(*captured), &body); err != nil {
@@ -912,13 +942,7 @@ func TestOpenAIGoToolChoiceAfterParallelResults(t *testing.T) {
 		if message.Role != "tool" {
 			continue
 		}
-		if message.Output == nil {
-			t.Fatalf("tool %s output = nil, want a string", message.ToolCallID)
-		}
-		if message.Content != "" {
-			t.Fatalf("tool %s content = %#v, want explicit empty string", message.ToolCallID, message.Content)
-		}
-		results = append(results, message.ToolCallID+":"+*message.Output)
+		results = append(results, message.ToolCallID+":"+message.Content)
 	}
 	want := []string{"c1:index.html", "c2:"}
 	if !reflect.DeepEqual(results, want) {

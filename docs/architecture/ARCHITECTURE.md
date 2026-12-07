@@ -1875,9 +1875,8 @@ and an API-key environment variable; context/output ceilings default to labeled
 conservative fallbacks. `ai.ProbeProvider` checks reachability, authentication,
 and model discovery without spending a completion or writing configuration; it
 backs `/connect` validation, `/usage`, `/status`, endpoint probing, and the TUI
-probe view. Azure and Responses-only model lines remain excluded on
-purpose (no Responses transport in this build), enforced by the catalog's
-transport tripwire.
+probe view. A Responses-declared model is admitted only when its provider
+exposes the native endpoint; Azure model lines remain excluded on purpose.
 
 ## CLI and harness (`cmd/ohgo`)
 
@@ -2188,12 +2187,15 @@ approval, shutting down) are computed per render, never stored.
   bundled row required), and marks a row free when upstream prices prompt and
   completion at zero or its id/name carries the gateway's free convention.
   Admission is provider-scoped: Zen is paid-only because its free tier is
-  restricted to the OpenCode client, while Go keeps every callable model and
-  bridges `responses`/Google `generate-content` entries through its
-  OpenAI-compatible chat route; only entries declaring no reachable protocol
-  (System One decisions, embeddings) are refused. That route's Responses
-  translation rejects a named `tool_choice`, so a pinned tool is advertised
-  alone and requested with `"required"`; empty surfaces carry neither field.
+  restricted to the OpenCode client, while Go keeps every callable model.
+  A `responses` entry uses the native Responses transport at its declared
+  endpoint; the chat route delivered an empty function output for such a model,
+  so it is not used for that protocol. A Google `generate-content` entry is
+  still bridged through the OpenAI-compatible chat route. Only entries
+  declaring no reachable protocol (System One decisions, embeddings) are
+  refused. The Responses transport and the chat bridge both narrow a pinned
+  tool to one advertised capability and request `"required"`, because the Go
+  gateway rejects a named `tool_choice`; empty surfaces carry neither field.
   Synthesized rows infer
   thinking support from published reasoning metadata or their family name so
   an explicit effort is not silently dropped. Pricing presence travels with

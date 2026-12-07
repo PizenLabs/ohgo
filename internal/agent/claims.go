@@ -193,7 +193,7 @@ var (
 	// sentence. It includes documentation and manifest suffixes because a
 	// line-count claim about README.md is valid when that file was read.
 	claimPathPattern = regexp.MustCompile(
-		`(?i)(?:[a-z0-9_.-]+/)*[a-z0-9_.-]+\.(?:go|tsx?|jsx?|mjs|cjs|py|rs|java|kt|kts|rb|php|cs|md|markdown|rst|adoc|txt|json|ya?ml|toml|ini|conf|sql|sh|bash|proto|graphql|vue|svelte|c|cc|cpp|h|hpp|swift|scala)\b`)
+		`(?i)(?:[a-z0-9_.-]+/)*[a-z0-9_.-]+\.(?:go|tsx?|jsx?|mjs|cjs|html?|css|scss|sass|less|svg|xml|py|rs|java|kt|kts|rb|php|cs|md|markdown|rst|adoc|txt|json|ya?ml|toml|ini|conf|sql|sh|bash|proto|graphql|vue|svelte|c|cc|cpp|h|hpp|swift|scala)\b`)
 
 	// speculationPattern marks an inference about content the run has not
 	// read. The check only applies when the same sentence names the path, so
@@ -414,17 +414,33 @@ func lineCountClaimIssue(sentence string, turns []Turn) *claimIssue {
 					Reference:   coordinate,
 					Action:      "cite the observed file and its line count, read the whole file, or remove the count",
 				}
-			} else {
+			}
+			// A bare count with no coordinate can still be repaired in one
+			// step when exactly one whole-file read matches it. Naming that
+			// file lets the model scope the claim instead of re-reading the
+			// repository while the audit rejects the same number again.
+			if path, total, ok := soleObservedReadLineTotal(turns, claimed); ok {
 				return &claimIssue{
 					Code: "unsupported_line_count",
 					Detail: fmt.Sprintf(
-						"the answer gives a line count of about %d but the run never measured one; read the file or run a line-count command, or remove the count",
-						claimed),
+						"the answer gives a line count of about %d but names no file; the run observed %d lines in %s. Name the file and its observed count, or remove the count",
+						claimed, total, path),
 					Claim:       fmt.Sprintf("%d lines", claimed),
 					Category:    "line_count",
 					Requirement: "an observed line count",
-					Action:      "read the file, run a line-count command, or remove the count",
+					Reference:   path,
+					Action:      fmt.Sprintf("name %s: %d lines, or remove the count", path, total),
 				}
+			}
+			return &claimIssue{
+				Code: "unsupported_line_count",
+				Detail: fmt.Sprintf(
+					"the answer gives a line count of about %d but the run never measured one; read the file or run a line-count command, or remove the count",
+					claimed),
+				Claim:       fmt.Sprintf("%d lines", claimed),
+				Category:    "line_count",
+				Requirement: "an observed line count",
+				Action:      "read the file, run a line-count command, or remove the count",
 			}
 		}
 		total, observed := observedReadLineCount(turns, path)
@@ -1233,9 +1249,25 @@ func boundedNegativeReport(sentence string) bool {
 		boundedReadPattern.MatchString(lower)
 }
 
+// lineCountClauseGap reports whether the text between a line-count span and a
+// candidate path crosses into another claim. A path before the count may sit
+// inside a parenthetical annotation ("(read in full, 97 lines)"), so a comma
+// alone does not break that binding. A path after the count must attach
+// directly; a comma there introduces another subject ("(368 lines), script.js").
+func lineCountClauseGap(gap string, commaIsBoundary bool) bool {
+	lower := strings.ToLower(gap)
+	if strings.Contains(lower, " and ") || strings.Contains(lower, " but ") ||
+		strings.Contains(lower, ";") {
+		return true
+	}
+	return commaIsBoundary && strings.Contains(lower, ",")
+}
+
 // nearestClaimPath returns the path token closest to the metric span. It
 // prefers a path before the number ("src/App.tsx (~1200 LOC)") and falls back
-// to a path after it ("1200 LOC in src/App.tsx").
+// to a path after it ("1200 LOC in src/App.tsx"). A path only binds when no
+// clause boundary separates it from the count: "html is 368 lines and script.js
+// is 493 lines" must leave 368 unscoped, not charge it to script.js.
 func nearestClaimPath(sentence string, start, end int) string {
 	const maxDistance = 96
 	best := ""
@@ -1251,13 +1283,19 @@ func nearestClaimPath(sentence string, start, end int) string {
 		distance := 0
 		switch {
 		case path[1] <= start:
-			distance = start - path[1]
 			gap := sentence[path[1]:start]
+			if lineCountClauseGap(gap, false) {
+				continue
+			}
+			distance = start - path[1]
 			if strings.Contains(gap, "(") && !strings.ContainsAny(gap, ".;") && distance < annotatedDistance {
 				annotatedDistance = distance
 				annotated = sentence[path[0]:path[1]]
 			}
 		case path[0] >= end:
+			if lineCountClauseGap(sentence[end:path[0]], true) {
+				continue
+			}
 			distance = path[0] - end
 		default:
 			continue
@@ -1464,6 +1502,38 @@ func lineCountIsReadWindow(sentence string, start int) bool {
 		}
 	}
 	return false
+}
+
+// soleObservedReadLineTotal returns the one file and total that can support a
+// bare line-count claim. Two matching reads cannot tell the model which
+// coordinate the claim means, so the count stays unscoped.
+func soleObservedReadLineTotal(turns []Turn, claimed int) (string, int, bool) {
+	seen := map[string]int{}
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			if outcome.ToolName != "read" || outcome.Result.IsError || outcome.Refused() {
+				continue
+			}
+			path := strings.TrimSpace(outcomePath(outcome))
+			if path == "" {
+				continue
+			}
+			total := claimDetailInt(outcome.Result.Details, "totalLines")
+			if total <= 0 || !lineCountMatches(total, claimed) {
+				continue
+			}
+			if _, exists := seen[path]; !exists {
+				seen[path] = total
+			}
+		}
+	}
+	if len(seen) != 1 {
+		return "", 0, false
+	}
+	for path, total := range seen {
+		return path, total, true
+	}
+	return "", 0, false
 }
 
 // observedReadLineCount returns the total line count reported by a successful

@@ -495,7 +495,11 @@ the same output line; another file's count cannot satisfy the claim. A paged she
 file total, and a phrase such as "first ~90 lines" is a read window rather than
 a total. A count inside a parenthetical annotation belongs to the path that
 introduces the parenthesis ("`order_factory.go` (read, 97 lines) and
-`order.go` (read, 413 lines)"), not to the next path in the sentence. A directory listing's byte size is not a line count; a gross
+`order.go` (read, 413 lines)"), not to the next path in the sentence. A count
+separated from a candidate path by a conjunction or comma starts a different
+claim and stays unscoped; when exactly one observed whole-file read matches the
+bare count, the refusal names that file and its total so the answer can be
+scoped in one correction. A directory listing's byte size is not a line count; a gross
 contradiction between the answer and the observed total is reviewed. An
 independent-deployment conclusion needs a Dockerfile, Kubernetes, Helm, or
 deploy manifest observation; separate Compose service declarations are

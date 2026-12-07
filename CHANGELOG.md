@@ -7,6 +7,34 @@ immutable.
 
 ### Fixed
 
+- A refused `prepare_answer` plan no longer pauses the task as
+  `UNRESOLVED · progress_stalled`. The generic no-progress breaker now counts
+  the refusal as the explicit blocker it is, and once the plan's bounded
+  attempts are spent the plan tool is withdrawn so the ordinary publication
+  review can correct or remove the unsupported claim. A follow-up task in the
+  same session no longer needs `/new` or `/task resume` merely because the
+  claim preflight refused a plan.
+- A line-count claim that names no file no longer borrows the next file in the
+  same sentence. The plan refusal now names the one observed file with that
+  total, or says the count is unscoped, so a small model can correct the claim
+  in one retry instead of being told to fix a count that was already correct.
+- Line-count and path-scoped audits now recognize `html`, `css`, `scss`,
+  `sass`, `less`, `svg`, and `xml` coordinates. A static-site claim such as
+  `index.html is 368 lines` binds to its own file instead of the next
+  `script.js` path in the sentence.
+- OpenCode Go models whose native API is OpenAI Responses now stream through
+  the native Responses endpoint. The gateway's Chat Completions translation
+  accepted a tool message but delivered an empty function output, so every
+  read, grep, and shell result reached the model as nothing; a run could then
+  stall as "no repository change was observed" while the transcript showed the
+  results. A Responses-declared model keeps its own transport, while the chat
+  route now sends the standard `content` field instead of the non-standard
+  `output` field.
+
+## [v0.1.7] - 2026-12-07
+
+### Fixed
+
 - OpenCode Go no longer forwards a named `tool_choice` that its Responses
   translation rejects with `Invalid value for 'tool_choice'`. A pinned tool is
   advertised alone and sent as `"required"`, preserving the control plane's

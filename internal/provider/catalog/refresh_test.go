@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
 
 // openRouterRoster renders a valid /models payload for the given ids. Each row
@@ -233,5 +235,8 @@ func TestRefreshProvidersPersistsNewGoFreeModel(t *testing.T) {
 	}
 	if !models[0].Priced || models[0].Cost.Input != 0 || models[0].Cost.Output != 0 {
 		t.Errorf("persisted SubQ = priced:%v cost:%+v, want free", models[0].Priced, models[0].Cost)
+	}
+	if models[0].API != ai.APIOpenAIResponses {
+		t.Errorf("persisted SubQ route = %q, want the native Responses transport", models[0].API)
 	}
 }

@@ -567,8 +567,11 @@ ledger: the final answer must use those claims at the strength and attribution
 the audit accepted. The final prose is checked against the ledger again, so a documented
 claim cannot be strengthened into an unattributed world claim after the plan
 passes. The gate is bounded: after its attempts are spent, the ordinary
-publication review still decides. The plan is a control observation, never evidence, so its own claims cannot
-corroborate the answer. A request outside that boundary — a conversation with
+publication review still decides. A refusal is an explicit blocker, not a
+stalled survey, so the generic no-progress breaker must not close the run
+before the bounded attempts and the publication review have run. The plan is a
+control observation, never evidence, so its own claims cannot corroborate the
+answer. A request outside that boundary — a conversation with
 no required evidence — has no claims to preflight and its prose is published
 directly.
 

@@ -63,16 +63,13 @@ type openAIMessage struct {
 	// Content is a string for system, assistant, and tool messages and a list
 	// of content parts for user messages. A tool result with no output is the
 	// empty string: a text part with no text is rejected by providers.
-	Content   any                    `json:"content,omitempty"`
-	ToolCalls []openAIReplayToolCall `json:"tool_calls,omitempty"`
-	// Output is the Responses-API name for a tool result. OpenCode Go's
-	// Chat Completions shim translates tool messages into function_call_output
-	// items and validates this field, while a non-empty content value on the
-	// same message trips its translation. It is omitted for every other
-	// OpenAI-compatible provider, where content is the wire contract.
-	Output     *string `json:"output,omitempty"`
-	ToolCallID string  `json:"tool_call_id,omitempty"`
-	Name       string  `json:"name,omitempty"`
+	Content    any                    `json:"content,omitempty"`
+	ToolCalls  []openAIReplayToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string                 `json:"tool_call_id,omitempty"`
+	// Name is the optional function name on a tool result. The Chat
+	// Completions schema allows it, but OpenCode's strict validator rejects a
+	// non-spec field on a role:"tool" message, so that provider omits it.
+	Name string `json:"name,omitempty"`
 }
 
 // openAIContent is one content part. Type discriminates the shape.
@@ -248,10 +245,10 @@ func toOpenAIMessages(messages []Message, system []SystemPromptBlock) ([]openAIM
 
 // toOpenAIMessagesFor converts the conversation for one provider.
 //
-// OpenCode Go is the one endpoint whose Chat Completions shim validates the
-// Responses-API output field instead of content on tool results. It also
-// rejects a tool name on models translated from Google's protocol, so that
-// provider omits both the duplicate content and the optional name.
+// OpenCode Go is the one endpoint whose Chat Completions validator rejects the
+// optional function name on a tool result, so that provider omits it. Tool
+// output itself is always the standard content string: a responses-native
+// model uses the Responses transport, not this one.
 func toOpenAIMessagesFor(provider string, messages []Message, system []SystemPromptBlock) ([]openAIMessage, error) {
 	out := make([]openAIMessage, 0, len(messages)+len(system))
 	if text := joinSystem(system); text != "" {
@@ -269,22 +266,15 @@ func toOpenAIMessagesFor(provider string, messages []Message, system []SystemPro
 		case AssistantMessage:
 			out = append(out, openAIAssistantMessage(m))
 		case ToolResultMessage:
-			text := m.Text()
-			if provider == "opencode-go" {
-				out = append(out, openAIMessage{
-					Role:       "tool",
-					Content:    "",
-					Output:     &text,
-					ToolCallID: m.ToolCallID,
-				})
-				continue
-			}
-			out = append(out, openAIMessage{
+			toolResult := openAIMessage{
 				Role:       "tool",
 				ToolCallID: m.ToolCallID,
-				Name:       m.ToolName,
-				Content:    text,
-			})
+				Content:    m.Text(),
+			}
+			if provider != "opencode-go" {
+				toolResult.Name = m.ToolName
+			}
+			out = append(out, toolResult)
 		case RuntimeStateMessage:
 			// Chat Completions has no runtime role, so the briefing travels in
 			// the user role and carries its own envelope. Empty text is
