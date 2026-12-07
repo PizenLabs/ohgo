@@ -7,6 +7,19 @@ immutable.
 
 ### Fixed
 
+- OpenCode Go models whose native API is OpenAI Responses now stream through
+  the native Responses endpoint. The gateway's Chat Completions translation
+  accepted a tool message but delivered an empty function output, so every
+  read, grep, and shell result reached the model as nothing; a run could then
+  stall as "no repository change was observed" while the transcript showed the
+  results. A Responses-declared model keeps its own transport, while the chat
+  route now sends the standard `content` field instead of the non-standard
+  `output` field.
+
+## [v0.1.7] - 2026-12-07
+
+### Fixed
+
 - OpenCode Go no longer forwards a named `tool_choice` that its Responses
   translation rejects with `Invalid value for 'tool_choice'`. A pinned tool is
   advertised alone and sent as `"required"`, preserving the control plane's
