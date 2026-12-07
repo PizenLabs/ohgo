@@ -2036,13 +2036,15 @@ approval, shutting down) are computed per render, never stored.
   hierarchical telemetry footer
   (`+ [Phase: BUILD → FUZZ] · N tools · Xms`, Ctrl+O to expand). The phase is
   the measured workspace-authority span captured when the run opens and when
-  its last member finishes; an unknown workspace omits the segment. The
-  expanded tree uses `├─`/`└─` branches, and each node carries its own status
-  glyph, invocation, measured duration, and compact outcome. The macro tree and
-  an individual node body are separate presentation flags: clicking a node
-  toggles only its bounded detail, while Ctrl+O still toggles the batch. A
-  running member, or a trailing batch in a turn that may still grow, keeps
-  individual rows. Every tool row reserves an invariant one-cell status slot,
+  its last member finishes; an unknown workspace omits the segment. A batch
+  that contains a call's artifact (a mutation diff or a chart) opens by
+  default, because the artifact is the outcome the transcript exists to show;
+  ordinary output stays compact. The expanded tree uses `├─`/`└─` branches, and
+  each node carries its own status glyph, invocation, measured duration, and
+  compact outcome. The macro tree and an individual node body are separate
+  presentation flags: clicking a node toggles only its bounded detail, while
+  Ctrl+O still toggles the batch. A running member, or a trailing batch in a
+  turn that may still grow, keeps individual rows. Every tool row reserves an invariant one-cell status slot,
   so the shared spinner can become a check in place without shifting the
   invocation. The footer and each live block use presentation-only dwell/fade
   floors: a fast call holds its executing frame for 150ms, a newly spawned
