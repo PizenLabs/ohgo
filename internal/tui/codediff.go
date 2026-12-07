@@ -272,9 +272,17 @@ func diffPathForTool(tool *ToolEntry) string {
 	return ""
 }
 
-// renderExpandedCodeDiff renders the expanded mutation block. It reports false
-// when there is no usable diff, so the caller keeps the ordinary bounded body.
-func renderExpandedCodeDiff(sb *strings.Builder, tool *ToolEntry, pal *Palette, layout Layout) bool {
+// renderExpandedCodeDiff renders one expanded mutation block at the caller's
+// row indent. It reports false when there is no usable diff, so the caller
+// keeps the ordinary bounded body.
+//
+// The indent is an explicit input because a standalone block and a telemetry
+// tree node have different gutters. Budgeting the diff against the four-space
+// standalone gutter and then re-prefixing the finished rows shifted every row
+// one cell past the column width, so the outer clamp truncated the already
+// styled text and stripped its tints. Width and prefix are therefore decided
+// here, once, before any ANSI is emitted.
+func renderExpandedCodeDiff(sb *strings.Builder, tool *ToolEntry, pal *Palette, layout Layout, indent string) bool {
 	if tool == nil || strings.TrimSpace(tool.Diff) == "" {
 		return false
 	}
@@ -297,13 +305,15 @@ func renderExpandedCodeDiff(sb *strings.Builder, tool *ToolEntry, pal *Palette, 
 	if width <= 0 {
 		width = 80
 	}
-	const indent = "    "
+	if indent == "" {
+		indent = "    "
+	}
 	inner := width - CellWidth(indent)
 	if inner < 8 {
 		inner = 8
 	}
 
-	sb.WriteString(renderCodeDiffHeader(path, view.add, view.del, tool.Operation, width, pal) + "\n")
+	sb.WriteString(renderCodeDiffHeader(path, view.add, view.del, tool.Operation, width, indent, pal) + "\n")
 
 	gutter := 2
 	for _, line := range view.lines {
@@ -326,7 +336,7 @@ func renderExpandedCodeDiff(sb *strings.Builder, tool *ToolEntry, pal *Palette, 
 		case codeDiffMeta:
 			sb.WriteString(indent + pal.Truncated.Render(TruncateToWidth(line.text, inner)) + "\n")
 		default:
-			sb.WriteString(renderCodeDiffRow(line, gutter, inner, languageForPath(path), pal) + "\n")
+			sb.WriteString(renderCodeDiffRow(line, gutter, inner, languageForPath(path), indent, pal) + "\n")
 		}
 		shown++
 	}
@@ -335,8 +345,7 @@ func renderExpandedCodeDiff(sb *strings.Builder, tool *ToolEntry, pal *Palette, 
 
 // renderCodeDiffHeader draws the compact identity row: operation, truncated
 // path, change metrics, and the exact key that collapses the block.
-func renderCodeDiffHeader(path string, add, del int, operation string, width int, pal *Palette) string {
-	const indent = "    "
+func renderCodeDiffHeader(path string, add, del int, operation string, width int, indent string, pal *Palette) string {
 	label := diffOperationLabel(operation)
 	metrics := fmt.Sprintf("[+%d, -%d]", add, del)
 	hint := "ctrl+o to collapse"
@@ -429,7 +438,7 @@ func diffOperationLabel(operation string) string {
 // renderCodeDiffRow draws one add, delete, or context row. The tint spans the
 // full column, and syntax colour is layered over the same background so the
 // row still reads as one stripe.
-func renderCodeDiffRow(line codeDiffLine, gutter, inner int, lang string, pal *Palette) string {
+func renderCodeDiffRow(line codeDiffLine, gutter, inner int, lang string, indent string, pal *Palette) string {
 	mark := " "
 	kind := line.kind
 	switch kind {
@@ -481,5 +490,5 @@ func renderCodeDiffRow(line codeDiffLine, gutter, inner int, lang string, pal *P
 	if pad < 0 {
 		pad = 0
 	}
-	return "    " + rowStyle.Render(lead) + highlighted + rowStyle.Render(strings.Repeat(" ", pad))
+	return indent + rowStyle.Render(lead) + highlighted + rowStyle.Render(strings.Repeat(" ", pad))
 }

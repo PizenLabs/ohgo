@@ -7,6 +7,12 @@ immutable.
 
 ### Fixed
 
+- A batch of tool calls that contains a mutation diff now opens by default, so
+  the diff is visible without a keystroke; ordinary output stays compact and
+  every call keeps its execution order. Expanding, collapsing, or reopening a
+  batch no longer strips the diff's add/delete tints and syntax colours: the
+  nested tree now budgets each diff row against its own gutter instead of
+  re-prefixing and clamping already-styled rows.
 - A refused `prepare_answer` plan no longer pauses the task as
   `UNRESOLVED · progress_stalled`. The generic no-progress breaker now counts
   the refusal as the explicit blocker it is, and once the plan's bounded

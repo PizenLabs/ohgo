@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
@@ -536,5 +537,147 @@ func TestMultiFileDiffKeepsFileSections(t *testing.T) {
 	}
 	if view.add != 2 || view.del != 2 {
 		t.Fatalf("counts = +%d -%d, want +2 -2", view.add, view.del)
+	}
+}
+
+// diffFixture is one settled batch whose middle call carries a mutation diff.
+// The reads are ordinary output and stay compact; the edit is the artifact the
+// transcript exists to show.
+func diffFixture() State {
+	at := time.Now().Add(-time.Second)
+	s := New()
+	s.Apply(TerminalResized{Width: 100, Height: 40})
+	s.Apply(UserSubmitted{Text: "restyle", At: at, Seq: 1})
+	s.Apply(ToolStarted{ID: "read1", Name: "read", Summary: "read styles.css", At: at, Seq: 1})
+	s.Apply(ToolFinished{ID: "read1", Text: "alpha one\nalpha two\n", Summary: "2 lines", At: at.Add(time.Millisecond), Seq: 1})
+	s.Apply(ToolStarted{ID: "edit1", Name: "edit", Summary: "edit styles.css", At: at.Add(2 * time.Millisecond), Seq: 1})
+	s.Apply(ToolFinished{
+		ID: "edit1", Text: "ok", Summary: "updated",
+		Diff: "diff --git a/styles.css b/styles.css\n" +
+			"--- a/styles.css\n+++ b/styles.css\n" +
+			"@@ -1,2 +1,2 @@\n" +
+			"-body{color:green}\n" +
+			"+body{color:red}\n" +
+			" line-kept\n",
+		Path: "styles.css", Operation: "MODIFY", At: at.Add(3 * time.Millisecond), Seq: 1,
+	})
+	s.Apply(ToolStarted{ID: "read2", Name: "read", Summary: "read script.js", At: at.Add(4 * time.Millisecond), Seq: 1})
+	s.Apply(ToolFinished{ID: "read2", Text: "omega one\nomega two\n", Summary: "2 lines", At: at.Add(5 * time.Millisecond), Seq: 1})
+	s.Apply(AssistantDelta{Text: "done", At: at.Add(time.Second), Seq: 1})
+	s.Apply(AssistantDone{At: at.Add(time.Second), Seq: 1})
+	return s
+}
+
+// styledLineWith returns the full ANSI row that contains needle, or "".
+func styledLineWith(rendered, needle string) string {
+	for _, line := range strings.Split(rendered, "\n") {
+		if strings.Contains(ansi.Strip(line), needle) {
+			return line
+		}
+	}
+	return ""
+}
+
+// A batch containing a mutation diff opens by default: the diff body is
+// visible without a keystroke, while the sibling reads stay compact. The
+// expanded tree keeps the calls in execution order.
+func TestGroupedDiffBlockIsVisibleByDefault(t *testing.T) {
+	prev := termenv.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(prev)
+
+	s := diffFixture()
+	if run := s.tool("edit1").run; run == nil || !run.isOpen {
+		t.Fatal("a batch containing a mutation diff was not open by default")
+	}
+	if !s.tool("edit1").Expanded {
+		t.Fatal("the mutation diff body was collapsed")
+	}
+	for _, id := range []string{"read1", "read2"} {
+		if s.tool(id).Expanded {
+			t.Fatalf("ordinary output %q expanded on its own", id)
+		}
+	}
+
+	out := Render(s)
+	plain := ansi.Strip(out)
+	if !strings.Contains(plain, "- 3 tools · ") {
+		t.Fatalf("diff batch did not open its telemetry tree:\n%s", plain)
+	}
+	for _, leaked := range []string{"alpha one", "omega one"} {
+		if strings.Contains(plain, leaked) {
+			t.Fatalf("ordinary tool body %q leaked into the transcript:\n%s", leaked, plain)
+		}
+	}
+	if strings.Contains(plain, "…") {
+		t.Fatalf("a diff row was truncated by the outer column clamp:\n%s", plain)
+	}
+	last := -1
+	for _, want := range []string{"read styles.css", "edit styles.css", "body{color:green}", "body{color:red}"} {
+		idx := strings.Index(plain, want)
+		if idx < 0 {
+			t.Fatalf("missing %q in the projection:\n%s", want, plain)
+		}
+		if idx < last {
+			t.Fatalf("%q moved out of execution order:\n%s", want, plain)
+		}
+		last = idx
+	}
+	for _, tint := range []string{
+		"48;2;" + rgbSeq(DarkTokens().DiffAddBackground),
+		"48;2;" + rgbSeq(DarkTokens().DiffDeleteBackground),
+	} {
+		if !strings.Contains(out, tint) {
+			t.Errorf("nested diff lost row tint %s", tint)
+		}
+	}
+	for i, line := range strings.Split(out, "\n") {
+		if CellWidth(line) > 100 {
+			t.Errorf("line %d overflows the column: %d cells: %q", i, CellWidth(line), ansi.Strip(line))
+		}
+	}
+}
+
+// Toggling a group or a diff node must not change the diff row itself. The
+// collapse flag decides whether the projection is emitted; colour and escape
+// sequences are produced independently of that decision.
+func TestDiffStylingSurvivesCollapseAndExpand(t *testing.T) {
+	prev := termenv.ColorProfile()
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	defer lipgloss.SetColorProfile(prev)
+
+	p := NewProgram(nil, "test", 0)
+	p.state = diffFixture()
+	before := styledLineWith(Render(p.state), "+ body{color:red}")
+	if before == "" {
+		t.Fatal("fixture did not render the added diff row")
+	}
+
+	p.handleKey(tea.KeyMsg{Type: tea.KeyCtrlO})
+	if p.state.tool("edit1").run.isOpen {
+		t.Fatal("ctrl+o did not collapse the diff batch")
+	}
+	collapsed := ansi.Strip(Render(p.state))
+	if strings.Contains(collapsed, "body{color:red}") || !strings.Contains(collapsed, "+ 3 tools · ") {
+		t.Fatalf("collapsed batch still projected the diff body:\n%s", collapsed)
+	}
+
+	p.handleKey(tea.KeyMsg{Type: tea.KeyCtrlO})
+	reopened := Render(p.state)
+	if got := styledLineWith(reopened, "+ body{color:red}"); got != before {
+		t.Fatalf("reopening the batch changed the diff row styling:\nbefore %q\nafter  %q", before, got)
+	}
+
+	if !p.state.ToggleToolNode("edit1") {
+		t.Fatal("the diff node could not be collapsed independently")
+	}
+	if strings.Contains(ansi.Strip(Render(p.state)), "body{color:red}") {
+		t.Fatal("node collapse did not hide the diff body")
+	}
+	if !p.state.ToggleToolNode("edit1") {
+		t.Fatal("the diff node could not be reopened")
+	}
+	if got := styledLineWith(Render(p.state), "+ body{color:red}"); got != before {
+		t.Fatalf("node toggle altered the diff row styling:\nbefore %q\nafter  %q", before, got)
 	}
 }
