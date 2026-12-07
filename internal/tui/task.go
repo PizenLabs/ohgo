@@ -246,6 +246,11 @@ type TaskHooks struct {
 	// behavior contradicts the last verification. It creates explicit
 	// conflict evidence; it never authorizes a repair.
 	RecordVerificationConflict func(claim string) TaskProjection
+	// RecordRework records that the user asked for further work on the
+	// reviewed result. The previous change stays in the ledger but no longer
+	// completes the current request, so the next projection reopens the action
+	// surface. It never authorizes a repair.
+	RecordRework func(claim string) TaskProjection
 	// Complete records a successful end and returns the projection.
 	Complete func() TaskProjection
 	// CompleteWithEvidence records a successful end only when the durable
@@ -1181,6 +1186,11 @@ func implementationRefinement(current TaskResume, text, active string, next cont
 	if !current.HasContract || strings.TrimSpace(text) == "" {
 		return false
 	}
+	if workspace.IsConversationalAcknowledgement(text) {
+		// Greetings and thanks carry no delta, even though the classifier
+		// cannot place them. They must not reopen an implementation.
+		return false
+	}
 	if current.Contract.Kind != contract.ObjectiveMutation {
 		return false
 	}
@@ -1322,6 +1332,24 @@ func taskTurnDecision(current TaskResume, text, active string, next contract.Int
 	}
 }
 
+// reworkRequested reports whether a continuation decision asks for new work on
+// the task's result rather than continuing the recorded checkpoint.
+//
+// A review boundary is not completion. "Fix it", a refinement of the task's
+// own object, a repeated execution, and a report that the verified behavior is
+// wrong all say the previous result is not the final one. They keep the task
+// identity but supersede the change that produced that result, so the next
+// projection reopens the action surface. An explicit "continue" and a
+// verification request do not: they consume the checkpoint as it stands.
+func reworkRequested(decision string) bool {
+	switch decision {
+	case "TASK_FOLLOW_UP", "IMPLEMENTATION_REFINEMENT", "EXECUTION_FOLLOW_UP", "VERIFICATION_CONFLICT":
+		return true
+	default:
+		return false
+	}
+}
+
 // handoffOwnsTurn reports whether a pending role transition already decides the
 // authority of the next turn.
 //
@@ -1413,6 +1441,29 @@ func (p *Program) openTask() (TaskResume, bool) {
 	return current, true
 }
 
+// parkedTask returns the review or pause boundary parked at the last turn.
+//
+// A parked task does not own an unrelated objective, but it is still the
+// referent of a correction: the user is reacting to the result that turn
+// produced. Treating the parked task as "no task" made a corrective follow-up
+// start a fresh task, or scan every resumable task where several matching
+// contracts made the referent ambiguous. The identity is session-local
+// (lastParkedTaskID), so a process restart still requires an explicit
+// /task resume for a reviewed task's exact objective.
+func (p *Program) parkedTask() (TaskResume, bool) {
+	if p.task.Current == nil {
+		return TaskResume{}, false
+	}
+	current, ok := p.task.Current()
+	if !ok || current.ID == "" || taskStatusTerminal(current.Status) {
+		return TaskResume{}, false
+	}
+	if !p.taskIsParked(current) {
+		return TaskResume{}, false
+	}
+	return current, true
+}
+
 // reviewedTaskNotice explains why a reviewed task did not carry the prompt.
 func reviewedTaskNotice(current TaskResume) string {
 	name := strings.TrimSpace(current.ID)
@@ -1455,10 +1506,30 @@ func (p *Program) taskContinuationFor(text, active string) (TaskResume, string, 
 	if p.newTaskBoundaryActive() {
 		return TaskResume{}, "", false
 	}
+	next := workspace.BuildIntentContract(text)
 	current, ok := p.openTask()
 	if ok {
-		decision, owned := taskTurnDecision(current, text, active, workspace.BuildIntentContract(text))
+		decision, owned := taskTurnDecision(current, text, active, next)
 		return current, decision, owned
+	}
+	// A task parked at the last boundary is still the referent of a
+	// correction, even though it owns no new objective. Consulting it first
+	// keeps the correction attached to the result the user is reacting to
+	// instead of starting a fresh task or making the referent ambiguous
+	// against every archived contract that matches the same short wording.
+	// Repeating the reviewed objective is still not a resume; only an
+	// explicit continuation or a correction may reattach it.
+	if parked, ok := p.parkedTask(); ok {
+		decision, owned := taskTurnDecision(parked, text, active, next)
+		if owned && decision == "IMPLEMENTATION_REFINEMENT" {
+			// A refinement refines a result that exists. An unclassified
+			// conversational turn ("hello") has the same shape — informational
+			// with no named action — but there is nothing to refine.
+			owned = p.task.HasCurrentChange != nil && p.task.HasCurrentChange()
+		}
+		if owned && decision != "OBJECTIVE_CONTINUATION" && decision != "ROLE_CONTINUATION" {
+			return parked, decision, true
+		}
 	}
 	if p.task.ListResumable == nil || p.task.ResumeTask == nil {
 		return TaskResume{}, "", false
@@ -1475,7 +1546,6 @@ func (p *Program) taskContinuationFor(text, active string) (TaskResume, string, 
 		decision string
 	}
 	var weak []weakMatch
-	next := workspace.BuildIntentContract(text)
 	for i := len(candidates) - 1; i >= 0; i-- {
 		candidate := candidates[i]
 		if candidate.ID == "" || taskStatusTerminal(candidate.Status) {

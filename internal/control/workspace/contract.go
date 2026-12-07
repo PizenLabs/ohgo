@@ -3,6 +3,7 @@ package workspace
 import (
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -326,6 +327,14 @@ func BuildIntentContract(text string) IntentContract {
 	if contract.Kind != ObjectiveInformational && visualVerificationRequested(objective) {
 		contract = addVisualObservation(contract)
 	}
+	// A rendered layout change is a geometry outcome. A static build or source
+	// check establishes that the files exist, not where the regions sit; only a
+	// live observation of the rendered result can establish the requested
+	// layout. The change frame is required, so discussing a layout stays READ.
+	if contract.Kind == ObjectiveMutation && layoutMutationRequest(objective) &&
+		renderedLayoutObjective(objective) {
+		contract = addOutcomeObservations(contract, []Observation{ObserveBehavioral})
+	}
 	// An additive behavioral request is a claim that the behavior did not
 	// exist before. A passing observation after the change cannot distinguish
 	// the addition from a pre-existing effect, so the runtime must observe the
@@ -374,11 +383,46 @@ func layoutObjective(text string) bool {
 	return contract.LayoutObjective(text)
 }
 
+// renderedLayoutObjective delegates to the contract vocabulary without
+// shadowing the package with the local IntentContract value.
+func renderedLayoutObjective(text string) bool {
+	return contract.RenderedLayoutObjective(text)
+}
+
 // addVisualObservation attaches a required appearance observation. It lives
 // outside BuildIntentContract because the local IntentContract value shadows
 // the contract package identifier there.
 func addVisualObservation(intent IntentContract) IntentContract {
 	return addOutcomeObservations(intent, []contract.Observation{contract.ObserveVisual})
+}
+
+// StrengthenObservation adds one observation requirement to a contract without
+// changing its objective, kind, targets, or authority.
+//
+// A correction can state a behavior the original request did not name ("it is
+// still asymmetrical"). Strengthening the completion boundary keeps the new
+// requirement durable across a resume, while the task identity and its scope
+// stay untouched. The change only adds evidence obligations; it never grants
+// execution or mutation authority.
+func StrengthenObservation(intent IntentContract, observation contract.Observation) (IntentContract, bool) {
+	if observation == "" {
+		return intent, false
+	}
+	before := append([]VerificationRequirement(nil), intent.Verification...)
+	updated := addOutcomeObservations(intent, []contract.Observation{observation})
+	if slices.Equal(before, updated.Verification) {
+		return updated, false
+	}
+	// The correction names the oracle the original request did not. The stale
+	// "no verifiable target" ambiguity is no longer true, and the objective is
+	// now behavioral because its completion requires an observed behavior.
+	updated.Ambiguous = false
+	updated.BehavioralObjective = true
+	updated.Issues = removeIssue(updated.Issues, "the request does not name a verifiable target or behavioural check")
+	if len(updated.Issues) == 0 {
+		updated.Issues = nil
+	}
+	return updated, true
 }
 
 // ReconcileObservation attaches the observation requirements a checkpoint

@@ -110,10 +110,11 @@ const (
 	// and the producing structural view; version 7 adds a conclusion's
 	// explicit unresolved code coordinates; version 8 adds structural evidence
 	// facets; version 9 adds the bounded target-acquisition budget and the
-	// verification-gap observation. Version 10 adds the verification class and
-	// the explicit open verification conflict. Older records stay readable
-	// because every new field is optional and additive.
-	EvidenceVersion = 10
+	// verification-gap observation; version 10 adds the verification class and
+	// the explicit open verification conflict; version 11 adds the explicit
+	// rework boundary. Older records stay readable because every new field is
+	// optional and additive.
+	EvidenceVersion = 11
 )
 
 // Source records where one observation came from.
@@ -283,6 +284,29 @@ const (
 	EvidenceGenerated     EvidenceClass = "GENERATED"
 )
 
+// ReworkBoundary is a human instruction that the task's previous result does
+// not complete the current request.
+//
+// It is weaker than a VerificationConflict: the user did not name a behavior
+// that contradicts the check, only that more work is required. It is still
+// durable state, not a model note: the change recorded before it belongs to an
+// earlier request, so it cannot complete this one. A change observed after
+// AtSeq supersedes the boundary without erasing the history.
+type ReworkBoundary struct {
+	// Claim is the user's request, bounded.
+	Claim string `json:"claim,omitempty"`
+	// AtSeq is the observation sequence at which the request was made.
+	AtSeq int `json:"atSeq,omitempty"`
+	// Execution reports that the task's deliverable is an observed execution
+	// rather than a repository change. A new execution, not a check, then
+	// supersedes the boundary.
+	Execution bool `json:"execution,omitempty"`
+	// Observation is the strongest observation the correction asked for. It
+	// strengthens the task's completion boundary so the repaired change is
+	// checked against the behavior the user named, not merely any check.
+	Observation contract.Observation `json:"observation,omitempty"`
+}
+
 // VerificationConflictStatus is whether a user-reported behavior dispute is
 // still awaiting investigation or has been answered by evidence.
 type VerificationConflictStatus string
@@ -355,6 +379,61 @@ func (s *EvidenceState) OpenVerificationConflict() *VerificationConflict {
 	}
 	conflict := *s.VerificationConflict
 	return &conflict
+}
+
+// RecordRework records that the user asked for further work on the reviewed
+// result. The boundary names the observation order it applies to and the kind
+// of work that supersedes it (a repository change, or an execution for an
+// execution objective), so a later action closes it without deleting the
+// earlier evidence.
+func (s *EvidenceState) RecordRework(claim string, atSeq int, execution bool, observation contract.Observation) {
+	if s == nil {
+		return
+	}
+	s.Rework = &ReworkBoundary{
+		Claim:       strings.TrimSpace(claim),
+		AtSeq:       atSeq,
+		Execution:   execution,
+		Observation: observation,
+	}
+}
+
+// OpenRework returns the rework request that no later change has superseded,
+// or nil. It is a read-only projection.
+func (s *EvidenceState) OpenRework() *ReworkBoundary {
+	if s == nil || s.Rework == nil || !s.ReworkOpen() {
+		return nil
+	}
+	rework := *s.Rework
+	return &rework
+}
+
+// ReworkOpen reports whether the user's request for further work is still
+// unsatisfied. A definite change recorded after the request is the new work
+// the request asked for; it supersedes the boundary without erasing history.
+func (s *EvidenceState) ReworkOpen() bool {
+	if s == nil || s.Rework == nil {
+		return false
+	}
+	for _, item := range s.Items {
+		if item.Seq <= s.Rework.AtSeq {
+			continue
+		}
+		if strings.HasPrefix(item.ID, "mutation:") {
+			return false
+		}
+		if !s.Rework.Execution {
+			continue
+		}
+		// An execution objective is closed by a live runtime observation or a
+		// completed command. A check that merely ran a command is not the
+		// requested execution; the runtime observation or the command result
+		// itself is.
+		if item.Runtime || (item.Executed && item.Source.Check == "") {
+			return false
+		}
+	}
+	return true
 }
 
 // resolveVerificationConflict retires an open conflict when a behavioral
@@ -591,6 +670,10 @@ type EvidenceState struct {
 	// the next projection must investigate the reported behavior before
 	// another mutation can be offered as progress.
 	VerificationConflict *VerificationConflict `json:"verificationConflict,omitempty"`
+	// Rework records that the user asked for further work on the reviewed
+	// result without naming a disputed behavior. The change recorded before it
+	// no longer completes the request; a later change does.
+	Rework *ReworkBoundary `json:"rework,omitempty"`
 	// DocumentationConflicts are the version disagreements found while both
 	// prose and a manifest were in the ledger. They are persisted because the
 	// inputs that produced them can be evicted by later source reads; the
@@ -662,15 +745,20 @@ func (s *EvidenceState) Clone() *EvidenceState {
 		conflict := *s.VerificationConflict
 		out.VerificationConflict = &conflict
 	}
+	if s.Rework != nil {
+		rework := *s.Rework
+		out.Rework = &rework
+	}
 	return &out
 }
 
 // Empty reports whether the state has no observed facts, no enumerated
-// candidates, and no explicit verification conflict. A conflict is durable
-// state even when its supporting items were trimmed from the evidence ledger.
+// candidates, and no explicit verification conflict or rework request. Both
+// are durable state even when their supporting items were trimmed from the
+// evidence ledger.
 func (s *EvidenceState) Empty() bool {
 	return s == nil || (len(s.Items) == 0 && len(s.Candidates) == 0 &&
-		!s.CandidatesTruncated && s.VerificationConflict == nil)
+		!s.CandidatesTruncated && s.VerificationConflict == nil && s.Rework == nil)
 }
 
 // Find returns the item with the given id.

@@ -129,7 +129,9 @@ func verifyGeometrySchema() map[string]any {
 		"description": "DOM bounding-box assertions measured after load in CSS pixels. " +
 			"Use relativeTo to compare one element edge with the same edge of another element " +
 			"(layout alignment), within to require one element's whole rect to stay inside another, " +
-			"and min/max for numeric bounds. Each assertion runs at every viewport.",
+			"and min/max for numeric bounds. Containment alone does not establish symmetry, " +
+			"equal sizing, or centering; compare the relevant width, edge, or center-x with " +
+			"relativeTo when the request names those properties. Each assertion runs at every viewport.",
 		"items": map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,

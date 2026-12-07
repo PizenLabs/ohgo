@@ -72,3 +72,85 @@ func TestLayoutDescriptionStaysInformational(t *testing.T) {
 		}
 	}
 }
+
+// A corrective follow-up that reports the rendered result is still wrong is a
+// layout change, not a conversation. Without the change frame around the
+// layout outcome the classifier fell back to READ, the projection offered no
+// tools, and the correction could only be answered with prose.
+func TestLayoutCorrectionIsAMutationObjective(t *testing.T) {
+	const correction = "however, it is still asymmetrical, please help me adjust the layout"
+	if !RequestsMutation(correction) {
+		t.Fatal("RequestsMutation = false, want a layout change")
+	}
+	intent := BuildIntentContract(correction)
+	if intent.Kind != contract.ObjectiveMutation {
+		t.Fatalf("kind = %s, want mutation", intent.Kind)
+	}
+	if !intent.BehavioralObjective || !contract.LayoutObjective(intent.Objective) {
+		t.Fatalf("contract = behavioral:%v layout:%v, want a rendered-geometry oracle",
+			intent.BehavioralObjective, contract.LayoutObjective(intent.Objective))
+	}
+	if intent.Ambiguous {
+		t.Fatalf("contract = %+v, want a bounded layout objective", intent)
+	}
+}
+
+// The geometry vocabulary must name the defect, not only the desired state.
+// "asymmetrical" is the observation a correction reports; a pattern that only
+// recognizes "symmetric" misses the user's own words.
+func TestLayoutObjectiveRecognizesAsymmetry(t *testing.T) {
+	for _, text := range []string{
+		"the footer is still asymmetric",
+		"the columns are misaligned",
+		"the middle item is off-center",
+		"the spacing is uneven",
+	} {
+		if !contract.LayoutObjective(text) {
+			t.Errorf("LayoutObjective(%q) = false, want a layout outcome", text)
+		}
+	}
+}
+
+// A source-code "layout" subject is a repository change, not a rendered
+// geometry outcome. Requiring a browser observation for it would make a
+// correct refactor incomplete.
+func TestCodeLayoutSubjectDoesNotRequireARenderedObservation(t *testing.T) {
+	const objective = "Move the layout package to internal/ui."
+	if !RequestsMutation(objective) {
+		t.Fatal("RequestsMutation = false, want a repository change")
+	}
+	intent := BuildIntentContract(objective)
+	for _, requirement := range intent.Verification {
+		if requirement.Observation == contract.ObserveBehavioral {
+			t.Fatalf("code layout objective acquired a rendered observation: %+v", intent.Verification)
+		}
+	}
+	if !contract.LayoutObjective(objective) || contract.RenderedLayoutObjective(objective) {
+		t.Fatalf("layout vocabulary = %v rendered = %v, want a code subject",
+			contract.LayoutObjective(objective), contract.RenderedLayoutObjective(objective))
+	}
+}
+
+// A correction can supply the oracle an ambiguous objective never named. The
+// strengthened contract is no longer ambiguous, and its completion now
+// requires an observed behavior.
+func TestStrengthenObservationRepairsAStaleAmbiguity(t *testing.T) {
+	const issue = "the request does not name a verifiable target or behavioural check"
+	intent := BuildIntentContract("redesign the footer")
+	if !intent.Ambiguous {
+		t.Fatalf("fixture contract = %+v, want the targetless ambiguity", intent)
+	}
+	strengthened, changed := StrengthenObservation(intent, contract.ObserveBehavioral)
+	if !changed {
+		t.Fatal("the behavioral observation did not change the contract")
+	}
+	if strengthened.Ambiguous || !strengthened.BehavioralObjective {
+		t.Fatalf("strengthened = ambiguous:%v behavioral:%v, want a bounded behavioral objective",
+			strengthened.Ambiguous, strengthened.BehavioralObjective)
+	}
+	for _, remaining := range strengthened.Issues {
+		if remaining == issue {
+			t.Fatal("the stale ambiguity issue survived strengthening")
+		}
+	}
+}

@@ -578,6 +578,22 @@ func ExecutionFromEvidence(state *EvidenceState) ExecutionState {
 	sort.Strings(out.MutatedPaths)
 	out.VerifiedAfterMutation = out.Mutated && out.LastVerification >= out.LastMutation
 	out.VerifiedAfterExecution = out.LastExecution >= 0 && out.LastVerification >= out.LastExecution
+	if state.ReworkOpen() {
+		// The user asked for further work after the last change. That change
+		// answered an earlier request; it cannot complete this one. Keep the
+		// observation history (and any diagnosis) so the model still knows
+		// what was done, but require a new change before verification can
+		// close the task again.
+		out.Mutated = false
+		out.MutatedPaths = nil
+		out.MutatedUnattributed = false
+		out.LastMutation = -1
+		out.VerifiedAfterMutation = false
+		out.Executed = false
+		out.RuntimeObserved = false
+		out.LastExecution = -1
+		out.VerifiedAfterExecution = false
+	}
 	return out
 }
 
@@ -922,8 +938,12 @@ func EvaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 	// The shape declares the needs; sufficiency must consider them even when a
 	// caller evaluated the verdict before any turn was observed. Without this,
 	// an empty state looked "sufficient" and the candidate layer withheld every
-	// tool from a repository question that had read nothing.
+	// tool from a repository question that read nothing.
 	evidence.ensureRequirements(shape)
+	if rework := evidence.OpenRework(); rework != nil {
+		result.Reasons = append(result.Reasons,
+			"the user asked for further work on the previous result: "+rework.Claim)
+	}
 	result.Facets = facetStatuses(shape, evidence)
 	result.SatisfiedFacets, result.RequiredFacets = facetCoverage(result.Facets)
 	if conflicts := evidence.Conflicts(); len(conflicts) > 0 {

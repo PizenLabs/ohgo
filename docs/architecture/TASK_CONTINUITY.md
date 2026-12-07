@@ -65,9 +65,15 @@ next unrelated prompt starts fresh and cannot inherit the review directive.
 The task remains resumable and is listed. A resumable task whose lifecycle is
 `NEEDS_REVIEW` is not silently reattached by repeating its objective: the
 review ended that attempt without progress, so the repeat starts a new task and
-says so, while the reviewed task stays explicitly resumable. A continuation
-word with no live task attaches only when exactly one resumable task matches;
-otherwise it is an ordinary request and `/task resume` is the explicit choice.
+says so, while the reviewed task stays explicitly resumable. A correction is
+different: the parked task is the result the user is reacting to, so a
+corrective continuation (`fix it`, `still broken`, an implementation
+refinement, a repeated execution) attaches to it before any archived task is
+considered. The parked identity is session-local; after a restart, an exact
+repeat or continuation still requires `/task resume`. A continuation word with
+no live and no parked task attaches only when exactly one resumable task
+matches; otherwise it is an ordinary request and `/task resume` is the explicit
+choice.
 `/retry` is explicit and resumes the review or pause task parked by the
 preceding turn. `/new` marks a hard boundary for the first prompt in its new
 session, so even an exact repeat starts a new task without deleting older work.
@@ -90,23 +96,49 @@ them.
 | a prompt that names a new subject | the live task is detached (archived, resumable) and a new task starts under the live role; no objective, evidence, proof, role, or budget is inherited. A substantive quantified UI addition ("add 3 social icons to the contact section") is a mutation with a bounded rendered scope, not an unclassified delta, so a paused task cannot absorb it as an implementation refinement |
 | explicit continuation (`continue`, `carry on`) on a non-terminal live task | the same task and objective continue; its persisted authority is restored (2.1) and its evidence, budget, and timeline are reused |
 | verification wording on an execution or mutation task (`check whether the fix worked`) | the same task continues at its verification boundary; an informational task does not acquire a result it never had |
-| a short follow-up to the task's own object (`fix it`, `implement the fix`) | the same task continues; the follow-up does not replace the task's completion contract with a targetless one |
-| a user report that contradicts a recorded verification (`it does not move`, `still broken`) | the same task records an explicit `VerificationConflict`; the next action is behavioral investigation, and duplicate BUILD mutation is withheld until a behavioral check answers it |
+| a short follow-up to the task's own object (`fix it`, `implement the fix`) | the same task continues; the follow-up does not replace the task's completion contract with a targetless one. The previous change is superseded by a rework boundary, so a new change is required before completion |
+| a user report that contradicts a recorded verification (`it does not move`, `still broken`, `the layout is not centered`) | the same task records an explicit `VerificationConflict`; the next action is behavioral investigation, and duplicate BUILD mutation is withheld until a behavioral check answers it. The report also opens a rework boundary, so resolving the conflict does not make the old change complete the request |
+| a corrective continuation after `NEEDS_REVIEW` or `PAUSED` | the task parked at that boundary owns the prompt when the wording names its result; an unrelated objective still starts fresh. The correction preserves the task identity, contract, snapshot, and evidence, and records the rework boundary above |
 | a bare depth request on an open informational task (`more info`, `tell me more`, `go deeper`) | the same task continues with its evidence and subject; the request adds depth instead of archiving the task and starting an empty one that repeats the investigation. A request that names a subject (`more info about the auth flow`) is a new objective |
 | the same objective submitted again while the task is open | the same task continues only when the prompt states the objective or the role changed; otherwise it is routed as a new request |
 | the same objective submitted again after the task finished | a new invocation: the terminal task is archived with its proof and a new task identity starts |
 | exact same normalized objective and contract with no live task, task not in review | the matching resumable task attaches because of the submitted intent; an ambiguous or merely related prompt does not |
 | exact same objective with no live task and a `NEEDS_REVIEW` archive | a new task starts and the notice names the reviewed task; retrying it is `/task resume` or `/retry` |
-| continuation wording with no live task and exactly one resumable task | the one resumable task attaches; with several candidates it is an ordinary request, never a guess |
+| continuation wording with no live task, no parked task, and exactly one resumable task | the one resumable task attaches; with several candidates it is an ordinary request, never a guess |
 | a turn ending `NEEDS_REVIEW` or `PAUSED` | the task is parked: no active task owns the next prompt, but the durable task remains resumable and listed |
 
 The session's workspace is the authority for the session. It is never evidence
 that an open task may run under it; 2.1 restores the task's contract before the
 model is asked. A merely related prompt does not re-attach archived work. The
-only implicit archived-task match is the same normalized objective with the same
-contract kind; a `NEEDS_REVIEW` result is excluded because repeating a reviewed
-objective is a retry decision, and vague continuation wording still requires
-`/task resume`.
+parked task is the exception, because it is the boundary the user just saw; a
+prompt that names a new subject still starts a new task. Outside that boundary,
+the only implicit archived-task match is the same normalized objective with the
+same contract kind; a `NEEDS_REVIEW` result is excluded because repeating a
+reviewed objective is a retry decision, and vague continuation wording still
+requires `/task resume`.
+
+### 1.2 Rework boundaries
+
+A review or pause is not completion. When a correction asks for new work on the
+result, the task layer records a `cognition.ReworkBoundary` in the durable
+evidence ledger:
+
+- the change recorded before the boundary answered an earlier request and no
+  longer completes the current one;
+- a change (or, for an execution objective, a live runtime observation or
+  completed command) after the boundary supersedes it and restores the ordinary
+  mutation/verification flow;
+- the boundary is state, not authority: the task's persisted contract still
+  gates every call, and a read-only contract cannot gain mutation from a
+  correction.
+
+The correction also strengthens the task's completion boundary with the
+strongest observation it names. A rendered-layout correction therefore requires
+a behavioral (live rendered) observation, not a static build or source check;
+a state report that names no modality keeps the task's existing boundary. A
+bare rework with no named observation adds no requirement beyond the task's own
+contract. The rework boundary is persisted with the evidence state, so a
+restart cannot resurrect the superseded change as completion evidence.
 
 An implementation delta belongs to the objective already in progress. When the
 open contract is a mutation objective under BUILD and the next prompt carries no
