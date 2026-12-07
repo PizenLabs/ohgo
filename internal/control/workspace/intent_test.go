@@ -878,3 +878,30 @@ func TestParticipialUsingDoesNotEscalateReadRequest(t *testing.T) {
 		t.Fatalf("capability = %s, want read", got)
 	}
 }
+
+// A correction that reports the existing result is still wrong is a state
+// report about work already done, not a new objective. The task layer uses this
+// predicate to record a verification conflict instead of silently restarting.
+func TestStateReportContradictsVerifiedResult(t *testing.T) {
+	for _, text := range []string{
+		"however, it is still asymmetrical, please help me adjust the layout",
+		"the footer is still asymmetric",
+		"the layout is not centered",
+		"it is still not symmetric",
+		"The result is still incorrect; fix it.",
+	} {
+		if !IsVerificationContradiction(text) {
+			t.Errorf("IsVerificationContradiction(%q) = false, want a state report", text)
+		}
+	}
+	for _, text := range []string{
+		"the server is still running",
+		"the tests are still passing",
+		"is it still asymmetrical?",
+		"is not a bug, add a feature",
+	} {
+		if IsVerificationContradiction(text) {
+			t.Errorf("IsVerificationContradiction(%q) = true, want no contradiction", text)
+		}
+	}
+}

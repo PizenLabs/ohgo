@@ -632,6 +632,59 @@ func IsVerificationContradiction(text string) bool {
 			return true
 		}
 	}
+	return stateContradiction(normalized)
+}
+
+// persistenceContradictionPattern names a copula carrying a persistence or
+// negation marker: "is still …", "looks not …", "remains no longer …".
+//
+// It is a semantic shape, not a subject list. The request reports the current
+// state of an existing result ("it is still asymmetrical", "the layout is not
+// centered") rather than naming a new objective. The caller has already
+// established that an open task owns a current result, so the report is a
+// correction of that result.
+var persistenceContradictionPattern = regexp.MustCompile(
+	`(?i)\b(?:(?:is|are|was|were|looks?|seems?|feels?|remains?|stays?|` +
+		`it's|that's)\s+(?:still|not|never|no\s+longer)|` +
+		`(?:isn't|aren't|wasn't|weren't))\b`)
+
+// negativeStatePattern names an explicit negation. A negated state is a
+// contradiction report even when the sentence also contains a positive word
+// ("still not working").
+var negativeStatePattern = regexp.MustCompile(
+	`(?i)\b(?:not|never|no\s+longer|wrong|incorrect|broken|off)\b`)
+
+// positiveStatePattern names a state that is itself the desired outcome. A
+// persistence marker on it reports success ("the server is still running"),
+// not a contradiction.
+var positiveStatePattern = regexp.MustCompile(
+	`(?i)\b(?:running|up|ready|live|serving|working|passing|green|fixed|correct|` +
+		`aligned|centered|symmetric(?:al|ally)?)\b`)
+
+// stateContradiction reports a clause that states the existing result is still
+// or no longer in the condition the previous work established.
+//
+// A question is not a report; a positive persisted state ("is still running")
+// is an observation, not a dispute. The clause boundary matters: a later clause
+// may name a new subject, and only the clause carrying the copula is judged.
+func stateContradiction(normalized string) bool {
+	for _, entry := range requestClauses(normalized) {
+		if entry.asked {
+			continue
+		}
+		loc := persistenceContradictionPattern.FindStringIndex(entry.text)
+		// A fragment beginning with the copula ("is not a bug") is not a state
+		// report about an existing result; it needs a subject.
+		if loc == nil || loc[0] == 0 {
+			continue
+		}
+		if negativeStatePattern.MatchString(entry.text) {
+			return true
+		}
+		if !positiveStatePattern.MatchString(entry.text) {
+			return true
+		}
+	}
 	return false
 }
 
@@ -1221,7 +1274,7 @@ func visualMutationRequest(text string) bool {
 var layoutMutationPattern = regexp.MustCompile(`(?i)(?:` +
 	`\b(?:i|we)(?:'d| would| want| need)\b[^.]{0,160}\b(?:screen|page|section|hero|header|footer|main|content|layout|panel|card|sidebar|region|band|install|navigation|nav|viewport|row|grid)\b[^.]{0,160}\bto\s+(?:occupy|sit|span|start|begin|be\s+(?:placed|positioned|separated|detached|attached|stacked|aligned|centered|moved)|have\s+(?:its|their|a|an|the)?\s*(?:own\s+)?(?:space|room|width|band|row|column)|take\s+(?:its|their)\s+own\s+(?:space|room)|fill\s+the\s+(?:width|viewport|row))\b` +
 	`|\bshould\s+(?:occupy|sit|span|start|begin|be\s+(?:placed|positioned|separated|detached|attached|stacked|aligned|centered|moved))\b` +
-	`|\b(?:move|place|position|split|separate|extract|detach|attach|stack|align|center|span|make|reorder|restructure|resize|widen|narrow|shift|push|pull|give)\b[^.]{0,90}\b(?:layout|space|spacing|position|placement|band|section|hero|header|footer|column|row|grid|viewport|width|margin|padding|gap)\b` +
+	`|\b(?:move|place|position|split|separate|extract|detach|attach|stack|align|center|span|make|adjust|tweak|refine|balance|fix|correct|even|reorder|restructure|resize|widen|narrow|shift|push|pull|give)\b[^.]{0,90}\b(?:layout|space|spacing|position|placement|band|section|hero|header|footer|column|row|grid|viewport|width|margin|padding|gap)\b` +
 	`)`)
 
 // layoutMutationRequest reports a layout outcome with an explicit change frame.

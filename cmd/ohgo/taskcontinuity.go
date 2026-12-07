@@ -95,6 +95,10 @@ func installTaskContinuity(program *tui.Program, root string, toolSet []agent.To
 			recorded, err := controller.RecordVerificationConflict(claim)
 			return taskProjection(recorded, err)
 		},
+		RecordRework: func(claim string) tui.TaskProjection {
+			recorded, err := controller.RecordRework(claim)
+			return taskProjection(recorded, err)
+		},
 		Complete: func() tui.TaskProjection {
 			recorded, err := controller.Complete()
 			return taskProjection(recorded, err)

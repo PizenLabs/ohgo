@@ -6369,6 +6369,23 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 				if approved, ok := handoffContract(current, workspace.BuildIntentContract(text)); ok {
 					intent = approved
 				}
+				if reworkRequested(decision) && p.task.RecordRework != nil {
+					// The previous change answered an earlier request. Record
+					// the boundary before Begin and before the pre-run change
+					// baseline is read, so this turn's projection and the
+					// completion evaluator both see that a new change is now
+					// required. The correction can also strengthen the
+					// completion boundary with the behavior it named, so the
+					// contract is re-read after the durable write. Authority is
+					// untouched: the rework is a work boundary, not a grant.
+					if projection := p.task.RecordRework(text); projection.Err != "" {
+						abortTurn("task rework: " + projection.Err)
+						return
+					}
+					if updated, ok := p.task.Current(); ok && updated.HasContract {
+						intent = updated.Contract
+					}
+				}
 				if current.Snapshot != nil {
 					cloned := *current.Snapshot
 					if p.completionRoot != "" {

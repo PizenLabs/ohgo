@@ -995,6 +995,13 @@ func (c *Controller) HasCurrentChange() bool {
 
 // latestChangeRecord returns the newest current, supporting change observation.
 func (c *Controller) latestChangeRecord() (EvidenceRecord, bool) {
+	// The user asked for further work after the newest change. That change
+	// answered an earlier request, so it is not the current work and cannot
+	// be the change a verification is measured against. History stays in the
+	// ledger; only its completion role is superseded.
+	if c.evidence != nil && c.evidence.ReworkOpen() {
+		return EvidenceRecord{}, false
+	}
 	if c.evidence != nil {
 		bestID, bestSeq := "", -1
 		for _, item := range c.evidence.Items {

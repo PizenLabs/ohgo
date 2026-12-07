@@ -731,6 +731,10 @@ func runtimeHooks(controller *task.Controller) TaskHooks {
 			recorded, err := controller.RecordVerificationConflict(claim)
 			return runtimeProjection(recorded, err)
 		},
+		RecordRework: func(claim string) TaskProjection {
+			recorded, err := controller.RecordRework(claim)
+			return runtimeProjection(recorded, err)
+		},
 		Complete: func() TaskProjection {
 			recorded, err := controller.Complete()
 			return runtimeProjection(recorded, err)
