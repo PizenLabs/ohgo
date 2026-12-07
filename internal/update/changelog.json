@@ -2458,6 +2458,215 @@
           "description": "runtime rendering claim, so a correct, verified answer is not withdrawn for a behavioral observation it never made."
         }
       ]
+    },
+    "v0.1.7": {
+      "title": "What's new in v0.1.7",
+      "changes": [
+        {
+          "id": "opencode-go-no-longer-forwards-a-named-tool-choi",
+          "type": "fixed",
+          "title": "OpenCode Go no longer forwards a named `tool_choice` that its Responses translation rejects with",
+          "description": "`Invalid value for 'tool_choice'`. A pinned tool is advertised alone and sent as `\"required\"`, preserving the control plane's forced plan/conclusion transition. Empty tool surfaces omit both `tools` and `tool_choice`, and malformed or unoffered names are never serialized."
+        },
+        {
+          "id": "opencode-go-tool-continuations-no-longer-fail-up",
+          "type": "fixed",
+          "title": "OpenCode Go tool continuations no longer fail upstream validation with `input/N/output: must be",
+          "description": "string`. Tool results for that gateway travel in the Responses-style `output` string (with an explicit empty `content`) and omit the optional name that translated Google models reject. Call ids stay paired across parallel calls, including empty results."
+        },
+        {
+          "id": "newly-discovered-gateway-models-infer-thinking-s",
+          "type": "fixed",
+          "title": "Newly discovered gateway models infer thinking support from published reasoning metadata or their",
+          "description": "family name, so an explicit effort is sent instead of suppressed. The OpenAI-compatible stream also publishes `delta.thought`, visible reasoning-detail summaries, and inline `\u003cthink\u003e...\u003c/think\u003e` blocks as TUI thought events, including tags split across SSE deltas."
+        },
+        {
+          "id": "shell-only-mutations-now-reach-completion-eviden",
+          "type": "fixed",
+          "title": "Shell-only mutations now reach completion evidence in both the durable TUI and the stateless `ohgo",
+          "description": "run` path. A verify command check opens the journal; the headless projector folds the journal diff in before the verdict. Runtime paths under `.ohgo/` are excluded, and an explicit mutation outcome keeps its position instead of being moved back to an earlier journal boundary."
+        },
+        {
+          "id": "a-new-quantified-ui-objective-add-3-social-icons",
+          "type": "fixed",
+          "title": "A new quantified UI objective (\"add 3 social icons to the contact section\") is a bounded mutation,",
+          "description": "not an unknown READ delta. A paused or needs-review task is detached and a fresh task opens with its own write surface."
+        },
+        {
+          "id": "a-baseline-on-a-static-element-is-accepted-even",
+          "type": "fixed",
+          "title": "A baseline on a static element is accepted even when `targets` enumerated only animated components;",
+          "description": "the enumeration is a discovery hint unless a reference or named topic narrows it."
+        },
+        {
+          "id": "a-negative-instruction-do-not-claim-a-continuous",
+          "type": "fixed",
+          "title": "A negative instruction (\"do not claim a continuous loop\") no longer adds the loop observation it",
+          "description": "forbids. Only non-negated clauses define the required outcome."
+        },
+        {
+          "id": "mutation-answers-are-reviewed-in-run-by-the-same",
+          "type": "fixed",
+          "title": "Mutation answers are reviewed in-run by the same deterministic claim audit the host runs at",
+          "description": "finalization, so an overstrong claim gets one bounded correction instead of ending the turn at a review boundary."
+        },
+        {
+          "id": "verification-target-identity-now-keys-on-the-sub",
+          "type": "fixed",
+          "title": "Verification target identity now keys on the subject (family, modality, selector/URL/command,",
+          "description": "normalized viewport) and excludes sampling counts, tolerances, max-gap knobs, and timeouts. A stricter or adjusted post-change check on the same selector and viewport matches its baseline instead of forcing `NEEDS_REVIEW`."
+        },
+        {
+          "id": "an-executed-check-that-failed-is-accepted-as-neg",
+          "type": "fixed",
+          "title": "An executed check that failed is accepted as negative coverage for an honest limitation on the same",
+          "description": "selector/modality. Positive claims still require a successful post-change check."
+        },
+        {
+          "id": "a-trailing-edit-after-the-last-passing-check-now",
+          "type": "fixed",
+          "title": "A trailing edit after the last passing check now earns one targeted re-verification continuation",
+          "description": "when budget and tool surface remain. A second edit or an ignored directive falls back to `NEEDS_REVIEW`."
+        },
+        {
+          "id": "the-answer-correction-window-now-charges-actions",
+          "type": "fixed",
+          "title": "The answer-correction window now charges actions, not observations",
+          "description": "Reads, searches, listings, target inventories, and plan reconciliation no longer consume `CorrectionToolCalls`, and an invocation rejected before execution (such as a malformed verify plan) is refunded. The default action allowance scales with the open plan (two per item plus headroom), so a three-item UI continuation can apply its edits and re-verify instead of closing with `Edits: 0`. The turn grant, the no-progress projection, and the explicit `CorrectionToolCalls` bound still close a model that only observes or only submits invalid requests."
+        },
+        {
+          "id": "a-model-that-stops-acting-and-repeats-a-progress",
+          "type": "fixed",
+          "title": "A model that stops acting and repeats a progress sentence is now stopped inside the first message",
+          "description": "Four identical normalized status lines abort the stream before the rest of the text is generated, and three consecutive tool-free turns of similar filler (or four of any text) end the run at a `NEEDS_REVIEW` boundary with `repetition_stalled`, instead of spending minutes and hundreds of thousands of tokens. A bare \"Applying … now\" announcement is a plan, not an answer: it gets one canonical-call request, and a repeated announcement stops the run. A result sentence that opens with a runtime verb remains a normal answer."
+        },
+        {
+          "id": "a-successful-change-followed-by-its-required-che",
+          "type": "fixed",
+          "title": "A successful change followed by its required check now completes even when the request also names a",
+          "description": "quality this runtime cannot measure (frame timing, latency, load cost). The unmeasured quality is recorded as the completion's limitation and shown in the verified footer instead of forcing `NEEDS_REVIEW` forever; an answer that claims the measurement happened is still withheld by the claim audit, and a request for a measurable modality (motion, loop, coverage, appearance) still needs that observation."
+        },
+        {
+          "id": "final-answer-instructions-now-scope-evidence-to",
+          "type": "fixed",
+          "title": "Final-answer instructions now scope evidence to the current task",
+          "description": "A check from an earlier task cannot be cited as this task's verification; the answer must repeat the check or state the claim as unverified."
+        },
+        {
+          "id": "a-targetless-layout-alignment-request-for-exampl",
+          "type": "fixed",
+          "title": "A targetless layout-alignment request (for example \"the project row is stuck to the screen edge;",
+          "description": "adjust it symmetrically with the website\") is now a behavioral geometry objective instead of an ambiguous mutation. The rendered alignment is the oracle, so a passing geometry check can complete the change without demanding a named file or a repository-wide test."
+        },
+        {
+          "id": "bounded-evidence-limitations-that-say-what-was-n",
+          "type": "fixed",
+          "title": "Bounded evidence limitations that say what was not measured (\"it did not measure animation timing,",
+          "description": "frame timing, or performance\") are no longer treated as positive timing claims and withdrawn. Bulleted implementation reports (\"- Added smooth motion effects\") follow the same implementation exclusion as prose."
+        },
+        {
+          "id": "a-verify-or-other-executing-batch-that-opens-the",
+          "type": "fixed",
+          "title": "A verify or other executing batch that opens the edit journal no longer repositions a later,",
+          "description": "explicitly attributed edit before a baseline. The tool outcome is authoritative for a path it observed; the journal is fallback evidence only for a path no outcome named. Persisted evidence with the old early journal item is reconstructed from the later explicit mutation, so a resumed task does not repeat the false \"change was made before the target was observed\" review."
+        },
+        {
+          "id": "a-leading-implementation-report-such-as-changed",
+          "type": "fixed",
+          "title": "A leading implementation report such as \"Changed the accent and added a smooth floating motion",
+          "description": "effect\" is not audited as an unmeasured timing or performance claim. An observed runtime verb (\"the animation runs smoothly\") and explicit timing or resource wording still require their own measurement."
+        },
+        {
+          "id": "an-additive-behavioral-request-add-smooth-motion",
+          "type": "fixed",
+          "title": "An additive behavioral request (\"add smooth motion effects\") no longer completes on a post-change",
+          "description": "observation of behavior that already existed. The same target must be observed lacking the requested behavior before the first change and exhibiting it afterwards; otherwise the run stays `NEEDS_REVIEW`, and the mutation surface stays closed until that baseline exists. This applies to the run evaluator and the durable completion boundary alike. The baseline guidance names a static target and keeps the check tool offered after a recoverable URL or service error, so the run can retry instead of ending because the first check could not start."
+        },
+        {
+          "id": "model-can-force-refresh-provider-rosters-with-ct",
+          "type": "changed",
+          "title": "`/model` can force-refresh provider rosters with `Ctrl+R` anywhere in the dialog or `r` on the",
+          "description": "provider/model lists. A successful live fetch now replaces that provider's cached roster authoritatively, so upstream-removed models disappear; a failed fetch preserves the previous rows and is counted in the footer status. The modal shows sync time and added/removed counts in place of the static \"live catalog\" label, and a pruned active or role-bound model is marked unavailable without rewriting configuration. A refresh re-runs the active Search / Filter query and clamps the cursor, so a newly discovered free model appears without clearing the query."
+        },
+        {
+          "id": "opencode-go-and-zen-discovery-reads-the-gateway",
+          "type": "changed",
+          "title": "OpenCode Go and Zen discovery reads the gateway's own `/models` endpoint and synthesizes a callable",
+          "description": "row for every upstream id, including ids absent from bundled metadata. Admission is provider-scoped: Zen stays paid-only, while Go keeps every callable model and routes `responses` and Google `generate-content` entries through its OpenAI-compatible chat bridge, so newly released free models such as SubQ Savant 1.4 Free appear after `Ctrl+R`. Rows priced at zero, or named with the gateway's `free` convention, are verified free. The TUI catalog is normalized once into an immutable atomic snapshot, stale providers revalidate after the first frame, and per-row lowercase search text is precomputed for instant filtering."
+        },
+        {
+          "id": "a-tool-less-terminal-turn-now-ends-with-a-runtim",
+          "type": "changed",
+          "title": "A tool-less terminal turn now ends with a runtime-authored `UNRESOLVED` conclusion that states what",
+          "description": "completed, what is blocked, and the next concrete step. A missing-baseline stall keeps the check surface open for a bounded recovery window instead of claiming `verify` is offered while the loop withdraws it; after the window, the terminal conclusion names the missing baseline and the service-less retry."
+        },
+        {
+          "id": "a-stage-locked-tool-refusal-now-names-the-concre",
+          "type": "changed",
+          "title": "A stage-locked tool refusal now names the concrete recovery",
+          "description": "When `verify` remains offered it says to retry without a service block and not to probe the endpoint with `bash`; closed surfaces ask for a visible completed/blocked/next report rather than another planning thought."
+        },
+        {
+          "id": "a-task-that-ends-needs-review-or-paused-is-parke",
+          "type": "changed",
+          "title": "A task that ends `NEEDS_REVIEW` or `PAUSED` is parked at the turn boundary",
+          "description": "The next unrelated prompt starts a fresh task and never inherits the reviewed task's resume directive; the parked task stays resumable through `/task list`, `/task resume`, and `/retry`. A continuation word with no live task attaches only when exactly one resumable task matches."
+        },
+        {
+          "id": "workspace-checkpoints-are-stamped-with-their-dur",
+          "type": "changed",
+          "title": "Workspace checkpoints are stamped with their durable task identity",
+          "description": "`/undo` and `/redo` move one task boundary at a time, including every edit a task produced; manual workspace changes still block recovery and are never overwritten. Undoing a task marks it `UNDONE` and removes it from the resumable set."
+        },
+        {
+          "id": "a-turn-that-ends-in-review-now-renders-a-bounded",
+          "type": "changed",
+          "title": "A turn that ends in review now renders a bounded handoff card instead of a single technical",
+          "description": "warning: a natural-language `⚠ Paused` headline, the observed read/check/edit snapshot, and a high-contrast next-action path (`/task resume \u003cid\u003e`, `/retry`, or `/new`). The technical reason remains in the footer's audit detail and `/task`; it is no longer printed to the user."
+        },
+        {
+          "id": "tool-approvals-now-show-the-full-invocation-and",
+          "type": "changed",
+          "title": "Tool approvals now show the full invocation and a resolved `Action · …` instead of a vague",
+          "description": "capability description. Payloads longer than five display rows collapse behind a `+ N more lines · v expand` counter and toggle with `v` or Space without moving the answer cursor. The session-wide choice names the tool it remembers (`Allow 'check' for this session`), and the structured security projection stays out of the dialog."
+        },
+        {
+          "id": "a-finalizer-refusal-is-now-one-bounded-answer-on",
+          "type": "changed",
+          "title": "A finalizer refusal is now one bounded answer-only revision instead of an immediate `NEEDS_REVIEW`",
+          "description": "The finalizer's findings name the claims, the tool surface stays closed, and the model gets to restate the answer from the evidence already observed. A repeated finding set still terminates, and the refused candidate is never published."
+        },
+        {
+          "id": "no-test-source-was-read-is-no-longer-classified",
+          "type": "changed",
+          "title": "\"No test source was read\" is no longer classified as a claim that tests are absent",
+          "description": "A limitation about what this run did not inspect is distinct from a repository-wide negative conclusion, so a positive test inventory no longer contradicts a claim the answer never made."
+        },
+        {
+          "id": "a-final-answer-whose-only-rejection-is-a-claim-s",
+          "type": "changed",
+          "title": "A final answer whose only rejection is a claim-strength mismatch against the accepted plan now gets",
+          "description": "one bounded answer-only revision. The revision keeps the tool surface closed, names the accepted wording, and does not spend the correction's evidence allowance; before this, an exhausted evidence window pushed an otherwise complete answer to `NEEDS_REVIEW` without giving the model a chance to restate the claim."
+        },
+        {
+          "id": "a-source-observation-that-lists-a-docs-directory",
+          "type": "changed",
+          "title": "A source observation that lists a `docs` directory is no longer classified as documentation",
+          "description": "attribution. Only reporting forms (\"the docs say\", \"per the docs\") attribute; a bare directory name in a listing is an observed fact, so a source-observed term such as `crates` cannot become a documentation-only claim."
+        },
+        {
+          "id": "repeating-the-objective-of-a-task-that-a-previou",
+          "type": "changed",
+          "title": "Repeating the objective of a task that a previous process ended in `NEEDS_REVIEW` now starts a new",
+          "description": "task and names the reviewed one, instead of silently resuming its ledger and failure history. The reviewed task stays resumable through `/task resume`. An open task in the same session keeps its ordinary continuation contract, so repeated turns on one live objective still preserve identity."
+        },
+        {
+          "id": "auto-reasoning-resolves-against-the-model-that-w",
+          "type": "changed",
+          "title": "AUTO reasoning resolves against the model that will receive each request, not the harness's last",
+          "description": "assignment. A model switch or tool-boundary handoff selects from the new model's own ladder, an explicit level the current model does not publish is omitted instead of forwarded, and `/status` reports the requested demand, supported ladder, resolved value, and the value the provider actually received. The model control plane now offers Auto as an effort choice and preserves an Auto role when only its model changes."
+        }
+      ]
     }
   }
 }

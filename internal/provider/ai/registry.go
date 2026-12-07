@@ -287,13 +287,16 @@ func (r *Registry) ProviderFor(model Model) (Provider, error) {
 	}
 	baseURL = r.endpointFor(model, baseURL)
 
-	// The cache key is the endpoint actually used, not the model's own field.
+	// The cache key is the endpoint actually used plus the wire protocol.
 	//
 	// Keying on model.BaseURL while resolving the endpoint from an override
 	// meant two different overrides for one provider collided: the second
 	// caller got the provider built for the first's endpoint, and every request
-	// silently went to the wrong host.
-	cacheKey := model.Provider + "|" + baseURL
+	// silently went to the wrong host. The protocol is part of the identity
+	// too: a gateway can expose chat-completions and responses models at the
+	// same base URL, and reusing the first transport would send the second
+	// protocol to the wrong endpoint.
+	cacheKey := model.Provider + "|" + string(model.API) + "|" + baseURL
 
 	r.mu.RLock()
 	if provider, ok := r.providers[cacheKey]; ok {
@@ -335,6 +338,16 @@ func (r *Registry) ProviderFor(model Model) (Provider, error) {
 			openai.ExtraHeaders = OpenRouterAttribution()
 		}
 		provider = openai
+	case APIOpenAIResponses:
+		key, keyErr := r.ResolveAPIKey(model.Provider)
+		if keyErr != nil {
+			return nil, keyErr
+		}
+		responses := NewOpenAIResponsesProvider(key)
+		responses.Client = r.httpClient
+		responses.BaseURL = baseURL
+		responses.SessionID = r.sessionID(model.Provider)
+		provider = responses
 	case APIOllamaChat:
 		// Local Ollama needs no key: ResolveAPIKey reports "none required"
 		// rather than an error, and the transport omits the auth header.

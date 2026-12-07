@@ -27,9 +27,10 @@ const dynamicCacheTTL = 24 * time.Hour
 // It exists so a future change to the cached record can be detected instead of
 // decoded as valid-but-wrong: a cache written by a newer build is ignored and
 // refetched rather than trusted. Version 2 records explicit-disable and
-// mandatory reasoning facts; a version-1 cache would silently lose them, so it
-// is refetched instead of trusted.
-const discoverCacheSchema = 2
+// mandatory reasoning facts; version 3 records the native protocol a gateway
+// model speaks, because a version-2 cache would keep routing responses models
+// through the Chat Completions bridge that loses their tool results.
+const discoverCacheSchema = 3
 
 // openRouterDiscoveryNote: OpenRouter's /models answers the OpenAI-compatible
 // list shape with rich extensions (context_length, pricing per token,
@@ -168,6 +169,9 @@ func discoverGateway(ctx context.Context, client *http.Client, provider, baseURL
 type gatewayPolicy struct {
 	// allowFree reports free models are callable through this provider.
 	allowFree bool
+	// native names upstream protocols this build speaks directly, so the
+	// declared protocol endpoint is used instead of the gateway's chat bridge.
+	native map[string]struct{}
 	// bridged names upstream protocols the provider's chat route can serve
 	// even though this build has no native adapter for that envelope.
 	bridged map[string]struct{}
@@ -176,12 +180,17 @@ type gatewayPolicy struct {
 var (
 	// opencodeZenPolicy hides the client-restricted free tier.
 	opencodeZenPolicy = gatewayPolicy{}
-	// opencodeGoPolicy admits free models and bridges the upstream envelopes
-	// its OpenAI-compatible route translates.
+	// opencodeGoPolicy admits free models and speaks the protocols it can.
 	opencodeGoPolicy = gatewayPolicy{
 		allowFree: true,
+		native: map[string]struct{}{
+			// A Responses model's tool result travels as a
+			// function_call_output item. Go's Chat Completions translation of
+			// that item delivered an empty output to the model, so these rows
+			// must use the native endpoint.
+			"responses": {},
+		},
 		bridged: map[string]struct{}{
-			"responses":        {},
 			"generate-content": {},
 		},
 	}
@@ -189,9 +198,10 @@ var (
 
 // gatewayPolicyFor returns the admission policy for one gateway provider.
 //
-// Go bridges Responses and Google generate-content calls through its
-// OpenAI-compatible route; Zen does not. Neither has an adapter for System One
-// decisions or embeddings, so an entry that declares only those is rejected.
+// Go speaks OpenAI Responses natively and bridges Google generate-content
+// through its OpenAI-compatible route; Zen does neither. Neither has an adapter
+// for System One decisions or embeddings, so an entry that declares only those
+// is rejected.
 func gatewayPolicyFor(provider string) gatewayPolicy {
 	if provider == "opencode-go" {
 		return opencodeGoPolicy
@@ -214,35 +224,36 @@ func gatewayRecord(id, provider string, entry map[string]any, bundled map[string
 	}
 	// An entry that names only an unsupported envelope cannot be called by
 	// this build; synthesizing a chat route would send a request it rejects.
-	if !gatewayAPISupported(provider, entry) {
+	apiName, route, baseURL, ok := gatewayRoute(provider, entry)
+	if !ok {
 		return record{}, false
+	}
+	// Metadata-poor rows still keep the protocol they declare. A minimal
+	// responses entry must not regress to the chat bridge merely because it
+	// omits limits or capabilities.
+	applyRoute := func(rec record) record {
+		rec.Provider = provider
+		rec.API, rec.Route, rec.BaseURL = apiName, route, baseURL
+		return rec
 	}
 	rich := recordFromOpenRouterEntry(id, provider, entry)
 	if rich.Context > 0 && rich.MaxTokens > 0 {
-		rich.Provider = provider
-		return rich, true
+		return applyRoute(rich), true
 	}
 	if ref, ok := bundled[id]; ok {
-		ref.Provider = provider
-		return ref, true
+		return applyRoute(ref), true
 	}
-	return synthesizedGatewayRecord(id, provider, entry), true
-}
-
-// gatewayAPISupported reports whether an explicitly declared protocol set can
-// be reached through this provider. An entry that declares no api map is a
-// minimal/OpenRouter row and keeps the gateway's default route.
-func gatewayAPISupported(provider string, entry map[string]any) bool {
-	_, _, _, ok := gatewayRoute(provider, entry)
-	return ok
+	return applyRoute(synthesizedGatewayRecord(id, provider, entry)), true
 }
 
 // gatewayRoute resolves the wire route this build will use for an entry.
 //
 // A direct chat-completions or messages declaration keeps its own base URL. A
-// bridged protocol (Go's responses/generate-content) uses the provider's
-// standard OpenAI-compatible base, because the gateway translates it there.
-// An entry with no api map keeps the standard route by default.
+// natively supported protocol (Go's responses) keeps the declared protocol
+// endpoint and gets its own transport; a protocol the gateway only serves
+// through translation (generate-content) uses the provider's standard
+// OpenAI-compatible base. An entry with no api map keeps the standard route by
+// default.
 func gatewayRoute(provider string, entry map[string]any) (apiName, route, baseURL string, ok bool) {
 	apis := mapOf(entry["api"])
 	if len(apis) == 0 {
@@ -258,7 +269,18 @@ func gatewayRoute(provider string, entry map[string]any) (apiName, route, baseUR
 		return "anthropic-messages", "", base, true
 	}
 	policy := gatewayPolicyFor(provider)
-	for _, bridged := range []string{"responses", "generate-content"} {
+	for _, native := range []string{"responses"} {
+		if _, declared := apis[native]; !declared {
+			continue
+		}
+		if _, supported := policy.native[native]; supported {
+			// The declared base is the protocol root; the Responses transport
+			// appends /responses. Keeping it also means the provider's session
+			// header and endpoint override still apply.
+			return "openai-responses", "openai-responses", strings.TrimSpace(strOf(mapOf(apis[native])["base_url"])), true
+		}
+	}
+	for _, bridged := range []string{"generate-content"} {
 		if _, declared := apis[bridged]; !declared {
 			continue
 		}
@@ -367,10 +389,11 @@ func gatewayRosterExcludes(provider string, rec record) bool {
 // recordFromGatewayEntry maps the current OpenCode Console model shape.
 //
 // It prefers Chat Completions for a model that names both protocols because
-// that is the transport this build has for OpenAI-family models; an
-// Anthropic-only row keeps its native Messages route. Responses and Google
-// generate-content rows are routed through Go's OpenAI-compatible bridge,
-// while Zen rejects them because only Go advertises that translation.
+// that is the cheaper transport for OpenAI-family models; an Anthropic-only row
+// keeps its native Messages route. A Responses row keeps its native endpoint on
+// Go, while a Google generate-content row is routed through Go's
+// OpenAI-compatible bridge. Zen rejects both because it advertises neither
+// route.
 func recordFromGatewayEntry(id, provider string, entry map[string]any) (record, bool) {
 	apiName, route, baseURL, ok := gatewayRoute(provider, entry)
 	if !ok {

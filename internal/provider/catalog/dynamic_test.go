@@ -536,7 +536,7 @@ func TestDiscoverGatewayZenKeepsPaidOnly(t *testing.T) {
 
 // TestDiscoverGatewayGoAdmitsNewFreeRoster is the live-roster contract: every
 // callable Go model is kept, including a newly released free model that is in
-// no bundle, and a responses-declared model routed through Go's chat bridge.
+// no bundle, and a responses-declared model keeps its native protocol endpoint.
 func TestDiscoverGatewayGoAdmitsNewFreeRoster(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	const total = 46
@@ -620,8 +620,11 @@ func TestDiscoverGatewayGoAdmitsNewFreeRoster(t *testing.T) {
 	if !subq.Priced || subq.Cost.Input != 0 || subq.Cost.Output != 0 {
 		t.Errorf("SubQ = priced:%v cost:%+v, want verified free pricing", subq.Priced, subq.Cost)
 	}
-	if subq.API != ai.APIOpenAIChatCompletions {
-		t.Errorf("SubQ route = %q, want Go's chat-completions bridge", subq.API)
+	if subq.API != ai.APIOpenAIResponses {
+		t.Errorf("SubQ route = %q, want the native Responses transport", subq.API)
+	}
+	if subq.BaseURL != "https://opencode.ai/inference/go/openai/v1" {
+		t.Errorf("SubQ base = %q, want the declared responses endpoint", subq.BaseURL)
 	}
 
 	entriesOut, _ := SnapshotAll()
@@ -681,5 +684,41 @@ func TestDiscoverGatewayInfersReasoningForSynthesizedModels(t *testing.T) {
 	}
 	if byID["savant-not-reasoning"].Reasoning {
 		t.Error("explicit supported:false was overridden by the family heuristic")
+	}
+}
+
+// TestGatewayRouteHonoursNativeProtocols pins the wire choice per declared
+// protocol: Go speaks Responses natively, bridges generate-content through its
+// chat route, and Zen accepts neither. The distinction is load-bearing because
+// Go's Chat Completions translation delivers an empty tool output to a
+// responses-native model.
+func TestGatewayRouteHonoursNativeProtocols(t *testing.T) {
+	responses := map[string]any{"api": map[string]any{
+		"responses": map[string]any{"base_url": "https://opencode.ai/inference/go/openai/v1"},
+	}}
+	apiName, route, base, ok := gatewayRoute("opencode-go", responses)
+	if !ok {
+		t.Fatal("Go refused a responses-declared model")
+	}
+	if apiName != "openai-responses" || route != "openai-responses" {
+		t.Errorf("responses route = %q/%q, want the native Responses API", apiName, route)
+	}
+	if base != "https://opencode.ai/inference/go/openai/v1" {
+		t.Errorf("responses base = %q, want the declared endpoint", base)
+	}
+
+	gemini := map[string]any{"api": map[string]any{
+		"generate-content": map[string]any{"base_url": "https://opencode.ai/inference/go/google/v1beta"},
+	}}
+	apiName, route, base, ok = gatewayRoute("opencode-go", gemini)
+	if !ok || apiName != "openai-completions" || route != "openai-chat-completions" {
+		t.Fatalf("generate-content route = %q/%q ok=%v, want the Go chat bridge", apiName, route, ok)
+	}
+	if base != "" {
+		t.Errorf("bridged base = %q, want the provider default", base)
+	}
+
+	if _, _, _, ok := gatewayRoute("opencode-zen", responses); ok {
+		t.Error("Zen accepted a Responses-only model it cannot speak")
 	}
 }

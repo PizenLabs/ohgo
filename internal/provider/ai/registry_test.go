@@ -117,6 +117,39 @@ func TestProviderCachingKeysOnBaseURL(t *testing.T) {
 	}
 }
 
+// TestProviderCachingKeysOnProtocol proves one gateway base URL can carry two
+// transports. OpenCode Go serves chat-completions and responses models from the
+// same root; returning the cached chat provider for a responses model would
+// send it to /chat/completions and lose its tool output.
+func TestProviderCachingKeysOnProtocol(t *testing.T) {
+	registry := NewRegistry()
+	registry.SetAPIKey("opencode-go", "test-key")
+
+	chat := testOpenAIModel()
+	chat.Provider = "opencode-go"
+	chat.BaseURL = "https://opencode.ai/inference/go/openai/v1"
+	chatProvider, err := registry.ProviderFor(chat)
+	if err != nil {
+		t.Fatalf("ProviderFor(chat): %v", err)
+	}
+	if _, ok := chatProvider.(*OpenAIProvider); !ok {
+		t.Fatalf("chat provider = %T, want *OpenAIProvider", chatProvider)
+	}
+
+	responses := chat
+	responses.API = APIOpenAIResponses
+	responsesProvider, err := registry.ProviderFor(responses)
+	if err != nil {
+		t.Fatalf("ProviderFor(responses): %v", err)
+	}
+	if _, ok := responsesProvider.(*OpenAIResponsesProvider); !ok {
+		t.Fatalf("responses provider = %T, want *OpenAIResponsesProvider", responsesProvider)
+	}
+	if chatProvider == responsesProvider {
+		t.Fatal("one provider instance served both wire protocols")
+	}
+}
+
 // TestUnknownAPIHasNoProvider keeps the failure at resolve time rather than
 // call time: a model whose protocol this build cannot speak must not reach a
 // request.
