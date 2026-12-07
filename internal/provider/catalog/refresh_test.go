@@ -200,3 +200,38 @@ func TestEmptyLiveRosterPreservesCache(t *testing.T) {
 		t.Errorf("cache after empty response = %+v, want the previous sync intact", state)
 	}
 }
+
+// TestRefreshProvidersPersistsNewGoFreeModel proves a Ctrl+R refresh writes
+// the synthesized opencode-go roster to the disk cache: a later read with a
+// dead network still serves SubQ Savant 1.4 Free, marked free.
+func TestRefreshProvidersPersistsNewGoFreeModel(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"subq-savant-1.4-free","name":"SubQ Savant 1.4 Free",
+			"limit":{"context":4194304,"output":4194304},
+			"modalities":{"input":["text","image/png","application/pdf"]},
+			"cost":{"text":{"input":{"price":0},"output":{"price":0}}},
+			"api":{"responses":{"base_url":"https://opencode.ai/inference/go/openai/v1"}}}]}`))
+	}))
+	defer server.Close()
+
+	report := RefreshProviders(context.Background(), server.Client(), []RefreshTarget{{
+		Provider: "opencode-go", BaseURL: server.URL, APIKey: "k",
+	}})
+	if report.Failed != 0 || report.Providers[0].Models != 1 {
+		t.Fatalf("refresh = %+v, want one live Go model", report)
+	}
+
+	// A dead endpoint must not matter: the fresh cache answers first.
+	models, err := DiscoverModels(context.Background(), nil, "opencode-go", "http://127.0.0.1:9", "k")
+	if err != nil {
+		t.Fatalf("cached DiscoverModels: %v", err)
+	}
+	if len(models) != 1 || models[0].ID != "subq-savant-1.4-free" {
+		t.Fatalf("cached models = %+v, want SubQ persisted", models)
+	}
+	if !models[0].Priced || models[0].Cost.Input != 0 || models[0].Cost.Output != 0 {
+		t.Errorf("persisted SubQ = priced:%v cost:%+v, want free", models[0].Priced, models[0].Cost)
+	}
+}
