@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -275,5 +276,44 @@ func TestPlaneRefreshingIndicator(t *testing.T) {
 	p.state.Plane.Refreshing = true
 	if out := Render(p.state); !strings.Contains(out, "refreshing providers") {
 		t.Errorf("in-flight status missing:\n%s", out)
+	}
+}
+
+// TestPlaneRefreshSurfacesSubQFreeUnderFreeFilter proves the modal path for a
+// newly released Go free model: a 45-row live roster replaces the modal rows,
+// the active "free" query is re-run, and SubQ Savant 1.4 Free is visible
+// without clearing or editing the filter.
+func TestPlaneRefreshSurfacesSubQFreeUnderFreeFilter(t *testing.T) {
+	p := openPlaneProgram(t)
+	p.state.Plane.Providers = append(p.state.Plane.Providers, ProviderRow{
+		ID: "opencode-go", Name: "OpenCode Go",
+	})
+	options := make([]ModelOption, 0, 46)
+	options = append(options, ModelOption{
+		ID: "opencode-go/subq-savant-1.4-free", Provider: "opencode-go",
+		Title: "SubQ Savant 1.4 Free", Name: "SubQ Savant 1.4 Free",
+		Detail: "4.0M ctx · free · remote", Context: 4194304,
+		PriceKnown: true, Free: true,
+		InputModalities: []string{"text", "image"}, ReasoningKnown: true,
+	})
+	for i := 0; i < 44; i++ {
+		options = append(options, ModelOption{
+			ID: fmt.Sprintf("opencode-go/new-go-model-%02d", i), Provider: "opencode-go",
+			Title: fmt.Sprintf("New Go Model %02d", i), Name: fmt.Sprintf("New Go Model %02d", i),
+			Detail: "131k ctx · $0.10/$0.20 per 1M · remote", Context: 131072,
+			PriceKnown: true, InputModalities: []string{"text"}, ReasoningKnown: true,
+		})
+	}
+	p.state.Plane.SetFilter("free")
+	p.Update(modelsRefreshedMsg{seq: p.modelSeq, snapshot: CatalogSnapshot{
+		Options: options, Origin: "live", SyncedAt: time.Now(), Added: 45,
+	}})
+
+	visible := p.state.Plane.VisibleModels()
+	if len(visible) != 1 || visible[0].ID != "opencode-go/subq-savant-1.4-free" {
+		t.Fatalf("visible free models = %+v, want only SubQ Savant 1.4 Free", visible)
+	}
+	if out := Render(p.state); !strings.Contains(out, "SubQ Savant 1.4 Free") {
+		t.Errorf("modal does not render SubQ under the free filter:\n%s", out)
 	}
 }
