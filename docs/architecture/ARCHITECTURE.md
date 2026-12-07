@@ -2191,8 +2191,10 @@ approval, shutting down) are computed per render, never stored.
   restricted to the OpenCode client, while Go keeps every callable model and
   bridges `responses`/Google `generate-content` entries through its
   OpenAI-compatible chat route; only entries declaring no reachable protocol
-  (System One decisions, embeddings) are refused. Pricing presence travels
-  with each record so unknown is never presented as free. `/model` exposes `r`
+  (System One decisions, embeddings) are refused. Synthesized rows infer
+  thinking support from published reasoning metadata or their family name so
+  an explicit effort is not silently dropped. Pricing presence travels with
+  each record so unknown is never presented as free. `/model` exposes `r`
   and `Ctrl+R`, re-runs the active query on refresh, and reports sync telemetry
   in the modal footer. The TUI catalog is one immutable generation behind an
   `atomic.Pointer`: the disk cache is normalized once at startup, stale
