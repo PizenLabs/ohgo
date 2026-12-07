@@ -260,6 +260,15 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 				actionSucceeded = true
 			}
 			if outcome.Result.IsError {
+				// A refused answer plan is the publication protocol's explicit
+				// blocker: it names the missing observation and the permitted
+				// repair. It advances the boundary so the generic breaker
+				// cannot preempt the plan's own bounded attempts. The loop
+				// withdraws the plan once that window is spent, so this is not
+				// an unbounded licence to keep observing.
+				if outcome.Result.FailureClass == agent.ToolFailureAnswerPlan {
+					advanced = true
+				}
 				continue
 			}
 			if outcome.Result.Mutates || (outcome.Authorization != nil && outcome.Authorization.Mutates) {

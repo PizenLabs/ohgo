@@ -474,6 +474,22 @@ func (l *Loop) answerPlanGate(in answerPlanGateInput) answerPlanGateDecision {
 		out.Reason = "answer plan required before publication"
 		out.Directive = strings.TrimSpace(l.cfg.AnswerPlanRequest)
 	}
+	if in.PlanAttempts >= MaxAnswerPlanAttempts && planTool != nil {
+		// The preflight is spent. Leaving the plan tool on the surface let a
+		// host without a projector resubmit the same refused plan for the rest
+		// of the turn grant; the ordinary publication review owns the answer
+		// from here.
+		active := withoutToolNamed(out.Active, AnswerPlanToolName)
+		if len(active) != len(out.Active) {
+			out.Active = active
+			out.Closed = out.Closed || len(out.Active) == 0
+			out.Applied = true
+			if out.Reason != "" {
+				out.Reason += "; "
+			}
+			out.Reason += "answer plan attempt window is spent; publication review owns the answer"
+		}
+	}
 	return out
 }
 
