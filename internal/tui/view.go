@@ -2775,18 +2775,11 @@ func renderToolBody(sb *strings.Builder, tool *ToolEntry, pal *Palette, layout L
 	}
 	if strings.TrimSpace(tool.Diff) != "" {
 		var diff strings.Builder
-		if renderExpandedCodeDiff(&diff, tool, pal, layout) {
-			width := dialogWidth(layout)
+		// The diff renderer owns the caller's gutter and every width budget,
+		// so its rows are already exact. Clamping a finished ANSI row here
+		// would strip the styling that carries add/delete meaning.
+		if renderExpandedCodeDiff(&diff, tool, pal, layout, indent) {
 			for _, line := range entryLines(diff.String()) {
-				if indent != "    " {
-					// The diff renderer owns its base four-space gutter;
-					// replace it so a nested body does not drift right of
-					// its text siblings.
-					line = indent + strings.TrimPrefix(line, "    ")
-					if width > 0 && CellWidth(line) > width {
-						line = TruncateToWidth(line, width)
-					}
-				}
 				sb.WriteString(line + "\n")
 			}
 			return
