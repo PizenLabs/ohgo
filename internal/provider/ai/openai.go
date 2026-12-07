@@ -162,19 +162,7 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request) (*Stream, erro
 	}
 	body.Messages = messages
 	body.Tools = toOpenAITools(req.Tools)
-	if req.ToolChoice.ToolName != "" {
-		body.ToolChoice = map[string]any{
-			"type":     "function",
-			"function": map[string]any{"name": req.ToolChoice.ToolName},
-		}
-	} else {
-		switch req.ToolChoice.Type {
-		case "none":
-			body.ToolChoice = "none"
-		case "any":
-			body.ToolChoice = "required"
-		}
-	}
+	body.ToolChoice, body.Tools = openAIToolChoice(req.Model.Provider, req.ToolChoice, body.Tools)
 
 	headers := map[string]string{}
 	if p.APIKey != "" {
@@ -391,6 +379,55 @@ func openAIAssistantMessage(msg AssistantMessage) openAIMessage {
 	return out
 }
 
+// openAIToolChoice maps the protocol-neutral choice onto the Chat Completions
+// wire shape, returning the choice and the tool list the request should carry.
+//
+// An absent choice is always valid and is what the zero value means. A choice
+// is only sent with at least one offered tool, and never as a malformed
+// object. OpenCode Go's Responses translation rejects a named function choice
+// with "Invalid value for 'tool_choice'" while accepting "required"; it also
+// offers no shape that pins a name. Narrowing the advertised tools to the one
+// named capability and requiring a call preserves the caller's intent exactly,
+// including on the final synthesis turns where the control plane pins the plan
+// or conclusion tool.
+func openAIToolChoice(provider string, choice ToolChoice, tools []openAITool) (any, []openAITool) {
+	if len(tools) == 0 {
+		return nil, nil
+	}
+	if choice.ToolName != "" {
+		index := -1
+		for i, tool := range tools {
+			if tool.Function.Name == choice.ToolName {
+				index = i
+				break
+			}
+		}
+		if index < 0 {
+			// Forcing a capability the request does not offer would ask the
+			// provider to call an unavailable tool.
+			return nil, tools
+		}
+		if provider == "opencode-go" {
+			return "required", []openAITool{tools[index]}
+		}
+		return map[string]any{
+			"type":     "function",
+			"function": map[string]any{"name": choice.ToolName},
+		}, tools
+	}
+	switch choice.Type {
+	case "none":
+		return "none", tools
+	case "any":
+		return "required", tools
+	default:
+		// "auto" and the zero value let the model decide. Omitting the field
+		// is the canonical representation on every compatible endpoint.
+		return nil, tools
+	}
+}
+
+// toOpenAITools converts tool specs to the wire shape.
 func toOpenAITools(specs []ToolSpec) []openAITool {
 	if len(specs) == 0 {
 		return nil
