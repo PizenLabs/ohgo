@@ -329,6 +329,20 @@ func (t *ToolEntry) Duration() time.Duration {
 	return t.durationAt(time.Now())
 }
 
+// revealsArtifact reports whether the compact row hides content the call
+// produced: a unified diff, or a chart. It is the one behavioural rule for
+// default disclosure, so a standalone block, a batch node, and a reopened
+// tree all agree without branching on a tool name or a fixed size.
+func (t *ToolEntry) revealsArtifact() bool {
+	if t == nil {
+		return false
+	}
+	if t.Chart != nil {
+		return true
+	}
+	return t.Status == ToolDone && strings.TrimSpace(t.Diff) != ""
+}
+
 // durationAt measures a call against the presentation clock. A running call
 // uses now so geometry and the rendered elapsed value come from one instant;
 // a terminal call keeps its measured end and never grows with render time.
@@ -1544,17 +1558,6 @@ func (s *State) Apply(event Event) {
 		tool.Operation = e.Operation
 		tool.Truncated = e.Truncated
 		tool.Chart = e.Chart
-		if e.Chart != nil {
-			// A chart is the artifact the call produced, not hidden detail.
-			// Expansion remains presentation-only and never re-executes.
-			tool.Expanded = true
-		}
-		if strings.TrimSpace(e.Diff) != "" && !e.IsError {
-			// The diff is the artifact of a change: the user needs to see what
-			// was rewritten without hunting for a key. The renderer bounds the
-			// rows, so a large edit cannot flood the transcript.
-			tool.Expanded = true
-		}
 		switch {
 		case e.Guarded:
 			tool.Status = ToolGuarded
@@ -1565,6 +1568,16 @@ func (s *State) Apply(event Event) {
 		default:
 			tool.Status = ToolDone
 		}
+		if tool.revealsArtifact() {
+			// A diff or chart is the artifact of the call, not hidden detail.
+			// The renderer bounds the rows, so a large edit cannot flood the
+			// transcript. The same rule opens a batch that contains it, or the
+			// diff would be invisible behind a collapsed footer.
+			tool.Expanded = true
+			if tool.run != nil {
+				tool.run.isOpen = true
+			}
+		}
 		if tool.run != nil {
 			// Record the authority the batch actually ended under. A
 			// workspace transition between calls is data, not an authority
@@ -1573,12 +1586,6 @@ func (s *State) Apply(event Event) {
 				tool.run.phaseStart = s.Status.Workspace
 			}
 			tool.run.phaseEnd = s.Status.Workspace
-			if e.Chart != nil {
-				// The chart is the artifact this call produced. Opening the
-				// batch is presentation-only and reveals the already-rendered
-				// body; it never re-executes the call.
-				tool.run.isOpen = true
-			}
 		}
 		s.bumpEntry(idx)
 		s.bumpToolRun(tool.run)
@@ -1599,11 +1606,14 @@ func (s *State) Apply(event Event) {
 			if tool.run != nil && len(tool.run.members) > 1 &&
 				toolRunGroupEligible(*s, tool.run) {
 				tool.run.isOpen = !tool.run.isOpen
-				// A tree opens with every node compact. Node bodies are a
-				// second disclosure layer, never an automatic consequence of
-				// rendering the tree.
-				for _, member := range tool.run.members {
-					member.Expanded = false
+				// A tree opens with each node at its own disclosure default:
+				// artifact bodies (a diff or chart) are the content the call
+				// produced, while ordinary output stays compact until asked
+				// for. This is a projection rule, never execution state.
+				if tool.run.isOpen {
+					for _, member := range tool.run.members {
+						member.Expanded = member.revealsArtifact()
+					}
 				}
 				s.bumpToolRun(tool.run)
 				return
