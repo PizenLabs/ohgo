@@ -488,3 +488,153 @@ func TestBundledOpenCodeGatewaysUseTheConsoleEndpoints(t *testing.T) {
 		}
 	}
 }
+
+// TestDiscoverGatewayZenKeepsPaidOnly pins the Zen admission policy: its
+// free tier is restricted to the OpenCode client, so both name-marked and
+// zero-priced free rows are hidden, while a paid callable row remains.
+func TestDiscoverGatewayZenKeepsPaidOnly(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"data":[
+			{"id":"zen-paid","name":"Zen Paid",
+			 "limit":{"context":200000,"output":64000},
+			 "modalities":{"input":["text"]},
+			 "cost":{"text":{"input":{"price":1},"output":{"price":2}}},
+			 "api":{"chat-completions":{"base_url":"https://example.test/v1"}}},
+			{"id":"zen-named-free","name":"Zen Named Free",
+			 "limit":{"context":200000,"output":64000},
+			 "modalities":{"input":["text"]},
+			 "cost":{"text":{"input":{"price":1},"output":{"price":2}}},
+			 "api":{"chat-completions":{"base_url":"https://example.test/v1"}}},
+			{"id":"zen-zero","name":"Zen Zero",
+			 "limit":{"context":200000,"output":64000},
+			 "modalities":{"input":["text"]},
+			 "cost":{"text":{"input":{"price":0},"output":{"price":0}}},
+			 "api":{"chat-completions":{"base_url":"https://example.test/v1"}}}
+		]}`)
+	}))
+	defer server.Close()
+
+	models, err := DiscoverModels(context.Background(), server.Client(), "opencode-zen", server.URL, "k")
+	if err != nil {
+		t.Fatalf("DiscoverModels: %v", err)
+	}
+	ids := map[string]bool{}
+	for _, model := range models {
+		ids[model.ID] = true
+	}
+	if !ids["zen-paid"] {
+		t.Error("a paid Zen model was hidden")
+	}
+	for _, hidden := range []string{"zen-named-free", "zen-zero"} {
+		if ids[hidden] {
+			t.Errorf("free Zen model %q was exposed", hidden)
+		}
+	}
+}
+
+// TestDiscoverGatewayGoAdmitsNewFreeRoster is the live-roster contract: every
+// callable Go model is kept, including a newly released free model that is in
+// no bundle, and a responses-declared model routed through Go's chat bridge.
+func TestDiscoverGatewayGoAdmitsNewFreeRoster(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const total = 46
+	entries := make([]map[string]any, 0, total)
+	entries = append(entries, map[string]any{
+		"id":   "subq-savant-1.4-free",
+		"name": "SubQ Savant 1.4 Free",
+		"type": "chat",
+		"limit": map[string]any{
+			"context": 4194304,
+			"output":  4194304,
+		},
+		"modalities": map[string]any{"input": []any{"text", "image/png", "application/pdf"}},
+		"cost": map[string]any{"text": map[string]any{
+			"input":  map[string]any{"price": 0},
+			"output": map[string]any{"price": 0},
+		}},
+		"api": map[string]any{"responses": map[string]any{
+			"base_url": "https://opencode.ai/inference/go/openai/v1",
+		}},
+	})
+	routes := []map[string]any{
+		nil,
+		{"responses": map[string]any{"base_url": "https://opencode.ai/inference/go/openai/v1"}},
+		{"generate-content": map[string]any{"base_url": "https://opencode.ai/inference/go/google/v1beta"}},
+		{"chat-completions": map[string]any{"base_url": "https://opencode.ai/inference/go/openai/v1"}},
+	}
+	for i := 0; len(entries) < total; i++ {
+		entry := map[string]any{
+			"id":   fmt.Sprintf("new-go-model-%02d", i),
+			"name": fmt.Sprintf("New Go Model %02d", i),
+			"type": "chat",
+		}
+		// Some rows carry a full Console shape, others only an id. Both must
+		// be admitted: metadata absence is not a reason to hide a live model.
+		if i%3 != 0 {
+			entry["limit"] = map[string]any{"context": 131072, "output": 16384}
+			entry["modalities"] = map[string]any{"input": []any{"text"}}
+			entry["cost"] = map[string]any{"text": map[string]any{
+				"input":  map[string]any{"price": 0.1},
+				"output": map[string]any{"price": 0.2},
+			}}
+		}
+		if route := routes[i%len(routes)]; route != nil {
+			entry["api"] = route
+		}
+		entries = append(entries, entry)
+	}
+	raw, err := json.Marshal(map[string]any{"data": entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/models" {
+			t.Errorf("path = %q, want the direct upstream roster", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(raw)
+	}))
+	defer server.Close()
+
+	models, err := DiscoverModels(context.Background(), server.Client(), "opencode-go", server.URL, "k")
+	if err != nil {
+		t.Fatalf("DiscoverModels: %v", err)
+	}
+	if len(models) != total {
+		t.Fatalf("models = %d, want all %d live ids", len(models), total)
+	}
+	var subq ai.Model
+	foundSubq := false
+	for _, model := range models {
+		if model.ID != "subq-savant-1.4-free" {
+			continue
+		}
+		foundSubq = true
+		subq = model
+	}
+	if !foundSubq {
+		t.Fatal("SubQ Savant 1.4 Free was dropped from the live roster")
+	}
+	if !subq.Priced || subq.Cost.Input != 0 || subq.Cost.Output != 0 {
+		t.Errorf("SubQ = priced:%v cost:%+v, want verified free pricing", subq.Priced, subq.Cost)
+	}
+	if subq.API != ai.APIOpenAIChatCompletions {
+		t.Errorf("SubQ route = %q, want Go's chat-completions bridge", subq.API)
+	}
+
+	entriesOut, _ := SnapshotAll()
+	foundSnapshot := false
+	for _, entry := range entriesOut {
+		if entry.Model.Provider == "opencode-go" && entry.Model.ID == "subq-savant-1.4-free" {
+			foundSnapshot = true
+			if !entry.PriceKnown || !entry.Free {
+				t.Errorf("snapshot SubQ = known:%v free:%v, want verified free", entry.PriceKnown, entry.Free)
+			}
+		}
+	}
+	if !foundSnapshot {
+		t.Error("SubQ is missing from the merged snapshot")
+	}
+}

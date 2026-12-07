@@ -161,6 +161,50 @@ func discoverGateway(ctx context.Context, client *http.Client, provider, baseURL
 	return out, nil
 }
 
+// gatewayPolicy is the provider-scoped admission contract. It exists because
+// the two OpenCode gateways are not interchangeable: Zen hides its
+// client-restricted free tier, while Go fronts both paid and free models
+// through one OpenAI-compatible chat endpoint.
+type gatewayPolicy struct {
+	// allowFree reports free models are callable through this provider.
+	allowFree bool
+	// bridged names upstream protocols the provider's chat route can serve
+	// even though this build has no native adapter for that envelope.
+	bridged map[string]struct{}
+}
+
+var (
+	// opencodeZenPolicy hides the client-restricted free tier.
+	opencodeZenPolicy = gatewayPolicy{}
+	// opencodeGoPolicy admits free models and bridges the upstream envelopes
+	// its OpenAI-compatible route translates.
+	opencodeGoPolicy = gatewayPolicy{
+		allowFree: true,
+		bridged: map[string]struct{}{
+			"responses":        {},
+			"generate-content": {},
+		},
+	}
+)
+
+// gatewayPolicyFor returns the admission policy for one gateway provider.
+//
+// Go bridges Responses and Google generate-content calls through its
+// OpenAI-compatible route; Zen does not. Neither has an adapter for System One
+// decisions or embeddings, so an entry that declares only those is rejected.
+func gatewayPolicyFor(provider string) gatewayPolicy {
+	if provider == "opencode-go" {
+		return opencodeGoPolicy
+	}
+	return opencodeZenPolicy
+}
+
+// excludes reports a row this provider cannot offer. Zen's free tier is
+// restricted to the OpenCode client; Go serves free models to outside clients.
+func (p gatewayPolicy) excludes(rec record) bool {
+	return !p.allowFree && rec.Priced && freeRecord(rec)
+}
+
 // gatewayRecord resolves one upstream gateway entry, preferring the facts the
 // entry itself publishes, then bundled facts for the same id, and finally a
 // synthesized text model so an unknown id still appears in the picker.
@@ -170,7 +214,7 @@ func gatewayRecord(id, provider string, entry map[string]any, bundled map[string
 	}
 	// An entry that names only an unsupported envelope cannot be called by
 	// this build; synthesizing a chat route would send a request it rejects.
-	if !gatewayAPISupported(entry) {
+	if !gatewayAPISupported(provider, entry) {
 		return record{}, false
 	}
 	rich := recordFromOpenRouterEntry(id, provider, entry)
@@ -185,15 +229,47 @@ func gatewayRecord(id, provider string, entry map[string]any, bundled map[string
 	return synthesizedGatewayRecord(id, provider, entry), true
 }
 
-// gatewayAPISupported reports whether an explicitly declared protocol set
-// contains a route this build implements. An entry that declares no api map
-// is a minimal/OpenRouter row and keeps the gateway's default route.
-func gatewayAPISupported(entry map[string]any) bool {
+// gatewayAPISupported reports whether an explicitly declared protocol set can
+// be reached through this provider. An entry that declares no api map is a
+// minimal/OpenRouter row and keeps the gateway's default route.
+func gatewayAPISupported(provider string, entry map[string]any) bool {
+	_, _, _, ok := gatewayRoute(provider, entry)
+	return ok
+}
+
+// gatewayRoute resolves the wire route this build will use for an entry.
+//
+// A direct chat-completions or messages declaration keeps its own base URL. A
+// bridged protocol (Go's responses/generate-content) uses the provider's
+// standard OpenAI-compatible base, because the gateway translates it there.
+// An entry with no api map keeps the standard route by default.
+func gatewayRoute(provider string, entry map[string]any) (apiName, route, baseURL string, ok bool) {
 	apis := mapOf(entry["api"])
 	if len(apis) == 0 {
-		return true
+		return "openai-completions", "openai-chat-completions", "", true
 	}
-	return len(mapOf(apis["chat-completions"])) > 0 || len(mapOf(apis["messages"])) > 0
+	if chat := mapOf(apis["chat-completions"]); len(chat) > 0 {
+		return "openai-completions", "openai-chat-completions", strings.TrimSpace(strOf(chat["base_url"])), true
+	}
+	if messages := mapOf(apis["messages"]); len(messages) > 0 {
+		// AnthropicProvider appends /v1/messages, so the catalog base stops
+		// at the version root rather than repeating it.
+		base := strings.TrimSuffix(strings.TrimRight(strOf(messages["base_url"]), "/"), "/v1")
+		return "anthropic-messages", "", base, true
+	}
+	policy := gatewayPolicyFor(provider)
+	for _, bridged := range []string{"responses", "generate-content"} {
+		if _, declared := apis[bridged]; !declared {
+			continue
+		}
+		if _, supported := policy.bridged[bridged]; supported {
+			// Empty base URL lets the provider's catalog base fill in: the
+			// declared base points at the upstream protocol root, not the
+			// gateway's chat route.
+			return "openai-completions", "openai-chat-completions", "", true
+		}
+	}
+	return "", "", "", false
 }
 
 // gatewayFallbackContext and gatewayFallbackOutput are the conservative facts
@@ -281,27 +357,22 @@ func inferGatewayFree(rec *record) {
 // a free tier restricted to the OpenCode client; Go free models are available
 // to other harnesses.
 func gatewayRosterExcludes(provider string, rec record) bool {
-	return provider == "opencode-zen" && rec.Priced && freeRecord(rec)
+	if provider != "opencode-zen" && provider != "opencode-go" {
+		return false
+	}
+	return gatewayPolicyFor(provider).excludes(rec)
 }
 
 // recordFromGatewayEntry maps the current OpenCode Console model shape.
 //
 // It prefers Chat Completions for a model that names both protocols because
 // that is the transport this build has for OpenAI-family models; an
-// Anthropic-only row keeps its native Messages route. Responses-only and
-// Gemini-only rows are refused rather than mis-routed.
+// Anthropic-only row keeps its native Messages route. Responses and Google
+// generate-content rows are routed through Go's OpenAI-compatible bridge,
+// while Zen rejects them because only Go advertises that translation.
 func recordFromGatewayEntry(id, provider string, entry map[string]any) (record, bool) {
-	apis := mapOf(entry["api"])
-	apiName, route, baseURL := "", "", ""
-	if chat := mapOf(apis["chat-completions"]); len(chat) > 0 {
-		apiName, route = "openai-completions", "openai-chat-completions"
-		baseURL = strings.TrimSpace(strOf(chat["base_url"]))
-	} else if messages := mapOf(apis["messages"]); len(messages) > 0 {
-		apiName = "anthropic-messages"
-		// AnthropicProvider appends /v1/messages, so the catalog base stops at
-		// the version root rather than repeating it.
-		baseURL = strings.TrimSuffix(strings.TrimRight(strOf(messages["base_url"]), "/"), "/v1")
-	} else {
+	apiName, route, baseURL, ok := gatewayRoute(provider, entry)
+	if !ok {
 		return record{}, false
 	}
 
