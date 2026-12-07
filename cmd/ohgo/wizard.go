@@ -164,10 +164,14 @@ func runSessionWizard(cmd *cobra.Command, opts options, registry *ai.Registry, o
 	})
 	program.SetConnectHooks(connectHooks(held))
 	program.SetModelLister(func() []string { return modelRefs(held.registry) })
+	held.primeCatalog()
 	program.SetCatalogHooks(tui.CatalogHooks{
-		Snapshot: func() tui.CatalogSnapshot { return catalogSnapshot(held.registry) },
+		Snapshot: held.catalogSnapshot,
 		Refresh: func(ctx context.Context, seq int) tea.Cmd {
 			return refreshModelCatalog(ctx, held, seq)
+		},
+		Warm: func(ctx context.Context, seq int) tea.Cmd {
+			return warmModelCatalog(ctx, held, seq)
 		},
 	})
 	program.SetModelControl(tui.ModelControlHooks{

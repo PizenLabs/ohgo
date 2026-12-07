@@ -582,10 +582,14 @@ func runSession(cmd *cobra.Command, args []string) error {
 		})
 		program.SetConnectHooks(connectHooks(held))
 		program.SetModelLister(func() []string { return modelRefs(held.registry) })
+		held.primeCatalog()
 		program.SetCatalogHooks(tui.CatalogHooks{
-			Snapshot: func() tui.CatalogSnapshot { return catalogSnapshot(held.registry) },
+			Snapshot: held.catalogSnapshot,
 			Refresh: func(ctx context.Context, seq int) tea.Cmd {
 				return refreshModelCatalog(ctx, held, seq)
+			},
+			Warm: func(ctx context.Context, seq int) tea.Cmd {
+				return warmModelCatalog(ctx, held, seq)
 			},
 		})
 		// The model control plane: the provider pane, the role assignments,

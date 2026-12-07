@@ -7,6 +7,22 @@ immutable.
 
 ### Fixed
 
+- OpenCode Go no longer forwards a named `tool_choice` that its Responses
+  translation rejects with `Invalid value for 'tool_choice'`. A pinned tool is
+  advertised alone and sent as `"required"`, preserving the control plane's
+  forced plan/conclusion transition. Empty tool surfaces omit both `tools` and
+  `tool_choice`, and malformed or unoffered names are never serialized.
+- OpenCode Go tool continuations no longer fail upstream validation with
+  `input/N/output: must be string`. Tool results for that gateway travel in
+  the Responses-style `output` string (with an explicit empty `content`) and
+  omit the optional name that translated Google models reject. Call ids stay
+  paired across parallel calls, including empty results.
+- Newly discovered gateway models infer thinking support from published
+  reasoning metadata or their family name, so an explicit effort is sent
+  instead of suppressed. The OpenAI-compatible stream also publishes
+  `delta.thought`, visible reasoning-detail summaries, and inline
+  `<think>...</think>` blocks as TUI thought events, including tags split
+  across SSE deltas.
 - Shell-only mutations now reach completion evidence in both the durable TUI
   and the stateless `ohgo run` path. A verify command check opens the journal;
   the headless projector folds the journal diff in before the verdict. Runtime
@@ -96,6 +112,25 @@ immutable.
 
 ### Changed
 
+- `/model` can force-refresh provider rosters with `Ctrl+R` anywhere in the
+  dialog or `r` on the provider/model lists. A successful live fetch now
+  replaces that provider's cached roster authoritatively, so upstream-removed
+  models disappear; a failed fetch preserves the previous rows and is counted
+  in the footer status. The modal shows sync time and added/removed counts in
+  place of the static "live catalog" label, and a pruned active or role-bound
+  model is marked unavailable without rewriting configuration. A refresh
+  re-runs the active Search / Filter query and clamps the cursor, so a newly
+  discovered free model appears without clearing the query.
+- OpenCode Go and Zen discovery reads the gateway's own `/models` endpoint and
+  synthesizes a callable row for every upstream id, including ids absent from
+  bundled metadata. Admission is provider-scoped: Zen stays paid-only, while
+  Go keeps every callable model and routes `responses` and Google
+  `generate-content` entries through its OpenAI-compatible chat bridge, so
+  newly released free models such as SubQ Savant 1.4 Free appear after
+  `Ctrl+R`. Rows priced at zero, or named with the gateway's `free` convention,
+  are verified free. The TUI catalog is normalized once into an immutable
+  atomic snapshot, stale providers revalidate after the first frame, and
+  per-row lowercase search text is precomputed for instant filtering.
 - A tool-less terminal turn now ends with a runtime-authored
   `UNRESOLVED` conclusion that states what completed, what is blocked, and the
   next concrete step. A missing-baseline stall keeps the check surface open for

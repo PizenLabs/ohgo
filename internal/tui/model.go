@@ -2460,6 +2460,10 @@ func (s *State) Apply(event Event) {
 			s.Plane.Loading = false
 			s.Plane.Refreshing = false
 			s.Plane.Stale = false
+			s.Plane.SyncedAt = e.Snapshot.SyncedAt
+			s.Plane.SyncAdded = e.Snapshot.Added
+			s.Plane.SyncRemoved = e.Snapshot.Removed
+			s.Plane.SyncFailed = e.Snapshot.Failed
 			if len(e.Snapshot.Options) > 0 {
 				if !sameModelOptions(s.Plane.Models, e.Snapshot.Options) {
 					s.Plane.SetModels(e.Snapshot.Options)
@@ -2467,8 +2471,14 @@ func (s *State) Apply(event Event) {
 				if e.Snapshot.Origin != "" {
 					s.Plane.Origin = e.Snapshot.Origin
 				}
+				// The refreshed roster decides availability. Print the warning
+				// but never rewrite the active model or a role binding.
+				s.Plane.ActiveMissing = e.MissingActive
 			}
 			s.Plane.ErrMsg = e.Err
+			// Re-run the active provider scope and query against the rows that
+			// just arrived, and clamp every cursor to the new slice lengths.
+			s.Plane.ReconcileAfterRefresh()
 			// A refresh replaces the rows the variant options point at, so
 			// an open prompt cannot survive it: cancel and say why rather
 			// than confirming a stale row.
@@ -6042,6 +6052,16 @@ type ModelPlaneOpened struct {
 	Origin string
 	// Stale reports cached rows shown while a refresh runs.
 	Stale bool
+	// SyncedAt is the newest successful provider fetch behind the roster.
+	SyncedAt time.Time
+	// Added and Removed are the latest sync's roster differences.
+	Added   int
+	Removed int
+	// Failed counts providers whose latest refresh failed.
+	Failed int
+	// ActiveMissing names the runtime's active model when the opening roster
+	// no longer lists it. It is displayed, never used to rewrite config.
+	ActiveMissing string
 }
 
 func (ModelPlaneOpened) eventKind() string { return "model_plane_opened" }
@@ -6812,6 +6832,20 @@ type ModelOption struct {
 	// source said nothing, so the UI renders "unknown", never
 	// "unsupported".
 	ReasoningKnown bool
+
+	// searchBlob is the lowercase match corpus, built once when the snapshot
+	// is assembled. Keypress filtering must not lowercase and concatenate
+	// every row again; empty falls back to building it on demand for rows
+	// constructed outside a snapshot.
+	searchBlob string
+}
+
+// indexModelSearch precomputes each row's lowercase match corpus in place.
+// It runs when a roster is built or replaced, never on the keypress path.
+func indexModelSearch(options []ModelOption) {
+	for i := range options {
+		options[i].searchBlob = modelSearchCorpus(options[i])
+	}
 }
 
 // sameModelOptions reports whether two rosters are indistinguishable to the
@@ -6854,6 +6888,24 @@ type CatalogSnapshot struct {
 	// Stale reports the rows predate a refresh in flight: show them, but
 	// say they are stale.
 	Stale bool
+	// SyncedAt is the newest successful provider fetch behind the rows.
+	// Zero means no provider has ever synced.
+	SyncedAt time.Time
+	// Added and Removed are the provider roster differences from the latest
+	// sync. They are what a refresh actually changed.
+	Added   int
+	Removed int
+	// Failed counts providers whose latest forced refresh failed. A failure
+	// preserves that provider's previous rows.
+	Failed int
+}
+
+// PrepareSearch precomputes every row's lowercase match corpus. The snapshot
+// producer calls it once, so filtering a keystroke only scans precomputed
+// strings instead of rebuilding them.
+func (s CatalogSnapshot) PrepareSearch() CatalogSnapshot {
+	indexModelSearch(s.Options)
+	return s
 }
 
 // ModelsRefreshed swaps the model picker's roster for fresh catalog data.
@@ -6869,6 +6921,11 @@ type ModelsRefreshed struct {
 	// Err carries failure as text; empty means success. A failure keeps
 	// the cached rows and records the reason on the picker.
 	Err string
+	// MissingActive names the runtime's active model when the refreshed
+	// roster no longer lists it. The selection is never rewritten: the
+	// plane marks it unavailable instead. Empty means it is still listed
+	// or no roster arrived.
+	MissingActive string
 }
 
 func (ModelsRefreshed) eventKind() string { return "models_refreshed" }

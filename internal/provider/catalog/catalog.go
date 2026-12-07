@@ -459,8 +459,15 @@ func ThinkingFor(ref string) *Thinking {
 	if !ok || provider == "" || id == "" {
 		return nil
 	}
-	if rec, found := findCachedRecord(provider, id); found {
-		return rec.Thinking
+	// A live roster is authoritative: a model upstream no longer lists has no
+	// facts here even when an old bundled row still carries them.
+	if roster, discovered := authoritativeRoster(provider); discovered {
+		for _, rec := range roster {
+			if rec.ID == id {
+				return rec.Thinking
+			}
+		}
+		return nil
 	}
 	doc, err := load()
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -658,5 +659,269 @@ func TestOpenAIReasoningSendsTheNativeEffort(t *testing.T) {
 	}
 	if !strings.Contains(*captured, `"reasoning_effort":"high"`) {
 		t.Fatalf("request did not carry the native effort:\n%s", *captured)
+	}
+}
+
+// TestOpenAIGoToolResultsUseOutputString pins the OpenCode Go shim contract:
+// its Chat Completions translator validates a Responses-style output string and
+// rejects a non-empty content on the same tool message. Parallel results must
+// still carry their exact call ids and a string output even when empty.
+func TestOpenAIGoToolResultsUseOutputString(t *testing.T) {
+	messages := []Message{
+		UserMessage{Content: []ContentBlock{TextContent{Text: "run both"}}},
+		AssistantMessage{Content: []ContentBlock{
+			ToolCall{ID: "call_a", Name: "ls", Arguments: map[string]any{"path": "."}},
+			ToolCall{ID: "call_b", Name: "structure", Arguments: map[string]any{"path": "."}},
+		}},
+		ToolResultMessage{ToolCallID: "call_a", ToolName: "ls", Content: []ContentBlock{TextContent{Text: "a.go"}}},
+		ToolResultMessage{ToolCallID: "call_b", ToolName: "structure"},
+	}
+	converted, err := toOpenAIMessagesFor("opencode-go", messages, nil)
+	if err != nil {
+		t.Fatalf("toOpenAIMessagesFor: %v", err)
+	}
+	if len(converted) != 4 {
+		t.Fatalf("messages = %d, want 4", len(converted))
+	}
+	raw, err := json.Marshal(converted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire []map[string]any
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []struct {
+		id     string
+		output string
+	}{
+		{"call_a", "a.go"},
+		{"call_b", ""},
+	} {
+		msg := wire[i+2]
+		if msg["tool_call_id"] != want.id {
+			t.Errorf("tool[%d] call id = %#v, want %q", i, msg["tool_call_id"], want.id)
+		}
+		output, ok := msg["output"].(string)
+		if !ok || output != want.output {
+			t.Errorf("tool[%d] output = %#v, want non-null string %q", i, msg["output"], want.output)
+		}
+		if content, exists := msg["content"]; !exists || content != "" {
+			t.Errorf("tool[%d] content = %#v, want explicit empty string", i, content)
+		}
+		if _, named := msg["name"]; named {
+			t.Errorf("tool[%d] sent name; the Go bridge rejects it on translated models", i)
+		}
+	}
+}
+
+// TestOpenAIStreamPublishesGatewayThoughtChannels proves newly discovered
+// models do not need Thinking predeclared: thought, structured reasoning
+// details, and inline <think> blocks all reach the thinking hook.
+func TestOpenAIStreamPublishesGatewayThoughtChannels(t *testing.T) {
+	cases := []struct {
+		name      string
+		chunks    []string
+		wantThink string
+		wantText  string
+	}{
+		{
+			name:      "thought field",
+			chunks:    []string{`{"thought":"deliberate "}`, `{"thought":"answer"}`},
+			wantThink: "deliberate answer",
+		},
+		{
+			name:      "reasoning details text",
+			chunks:    []string{`{"reasoning_details":[{"type":"reasoning.text","text":"summary"}]}`},
+			wantThink: "summary",
+		},
+		{
+			name:      "inline think split across deltas",
+			chunks:    []string{`{"content":"<think"}`, `{"content":">inline</think"}`, `{"content":">answer"}`},
+			wantThink: "inline",
+			wantText:  "answer",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var body strings.Builder
+			for _, delta := range tc.chunks {
+				fmt.Fprintf(&body, "data: {\"choices\":[{\"index\":0,\"delta\":%s}]}\n\n", delta)
+			}
+			body.WriteString("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			server, _ := sseServer(t, body.String(), 0)
+			provider := &OpenAIProvider{APIKey: "sk-test", BaseURL: server.URL}
+			stream, err := provider.Stream(context.Background(), Request{
+				Model:     testOpenAIModel(),
+				Messages:  []Message{UserMessage{Content: []ContentBlock{TextContent{Text: "hi"}}}},
+				MaxTokens: 1024,
+			})
+			if err != nil {
+				t.Fatalf("Stream: %v", err)
+			}
+			var thinking, text strings.Builder
+			msg, err := DrainStreamHooks(context.Background(), NormalizeStream(context.Background(), stream, NormalizeOptions{}), DrainHooks{
+				OnText:     func(delta string) { text.WriteString(delta) },
+				OnThinking: func(delta string) { thinking.WriteString(delta) },
+			})
+			if err != nil {
+				t.Fatalf("DrainStreamHooks: %v", err)
+			}
+			if thinking.String() != tc.wantThink {
+				t.Errorf("thinking = %q, want %q", thinking.String(), tc.wantThink)
+			}
+			if text.String() != tc.wantText {
+				t.Errorf("text = %q, want %q", text.String(), tc.wantText)
+			}
+			if msg.ThinkingText() != tc.wantThink || msg.Text() != tc.wantText {
+				t.Errorf("message = thinking %q text %q", msg.ThinkingText(), msg.Text())
+			}
+		})
+	}
+}
+
+// TestOpenAIToolChoiceWireShape pins the outbound tool_choice contract. The
+// OpenCode Go gateway rejects a named Chat Completions choice from its
+// Responses translation, while accepting "required"; the request therefore
+// narrows the offered tools to the pinned capability and requires a call.
+func TestOpenAIToolChoiceWireShape(t *testing.T) {
+	specs := []ToolSpec{
+		{Name: "ls", Description: "list", Parameters: json.RawMessage(`{"type":"object"}`)},
+		{Name: "bash", Description: "run", Parameters: json.RawMessage(`{"type":"object"}`)},
+	}
+	cases := []struct {
+		name       string
+		provider   string
+		choice     ToolChoice
+		tools      []ToolSpec
+		wantChoice any
+		wantTools  []string
+	}{
+		{name: "go zero choice omits field", provider: "opencode-go", tools: specs, wantTools: []string{"ls", "bash"}},
+		{name: "go auto omits field", provider: "opencode-go", choice: ToolChoiceAuto, tools: specs, wantTools: []string{"ls", "bash"}},
+		{name: "go none is accepted", provider: "opencode-go", choice: ToolChoiceNone, tools: specs, wantChoice: "none", wantTools: []string{"ls", "bash"}},
+		{name: "go any becomes required", provider: "opencode-go", choice: ToolChoiceAny, tools: specs, wantChoice: "required", wantTools: []string{"ls", "bash"}},
+		{name: "go named tool narrows and requires", provider: "opencode-go", choice: ToolChoice{Type: "tool", ToolName: "bash"}, tools: specs, wantChoice: "required", wantTools: []string{"bash"}},
+		{name: "go unoffered tool is not forced", provider: "opencode-go", choice: ToolChoice{Type: "tool", ToolName: "read"}, tools: specs, wantTools: []string{"ls", "bash"}},
+		{name: "go malformed named choice is omitted", provider: "opencode-go", choice: ToolChoice{Type: "tool"}, tools: specs, wantTools: []string{"ls", "bash"}},
+		{name: "go empty tools omit both", provider: "opencode-go", choice: ToolChoiceNone, wantTools: nil},
+		{name: "standard named choice keeps nested shape", provider: "openai", choice: ToolChoice{Type: "tool", ToolName: "ls"}, tools: specs, wantChoice: map[string]any{"type": "function", "function": map[string]any{"name": "ls"}}, wantTools: []string{"ls", "bash"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server, captured := sseServer(t, "data: [DONE]\n\n", 0)
+			model := testOpenAIModel()
+			model.Provider = tc.provider
+			provider := &OpenAIProvider{APIKey: "sk-test", BaseURL: server.URL}
+			stream, err := provider.Stream(context.Background(), Request{
+				Model:      model,
+				Messages:   []Message{UserMessage{Content: []ContentBlock{TextContent{Text: "hi"}}}},
+				Tools:      tc.tools,
+				ToolChoice: tc.choice,
+				MaxTokens:  64,
+			})
+			if err != nil {
+				t.Fatalf("Stream: %v", err)
+			}
+			if _, err := stream.Result(); err != nil {
+				t.Fatalf("Result: %v", err)
+			}
+			var body map[string]any
+			if err := json.Unmarshal([]byte(*captured), &body); err != nil {
+				t.Fatalf("decode request: %v\n%s", err, *captured)
+			}
+			gotChoice, present := body["tool_choice"]
+			if tc.wantChoice == nil {
+				if present {
+					t.Fatalf("tool_choice = %#v, want omitted", gotChoice)
+				}
+			} else if !reflect.DeepEqual(gotChoice, tc.wantChoice) {
+				t.Fatalf("tool_choice = %#v, want %#v", gotChoice, tc.wantChoice)
+			}
+			rawTools, _ := body["tools"].([]any)
+			var names []string
+			for _, raw := range rawTools {
+				tool, _ := raw.(map[string]any)
+				function, _ := tool["function"].(map[string]any)
+				name, _ := function["name"].(string)
+				names = append(names, name)
+			}
+			if !reflect.DeepEqual(names, tc.wantTools) {
+				t.Fatalf("tools = %v, want %v", names, tc.wantTools)
+			}
+		})
+	}
+}
+
+// TestOpenAIGoToolChoiceAfterParallelResults reproduces the failing shape:
+// several tool results are already in the conversation when the control plane
+// pins one tool for the next turn. The outbound request must keep the parallel
+// outputs valid and must not send a named tool_choice the gateway rejects.
+func TestOpenAIGoToolChoiceAfterParallelResults(t *testing.T) {
+	server, captured := sseServer(t, "data: [DONE]\n\n", 0)
+	model := testOpenAIModel()
+	model.Provider = "opencode-go"
+	provider := &OpenAIProvider{APIKey: "sk-test", BaseURL: server.URL}
+	stream, err := provider.Stream(context.Background(), Request{
+		Model: model,
+		Messages: []Message{
+			UserMessage{Content: []ContentBlock{TextContent{Text: "inspect"}}},
+			AssistantMessage{Content: []ContentBlock{
+				ToolCall{ID: "c1", Name: "ls", Arguments: map[string]any{}},
+				ToolCall{ID: "c2", Name: "bash", Arguments: map[string]any{"command": "true"}},
+			}},
+			ToolResultMessage{ToolCallID: "c1", ToolName: "ls", Content: []ContentBlock{TextContent{Text: "index.html"}}},
+			ToolResultMessage{ToolCallID: "c2", ToolName: "bash", Content: []ContentBlock{TextContent{Text: ""}}},
+		},
+		Tools: []ToolSpec{
+			{Name: "ls", Description: "list", Parameters: json.RawMessage(`{"type":"object"}`)},
+			{Name: "bash", Description: "run", Parameters: json.RawMessage(`{"type":"object"}`)},
+		},
+		ToolChoice: ToolChoice{Type: "tool", ToolName: "ls"},
+		MaxTokens:  64,
+	})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	if _, err := stream.Result(); err != nil {
+		t.Fatalf("Result: %v", err)
+	}
+	var body struct {
+		ToolChoice any `json:"tool_choice"`
+		Tools      []struct {
+			Function struct{ Name string } `json:"function"`
+		} `json:"tools"`
+		Messages []struct {
+			Role       string  `json:"role"`
+			ToolCallID string  `json:"tool_call_id"`
+			Content    any     `json:"content"`
+			Output     *string `json:"output"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(*captured), &body); err != nil {
+		t.Fatalf("decode request: %v\n%s", err, *captured)
+	}
+	if body.ToolChoice != "required" {
+		t.Fatalf("tool_choice = %#v, want required", body.ToolChoice)
+	}
+	if len(body.Tools) != 1 || body.Tools[0].Function.Name != "ls" {
+		t.Fatalf("tools = %+v, want only ls", body.Tools)
+	}
+	var results []string
+	for _, message := range body.Messages {
+		if message.Role != "tool" {
+			continue
+		}
+		if message.Output == nil {
+			t.Fatalf("tool %s output = nil, want a string", message.ToolCallID)
+		}
+		if message.Content != "" {
+			t.Fatalf("tool %s content = %#v, want explicit empty string", message.ToolCallID, message.Content)
+		}
+		results = append(results, message.ToolCallID+":"+*message.Output)
+	}
+	want := []string{"c1:index.html", "c2:"}
+	if !reflect.DeepEqual(results, want) {
+		t.Fatalf("tool results = %v, want %v", results, want)
 	}
 }

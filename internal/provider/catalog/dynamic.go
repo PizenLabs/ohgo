@@ -122,13 +122,14 @@ func recordFromOpenRouterEntry(id, provider string, entry map[string]any) record
 	return rec
 }
 
-// discoverGateway fetches an OpenCode gateway roster (zen or go). Entries may
-// be the current Console shape (limit/cost/api maps, used by the public
-// models endpoint), rich OpenRouter-shaped entries, or minimal OpenAI ids.
-// Minimal ids merge with bundled facts by id, because discovery confirms
-// existence while the bundle carries the numbers. A minimal id with no bundled
-// row is skipped: without a context window it cannot feed compaction, and
-// fabricating one would be the silent-wrong-answer class.
+// discoverGateway fetches an OpenCode gateway roster (zen or go) directly from
+// its /models endpoint. Entries may be the current Console shape (limit/cost/
+// api maps, used by the public models endpoint), rich OpenRouter-shaped
+// entries, or minimal OpenAI ids. Bundled facts enrich rows the bundle knows,
+// but they never gate the roster: every id upstream returns is served, and a
+// minimal id with no bundled row is synthesized from documented defaults
+// rather than dropped. A delayed aggregate snapshot must not hide a model the
+// gateway already offers.
 //
 // Free-tier Zen models are dropped. Console serves them only to the OpenCode
 // client; other harnesses get HTTP 403/429 even with a valid API key, so
@@ -146,58 +147,233 @@ func discoverGateway(ctx context.Context, client *http.Client, provider, baseURL
 		if id == "" {
 			continue
 		}
-		if rec, ok := recordFromGatewayEntry(id, provider, entry); ok {
-			if gatewayRosterExcludes(provider, rec) {
-				continue
-			}
-			out = append(out, rec)
+		rec, ok := gatewayRecord(id, provider, entry, bundled)
+		if !ok {
 			continue
 		}
-		rich := recordFromOpenRouterEntry(id, provider, entry)
-		if rich.Context > 0 && rich.MaxTokens > 0 {
-			rich.Provider = provider
-			if gatewayRosterExcludes(provider, rich) {
-				continue
-			}
-			out = append(out, rich)
+		inferGatewayFree(&rec)
+		if gatewayRosterExcludes(provider, rec) {
 			continue
 		}
-		if ref, ok := bundled[id]; ok {
-			if gatewayRosterExcludes(provider, ref) {
-				continue
-			}
-			out = append(out, ref)
-		}
+		out = append(out, rec)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
+}
+
+// gatewayPolicy is the provider-scoped admission contract. It exists because
+// the two OpenCode gateways are not interchangeable: Zen hides its
+// client-restricted free tier, while Go fronts both paid and free models
+// through one OpenAI-compatible chat endpoint.
+type gatewayPolicy struct {
+	// allowFree reports free models are callable through this provider.
+	allowFree bool
+	// bridged names upstream protocols the provider's chat route can serve
+	// even though this build has no native adapter for that envelope.
+	bridged map[string]struct{}
+}
+
+var (
+	// opencodeZenPolicy hides the client-restricted free tier.
+	opencodeZenPolicy = gatewayPolicy{}
+	// opencodeGoPolicy admits free models and bridges the upstream envelopes
+	// its OpenAI-compatible route translates.
+	opencodeGoPolicy = gatewayPolicy{
+		allowFree: true,
+		bridged: map[string]struct{}{
+			"responses":        {},
+			"generate-content": {},
+		},
+	}
+)
+
+// gatewayPolicyFor returns the admission policy for one gateway provider.
+//
+// Go bridges Responses and Google generate-content calls through its
+// OpenAI-compatible route; Zen does not. Neither has an adapter for System One
+// decisions or embeddings, so an entry that declares only those is rejected.
+func gatewayPolicyFor(provider string) gatewayPolicy {
+	if provider == "opencode-go" {
+		return opencodeGoPolicy
+	}
+	return opencodeZenPolicy
+}
+
+// excludes reports a row this provider cannot offer. Zen's free tier is
+// restricted to the OpenCode client; Go serves free models to outside clients.
+func (p gatewayPolicy) excludes(rec record) bool {
+	return !p.allowFree && rec.Priced && freeRecord(rec)
+}
+
+// gatewayRecord resolves one upstream gateway entry, preferring the facts the
+// entry itself publishes, then bundled facts for the same id, and finally a
+// synthesized text model so an unknown id still appears in the picker.
+func gatewayRecord(id, provider string, entry map[string]any, bundled map[string]record) (record, bool) {
+	if rec, ok := recordFromGatewayEntry(id, provider, entry); ok {
+		return rec, true
+	}
+	// An entry that names only an unsupported envelope cannot be called by
+	// this build; synthesizing a chat route would send a request it rejects.
+	if !gatewayAPISupported(provider, entry) {
+		return record{}, false
+	}
+	rich := recordFromOpenRouterEntry(id, provider, entry)
+	if rich.Context > 0 && rich.MaxTokens > 0 {
+		rich.Provider = provider
+		return rich, true
+	}
+	if ref, ok := bundled[id]; ok {
+		ref.Provider = provider
+		return ref, true
+	}
+	return synthesizedGatewayRecord(id, provider, entry), true
+}
+
+// gatewayAPISupported reports whether an explicitly declared protocol set can
+// be reached through this provider. An entry that declares no api map is a
+// minimal/OpenRouter row and keeps the gateway's default route.
+func gatewayAPISupported(provider string, entry map[string]any) bool {
+	_, _, _, ok := gatewayRoute(provider, entry)
+	return ok
+}
+
+// gatewayRoute resolves the wire route this build will use for an entry.
+//
+// A direct chat-completions or messages declaration keeps its own base URL. A
+// bridged protocol (Go's responses/generate-content) uses the provider's
+// standard OpenAI-compatible base, because the gateway translates it there.
+// An entry with no api map keeps the standard route by default.
+func gatewayRoute(provider string, entry map[string]any) (apiName, route, baseURL string, ok bool) {
+	apis := mapOf(entry["api"])
+	if len(apis) == 0 {
+		return "openai-completions", "openai-chat-completions", "", true
+	}
+	if chat := mapOf(apis["chat-completions"]); len(chat) > 0 {
+		return "openai-completions", "openai-chat-completions", strings.TrimSpace(strOf(chat["base_url"])), true
+	}
+	if messages := mapOf(apis["messages"]); len(messages) > 0 {
+		// AnthropicProvider appends /v1/messages, so the catalog base stops
+		// at the version root rather than repeating it.
+		base := strings.TrimSuffix(strings.TrimRight(strOf(messages["base_url"]), "/"), "/v1")
+		return "anthropic-messages", "", base, true
+	}
+	policy := gatewayPolicyFor(provider)
+	for _, bridged := range []string{"responses", "generate-content"} {
+		if _, declared := apis[bridged]; !declared {
+			continue
+		}
+		if _, supported := policy.bridged[bridged]; supported {
+			// Empty base URL lets the provider's catalog base fill in: the
+			// declared base points at the upstream protocol root, not the
+			// gateway's chat route.
+			return "openai-completions", "openai-chat-completions", "", true
+		}
+	}
+	return "", "", "", false
+}
+
+// gatewayFallbackContext and gatewayFallbackOutput are the conservative facts
+// a synthesized gateway row carries. They are not claims about the upstream
+// model; they keep compaction and output limits usable until the provider
+// publishes precise values.
+const (
+	gatewayFallbackContext = 128000
+	gatewayFallbackOutput  = 8192
+)
+
+// synthesizedGatewayRecord builds the minimum callable row for an upstream id
+// that carries no usable metadata. The OpenAI Chat route is the gateway's
+// default transport; pricing and reasoning facts present in the entry are
+// preserved, and any explicit limit wins over the fallback.
+func synthesizedGatewayRecord(id, provider string, entry map[string]any) record {
+	rich := recordFromOpenRouterEntry(id, provider, entry)
+	name := rich.Name
+	if name == "" {
+		name = id
+	}
+	rec := record{
+		ID: id, Name: name, Provider: provider,
+		API: "openai-completions", Route: "openai-chat-completions",
+		Context: gatewayFallbackContext, MaxTokens: gatewayFallbackOutput,
+		Input: []string{"text"},
+	}
+	limit := mapOf(entry["limit"])
+	if contextWindow := intPos(num(limit["context"])); contextWindow > 0 {
+		rec.Context = contextWindow
+	}
+	if maxTokens := intPos(num(limit["output"])); maxTokens > 0 {
+		rec.MaxTokens = maxTokens
+	}
+	if rich.Context > 0 {
+		rec.Context = rich.Context
+	}
+	if rich.MaxTokens > 0 {
+		rec.MaxTokens = rich.MaxTokens
+	}
+	if rec.MaxTokens > rec.Context {
+		rec.MaxTokens = rec.Context
+	}
+	if len(rich.Input) > 0 {
+		rec.Input = rich.Input
+	}
+	if costText, priced := mapOf(entry["cost"])["text"].(map[string]any); priced {
+		input := mapOf(costText["input"])
+		output := mapOf(costText["output"])
+		cache := mapOf(input["cache"])
+		rich.Cost = costJSON{
+			Input:      num(input["price"]),
+			Output:     num(output["price"]),
+			CacheRead:  num(cache["read"]),
+			CacheWrite: num(cache["write"]),
+		}
+		rich.Priced = true
+	}
+	rec.Cost = rich.Cost
+	rec.Priced = rich.Priced
+	rec.Reasoning = rich.Reasoning
+	rec.Thinking = rich.Thinking
+	inferGatewayReasoning(&rec, entry, rec.API)
+	return rec
+}
+
+// inferGatewayFree marks a gateway row as verified free when the upstream
+// payload prices its prompt and completion at zero, or when the id/name names
+// it free (the gateway's own free-tier convention). The first is monetary
+// evidence; the second is the only signal a minimal model list carries.
+func inferGatewayFree(rec *record) {
+	lower := strings.ToLower(rec.ID + " " + rec.Name)
+	namedFree := strings.Contains(lower, "free")
+	switch {
+	case namedFree:
+		rec.Priced = true
+		rec.Cost = costJSON{}
+	case rec.Priced && rec.Cost.Input == 0 && rec.Cost.Output == 0:
+		// Prompt and completion are both zero: the published schedule is a
+		// free tier, so cache pricing cannot turn it into a paid row.
+		rec.Cost = costJSON{}
+	}
 }
 
 // gatewayRosterExcludes reports a row this harness cannot call. Only Zen has
 // a free tier restricted to the OpenCode client; Go free models are available
 // to other harnesses.
 func gatewayRosterExcludes(provider string, rec record) bool {
-	return provider == "opencode-zen" && rec.Priced && freeRecord(rec)
+	if provider != "opencode-zen" && provider != "opencode-go" {
+		return false
+	}
+	return gatewayPolicyFor(provider).excludes(rec)
 }
 
 // recordFromGatewayEntry maps the current OpenCode Console model shape.
 //
 // It prefers Chat Completions for a model that names both protocols because
 // that is the transport this build has for OpenAI-family models; an
-// Anthropic-only row keeps its native Messages route. Responses-only and
-// Gemini-only rows are refused rather than mis-routed.
+// Anthropic-only row keeps its native Messages route. Responses and Google
+// generate-content rows are routed through Go's OpenAI-compatible bridge,
+// while Zen rejects them because only Go advertises that translation.
 func recordFromGatewayEntry(id, provider string, entry map[string]any) (record, bool) {
-	apis := mapOf(entry["api"])
-	apiName, route, baseURL := "", "", ""
-	if chat := mapOf(apis["chat-completions"]); len(chat) > 0 {
-		apiName, route = "openai-completions", "openai-chat-completions"
-		baseURL = strings.TrimSpace(strOf(chat["base_url"]))
-	} else if messages := mapOf(apis["messages"]); len(messages) > 0 {
-		apiName = "anthropic-messages"
-		// AnthropicProvider appends /v1/messages, so the catalog base stops at
-		// the version root rather than repeating it.
-		baseURL = strings.TrimSuffix(strings.TrimRight(strOf(messages["base_url"]), "/"), "/v1")
-	} else {
+	apiName, route, baseURL, ok := gatewayRoute(provider, entry)
+	if !ok {
 		return record{}, false
 	}
 
@@ -245,7 +421,91 @@ func recordFromGatewayEntry(id, provider string, entry map[string]any) (record, 
 	if supported {
 		rec.Thinking = gatewayThinking(apiName, stringsOf(reasoning["effort"]))
 	}
+	inferGatewayReasoning(&rec, entry, apiName)
 	return rec, true
+}
+
+// inferGatewayReasoning fills reasoning capability for discovery rows whose
+// upstream payload omits the Console capabilities object.
+//
+// It prefers explicit metadata (capabilities.reasoning, reasoning/thinking
+// flags, supported_parameters) and falls back to the model's published family
+// markers. Inference only ever adds a capability claim; an explicit
+// supported:false stays authoritative.
+func inferGatewayReasoning(rec *record, entry map[string]any, apiName string) {
+	if rec.Reasoning {
+		if rec.Thinking == nil {
+			rec.Thinking = gatewayThinking(apiName, nil)
+		}
+		return
+	}
+	if supported, known, efforts := gatewayReasoningFacts(entry); known {
+		if !supported {
+			return
+		}
+		rec.Reasoning = true
+		rec.Thinking = gatewayThinking(apiName, efforts)
+		return
+	}
+	if gatewayReasoningName(rec) {
+		rec.Reasoning = true
+		rec.Thinking = gatewayThinking(apiName, nil)
+	}
+}
+
+// gatewayReasoningFacts reads the provider-published reasoning signals. known
+// reports that the entry made an explicit support decision in either
+// direction; when it did, a family-name heuristic must not override it.
+func gatewayReasoningFacts(entry map[string]any) (supported, known bool, efforts []string) {
+	capabilities := mapOf(entry["capabilities"])
+	if reasoning, ok := capabilities["reasoning"].(map[string]any); ok {
+		if flag, present := reasoning["supported"].(bool); present {
+			return flag, true, stringsOf(reasoning["effort"])
+		}
+	}
+	for _, key := range []string{"reasoning", "thinking"} {
+		switch value := entry[key].(type) {
+		case bool:
+			return value, true, nil
+		case map[string]any:
+			return true, true, stringsOf(value["supported_efforts"])
+		}
+	}
+	for _, parameter := range stringsOf(entry["supported_parameters"]) {
+		switch parameter {
+		case "reasoning", "include_reasoning":
+			return true, true, nil
+		}
+	}
+	return false, false, nil
+}
+
+// gatewayReasoningName recognizes reasoning families when the roster carries
+// no capability metadata at all. It is a family signal, not an allowlist:
+// the model still has to come from the provider's live list.
+func gatewayReasoningName(rec *record) bool {
+	haystack := strings.ToLower(rec.ID + " " + rec.Name)
+	for _, marker := range []string{
+		"savant", "qwen3", "qwen4", "deepseek-r1", "minimax-m", "step-",
+		"thinking", "reasoner",
+	} {
+		if strings.Contains(haystack, marker) {
+			return true
+		}
+	}
+	for _, marker := range []string{"o1", "o3", "o4"} {
+		for _, bounded := range []string{
+			" " + marker, "-" + marker, "/" + marker, "_" + marker,
+		} {
+			if strings.Contains(haystack, bounded) {
+				return true
+			}
+		}
+		if strings.HasPrefix(haystack, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // gatewayThinking turns the published effort ladder into the catalog shape.
@@ -270,7 +530,7 @@ func gatewayThinking(apiName string, efforts []string) *Thinking {
 		}
 	}
 	if len(ladder) == 0 {
-		ladder = []string{"minimal", "low", "medium", "high", "xhigh"}
+		ladder = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 	}
 	return &Thinking{Mode: "effort", Efforts: ladder, Disable: disable}
 }
@@ -482,7 +742,106 @@ type discoverCache struct {
 	// file from before the field existed.
 	SchemaVersion int       `json:"schema_version"`
 	FetchedAt     time.Time `json:"fetched_at"`
-	Models        []record  `json:"models"`
+	// Source records how the roster was obtained. A written cache is always a
+	// successful live fetch; older files omit it and are treated as live.
+	Source string `json:"source,omitempty"`
+	// Added and Removed are the roster differences this fetch produced
+	// against the previous cached roster. They are recorded once, at write
+	// time, so a picker can report what a refresh changed without keeping a
+	// second in-memory history.
+	Added   int      `json:"added,omitempty"`
+	Removed int      `json:"removed,omitempty"`
+	Models  []record `json:"models"`
+}
+
+// Sync sources. A provider is "live" while its cached roster is inside the
+// trust window, "cached" when the only roster on disk is stale, and
+// "fallback" when no live fetch has ever succeeded and bundled rows answer.
+const (
+	SyncSourceLive     = "live"
+	SyncSourceCached   = "cached"
+	SyncSourceFallback = "fallback"
+)
+
+// ProviderSyncState describes one provider's roster provenance without
+// touching the network.
+type ProviderSyncState struct {
+	// Provider is the provider key.
+	Provider string
+	// Models is the number of rows the provider currently serves: cached live
+	// rows when present, else bundled fallback rows.
+	Models int
+	// LastSyncedAt is when the cached roster was fetched. Zero for fallback.
+	LastSyncedAt time.Time
+	// Age is how long ago LastSyncedAt was. Zero for fallback.
+	Age time.Duration
+	// Fresh reports the cached roster is inside the trust window.
+	Fresh bool
+	// Source is "live", "cached", or "fallback".
+	Source string
+	// Added and Removed are the differences the last successful fetch
+	// produced, or zero for fallback rows.
+	Added   int
+	Removed int
+}
+
+// CatalogSyncState aggregates every dynamic provider's provenance.
+type CatalogSyncState struct {
+	// LastSyncedAt is the newest successful provider fetch, or zero.
+	LastSyncedAt time.Time
+	// Source is "live" only when every dynamic provider is fresh; otherwise
+	// "cached" when any live roster exists, else "fallback".
+	Source string
+	// Added and Removed sum the last successful fetch differences.
+	Added   int
+	Removed int
+	// Providers lists each dynamic provider's state in catalog order.
+	Providers []ProviderSyncState
+}
+
+// RefreshTarget names one provider fetch a forced refresh should perform.
+type RefreshTarget struct {
+	// Provider is the provider key whose protocol discovery speaks.
+	Provider string
+	// BaseURL overrides the provider's default endpoint.
+	BaseURL string
+	// APIKey authenticates the roster request. Public metadata endpoints
+	// accept an empty key.
+	APIKey string
+}
+
+// ProviderRefresh is one provider's outcome from a forced refresh.
+type ProviderRefresh struct {
+	// Provider is the provider key.
+	Provider string
+	// Models is the resulting roster size: the new live count on success, the
+	// preserved cached/fallback count on failure.
+	Models int
+	// Added and Removed are the roster differences on success.
+	Added   int
+	Removed int
+	// LastSyncedAt is the last successful sync behind the served rows.
+	LastSyncedAt time.Time
+	// Source is "live", "cached", or "fallback".
+	Source string
+	// Failed reports the fetch failed and the previous roster was preserved.
+	Failed bool
+	// Err carries the fetch failure. Nil on success.
+	Err error
+}
+
+// RefreshReport summarizes one forced refresh across providers.
+type RefreshReport struct {
+	// Providers is one outcome per target, in target order.
+	Providers []ProviderRefresh
+	// Added and Removed sum the successful providers' differences.
+	Added   int
+	Removed int
+	// Failed counts providers whose fetch failed.
+	Failed int
+	// SyncedAt is the newest successful fetch time, or zero when every
+	// target failed. A failure-only refresh must not claim a fresh sync.
+	SyncedAt time.Time
 }
 
 // cacheSchemaCompatible reports whether a cache file's shape is one this build
@@ -498,26 +857,36 @@ func cachePath(provider string) (string, error) {
 	return state.Path("cache", provider+"-models.json")
 }
 
+// readCacheFile reads and validates the on-disk roster shape. A broken or
+// newer-schema file reads as absent: it must never outrank discovery.
+func readCacheFile(provider string) (discoverCache, bool) {
+	path, err := cachePath(provider)
+	if err != nil {
+		return discoverCache{}, false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return discoverCache{}, false
+	}
+	var cached discoverCache
+	if err := json.Unmarshal(raw, &cached); err != nil {
+		return discoverCache{}, false
+	}
+	if !cacheSchemaCompatible(cached.SchemaVersion) {
+		return discoverCache{}, false
+	}
+	if len(cached.Models) == 0 {
+		return discoverCache{}, false
+	}
+	return cached, true
+}
+
 // readCache returns a fresh roster, or nil when missing, stale, or broken.
 // A broken cache reads as absent: yesterday's bytes must never outrank
 // today's discovery, and a corrupt file must not fail resolution.
 func readCache(provider string) []record {
-	path, err := cachePath(provider)
-	if err != nil {
-		return nil
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	var cached discoverCache
-	if err := json.Unmarshal(raw, &cached); err != nil {
-		return nil
-	}
-	if !cacheSchemaCompatible(cached.SchemaVersion) {
-		return nil
-	}
-	if time.Since(cached.FetchedAt) > dynamicCacheTTL {
+	cached, ok := readCacheFile(provider)
+	if !ok || time.Since(cached.FetchedAt) > dynamicCacheTTL {
 		return nil
 	}
 	return cached.Models
@@ -526,64 +895,148 @@ func readCache(provider string) []record {
 // readStaleCache returns any parseable roster regardless of age: the offline
 // fallback of last resort.
 func readStaleCache(provider string) []record {
-	path, err := cachePath(provider)
-	if err != nil {
-		return nil
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	var cached discoverCache
-	if err := json.Unmarshal(raw, &cached); err != nil {
-		return nil
-	}
-	if !cacheSchemaCompatible(cached.SchemaVersion) {
+	cached, ok := readCacheFile(provider)
+	if !ok {
 		return nil
 	}
 	return cached.Models
 }
 
-// writeCache persists a roster best-effort: a cache failure must never fail
-// the resolution it was meant to speed up.
-func writeCache(provider string, models []record) {
+// rosterDiff counts ids added and removed between two rosters.
+func rosterDiff(previous, next []record) (added, removed int) {
+	before := make(map[string]struct{}, len(previous))
+	for _, rec := range previous {
+		before[rec.ID] = struct{}{}
+	}
+	after := make(map[string]struct{}, len(next))
+	for _, rec := range next {
+		if _, seen := after[rec.ID]; seen {
+			continue
+		}
+		after[rec.ID] = struct{}{}
+		if _, ok := before[rec.ID]; !ok {
+			added++
+		}
+	}
+	for id := range before {
+		if _, ok := after[id]; !ok {
+			removed++
+		}
+	}
+	return added, removed
+}
+
+// writeCache persists a roster best-effort, recording its provenance and the
+// difference against the roster it replaces. A cache failure must never fail
+// the resolution it was meant to speed up, so the computed differences are
+// returned even when the file cannot be written.
+func writeCache(provider string, models []record) (added, removed int) {
+	added, removed = rosterDiff(readStaleCache(provider), models)
 	path, err := cachePath(provider)
 	if err != nil {
-		return
+		return added, removed
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return
+		return added, removed
 	}
 	raw, err := json.Marshal(discoverCache{
 		SchemaVersion: discoverCacheSchema,
 		FetchedAt:     time.Now(),
+		Source:        SyncSourceLive,
+		Added:         added,
+		Removed:       removed,
 		Models:        models,
 	})
 	if err != nil {
-		return
+		return added, removed
 	}
 	_ = os.WriteFile(path, raw, 0o644)
+	return added, removed
 }
 
 // CacheStatus reports the on-disk roster for a provider: how many rows, how
 // old, and whether it is within the trust window. Zero rows reads as absent.
 func CacheStatus(provider string) (count int, age time.Duration, fresh bool) {
-	path, err := cachePath(provider)
+	state := ProviderSyncStatus(provider)
+	if state.Source == SyncSourceFallback {
+		return 0, 0, false
+	}
+	return state.Models, state.Age, state.Fresh
+}
+
+// ProviderSyncStatus reports one provider's stored roster and provenance
+// without touching the network. A provider with no live roster falls back to
+// its bundled rows.
+func ProviderSyncStatus(provider string) ProviderSyncState {
+	state := ProviderSyncState{Provider: provider, Source: SyncSourceFallback}
+	if cached, ok := readCacheFile(provider); ok {
+		state.Models = len(cached.Models)
+		state.LastSyncedAt = cached.FetchedAt
+		state.Age = time.Since(cached.FetchedAt)
+		state.Fresh = state.Age <= dynamicCacheTTL
+		state.Added, state.Removed = cached.Added, cached.Removed
+		state.Source = SyncSourceCached
+		if state.Fresh {
+			state.Source = SyncSourceLive
+		}
+		return state
+	}
+	if bundled, err := ListForProvider(provider); err == nil {
+		state.Models = len(bundled)
+	}
+	return state
+}
+
+// CatalogSyncStatus aggregates every dynamic provider's provenance. The
+// overall source is live only when every dynamic provider is fresh, matching
+// what the picker may truthfully claim.
+func CatalogSyncStatus() CatalogSyncState {
+	providers := DynamicProviders()
+	state := CatalogSyncState{Source: SyncSourceFallback, Providers: make([]ProviderSyncState, 0, len(providers))}
+	live, known := 0, 0
+	for _, provider := range providers {
+		providerState := ProviderSyncStatus(provider)
+		state.Providers = append(state.Providers, providerState)
+		if providerState.LastSyncedAt.IsZero() {
+			continue
+		}
+		known++
+		state.Added += providerState.Added
+		state.Removed += providerState.Removed
+		if state.LastSyncedAt.Before(providerState.LastSyncedAt) {
+			state.LastSyncedAt = providerState.LastSyncedAt
+		}
+		if providerState.Fresh {
+			live++
+		}
+	}
+	switch {
+	case len(providers) > 0 && live == len(providers):
+		state.Source = SyncSourceLive
+	case known > 0:
+		state.Source = SyncSourceCached
+	}
+	return state
+}
+
+// discoverAndReplace fetches one provider's roster and, on a valid non-empty
+// response, replaces that provider's cached roster completely. An empty,
+// malformed, or failed response is an error and leaves the previous cache
+// untouched: a provider outage must never empty a usable list.
+func discoverAndReplace(ctx context.Context, client *http.Client, provider, baseURL, apiKey string) ([]ai.Model, int, int, error) {
+	records, err := fetchRoster(ctx, client, provider, baseURL, apiKey)
 	if err != nil {
-		return 0, 0, false
+		return nil, 0, 0, err
 	}
-	raw, err := os.ReadFile(path)
+	valid, models, err := validatedRoster(provider, records)
 	if err != nil {
-		return 0, 0, false
+		return nil, 0, 0, err
 	}
-	var cached discoverCache
-	if err := json.Unmarshal(raw, &cached); err != nil {
-		return 0, 0, false
+	if len(models) == 0 {
+		return nil, 0, 0, fmt.Errorf("catalog: %s returned an empty model list", provider)
 	}
-	if !cacheSchemaCompatible(cached.SchemaVersion) {
-		return 0, 0, false
-	}
-	return len(cached.Models), time.Since(cached.FetchedAt), time.Since(cached.FetchedAt) <= dynamicCacheTTL
+	added, removed := writeCache(provider, valid)
+	return models, added, removed, nil
 }
 
 // DiscoverModelsFresh bypasses a fresh cache and fetches the live roster,
@@ -591,17 +1044,55 @@ func CacheStatus(provider string) (count int, age time.Duration, fresh bool) {
 // exists (with the fetch error), so browsing degrades to cached rows rather
 // than to nothing. Callers that need to distinguish must check the error.
 func DiscoverModelsFresh(ctx context.Context, client *http.Client, provider, baseURL, apiKey string) ([]ai.Model, error) {
-	records, err := fetchRoster(ctx, client, provider, baseURL, apiKey)
+	models, _, _, err := discoverAndReplace(ctx, client, provider, baseURL, apiKey)
 	if err != nil {
 		if stale := readStaleCache(provider); stale != nil {
-			if models, convErr := toModels(provider, stale); convErr == nil {
-				return models, err
+			if staleModels, convErr := toModels(provider, stale); convErr == nil && len(staleModels) > 0 {
+				return staleModels, err
 			}
 		}
 		return nil, err
 	}
-	writeCache(provider, records)
-	return toModels(provider, records)
+	return models, nil
+}
+
+// RefreshProviders force-fetches every target and replaces each successful
+// provider's roster authoritatively. A failed provider keeps its previous
+// cached rows and records the error; successful siblings are unaffected.
+//
+// This is the single refresh seam behind /model: callers get per-provider
+// outcomes and aggregate diff counts, so the UI can report what changed
+// without re-deriving it from disk.
+func RefreshProviders(ctx context.Context, client *http.Client, targets []RefreshTarget) RefreshReport {
+	report := RefreshReport{Providers: make([]ProviderRefresh, 0, len(targets))}
+	for _, target := range targets {
+		outcome := ProviderRefresh{Provider: target.Provider}
+		pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		models, added, removed, err := discoverAndReplace(pctx, client, target.Provider, target.BaseURL, target.APIKey)
+		cancel()
+		if err != nil {
+			state := ProviderSyncStatus(target.Provider)
+			outcome.Models = state.Models
+			outcome.LastSyncedAt = state.LastSyncedAt
+			outcome.Source = state.Source
+			outcome.Failed = true
+			outcome.Err = err
+			report.Failed++
+		} else {
+			outcome.Models = len(models)
+			outcome.Added = added
+			outcome.Removed = removed
+			outcome.LastSyncedAt = time.Now()
+			outcome.Source = SyncSourceLive
+			report.Added += added
+			report.Removed += removed
+			if report.SyncedAt.Before(outcome.LastSyncedAt) {
+				report.SyncedAt = outcome.LastSyncedAt
+			}
+		}
+		report.Providers = append(report.Providers, outcome)
+	}
+	return report
 }
 
 // SnapshotEntry is one merged roster row with its provenance.
@@ -638,12 +1129,13 @@ func freeRecord(rec record) bool {
 // SnapshotAll merges bundled rows with cached live rosters across every
 // provider, without touching the network.
 //
-// Live-cached rows win over bundled ones when valid (fresher values never
-// lose to shipped ones); bundled rows fill ids discovery never listed; live
-// ids the bundle never saw appear as their own rows. Providers stay
-// distinct: merging keys on (provider, id), never on display name, so the
-// same underlying model under two providers remains two rows. The returned
-// stale flag reports any dynamic provider is serving non-live data.
+// A live roster is authoritative for its provider: once a fetch has
+// succeeded, bundled rows are not re-injected for ids that upstream dropped.
+// Providers with no live roster still serve bundled fallback rows, flagged
+// stale. Providers stay distinct: merging keys on (provider, id), never on
+// display name, so the same underlying model under two providers remains two
+// rows. The returned stale flag reports any dynamic provider is serving
+// non-live data.
 func SnapshotAll() (entries []SnapshotEntry, stale bool) {
 	doc, err := load()
 	if err != nil {
@@ -656,20 +1148,9 @@ func SnapshotAll() (entries []SnapshotEntry, stale bool) {
 	// Each provider's roster is read once. Reading it per merged row made this
 	// function quadratic in roster size: a 400-model cache was parsed once per
 	// row, which is the difference between an instant picker and a multi-second
-	// one. The maps below are the same records, indexed for the merge.
-	rosters := make(map[string]map[string]record, len(DynamicProviders()))
+	// one.
+	authoritative := make(map[string]map[string]record, len(DynamicProviders()))
 	merged := map[key]SnapshotEntry{}
-	// Bundled first: the explicit fallback everything else overrides.
-	for provider, models := range doc.Models {
-		for id, rec := range models {
-			if gatewayRosterExcludes(provider, rec) {
-				continue
-			}
-			k := key{provider, id}
-			merged[k] = SnapshotEntry{Origin: "bundled", PriceKnown: rec.Priced, Free: rec.Priced && freeRecord(rec)}
-		}
-	}
-	// Cached live rosters override bundled rows id by id.
 	for _, provider := range DynamicProviders() {
 		cached := readCache(provider)
 		origin := "live"
@@ -679,15 +1160,20 @@ func SnapshotAll() (entries []SnapshotEntry, stale bool) {
 			stale = true
 		}
 		if cached == nil {
-			// No roster at all: bundled rows (if any) stand, flagged stale
-			// for dynamic providers that should discover.
+			// No live roster at all: bundled rows (if any) stand, flagged
+			// stale for dynamic providers that should discover.
 			stale = true
 			continue
 		}
+		// This provider's live list is the complete set. Bundled rows are
+		// facts for rows discovery confirmed, not extra rows to keep alive.
 		records := make(map[string]record, len(cached))
 		for _, rec := range cached {
 			rec.Provider = provider
 			if gatewayRosterExcludes(provider, rec) {
+				continue
+			}
+			if _, duplicate := records[rec.ID]; duplicate {
 				continue
 			}
 			records[rec.ID] = rec
@@ -697,14 +1183,26 @@ func SnapshotAll() (entries []SnapshotEntry, stale bool) {
 				Free:       rec.Priced && freeRecord(rec),
 			}
 		}
-		rosters[provider] = records
+		authoritative[provider] = records
+	}
+	// Bundled rows fill only providers without an authoritative live roster.
+	for provider, models := range doc.Models {
+		if _, discovered := authoritative[provider]; discovered {
+			continue
+		}
+		for id, rec := range models {
+			if gatewayRosterExcludes(provider, rec) {
+				continue
+			}
+			k := key{provider, id}
+			merged[k] = SnapshotEntry{Origin: "bundled", PriceKnown: rec.Priced, Free: rec.Priced && freeRecord(rec)}
+		}
 	}
 	meta := doc.Providers
 	for k, entry := range merged {
 		var rec record
 		found := false
-		// Prefer the cached live record; fall back to bundled.
-		if records, ok := rosters[k.provider]; ok {
+		if records, ok := authoritative[k.provider]; ok {
 			rec, found = records[k.id]
 		}
 		if !found {
@@ -737,24 +1235,20 @@ func SnapshotAll() (entries []SnapshotEntry, stale bool) {
 	return entries, stale
 }
 
-// findCachedRecord returns the cached live record for one model, fresh or
-// stale: the merge prefers any discovered values over shipped ones.
-func findCachedRecord(provider, id string) (record, bool) {
+// authoritativeRoster returns the cached live roster for a dynamic provider,
+// fresh or stale. A present roster is complete: callers must not fall back to
+// bundled rows for ids it omits.
+func authoritativeRoster(provider string) ([]record, bool) {
+	if !DynamicProvider(provider) {
+		return nil, false
+	}
 	if cached := readCache(provider); cached != nil {
-		for _, rec := range cached {
-			if rec.ID == id {
-				return rec, true
-			}
-		}
+		return cached, true
 	}
 	if cached := readStaleCache(provider); cached != nil {
-		for _, rec := range cached {
-			if rec.ID == id {
-				return rec, true
-			}
-		}
+		return cached, true
 	}
-	return record{}, false
+	return nil, false
 }
 
 // DiscoverModels returns a provider's live roster, consulting the disk cache
@@ -764,15 +1258,16 @@ func DiscoverModels(ctx context.Context, client *http.Client, provider, baseURL,
 	if cached := readCache(provider); cached != nil {
 		return toModels(provider, cached)
 	}
-	records, err := fetchRoster(ctx, client, provider, baseURL, apiKey)
+	models, _, _, err := discoverAndReplace(ctx, client, provider, baseURL, apiKey)
 	if err != nil {
 		if stale := readStaleCache(provider); stale != nil {
-			return toModels(provider, stale)
+			if staleModels, convErr := toModels(provider, stale); convErr == nil && len(staleModels) > 0 {
+				return staleModels, nil
+			}
 		}
 		return nil, err
 	}
-	writeCache(provider, records)
-	return toModels(provider, records)
+	return models, nil
 }
 
 // fetchRoster speaks the provider's discovery protocol.
@@ -808,18 +1303,23 @@ func ollamaCloudBase(baseURL string) string {
 	return strings.TrimSuffix(trimmed, "/api")
 }
 
-// toModels converts records through the same validation bundled rows face:
-// a discovered row that fails it is skipped, never served broken.
-func toModels(provider string, records []record) ([]ai.Model, error) {
+// validatedRoster converts discovered records through the same validation
+// bundled rows face and returns both the surviving cache records and their
+// transport models. Validation keeps the cache and the served roster in
+// agreement: a row that cannot be called must not be counted or persisted as
+// part of an authoritative replacement.
+func validatedRoster(provider string, records []record) ([]record, []ai.Model, error) {
 	doc, err := load()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	meta, ok := doc.Providers[provider]
 	if !ok {
-		return nil, fmt.Errorf("catalog: unknown model: no provider %q", provider)
+		return nil, nil, fmt.Errorf("catalog: unknown model: no provider %q", provider)
 	}
-	var out []ai.Model
+	valid := make([]record, 0, len(records))
+	models := make([]ai.Model, 0, len(records))
+	seen := make(map[string]struct{}, len(records))
 	for _, rec := range records {
 		rec.Provider = provider
 		if rec.BaseURL == "" {
@@ -828,14 +1328,30 @@ func toModels(provider string, records []record) ([]ai.Model, error) {
 		if gatewayRosterExcludes(provider, rec) {
 			continue
 		}
+		if rec.ID == "" {
+			continue
+		}
+		if _, duplicate := seen[rec.ID]; duplicate {
+			continue
+		}
 		model, err := rec.toModel(meta)
 		if err != nil {
 			continue
 		}
-		out = append(out, model)
+		seen[rec.ID] = struct{}{}
+		valid = append(valid, rec)
+		models = append(models, model)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out, nil
+	sort.Slice(valid, func(i, j int) bool { return valid[i].ID < valid[j].ID })
+	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
+	return valid, models, nil
+}
+
+// toModels converts records through the same validation bundled rows face:
+// a discovered row that fails it is skipped, never served broken.
+func toModels(provider string, records []record) ([]ai.Model, error) {
+	_, models, err := validatedRoster(provider, records)
+	return models, err
 }
 
 // ResolveDynamic resolves a reference through live discovery. Static hits

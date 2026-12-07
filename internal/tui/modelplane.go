@@ -2,6 +2,7 @@ package tui
 
 import (
 	"strings"
+	"time"
 )
 
 // The model control plane is a persistent split-pane configuration surface,
@@ -240,6 +241,16 @@ type ModelPlaneState struct {
 	Origin string
 	// Stale reports cached rows shown while a refresh runs.
 	Stale bool
+	// SyncedAt is the newest successful provider fetch behind the roster.
+	SyncedAt time.Time
+	// SyncAdded and SyncRemoved are the roster differences the latest refresh
+	// produced. SyncFailed counts providers whose refresh failed.
+	SyncAdded   int
+	SyncRemoved int
+	SyncFailed  int
+	// ActiveMissing names the runtime's active model when a refresh no longer
+	// lists it. The selection is kept: a refresh never rewrites configuration.
+	ActiveMissing string
 	// ErrMsg carries a failed refresh in words, keeping cached rows.
 	ErrMsg string
 	// Notice is the last confirmation or refusal, shown in the footer.
@@ -275,17 +286,24 @@ type ModelPlaneState struct {
 // NewModelPlane opens the control plane over a roster and role list.
 func NewModelPlane(opened ModelPlaneOpened) *ModelPlaneState {
 	plane := &ModelPlaneState{
-		Mode:       PlaneModels,
-		Focus:      PlaneFocusProviders,
-		Providers:  append([]ProviderRow(nil), opened.Providers...),
-		Models:     append([]ModelOption(nil), opened.Models...),
-		Roles:      append([]RoleAssignment(nil), opened.Roles...),
-		Endpoints:  append([]EndpointOption(nil), opened.Endpoints...),
-		ActiveRole: opened.ActiveRole,
-		Loading:    opened.Loading,
-		Origin:     opened.Origin,
-		Stale:      opened.Stale,
+		Mode:          PlaneModels,
+		Focus:         PlaneFocusProviders,
+		Providers:     append([]ProviderRow(nil), opened.Providers...),
+		Models:        append([]ModelOption(nil), opened.Models...),
+		Roles:         append([]RoleAssignment(nil), opened.Roles...),
+		Endpoints:     append([]EndpointOption(nil), opened.Endpoints...),
+		ActiveRole:    opened.ActiveRole,
+		Loading:       opened.Loading,
+		Origin:        opened.Origin,
+		Stale:         opened.Stale,
+		SyncedAt:      opened.SyncedAt,
+		SyncAdded:     opened.Added,
+		SyncRemoved:   opened.Removed,
+		SyncFailed:    opened.Failed,
+		ActiveMissing: opened.ActiveMissing,
 	}
+	indexModelSearch(plane.Models)
+	plane.RefreshProviderCounts()
 	plane.selectActiveProvider()
 	return plane
 }
@@ -370,9 +388,19 @@ func (p *ModelPlaneState) VisibleModels() []ModelOption {
 	return out
 }
 
-// modelHaystack folds a model's matchable fields into one lowercase string.
-// Capabilities are included so "vision" and "think" narrow the list.
+// modelHaystack returns a model's matchable text. Snapshot rows carry the
+// lowercase corpus precomputed; a row built elsewhere pays that cost once per
+// VisibleModels call rather than on every keypress after indexing.
 func modelHaystack(model ModelOption) string {
+	if model.searchBlob != "" {
+		return model.searchBlob
+	}
+	return modelSearchCorpus(model)
+}
+
+// modelSearchCorpus folds a model's matchable fields into one lowercase string.
+// Capabilities are included so "vision" and "think" narrow the list.
+func modelSearchCorpus(model ModelOption) string {
 	return strings.ToLower(strings.Join([]string{
 		model.Title, model.Detail, model.ID, model.Provider, model.Name,
 		strings.Join(model.Capabilities, " "),
@@ -1261,6 +1289,7 @@ func (p *ModelPlaneState) SetModels(models []ModelOption) {
 		selected = model.ID
 	}
 	p.Models = append([]ModelOption(nil), models...)
+	indexModelSearch(p.Models)
 	p.ModelCursor, p.ModelOffset = 0, 0
 	if selected != "" {
 		for i, model := range p.VisibleModels() {
@@ -1271,6 +1300,76 @@ func (p *ModelPlaneState) SetModels(models []ModelOption) {
 		}
 	}
 	p.ensureModelVisible()
+}
+
+// ModelListed reports whether the current roster still contains a reference.
+// A refresh prunes upstream-removed models, so an active or role-assigned
+// reference can legitimately disappear from Models. Callers must mark it
+// unavailable rather than rewrite configuration.
+func (p *ModelPlaneState) ModelListed(ref string) bool {
+	if ref == "" {
+		return false
+	}
+	for _, model := range p.Models {
+		if model.ID == ref {
+			return true
+		}
+	}
+	return false
+}
+
+// roleUnavailable reports a role whose bound model the current roster no
+// longer lists. An empty assignment is unset, not unavailable.
+func (p *ModelPlaneState) roleUnavailable(role RoleAssignment) bool {
+	return role.Model != "" && !p.ModelListed(role.Model)
+}
+
+// RefreshProviderCounts recomputes the provider pane's model counts from the
+// current roster, so a refresh updates the left pane immediately instead of
+// waiting for the modal to reopen. The synthetic All row counts the full
+// roster; the Custom row keeps its configured-endpoint count.
+func (p *ModelPlaneState) RefreshProviderCounts() {
+	counts := make(map[string]int, len(p.Providers))
+	for _, model := range p.Models {
+		counts[model.Provider]++
+	}
+	custom := 0
+	for _, endpoint := range p.Endpoints {
+		custom += len(endpoint.Models)
+	}
+	for i := range p.Providers {
+		row := &p.Providers[i]
+		switch row.ID {
+		case AllProviders:
+			row.Count = len(p.Models)
+		case CustomProvider:
+			row.Count = custom
+		default:
+			row.Count = counts[row.ID]
+		}
+	}
+}
+
+// ReconcileAfterRefresh re-runs the active provider scope and Search / Filter
+// against the current roster, then clamps the cursors to the resulting lengths.
+// Filtering is computed from state, so this is what makes a newly added model
+// visible immediately without the user editing or clearing the query.
+func (p *ModelPlaneState) ReconcileAfterRefresh() {
+	p.RefreshProviderCounts()
+	visible := len(p.VisibleModels())
+	if visible == 0 {
+		p.ModelCursor, p.ModelOffset = 0, 0
+	} else {
+		p.ModelCursor = clampIndex(p.ModelCursor, visible)
+	}
+	if len(p.Providers) == 0 {
+		p.ProviderCursor, p.ProviderOffset = 0, 0
+	} else {
+		p.ProviderCursor = clampIndex(p.ProviderCursor, len(p.Providers))
+	}
+	p.ensureProviderVisible()
+	p.ensureModelVisible()
+	p.clampRoleCursor()
 }
 
 // SetVisibleRows resizes the list window, keeping the highlights in view.

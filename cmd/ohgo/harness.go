@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/PizenLabs/ohgo/internal/execution/tools"
@@ -106,6 +107,11 @@ type harness struct {
 	// lastResolution is the requested/supported/resolved record behind the
 	// last request. It is diagnostic only and never persisted.
 	lastResolution cognition.ReasoningResolution
+	// catalogMu guards one-time construction of catalogView. The view itself
+	// is immutable and published atomically, so every /model read is a pointer
+	// load rather than a disk parse.
+	catalogMu    sync.Mutex
+	catalogCache atomic.Pointer[catalogView]
 }
 
 // newHarness assembles the backend. usage and settings may be nil only where
@@ -148,10 +154,8 @@ func (h *harness) bindSession(sess *session.Session) {
 // Configured reports whether a credential resolves. Neither is a health claim.
 func (h *harness) ProviderRows() []tui.ProviderRow {
 	counts := map[string]int{}
-	if entries, _ := catalog.SnapshotAll(); len(entries) > 0 {
-		for _, entry := range entries {
-			counts[entry.Model.Provider]++
-		}
+	for _, entry := range h.catalogEntries() {
+		counts[entry.Model.Provider]++
 	}
 	var rows []tui.ProviderRow
 	seen := map[string]bool{}
@@ -376,6 +380,7 @@ func (h *harness) SaveEndpoint(draft tui.EndpointDraft) ([]tui.EndpointOption, e
 	previous := h.settings.Endpoints
 	*h.settings = next
 	h.syncEndpointRegistry(previous, next)
+	h.invalidateCatalogView()
 	return h.EndpointOptions(), nil
 }
 
@@ -398,6 +403,7 @@ func (h *harness) DeleteEndpoint(key string) ([]tui.EndpointOption, error) {
 	previous := h.settings.Endpoints
 	*h.settings = next
 	h.syncEndpointRegistry(previous, next)
+	h.invalidateCatalogView()
 	return h.EndpointOptions(), nil
 }
 
@@ -525,10 +531,9 @@ func (h *harness) RoleAssignments() []tui.RoleAssignment {
 	return out
 }
 
-// snapshotEntries returns the merged roster, tolerating an empty snapshot.
+// snapshotEntries returns the cached merged roster, tolerating an empty one.
 func (h *harness) snapshotEntries() []catalog.SnapshotEntry {
-	entries, _ := catalog.SnapshotAll()
-	return entries
+	return h.catalogEntries()
 }
 
 // EffortAssignment reports the role target for /effort. Unlike the broader
@@ -662,6 +667,7 @@ func (h *harness) AssignRole(update tui.RoleAssignment) (tui.RoleAssignment, []t
 	if err != nil {
 		return tui.RoleAssignment{}, h.RoleAssignments(), err
 	}
+	h.invalidateCatalogView()
 	canonical := model.Ref()
 	effort := strings.TrimSpace(update.Effort)
 	// A model assignment that only changes the bound model must not replace a
@@ -1100,6 +1106,7 @@ func (h *harness) SwitchModel(ctx context.Context, ref string) (ai.Model, error)
 	if err != nil {
 		return ai.Model{}, err
 	}
+	h.invalidateCatalogView()
 	h.applyModel(model)
 	return model, nil
 }
@@ -1119,6 +1126,7 @@ func (h *harness) SetModel(ref string) (ai.Model, error) {
 	if err != nil {
 		return ai.Model{}, err
 	}
+	h.invalidateCatalogView()
 	h.applyModel(model)
 	if h.settings == nil {
 		return model, nil
