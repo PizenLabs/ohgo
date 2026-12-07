@@ -18,11 +18,55 @@ import (
 // facets the user named ("report the callers, the tests, and affected
 // packages") against what the answer actually established.
 //
+// An explicitly unverified facet is still a gap, with one exception: when the
+// run observed no positive item for the facet and its own structural lookup
+// established that the selector cannot be bound (an interface method selector).
+// Then the UNKNOWN statement is the honest result the capability supports, not
+// a claim the model declined to verify. The exception is stated in the answer's
+// own words; it never accepts silence, a different subject, or a facet the run
+// could have answered.
+//
 // The checks are narrow on purpose. A passing mention of a topic is not a
 // request for its inventory; workspace.BuildIntentContract only records a
 // facet when the user's own clause asks for it. An uncertainty is material
 // only when it qualifies the requested facet. Nothing here authorizes an
 // action or invents evidence.
+
+// GroundingLimits is the runtime's projection-time limitation set. It is
+// carried into the answer audit so an explicitly unverified facet the runtime
+// established is unobtainable is the completed limitation, not a review.
+//
+// The keys are evidence-facet keys ("facet:relationship", "facet:flow"),
+// written by the control plane from the sufficiency verdict. They are runtime
+// state: a model cannot add a limit, and an observed positive item still keeps
+// the facet a review.
+type GroundingLimits struct {
+	// UnresolvedFacets names the evidence facets the offered capabilities
+	// could not establish.
+	UnresolvedFacets []string
+}
+
+// LimitsFromReport extracts the projection-time limitations from one report.
+func LimitsFromReport(report ProjectionReport) GroundingLimits {
+	return GroundingLimits{UnresolvedFacets: append([]string(nil), report.UnresolvedFacets...)}
+}
+
+// Allows reports whether an answer facet inherits a runtime-established
+// structural limitation. Call sites, callers, references, importers,
+// dependencies, and impact all rest on an edge; an unresolved relationship or
+// flow facet is the one observation that makes an UNKNOWN answer honest.
+func (l GroundingLimits) Allows(facet contract.Facet) bool {
+	if !facetDependsOnStructuralEdge(facet) {
+		return false
+	}
+	for _, key := range l.UnresolvedFacets {
+		switch key {
+		case "facet:relationship", "facet:flow":
+			return true
+		}
+	}
+	return false
+}
 
 var facetTermPatterns = map[contract.Facet]*regexp.Regexp{
 	contract.FacetCallers:    regexp.MustCompile(`(?i)\b(?:callers?|called\s+by|inbound\s+call\s+graph)\b`),
@@ -42,6 +86,79 @@ var facetTermPatterns = map[contract.Facet]*regexp.Regexp{
 		`(?i)\b(?:architecture|major\s+components?|components?|structure)\b`),
 	contract.FacetImpact: regexp.MustCompile(
 		`(?i)\b(?:impact|affected|downstream|ripple|what\s+else\s+(?:breaks|changes))\b`),
+}
+
+// facetUnresolvableByRun reports whether the run established that the requested
+// answer facet cannot be acquired from the offered structural evidence.
+//
+// The accepted shape is narrow: a structural lookup of the facet's subject
+// reported that the selector is a method on an interface. Interface methods are
+// not separate indexed symbols (they have no concrete receiver), so the static
+// tools can identify the type and its references but cannot bind the concrete
+// call site. Requiring a further observation that the capability itself says is
+// impossible turns an honest answer into an endless review.
+func facetUnresolvableByRun(facet contract.RequiredFacet, turns []Turn) bool {
+	if !facetDependsOnStructuralEdge(facet.Facet) {
+		return false
+	}
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			if outcome.Refused() || outcome.Result.IsError {
+				continue
+			}
+			details, ok := outcome.Result.Details.(map[string]any)
+			if !ok {
+				continue
+			}
+			baseFound, _ := details["base_found"].(bool)
+			if !baseFound || detailValueString(details, "base_kind") != "interface" {
+				continue
+			}
+			if truncated, _ := details["truncated"].(bool); truncated {
+				continue
+			}
+			if detailValueInt(details, "parse_failures") > 0 {
+				continue
+			}
+			if !facetSubjectMatchesOutcome(facet.Subject, outcome) {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// facetDependsOnStructuralEdge reports the answer facets whose evidence is a
+// structural call, reference, import, dependency, or impact edge. Only these
+// can inherit the interface-selector limitation; a test inventory or an entry
+// point list is acquired by a different capability.
+func facetDependsOnStructuralEdge(facet contract.Facet) bool {
+	switch facet {
+	case contract.FacetCallSites, contract.FacetCallers, contract.FacetReferences,
+		contract.FacetImporters, contract.FacetDependencies, contract.FacetImpact:
+		return true
+	default:
+		return false
+	}
+}
+
+// facetSubjectMatchesOutcome reports whether one structural negative is about
+// the facet's subject. An absent subject does not narrow the facet, so any
+// qualifying selector negative applies.
+func facetSubjectMatchesOutcome(subject string, outcome ToolOutcome) bool {
+	subject = strings.ToLower(strings.TrimSpace(subject))
+	if subject == "" {
+		return true
+	}
+	symbol, _ := outcome.Args["symbol"].(string)
+	symbol = strings.ToLower(strings.TrimSpace(symbol))
+	if symbol == "" {
+		return false
+	}
+	return symbol == subject ||
+		strings.HasSuffix(symbol, "."+subject) ||
+		strings.HasSuffix(subject, "."+symbol)
 }
 
 // facetUncertaintyPattern marks a sentence that explicitly leaves its subject
@@ -76,6 +193,13 @@ var facetCountPattern = regexp.MustCompile(
 // explicitly unverified, or flatly contradicted by a positive observation. It
 // returns PASS for an empty facet set, so an ordinary overview is unaffected.
 func AssessRequiredFacets(intent contract.IntentContract, turns []Turn, answer string) contract.GroundingAssessment {
+	return AssessRequiredFacetsWithLimits(intent, turns, answer, GroundingLimits{})
+}
+
+// AssessRequiredFacetsWithLimits is AssessRequiredFacets with the runtime's
+// projection-time limitations. The turn-derived interface negative remains a
+// fallback for callers that do not project; the limits are the canonical path.
+func AssessRequiredFacetsWithLimits(intent contract.IntentContract, turns []Turn, answer string, limits GroundingLimits) contract.GroundingAssessment {
 	assessment := contract.GroundingAssessment{Verdict: contract.GroundingPass}
 	facets := intent.RequiredFacets
 	if intent.Kind != contract.ObjectiveInformational || len(facets) == 0 {
@@ -127,6 +251,18 @@ func AssessRequiredFacets(intent contract.IntentContract, turns []Turn, answer s
 			continue
 		}
 		if facetMentionsIncomplete(mentions) {
+			// An explicitly unverified facet is a completion gap unless the run
+			// itself established that the offered evidence cannot establish it.
+			// The only accepted shape today is an interface method selector:
+			// the index carries the interface type, not the selector, so no
+			// direct call-site binding exists. The answer must still name the
+			// facet; silence is never accepted. This is a reported limitation,
+			// not a manufactured absence: an asserted edge still fails the
+			// claim audit, and a facet the runtime could acquire stays REVIEW.
+			if observedFacetItems(facet, turns) == 0 &&
+				(limits.Allows(facet.Facet) || facetUnresolvableByRun(facet, turns)) {
+				continue
+			}
 			add("required_facet_unverified",
 				fmt.Sprintf("the request asked for %s, but the answer explicitly leaves it unverified or incomplete; establish it or the task is not complete", label), label)
 			continue

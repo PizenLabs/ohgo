@@ -442,6 +442,14 @@ above `MaxFiles` (4,000) the model clamps to directory resolution instead.
 - Syntax-level resolution only: no type checker, no method dispatch, no macro
   expansion. Dynamic, ambiguous, and unsupported sites are disclosed, not
   guessed.
+- Interface methods are not indexed as separate symbols: they have no concrete
+  receiver. A selector such as `Saver.Save` therefore reports `not_found` from
+  `refs`, `symbols`, or the `relations`/`impact` views, with `base_selector`,
+  `base_symbol`, `base_kind`, `base_found`, and the base declaration coordinate
+  (`base_path`, `base_line`) naming the interface type. The coordinate is the
+  resolvable target; only the selector's edge is a stated limitation. That distinction keeps "this selector is not addressable"
+  separate from "this symbol does not exist"; the control plane may then report
+  the dispatch as a limitation instead of asking for it again.
 - The language-neutral dependency graph is directory-aggregated. A cross-file
   import inside one directory is not an edge and does not contribute to
   coupling. External-vs-local classification of an unresolved import is

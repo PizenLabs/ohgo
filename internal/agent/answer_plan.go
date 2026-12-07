@@ -150,7 +150,7 @@ func ReviewAnswerPlan(intent contract.IntentContract, turns []Turn, plan AnswerP
 		return nil
 	}
 	candidate := strings.Join(plan.Claims, "\n\n")
-	issues := dedupeGroundingIssues(auditAnswerClaims(intent, turns, candidate, provenance))
+	issues := dedupeGroundingIssues(auditAnswerClaims(intent, turns, candidate, provenance, GroundingLimits{}))
 	claims := issues[:0]
 	for _, issue := range issues {
 		if isFacetIssue(issue) {

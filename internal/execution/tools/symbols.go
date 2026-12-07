@@ -351,6 +351,24 @@ func (t *SymbolsTool) Execute(ctx agent.Context, args map[string]any) agent.Resu
 			"ambiguous":      false,
 			"parse_failures": parseFailures,
 		}
+		// A qualified method selector can be real and still absent from the
+		// symbol table when it is declared on an interface. Name the base type
+		// and publish its coordinate so "not_found" is not read as "this symbol
+		// does not exist"; the target is the declaring interface, and the model
+		// can observe it instead of repeating the selector lookup.
+		if symbolQuery != "" {
+			if base := selectorBaseDetails(idx, symbolQuery); base != nil {
+				applySelectorBase(details, base)
+				baseSelector, _ := base["base_selector"].(string)
+				baseKind, _ := base["base_kind"].(string)
+				basePath, _ := base["base_path"].(string)
+				fmt.Fprintf(&sb, "selector_base: %s\n", baseSelector)
+				fmt.Fprintf(&sb, "selector_base_kind: %s\n", baseKind)
+				if basePath != "" {
+					fmt.Fprintf(&sb, "selector_base_path: %s:%v\n", basePath, base["base_line"])
+				}
+			}
+		}
 		addStructuralProvenance(details, idx, parseFailures == 0)
 		return agent.Result{
 			Text:    strings.TrimRight(sb.String(), "\n"),

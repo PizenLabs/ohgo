@@ -145,6 +145,9 @@ func renderState(shape TaskShape, evidence *EvidenceState, execution ExecutionSt
 		if missing := missingFacetLabels(suff.Facets); len(missing) > 0 {
 			fmt.Fprintf(&verdictLine, " (missing: %s)", bound(strings.Join(missing, ", "), 160))
 		}
+		if unresolved := unresolvedFacetLabels(suff.Facets); len(unresolved) > 0 {
+			fmt.Fprintf(&verdictLine, " (unresolved: %s)", bound(strings.Join(unresolved, ", "), 160))
+		}
 		verdictLine.WriteString("\n")
 	}
 	if len(suff.Missing) > 0 {
@@ -662,6 +665,9 @@ func RenderAudit(report agent.ProjectionReport) string {
 	}
 	if report.Terminal {
 		fmt.Fprintf(&sb, "terminal: %s\n", report.StopReason)
+	}
+	if len(report.Missing) > 0 {
+		fmt.Fprintf(&sb, "missing: %s\n", strings.Join(report.Missing, ", "))
 	}
 	if len(report.Unresolved) > 0 {
 		fmt.Fprintf(&sb, "unresolved (not applicable): %s\n", strings.Join(report.Unresolved, "; "))

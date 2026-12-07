@@ -579,6 +579,47 @@ result fields; `EvidenceState` derives the status from those tags, with bounded
 fallbacks for older checkpoints. Every facet status carries the observation ids
 and snapshot provenance that satisfy it.
 
+A facet is `MISSING` until an observation establishes it, `SATISFIED` when one
+does, and `UNRESOLVED` when every offered structural mechanism has reported a
+definitive negative: the target was found, no edge was bound, and the result
+named unresolved or ambiguous call/reference sites. `refs` and a
+relations/impact/analysis `structure` view are distinct mechanisms; one
+negative does not resolve the facet, because one can bind sites the other
+cannot. `UNRESOLVED` is a reported limitation, not an obligation: sufficiency
+may reach the answer boundary, the projection discloses
+`(unresolved: relationship)`, and the answer must state the relationship as
+`UNKNOWN`. The claim audit still refuses an asserted edge, so this opens the
+answer boundary; it never manufactures evidence. Without it, a capability that
+can report its own blind spot kept the requirement `MISSING` forever and the run
+spent its whole turn budget repeating a lookup that could not change the answer.
+
+A method selector on an interface (`Saver.Save`) is a second, stronger case.
+The Go adapter does not index an interface method as a separate symbol because
+there is no concrete receiver to resolve, so a lookup reports `not_found` even
+though the selector is real. The structural tool reports the base type, its
+kind, and its declaration coordinate with that negative. When the base is an
+interface, the coordinate satisfies `facet:target` (the declaring interface is
+the resolvable target) and `facet:relationship`/`facet:flow` become
+`UNRESOLVED`: the limitation names the interface coordinate, the model is asked
+to observe that type or state the concrete dispatch as `UNKNOWN`, and a later
+observation of the interface type clears the limitation. A `not_found` with no base type stays an
+absent-symbol lookup and does not open the answer boundary.
+
+The answer-side facet audit keeps one matching exception. An answer that states
+a requested facet as `UNKNOWN` is a completion gap unless all four conditions
+hold: the facet depends on a structural edge, the run's own lookup reported an
+interface base, the run observed no positive item for that facet, and the
+sentence that names the facet also states the limitation. Then the `UNKNOWN`
+statement is the honest result the offered capability supports, and completion
+accepts it. The limitation travels as projection state: the projector records
+the unresolved facet keys in `ProjectionReport.UnresolvedFacets`, and the
+answer review, publication gate, and completion evaluator read that set. They do
+not re-derive it from individual tool turns, so a compacted or elided result
+cannot turn the same honest answer back into a review. The turn-derived scan is
+a fallback for a host that does not project. Silence, an unrelated subject, a
+non-interface miss, or a run that did observe the edge still leaves the facet a
+review; an asserted edge is still refused by the claim audit.
+
 Sufficiency is therefore:
 
 ```text

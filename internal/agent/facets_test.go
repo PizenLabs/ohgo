@@ -160,3 +160,129 @@ func TestRequiredFacetIgnoresRequestsWithNoFacet(t *testing.T) {
 		t.Fatalf("facet-free answer was reviewed: %s", assessment.Reason())
 	}
 }
+
+// interfaceSelectorOutcome is the structural negative for a method declared on
+// an interface: the selector is not an indexed symbol, but the base type is.
+func interfaceSelectorOutcome(symbol string) ToolOutcome {
+	return ToolOutcome{
+		ToolName: "refs",
+		Args:     map[string]any{"symbol": symbol, "relation": "callers"},
+		Result: Result{
+			Text: "status: not_found\nselector_base_kind: interface\n",
+			Details: map[string]any{
+				"status":           "not_found",
+				"symbol":           symbol,
+				"found":            false,
+				"complete":         true,
+				"truncated":        false,
+				"parse_failures":   0,
+				"total_edges":      0,
+				"total_references": 0,
+				"base_found":       true,
+				"base_kind":        "interface",
+				"base_selector":    "Saver",
+				"base_symbol":      "iface.Saver",
+			},
+		},
+	}
+}
+
+// An explicitly UNKNOWN requested facet completes when the run itself
+// established that no offered structural lookup can bind it. The interface
+// method selector is that case: the index carries the interface type, not the
+// concrete dispatch.
+func TestRequiredFacetAcceptsEstablishedInterfaceLimitation(t *testing.T) {
+	intent := facetIntent(contract.FacetCallSites)
+	intent.RequiredFacets[0].Subject = "Saver.Save"
+	answer := "The call sites for Saver.Save are UNKNOWN; the static evidence resolves the Saver interface type but cannot bind a concrete dispatch."
+	assessment := AssessRequiredFacets(intent, facetTurns(answer, interfaceSelectorOutcome("Saver.Save")), answer)
+	if !assessment.Pass() {
+		t.Fatalf("an established interface limitation was reviewed: %s", assessment.Reason())
+	}
+}
+
+// The same honest answer without the runtime's negative is still a gap: the
+// model cannot escape the facet by saying UNKNOWN on its own.
+func TestRequiredFacetRejectsUnverifiedWithoutEstablishedLimitation(t *testing.T) {
+	intent := facetIntent(contract.FacetCallSites)
+	intent.RequiredFacets[0].Subject = "Saver.Save"
+	answer := "The call sites for Saver.Save are UNKNOWN."
+	assessment := AssessRequiredFacets(intent, facetTurns(answer), answer)
+	if assessment.Pass() || !strings.Contains(assessment.Reason(), "unverified") {
+		t.Fatalf("unestablished limitation = %+v, want an unverified-facet review", assessment)
+	}
+}
+
+// A limitation for a different symbol cannot excuse this facet. The runtime's
+// negative must name the subject the request asked about.
+func TestRequiredFacetRejectsLimitationForAnotherSubject(t *testing.T) {
+	intent := facetIntent(contract.FacetCallSites)
+	intent.RequiredFacets[0].Subject = "Saver.Save"
+	answer := "The call sites for Saver.Save are UNKNOWN."
+	assessment := AssessRequiredFacets(intent,
+		facetTurns(answer, interfaceSelectorOutcome("Other.Save")), answer)
+	if assessment.Pass() {
+		t.Fatal("an unrelated interface negative excused the requested facet")
+	}
+}
+
+// A non-interface not_found is an absent symbol, not an established
+// limitation. It must not make an UNKNOWN answer complete.
+func TestRequiredFacetRejectsAbsentSymbolAsLimitation(t *testing.T) {
+	intent := facetIntent(contract.FacetCallSites)
+	intent.RequiredFacets[0].Subject = "Saver.Save"
+	outcome := interfaceSelectorOutcome("Saver.Save")
+	details := outcome.Result.Details.(map[string]any)
+	details["base_kind"] = "type"
+	answer := "The call sites for Saver.Save are UNKNOWN."
+	assessment := AssessRequiredFacets(intent, facetTurns(answer, outcome), answer)
+	if assessment.Pass() {
+		t.Fatal("an absent-symbol result excused the requested facet")
+	}
+}
+
+// A run that observed a positive call-site item has enough evidence to answer;
+// an interface negative elsewhere in the run must not excuse an UNKNOWN answer
+// that ignores it.
+func TestRequiredFacetDoesNotExcuseUnverifiedWhenEvidenceExists(t *testing.T) {
+	intent := facetIntent(contract.FacetCallSites)
+	intent.RequiredFacets[0].Subject = "Saver.Save"
+	positive := ToolOutcome{
+		ToolName: "refs",
+		Args:     map[string]any{"symbol": "Saver.Save", "relation": "references"},
+		Result: Result{Text: "references: 1", Details: map[string]any{
+			"relation": "references", "total_references": 1, "symbol": "Saver.Save",
+		}},
+	}
+	answer := "The call sites for Saver.Save are UNKNOWN."
+	assessment := AssessRequiredFacets(intent,
+		facetTurns(answer, interfaceSelectorOutcome("Saver.Save"), positive), answer)
+	if assessment.Pass() {
+		t.Fatal("an observed call site was excused by an unrelated interface negative")
+	}
+}
+
+// The projection records the runtime limitation at request time. The answer
+// audit reads that recorded fact, not the turn history, so a host that projects
+// once still accepts the honest UNKNOWN after the evidence is compacted.
+func TestRequiredFacetAcceptsProjectedLimitationWithoutTurns(t *testing.T) {
+	intent := facetIntent(contract.FacetCallSites)
+	intent.RequiredFacets[0].Subject = "Saver.Save"
+	answer := "The call sites for Saver.Save are UNKNOWN."
+	limits := GroundingLimits{UnresolvedFacets: []string{"facet:relationship"}}
+	assessment := AssessRequiredFacetsWithLimits(intent, facetTurns(answer), answer, limits)
+	if !assessment.Pass() {
+		t.Fatalf("a projected limitation was reviewed: %s", assessment.Reason())
+	}
+}
+
+// A limit for an unrelated facet does not excuse the requested one.
+func TestProjectedLimitationMustCoverTheFacet(t *testing.T) {
+	intent := facetIntent(contract.FacetTests)
+	answer := "The tests are UNKNOWN."
+	limits := GroundingLimits{UnresolvedFacets: []string{"facet:relationship"}}
+	assessment := AssessRequiredFacetsWithLimits(intent, facetTurns(answer), answer, limits)
+	if assessment.Pass() {
+		t.Fatal("a relationship limitation excused a test facet")
+	}
+}

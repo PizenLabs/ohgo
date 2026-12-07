@@ -232,6 +232,12 @@ func ValidateProposal(grounding *contract.IntentGrounding, proposal contract.Act
 // conclusion are review boundaries. It never authorizes an action and never
 // replaces target or verification evidence.
 func AssessGrounding(intent contract.IntentContract, turns []Turn, answer string) contract.GroundingAssessment {
+	return AssessGroundingWithLimits(intent, turns, answer, GroundingLimits{})
+}
+
+// AssessGroundingWithLimits is AssessGrounding with the runtime's
+// projection-time limitations.
+func AssessGroundingWithLimits(intent contract.IntentContract, turns []Turn, answer string, limits GroundingLimits) contract.GroundingAssessment {
 	assessment := contract.GroundingAssessment{Verdict: contract.GroundingPass}
 	grounding := intent.Grounding
 	if grounding == nil {
@@ -409,7 +415,7 @@ func AssessGrounding(intent contract.IntentContract, turns []Turn, answer string
 	// The explicit deliverable contract is separate from claim scope: an answer
 	// can avoid every unsupported claim and still omit the field the user asked
 	// for. The facet check owns that obligation.
-	if facets := AssessRequiredFacets(intent, turns, answer); !facets.Pass() {
+	if facets := AssessRequiredFacetsWithLimits(intent, turns, answer, limits); !facets.Pass() {
 		for _, issue := range facets.Issues {
 			addIssue(issue)
 		}

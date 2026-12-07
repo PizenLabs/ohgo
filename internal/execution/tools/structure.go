@@ -613,6 +613,19 @@ func (t *StructureTool) relationsView(ctx agent.Context, idx *ast.Index, symbolA
 	}
 	addStructuralProvenance(details, idx, result.Found && !result.Truncated && !result.Ambiguous)
 	details["coordinates"] = impactCoordinates(result)
+	if !result.Found {
+		if base := selectorBaseDetails(idx, symbolArg); base != nil {
+			applySelectorBase(details, base)
+			baseSelector, _ := base["base_selector"].(string)
+			baseKind, _ := base["base_kind"].(string)
+			basePath, _ := base["base_path"].(string)
+			fmt.Fprintf(&text, "selector_base: %s\n", baseSelector)
+			fmt.Fprintf(&text, "selector_base_kind: %s\n", baseKind)
+			if basePath != "" {
+				fmt.Fprintf(&text, "selector_base_path: %s:%v\n", basePath, base["base_line"])
+			}
+		}
+	}
 	return agent.Result{
 		Text:    strings.TrimRight(text.String(), "\n"),
 		Details: details,
@@ -1281,6 +1294,19 @@ func (t *StructureTool) impact(ctx agent.Context, idx *ast.Index, symbolArg, pat
 	}
 	addStructuralProvenance(details, idx, result.Found && !result.Truncated && !result.Ambiguous)
 	details["coordinates"] = impactCoordinates(result)
+	if !result.Found {
+		if base := selectorBaseDetails(idx, symbolArg); base != nil {
+			applySelectorBase(details, base)
+			baseSelector, _ := base["base_selector"].(string)
+			baseKind, _ := base["base_kind"].(string)
+			basePath, _ := base["base_path"].(string)
+			fmt.Fprintf(&text, "selector_base: %s\n", baseSelector)
+			fmt.Fprintf(&text, "selector_base_kind: %s\n", baseKind)
+			if basePath != "" {
+				fmt.Fprintf(&text, "selector_base_path: %s:%v\n", basePath, base["base_line"])
+			}
+		}
+	}
 	return agent.Result{
 		Text:    strings.TrimRight(text.String(), "\n"),
 		Details: details,

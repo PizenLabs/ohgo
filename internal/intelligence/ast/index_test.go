@@ -782,3 +782,34 @@ func TestIndexConcurrentQueriesStayConsistent(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// An interface type is indexed under its own name, and its native kind marks
+// it as an interface. A method selector on it is not a separate symbol; the
+// kind is what lets a caller tell that limitation from an absent name.
+func TestIndexMarksGoInterfaceDeclaration(t *testing.T) {
+	root := indexFixture(t, map[string]string{
+		"store.go": `package store
+
+type Saver interface {
+	Save(v string) error
+}
+
+type MemStore struct{}
+func (m *MemStore) Save(v string) error { return nil }
+`,
+	})
+	idx := mustIndex(t, root)
+	matches, err := idx.Lookup("Saver")
+	if err != nil {
+		t.Fatalf("Lookup: %v", err)
+	}
+	if len(matches) != 1 {
+		t.Fatalf("Lookup(Saver) = %d matches, want 1", len(matches))
+	}
+	if matches[0].NativeKind != string(SymbolInterface) {
+		t.Fatalf("native kind = %q, want %q", matches[0].NativeKind, SymbolInterface)
+	}
+	if got := lookupCount(t, idx, "Saver.Save"); got != 0 {
+		t.Fatalf("Lookup(Saver.Save) = %d matches, want 0: interface methods are not separate symbols", got)
+	}
+}

@@ -79,7 +79,7 @@ func TestPrematureInformationalAnswerIsCorrectedBeforeCommit(t *testing.T) {
 		}
 		return agent.EvidenceProvenance{}
 	}
-	loop.SetInformationalReviews(intent, provenance)
+	loop.SetInformationalReviews(intent, provenance, nil)
 	loop.SetEvidenceGap(func() string {
 		if haveReport {
 			return lastReport.EvidenceReview()
@@ -258,7 +258,7 @@ func TestSourceGrepPreventsAProvenanceCorrection(t *testing.T) {
 		}
 		return agent.EvidenceProvenance{}
 	}
-	loop.SetInformationalReviews(intent, provenance)
+	loop.SetInformationalReviews(intent, provenance, nil)
 	loop.SetEvidenceGap(func() string {
 		if haveReport {
 			return lastReport.EvidenceReview()

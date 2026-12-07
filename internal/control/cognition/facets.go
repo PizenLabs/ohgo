@@ -40,6 +40,11 @@ const (
 	FacetSatisfied = "SATISFIED"
 	// FacetMissing means the observation the facet requires has not been made.
 	FacetMissing = "MISSING"
+	// FacetUnresolved means the structural capability was asked and reported
+	// that the sites exist but cannot be bound. It is a reported limitation,
+	// not missing work: another identical lookup cannot establish the facet,
+	// and the answer must name the relationship as UNKNOWN.
+	FacetUnresolved = "UNRESOLVED"
 )
 
 // FacetRequirement is one required evidence facet.
@@ -195,9 +200,16 @@ func facetStatuses(shape TaskShape, evidence *EvidenceState) []FacetStatus {
 			status.Evidence = evidence.facetEvidence(requirement.Facet)
 			if len(status.Evidence) > 0 {
 				status.State = FacetSatisfied
+			} else if unresolved := evidence.requirementUnresolved(requirement.Key); unresolved != "" {
+				// A complete structural lookup established that the sites exist
+				// but the capability cannot bind them. Keeping the facet MISSING
+				// would demand an observation no offered lookup can produce and
+				// leave a correct, honestly limited answer blocked.
+				status.State = FacetUnresolved
+				status.Detail = unresolved
 			}
 		}
-		if status.State != FacetSatisfied {
+		if status.State == FacetMissing {
 			status.Detail = facetMissingDetail(requirement.Facet)
 		}
 		out = append(out, status)
@@ -561,11 +573,25 @@ func facetCoverage(statuses []FacetStatus) (satisfied int, total int) {
 	return satisfied, total
 }
 
-// missingFacetLabels names the unsatisfied facets in requirement order.
+// missingFacetLabels names the facets that still need an observation, in
+// requirement order. An unresolved facet is not missing: the runtime already
+// asked the structural capability and it reported why it cannot bind the edge.
 func missingFacetLabels(statuses []FacetStatus) []string {
 	var out []string
 	for _, status := range statuses {
-		if status.State != FacetSatisfied {
+		if status.State == FacetMissing {
+			out = append(out, string(status.Facet))
+		}
+	}
+	return out
+}
+
+// unresolvedFacetLabels names the facets the structural capability reported as
+// unbindable, so the projection does not silently drop the limitation.
+func unresolvedFacetLabels(statuses []FacetStatus) []string {
+	var out []string
+	for _, status := range statuses {
+		if status.State == FacetUnresolved {
 			out = append(out, string(status.Facet))
 		}
 	}

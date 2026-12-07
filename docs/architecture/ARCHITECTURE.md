@@ -1214,7 +1214,9 @@ the model said. Two properties keep the loop honest and small:
   strongest draft (`AnswerPreservationLost`). If preservation is lost, or the
   correction allowance is spent, the runtime composes the committed answer from
   the strongest draft with only the refused claims removed. A facet gap is a
-  completion gap, not a false claim, so it never invalidates a sentence. This is
+  completion gap, not a false claim, so it never invalidates a sentence; when
+  the run established that the facet is unobtainable and the answer names it as
+  `UNKNOWN`, the gap is the completed limitation rather than a review. This is
   the invariant: a failed claim may be verified, attributed, weakened,
   replaced, or removed, but independently supported claims and their evidence
   must survive candidate revision.

@@ -71,9 +71,15 @@ type FinalizedAnswer struct {
 // The function is idempotent. It cannot authorize an action, add a capability,
 // or mark a task complete.
 func FinalizeAnswer(intent contract.IntentContract, turns []Turn, answer string, provenance EvidenceProvenance, evidenceGap string) FinalizedAnswer {
+	return FinalizeAnswerWithLimits(intent, turns, answer, provenance, evidenceGap, GroundingLimits{})
+}
+
+// FinalizeAnswerWithLimits is FinalizeAnswer with the runtime's
+// projection-time limitations.
+func FinalizeAnswerWithLimits(intent contract.IntentContract, turns []Turn, answer string, provenance EvidenceProvenance, evidenceGap string, limits GroundingLimits) FinalizedAnswer {
 	answer = SanitizeAnswerText(answer)
 	evidenceGap = strings.TrimSpace(evidenceGap)
-	issues := auditAnswerClaims(intent, turns, answer, provenance)
+	issues := auditAnswerClaims(intent, turns, answer, provenance, limits)
 	audit := AnswerAudit{
 		Finalized:   true,
 		EvidenceGap: evidenceGap,
@@ -117,8 +123,8 @@ func AnswerAuditReview(issues []contract.GroundingIssue) string {
 
 // auditAnswerClaims is the one deterministic claim audit used by the final
 // gate and by the correction review.
-func auditAnswerClaims(intent contract.IntentContract, turns []Turn, answer string, provenance EvidenceProvenance) []contract.GroundingIssue {
-	issues := append([]contract.GroundingIssue(nil), AssessGrounding(intent, turns, answer).Issues...)
+func auditAnswerClaims(intent contract.IntentContract, turns []Turn, answer string, provenance EvidenceProvenance, limits GroundingLimits) []contract.GroundingIssue {
+	issues := append([]contract.GroundingIssue(nil), AssessGroundingWithLimits(intent, turns, answer, limits).Issues...)
 	if intent.Kind == contract.ObjectiveInformational {
 		issues = append(issues, AssessAnswerProvenance(intent, answer, provenance).Issues...)
 	}

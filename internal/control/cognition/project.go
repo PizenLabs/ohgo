@@ -999,6 +999,11 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		report.Conclusion = &conclusion
 	}
 	report.Facets = facetReportRows(suff.Facets)
+	for _, status := range suff.Facets {
+		if status.State == FacetUnresolved {
+			report.UnresolvedFacets = append(report.UnresolvedFacets, status.Key)
+		}
+	}
 	if suff.RequiredFacets > 0 {
 		report.FacetCoverage = fmt.Sprintf("%d/%d", suff.SatisfiedFacets, suff.RequiredFacets)
 	}

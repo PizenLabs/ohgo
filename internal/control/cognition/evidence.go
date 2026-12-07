@@ -621,6 +621,11 @@ type Requirement struct {
 	// requirement cannot be satisfied by this repository. It is a reported
 	// limitation, not a reason to keep searching.
 	Unresolved string `json:"unresolved,omitempty"`
+	// MissTools names the distinct structural mechanisms that reported a
+	// definitive negative for a facet. One capability's unresolved sites are
+	// not the end of the search: a different structural view can still bind
+	// the edge. The facet is only unresolvable once every mechanism tried.
+	MissTools []string `json:"miss_tools,omitempty"`
 }
 
 // EvidenceState is the durable knowledge the runtime has acquired.
@@ -1554,6 +1559,10 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 	s.noteVerificationGap(outcome)
 	s.noteRequirementMisses(outcome)
 	s.refreshDocumentationConflicts()
+	// A later observation may bind the edge the earlier negative could not.
+	// The limitation described that evidence state, not the repository, so it
+	// must not survive the observation that resolves it.
+	s.clearResolvedFacetLimitations()
 	return fact, changed
 }
 
@@ -1628,26 +1637,191 @@ func (s *EvidenceState) noteRequirementMisses(outcome agent.ToolOutcome) {
 	details := detailsMap(outcome.Result.Details)
 	notFound := strings.EqualFold(strings.TrimSpace(detailString(details, "status")), "not_found") ||
 		strings.Contains(strings.ToLower(outcome.Result.Text), "status: not_found")
-	if !notFound {
+	if notFound {
+		interfaceBase := interfaceSelectorBase(details)
+		for i := range s.Requirements {
+			requirement := &s.Requirements[i]
+			if !strings.HasPrefix(requirement.Key, "target_coordinates:") || requirement.Unresolved != "" {
+				continue
+			}
+			value := strings.TrimPrefix(requirement.Key, "target_coordinates:")
+			if !outcomeNamesValue(outcome, details, value) {
+				continue
+			}
+			requirement.Misses++
+			if requirement.Misses < MaxRequirementMisses {
+				continue
+			}
+			if interfaceBase != "" {
+				requirement.Unresolved = fmt.Sprintf(
+					"%q is a method selector on interface %q; the index resolves the interface type, not the selector",
+					value, interfaceBase)
+				continue
+			}
+			requirement.Unresolved = fmt.Sprintf(
+				"%q is not a coordinate this repository contains (%d structural lookups reported not_found); treated as not applicable",
+				value, requirement.Misses)
+		}
+		s.noteInterfaceSelector(details)
+	}
+	s.noteUnbindableRelationship(outcome, details)
+}
+
+// interfaceSelectorBase returns the interface a not-found selector belongs to,
+// or "" when the structural tool did not identify one.
+func interfaceSelectorBase(details map[string]any) string {
+	if !detailBool(details, "base_found") || detailString(details, "base_kind") != "interface" {
+		return ""
+	}
+	if base := detailString(details, "base_symbol"); base != "" {
+		return base
+	}
+	return detailString(details, "base_selector")
+}
+
+// noteInterfaceSelector turns "the selector is an interface method" into a
+// reported limitation instead of an absent symbol.
+//
+// The Go adapter does not index interface methods as separate symbols because
+// there is no concrete receiver to resolve. A query for `Saver.Save` therefore
+// returns not_found even though the selector is real and its call site exists.
+// Treating that as "the symbol does not exist" left the target and relationship
+// facets MISSING forever: the model was told to keep looking for a coordinate
+// the index cannot carry. The detail from the structural tool names the
+// interface type, which is the observable coordinate that can still answer the
+// question (its implementations and call sites) or support an honest UNKNOWN.
+func (s *EvidenceState) noteInterfaceSelector(details map[string]any) {
+	base := interfaceSelectorBase(details)
+	if base == "" {
 		return
 	}
 	for i := range s.Requirements {
 		requirement := &s.Requirements[i]
-		if !strings.HasPrefix(requirement.Key, "target_coordinates:") || requirement.Unresolved != "" {
+		var facet EvidenceFacet
+		switch requirement.Key {
+		case FacetKey(FacetTarget):
+			facet = FacetTarget
+		case FacetKey(FacetRelationship):
+			facet = FacetRelationship
+		case FacetKey(FacetFlow):
+			facet = FacetFlow
+		default:
 			continue
 		}
-		value := strings.TrimPrefix(requirement.Key, "target_coordinates:")
-		if !outcomeNamesValue(outcome, details, value) {
-			continue
-		}
-		requirement.Misses++
-		if requirement.Misses < MaxRequirementMisses {
+		if requirement.Unresolved != "" || s.facetSatisfied(facet) {
 			continue
 		}
 		requirement.Unresolved = fmt.Sprintf(
-			"%q is not a coordinate this repository contains (%d structural lookups reported not_found); treated as not applicable",
-			value, requirement.Misses)
+			"the requested selector is a method on interface %q; the index resolves the interface type, not the selector. Observe %q for implementations and call sites, or state the concrete dispatch as UNKNOWN",
+			base, base)
 	}
+}
+
+// noteUnbindableRelationship spends the acquisition budget of a relationship
+// facet when the structural capability itself reports that the sites exist but
+// cannot be bound.
+//
+// A callers/references query that found the target, returned no edge, and
+// reported unresolved or ambiguous call sites is a definitive negative for that
+// mechanism, not a missing observation. The reference tool and the structural
+// inventory resolve different subsets of sites, so the facet only becomes
+// UNRESOLVED once both have reported such a negative; one alone may leave edge
+// types the other can bind. Without this bound the requirement stayed MISSING
+// forever after both had failed, the model was told to acquire an edge no
+// offered lookup could produce, and the run ended at the turn budget with a
+// correct answer still unwritten. The answer must then name the relationship as
+// UNKNOWN. The claim audit still refuses an unsupported edge claim, so this
+// opens the answer boundary; it never manufactures evidence.
+func (s *EvidenceState) noteUnbindableRelationship(outcome agent.ToolOutcome, details map[string]any) {
+	if !detailBool(details, "found") || detailBool(details, "truncated") ||
+		detailInt(details, "parse_failures") > 0 {
+		return
+	}
+	unknown := detailsMap(details["unknown"])
+	unresolved := detailInt(unknown, "dynamic_calls") + detailInt(unknown, "unresolved_uses") +
+		detailInt(unknown, "ambiguous_uses")
+	if unresolved == 0 {
+		return
+	}
+	// A negative edge count is only meaningful from a relationship view.
+	// refs answers one relation directly; structure only contributes when the
+	// caller asked for relations, impact, or a targeted analysis.
+	edges := 0
+	switch outcome.ToolName {
+	case "refs":
+		edges = detailInt(details, "total_edges") + detailInt(details, "total_references")
+	case "structure":
+		switch detailString(details, "view") {
+		case "relations", "impact", "analysis":
+		default:
+			return
+		}
+		edges = len(coordinateMaps(details["edges"])) + len(coordinateMaps(details["callers"]))
+	default:
+		return
+	}
+	if edges > 0 {
+		return
+	}
+	for i := range s.Requirements {
+		requirement := &s.Requirements[i]
+		switch requirement.Key {
+		case FacetKey(FacetRelationship), FacetKey(FacetFlow):
+		default:
+			continue
+		}
+		if requirement.Unresolved != "" || containsString(requirement.MissTools, outcome.ToolName) {
+			continue
+		}
+		requirement.MissTools = append(requirement.MissTools, outcome.ToolName)
+		// One mechanism's unresolved sites do not prove the edge unobtainable:
+		// the reference tool and the structural inventory resolve different
+		// subsets of call sites, and a structure result is what satisfies the
+		// facet when it can bind them. Only after both have reported a
+		// definitive negative is another lookup unable to change the answer.
+		if !containsString(requirement.MissTools, "refs") ||
+			!containsString(requirement.MissTools, "structure") {
+			continue
+		}
+		requirement.Misses = len(requirement.MissTools)
+		requirement.Unresolved = fmt.Sprintf(
+			"the structural capabilities found the target but could not bind %d call/reference site(s); treat the relationship as UNKNOWN and name the declarations that were inspected",
+			unresolved)
+	}
+}
+
+// clearResolvedFacetLimitations drops a facet limitation once current evidence
+// satisfies the facet. The limitation is a statement about what the structural
+// capabilities could establish at the time; a subsequent observation that binds
+// the edge supersedes it, and leaving it in place would report a resolved
+// relationship as still unresolved.
+func (s *EvidenceState) clearResolvedFacetLimitations() {
+	for i := range s.Requirements {
+		requirement := &s.Requirements[i]
+		if requirement.Unresolved == "" || !strings.HasPrefix(requirement.Key, "facet:") {
+			continue
+		}
+		facet := EvidenceFacet(strings.TrimPrefix(requirement.Key, "facet:"))
+		if !s.facetSatisfied(facet) {
+			continue
+		}
+		requirement.Unresolved = ""
+		requirement.Misses = 0
+		requirement.MissTools = nil
+	}
+}
+
+// requirementUnresolved returns the recorded limitation for one requirement.
+func (s *EvidenceState) requirementUnresolved(key string) string {
+	if s == nil {
+		return ""
+	}
+	for _, requirement := range s.Requirements {
+		if requirement.Key == key {
+			return requirement.Unresolved
+		}
+	}
+	return ""
 }
 
 // outcomeNamesValue reports whether one structural miss was a lookup of value.

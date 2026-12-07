@@ -20,6 +20,12 @@ import (
 // reviewed here because its correction is a real change plus a check, not a
 // rewritten sentence.
 func ReviewInformationalAnswer(intent contract.IntentContract, turns []Turn, answer string) string {
+	return ReviewInformationalAnswerWithLimits(intent, turns, answer, GroundingLimits{})
+}
+
+// ReviewInformationalAnswerWithLimits is ReviewInformationalAnswer with the
+// runtime's projection-time limitations.
+func ReviewInformationalAnswerWithLimits(intent contract.IntentContract, turns []Turn, answer string, limits GroundingLimits) string {
 	if intent.Kind != contract.ObjectiveInformational {
 		return ""
 	}
@@ -35,7 +41,7 @@ func ReviewInformationalAnswer(intent contract.IntentContract, turns []Turn, ans
 	if reason := answerReferencesWithheldDraft(turns, answer); reason != "" {
 		return reason
 	}
-	assessment := AssessGrounding(intent, turns, answer)
+	assessment := AssessGroundingWithLimits(intent, turns, answer, limits)
 	if assessment.Pass() {
 		return ""
 	}
@@ -106,13 +112,19 @@ func answerReferencesWithheldDraft(turns []Turn, answer string) string {
 // it next to AnswerReview so the correction request can name the claims instead
 // of asking for a full rewrite.
 func ReviewInformationalRepairs(intent contract.IntentContract, turns []Turn, answer string) []contract.GroundingIssue {
+	return ReviewInformationalRepairsWithLimits(intent, turns, answer, GroundingLimits{})
+}
+
+// ReviewInformationalRepairsWithLimits is ReviewInformationalRepairs with the
+// runtime's projection-time limitations.
+func ReviewInformationalRepairsWithLimits(intent contract.IntentContract, turns []Turn, answer string, limits GroundingLimits) []contract.GroundingIssue {
 	if intent.Kind != contract.ObjectiveInformational || strings.TrimSpace(answer) == "" {
 		return nil
 	}
 	// AssessGrounding already includes the required-facet audit at its end;
 	// appending it again would name the same claim twice and spend two repair
 	// instructions on one gap.
-	return AssessGrounding(intent, turns, answer).Repairs()
+	return AssessGroundingWithLimits(intent, turns, answer, limits).Repairs()
 }
 
 // SetInformationalRepairs installs the claim-level planner for one
@@ -747,7 +759,13 @@ func RepairInstructions(repairs []contract.GroundingIssue) string {
 // source before the answer is published instead of learning the boundary only
 // from the completion veto.
 func ReviewInformationalAnswerWithProvenance(intent contract.IntentContract, turns []Turn, answer string, provenance EvidenceProvenance) string {
-	if reason := ReviewInformationalAnswer(intent, turns, answer); reason != "" {
+	return ReviewInformationalAnswerWithProvenanceAndLimits(intent, turns, answer, provenance, GroundingLimits{})
+}
+
+// ReviewInformationalAnswerWithProvenanceAndLimits is the provenance review
+// with the runtime's projection-time limitations.
+func ReviewInformationalAnswerWithProvenanceAndLimits(intent contract.IntentContract, turns []Turn, answer string, provenance EvidenceProvenance, limits GroundingLimits) string {
+	if reason := ReviewInformationalAnswerWithLimits(intent, turns, answer, limits); reason != "" {
 		return reason
 	}
 	if intent.Kind != contract.ObjectiveInformational || strings.TrimSpace(answer) == "" {
@@ -765,7 +783,13 @@ func ReviewInformationalAnswerWithProvenance(intent contract.IntentContract, tur
 // ReviewInformationalRepairsWithProvenance is the claim-level projection of the
 // combined review. It uses the same audits and adds no new rule.
 func ReviewInformationalRepairsWithProvenance(intent contract.IntentContract, turns []Turn, answer string, provenance EvidenceProvenance) []contract.GroundingIssue {
-	repairs := ReviewInformationalRepairs(intent, turns, answer)
+	return ReviewInformationalRepairsWithProvenanceAndLimits(intent, turns, answer, provenance, GroundingLimits{})
+}
+
+// ReviewInformationalRepairsWithProvenanceAndLimits is the provenance repair
+// review with the runtime's projection-time limitations.
+func ReviewInformationalRepairsWithProvenanceAndLimits(intent contract.IntentContract, turns []Turn, answer string, provenance EvidenceProvenance, limits GroundingLimits) []contract.GroundingIssue {
+	repairs := ReviewInformationalRepairsWithLimits(intent, turns, answer, limits)
 	if intent.Kind != contract.ObjectiveInformational || strings.TrimSpace(answer) == "" {
 		return repairs
 	}
@@ -776,7 +800,7 @@ func ReviewInformationalRepairsWithProvenance(intent contract.IntentContract, tu
 // SetInformationalReviews installs the combined answer review and its
 // claim-level planner for one informational contract. provenance is evaluated
 // at review time; it is the host's last projection summary, never model text.
-func (l *Loop) SetInformationalReviews(intent contract.IntentContract, provenance func() EvidenceProvenance) {
+func (l *Loop) SetInformationalReviews(intent contract.IntentContract, provenance func() EvidenceProvenance, limits func() GroundingLimits) {
 	if l == nil {
 		return
 	}
@@ -786,19 +810,25 @@ func (l *Loop) SetInformationalReviews(intent contract.IntentContract, provenanc
 		}
 		return provenance()
 	}
+	limitSet := func() GroundingLimits {
+		if limits == nil {
+			return GroundingLimits{}
+		}
+		return limits()
+	}
 	if intent.Kind != contract.ObjectiveInformational {
 		// A mutation answer is judged by the same deterministic gate the host
 		// runs after the turn. Installing it here gives the model one bounded
 		// correction before an unsupported claim becomes NEEDS_REVIEW.
 		l.cfg.AnswerReview = func(turns []Turn, answer string) string {
-			audit := FinalizeAnswer(intent, turns, answer, summary(), "").Audit
+			audit := FinalizeAnswerWithLimits(intent, turns, answer, summary(), "", limitSet()).Audit
 			if audit.Approved() {
 				return ""
 			}
 			return AnswerAuditReview(audit.Issues)
 		}
 		l.cfg.AnswerRepairs = func(turns []Turn, answer string) []contract.GroundingIssue {
-			return FinalizeAnswer(intent, turns, answer, summary(), "").Audit.Issues
+			return FinalizeAnswerWithLimits(intent, turns, answer, summary(), "", limitSet()).Audit.Issues
 		}
 		l.cfg.AnswerPlanReview = nil
 		return
@@ -814,10 +844,10 @@ func (l *Loop) SetInformationalReviews(intent contract.IntentContract, provenanc
 				return "the runtime still lacks required evidence: " + gap
 			}
 		}
-		return ReviewInformationalAnswerWithProvenance(intent, turns, answer, summary())
+		return ReviewInformationalAnswerWithProvenanceAndLimits(intent, turns, answer, summary(), limitSet())
 	}
 	l.cfg.AnswerRepairs = func(turns []Turn, answer string) []contract.GroundingIssue {
-		return ReviewInformationalRepairsWithProvenance(intent, turns, answer, summary())
+		return ReviewInformationalRepairsWithProvenanceAndLimits(intent, turns, answer, summary(), limitSet())
 	}
 	l.cfg.AnswerPlanReview = nil
 	if intent.Kind == contract.ObjectiveInformational {

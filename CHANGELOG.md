@@ -7,6 +7,40 @@ immutable.
 
 ### Fixed
 
+- The interface-selector limitation is now projection state. The projector
+  records unresolved evidence facets in `ProjectionReport.UnresolvedFacets`,
+  and the correction review, publication gate, and completion evaluator read
+  that set instead of re-deriving the negative from individual tool turns. An
+  honest `UNKNOWN` answer therefore stays complete after evidence elision,
+  compaction, or a bounded projection. A host that does not project keeps the
+  turn-derived fallback.
+- An answer that explicitly reports a requested call-site, caller, reference,
+  import, dependency, or impact facet as `UNKNOWN` now completes when the run
+  established the interface-selector limitation and observed no positive item
+  for that facet. The allowance is narrow: the sentence that names the facet
+  must state the limitation, the structural negative must name an interface
+  base for that subject, and a run that observed a real edge still requires it.
+  Silence, a different subject, a non-interface miss, and an asserted edge keep
+  the existing review boundary.
+- An interface method selector no longer dead-ends as an absent symbol. The Go
+  adapter did not index interface methods (no concrete receiver), so
+  `refs symbol=Saver.Save` returned `not_found` even though the selector is real.
+  `refs`, `symbols`, and the `structure` relations/impact views now report the
+  base selector, its symbol, its kind, `base_found`, and its declaration
+  coordinate. The coordinate satisfies the target facet, so the model is routed
+  to the interface type instead of repeating the selector lookup. When the base is an interface, the target and
+  relationship/flow facets become `UNRESOLVED` with the interface coordinate as
+  the next observation, and a later observation of the interface type clears the
+  limitation. A `not_found` with no base type keeps the old absent-symbol
+  behavior.
+- A relationship facet is no longer blocked forever when the structural
+  capability reports its own blind spot. When `refs` and a
+  relations/impact/analysis `structure` view both find the target, bind no edge,
+  and report unresolved or ambiguous call sites, the facet becomes `UNRESOLVED`
+  instead of `MISSING`: the projection says `(unresolved: relationship)`, the
+  answer may state the relationship as `UNKNOWN`, and the claim audit still
+  refuses an asserted edge. One mechanism's negative is not enough, because a
+  structural view can bind sites the reference query cannot.
 - A batch of tool calls that contains a mutation diff now opens by default, so
   the diff is visible without a keystroke; ordinary output stays compact and
   every call keeps its execution order. Expanding, collapsing, or reopening a

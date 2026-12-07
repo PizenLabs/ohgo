@@ -357,9 +357,27 @@ func (t *RefsTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		}
 	}
 
+	details := refsDetails(status, result)
+	if !result.Found {
+		// A qualified method selector can be real and still absent from the
+		// index when it is declared on an interface: interface methods have no
+		// concrete receiver. Name the base type so "not_found" is not read as
+		// "this symbol does not exist".
+		if base := selectorBaseDetails(idx, symbol); base != nil {
+			applySelectorBase(details, base)
+			baseSelector, _ := base["base_selector"].(string)
+			baseKind, _ := base["base_kind"].(string)
+			basePath, _ := base["base_path"].(string)
+			fmt.Fprintf(&text, "selector_base: %s\n", baseSelector)
+			fmt.Fprintf(&text, "selector_base_kind: %s\n", baseKind)
+			if basePath != "" {
+				fmt.Fprintf(&text, "selector_base_path: %s:%v\n", basePath, base["base_line"])
+			}
+		}
+	}
 	return agent.Result{
 		Text:    strings.TrimRight(text.String(), "\n"),
-		Details: refsDetails(status, result),
+		Details: details,
 		Useless: status == "not_found" && result.ParseFailures == 0,
 	}
 }
