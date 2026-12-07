@@ -2191,7 +2191,10 @@ approval, shutting down) are computed per render, never stored.
   restricted to the OpenCode client, while Go keeps every callable model and
   bridges `responses`/Google `generate-content` entries through its
   OpenAI-compatible chat route; only entries declaring no reachable protocol
-  (System One decisions, embeddings) are refused. Synthesized rows infer
+  (System One decisions, embeddings) are refused. That route's Responses
+  translation rejects a named `tool_choice`, so a pinned tool is advertised
+  alone and requested with `"required"`; empty surfaces carry neither field.
+  Synthesized rows infer
   thinking support from published reasoning metadata or their family name so
   an explicit effort is not silently dropped. Pricing presence travels with
   each record so unknown is never presented as free. `/model` exposes `r`

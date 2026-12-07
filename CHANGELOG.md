@@ -7,6 +7,11 @@ immutable.
 
 ### Fixed
 
+- OpenCode Go no longer forwards a named `tool_choice` that its Responses
+  translation rejects with `Invalid value for 'tool_choice'`. A pinned tool is
+  advertised alone and sent as `"required"`, preserving the control plane's
+  forced plan/conclusion transition. Empty tool surfaces omit both `tools` and
+  `tool_choice`, and malformed or unoffered names are never serialized.
 - OpenCode Go tool continuations no longer fail upstream validation with
   `input/N/output: must be string`. Tool results for that gateway travel in
   the Responses-style `output` string (with an explicit empty `content`) and
