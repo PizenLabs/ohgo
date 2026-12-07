@@ -638,3 +638,48 @@ func TestDiscoverGatewayGoAdmitsNewFreeRoster(t *testing.T) {
 		t.Error("SubQ is missing from the merged snapshot")
 	}
 }
+
+// TestDiscoverGatewayInfersReasoningForSynthesizedModels proves a newly
+// listed Go model with no Console capabilities still gets a thinking ladder
+// from metadata or its family name, while explicit unsupported stays false.
+func TestDiscoverGatewayInfersReasoningForSynthesizedModels(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"data":[
+			{"id":"subq-savant-1.4-free","name":"SubQ Savant 1.4 Free"},
+			{"id":"mystery-reasoner","name":"Mystery","supported_parameters":["reasoning"]},
+			{"id":"plain-model","name":"Plain"},
+			{"id":"savant-not-reasoning","name":"Savant Not Reasoning",
+			 "capabilities":{"reasoning":{"supported":false}}}
+		]}`)
+	}))
+	defer server.Close()
+
+	models, err := DiscoverModels(context.Background(), server.Client(), "opencode-go", server.URL, "k")
+	if err != nil {
+		t.Fatalf("DiscoverModels: %v", err)
+	}
+	byID := map[string]ai.Model{}
+	for _, model := range models {
+		byID[model.ID] = model
+	}
+	for _, id := range []string{"subq-savant-1.4-free", "mystery-reasoner"} {
+		model, ok := byID[id]
+		if !ok {
+			t.Fatalf("%s missing from roster", id)
+		}
+		if !model.Reasoning {
+			t.Errorf("%s reasoning = false, want inferred support", id)
+		}
+		if len(model.ReasoningEfforts) == 0 {
+			t.Errorf("%s has no effort ladder; selecting an effort would be suppressed", id)
+		}
+	}
+	if byID["plain-model"].Reasoning {
+		t.Error("plain-model inferred reasoning without any evidence")
+	}
+	if byID["savant-not-reasoning"].Reasoning {
+		t.Error("explicit supported:false was overridden by the family heuristic")
+	}
+}

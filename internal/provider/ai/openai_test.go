@@ -660,3 +660,121 @@ func TestOpenAIReasoningSendsTheNativeEffort(t *testing.T) {
 		t.Fatalf("request did not carry the native effort:\n%s", *captured)
 	}
 }
+
+// TestOpenAIGoToolResultsUseOutputString pins the OpenCode Go shim contract:
+// its Chat Completions translator validates a Responses-style output string and
+// rejects a non-empty content on the same tool message. Parallel results must
+// still carry their exact call ids and a string output even when empty.
+func TestOpenAIGoToolResultsUseOutputString(t *testing.T) {
+	messages := []Message{
+		UserMessage{Content: []ContentBlock{TextContent{Text: "run both"}}},
+		AssistantMessage{Content: []ContentBlock{
+			ToolCall{ID: "call_a", Name: "ls", Arguments: map[string]any{"path": "."}},
+			ToolCall{ID: "call_b", Name: "structure", Arguments: map[string]any{"path": "."}},
+		}},
+		ToolResultMessage{ToolCallID: "call_a", ToolName: "ls", Content: []ContentBlock{TextContent{Text: "a.go"}}},
+		ToolResultMessage{ToolCallID: "call_b", ToolName: "structure"},
+	}
+	converted, err := toOpenAIMessagesFor("opencode-go", messages, nil)
+	if err != nil {
+		t.Fatalf("toOpenAIMessagesFor: %v", err)
+	}
+	if len(converted) != 4 {
+		t.Fatalf("messages = %d, want 4", len(converted))
+	}
+	raw, err := json.Marshal(converted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire []map[string]any
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []struct {
+		id     string
+		output string
+	}{
+		{"call_a", "a.go"},
+		{"call_b", ""},
+	} {
+		msg := wire[i+2]
+		if msg["tool_call_id"] != want.id {
+			t.Errorf("tool[%d] call id = %#v, want %q", i, msg["tool_call_id"], want.id)
+		}
+		output, ok := msg["output"].(string)
+		if !ok || output != want.output {
+			t.Errorf("tool[%d] output = %#v, want non-null string %q", i, msg["output"], want.output)
+		}
+		if content, exists := msg["content"]; !exists || content != "" {
+			t.Errorf("tool[%d] content = %#v, want explicit empty string", i, content)
+		}
+		if _, named := msg["name"]; named {
+			t.Errorf("tool[%d] sent name; the Go bridge rejects it on translated models", i)
+		}
+	}
+}
+
+// TestOpenAIStreamPublishesGatewayThoughtChannels proves newly discovered
+// models do not need Thinking predeclared: thought, structured reasoning
+// details, and inline <think> blocks all reach the thinking hook.
+func TestOpenAIStreamPublishesGatewayThoughtChannels(t *testing.T) {
+	cases := []struct {
+		name      string
+		chunks    []string
+		wantThink string
+		wantText  string
+	}{
+		{
+			name:      "thought field",
+			chunks:    []string{`{"thought":"deliberate "}`, `{"thought":"answer"}`},
+			wantThink: "deliberate answer",
+		},
+		{
+			name:      "reasoning details text",
+			chunks:    []string{`{"reasoning_details":[{"type":"reasoning.text","text":"summary"}]}`},
+			wantThink: "summary",
+		},
+		{
+			name:      "inline think split across deltas",
+			chunks:    []string{`{"content":"<think"}`, `{"content":">inline</think"}`, `{"content":">answer"}`},
+			wantThink: "inline",
+			wantText:  "answer",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var body strings.Builder
+			for _, delta := range tc.chunks {
+				fmt.Fprintf(&body, "data: {\"choices\":[{\"index\":0,\"delta\":%s}]}\n\n", delta)
+			}
+			body.WriteString("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			server, _ := sseServer(t, body.String(), 0)
+			provider := &OpenAIProvider{APIKey: "sk-test", BaseURL: server.URL}
+			stream, err := provider.Stream(context.Background(), Request{
+				Model:     testOpenAIModel(),
+				Messages:  []Message{UserMessage{Content: []ContentBlock{TextContent{Text: "hi"}}}},
+				MaxTokens: 1024,
+			})
+			if err != nil {
+				t.Fatalf("Stream: %v", err)
+			}
+			var thinking, text strings.Builder
+			msg, err := DrainStreamHooks(context.Background(), NormalizeStream(context.Background(), stream, NormalizeOptions{}), DrainHooks{
+				OnText:     func(delta string) { text.WriteString(delta) },
+				OnThinking: func(delta string) { thinking.WriteString(delta) },
+			})
+			if err != nil {
+				t.Fatalf("DrainStreamHooks: %v", err)
+			}
+			if thinking.String() != tc.wantThink {
+				t.Errorf("thinking = %q, want %q", thinking.String(), tc.wantThink)
+			}
+			if text.String() != tc.wantText {
+				t.Errorf("text = %q, want %q", text.String(), tc.wantText)
+			}
+			if msg.ThinkingText() != tc.wantThink || msg.Text() != tc.wantText {
+				t.Errorf("message = thinking %q text %q", msg.ThinkingText(), msg.Text())
+			}
+		})
+	}
+}

@@ -63,10 +63,16 @@ type openAIMessage struct {
 	// Content is a string for system, assistant, and tool messages and a list
 	// of content parts for user messages. A tool result with no output is the
 	// empty string: a text part with no text is rejected by providers.
-	Content    any                    `json:"content,omitempty"`
-	ToolCalls  []openAIReplayToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string                 `json:"tool_call_id,omitempty"`
-	Name       string                 `json:"name,omitempty"`
+	Content   any                    `json:"content,omitempty"`
+	ToolCalls []openAIReplayToolCall `json:"tool_calls,omitempty"`
+	// Output is the Responses-API name for a tool result. OpenCode Go's
+	// Chat Completions shim translates tool messages into function_call_output
+	// items and validates this field, while a non-empty content value on the
+	// same message trips its translation. It is omitted for every other
+	// OpenAI-compatible provider, where content is the wire contract.
+	Output     *string `json:"output,omitempty"`
+	ToolCallID string  `json:"tool_call_id,omitempty"`
+	Name       string  `json:"name,omitempty"`
 }
 
 // openAIContent is one content part. Type discriminates the shape.
@@ -150,7 +156,7 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request) (*Stream, erro
 		body.ReasoningEffort = req.ReasoningEffort
 	}
 
-	messages, err := toOpenAIMessages(req.Messages, req.System)
+	messages, err := toOpenAIMessagesFor(req.Model.Provider, req.Messages, req.System)
 	if err != nil {
 		return nil, err
 	}
@@ -249,6 +255,16 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request) (*Stream, erro
 }
 
 func toOpenAIMessages(messages []Message, system []SystemPromptBlock) ([]openAIMessage, error) {
+	return toOpenAIMessagesFor("", messages, system)
+}
+
+// toOpenAIMessagesFor converts the conversation for one provider.
+//
+// OpenCode Go is the one endpoint whose Chat Completions shim validates the
+// Responses-API output field instead of content on tool results. It also
+// rejects a tool name on models translated from Google's protocol, so that
+// provider omits both the duplicate content and the optional name.
+func toOpenAIMessagesFor(provider string, messages []Message, system []SystemPromptBlock) ([]openAIMessage, error) {
 	out := make([]openAIMessage, 0, len(messages)+len(system))
 	if text := joinSystem(system); text != "" {
 		out = append(out, openAIMessage{Role: "system", Content: text})
@@ -265,11 +281,21 @@ func toOpenAIMessages(messages []Message, system []SystemPromptBlock) ([]openAIM
 		case AssistantMessage:
 			out = append(out, openAIAssistantMessage(m))
 		case ToolResultMessage:
+			text := m.Text()
+			if provider == "opencode-go" {
+				out = append(out, openAIMessage{
+					Role:       "tool",
+					Content:    "",
+					Output:     &text,
+					ToolCallID: m.ToolCallID,
+				})
+				continue
+			}
 			out = append(out, openAIMessage{
 				Role:       "tool",
 				ToolCallID: m.ToolCallID,
 				Name:       m.ToolName,
-				Content:    m.Text(),
+				Content:    text,
 			})
 		case RuntimeStateMessage:
 			// Chat Completions has no runtime role, so the briefing travels in
@@ -403,6 +429,10 @@ type openAIAccumulator struct {
 	contentIndex map[int]int
 	// order preserves the first-seen index order so results are deterministic.
 	order []int
+	// think splits inline <think> blocks out of visible content. Some
+	// OpenAI-compatible gateways put the reasoning trace in the answer
+	// channel instead of a reasoning extension field.
+	think thinkSplitter
 }
 
 func newOpenAIAccumulator(msg *AssistantMessage) *openAIAccumulator {
@@ -436,6 +466,13 @@ func (a *openAIAccumulator) apply(event sseEvent) error {
 				ReasoningContent json.RawMessage `json:"reasoning_content"`
 				// Reasoning is the same channel under OpenRouter's name.
 				Reasoning json.RawMessage `json:"reasoning"`
+				// Thought is the same channel under the spelling some
+				// OpenAI-compatible gateways use.
+				Thought json.RawMessage `json:"thought"`
+				// ReasoningDetails carries structured reasoning items. Some
+				// gateways publish visible text or a summary here instead of
+				// a plain reasoning_content delta.
+				ReasoningDetails []json.RawMessage `json:"reasoning_details"`
 			} `json:"delta"`
 			FinishReason *string `json:"finish_reason"`
 		} `json:"choices"`
@@ -479,13 +516,26 @@ func (a *openAIAccumulator) apply(event sseEvent) error {
 		if reasoning == "" {
 			reasoning = reasoningText(choice.Delta.Reasoning)
 		}
+		if reasoning == "" {
+			reasoning = reasoningText(choice.Delta.Thought)
+		}
+		if reasoning == "" {
+			reasoning = reasoningDetailsText(choice.Delta.ReasoningDetails)
+		}
 		if reasoning != "" {
 			a.appendThinking(reasoning)
 			a.pending = append(a.pending, EventThinkingDelta{Delta: reasoning})
 		}
 		if choice.Delta.Content != "" {
-			a.appendText(choice.Delta.Content)
-			a.pending = append(a.pending, EventTextDelta{Delta: choice.Delta.Content})
+			visible, thought := a.think.split(choice.Delta.Content)
+			if thought != "" {
+				a.appendThinking(thought)
+				a.pending = append(a.pending, EventThinkingDelta{Delta: thought})
+			}
+			if visible != "" {
+				a.appendText(visible)
+				a.pending = append(a.pending, EventTextDelta{Delta: visible})
+			}
 		}
 		for _, wireCall := range choice.Delta.ToolCalls {
 			if err := a.applyToolCallDelta(wireCall); err != nil {
@@ -548,6 +598,123 @@ func reasoningText(raw json.RawMessage) string {
 		return ""
 	}
 	return text
+}
+
+// reasoningDetailsText extracts visible text from structured reasoning items.
+//
+// Gateways use this field for both plain text and encrypted payloads. Only
+// text, summary, reasoning, and thought strings are published; an encrypted
+// item has no readable trace and must stay hidden rather than become noise.
+func reasoningDetailsText(items []json.RawMessage) string {
+	var parts []string
+	for _, raw := range items {
+		var item map[string]any
+		if json.Unmarshal(raw, &item) != nil {
+			continue
+		}
+		if kind, _ := item["type"].(string); strings.Contains(strings.ToLower(kind), "encrypted") {
+			continue
+		}
+		for _, key := range []string{"text", "summary", "reasoning", "thought"} {
+			switch value := item[key].(type) {
+			case string:
+				if value != "" {
+					parts = append(parts, value)
+				}
+			case []any:
+				for _, part := range value {
+					partMap, ok := part.(map[string]any)
+					if !ok {
+						continue
+					}
+					if text, _ := partMap["text"].(string); text != "" {
+						parts = append(parts, text)
+					}
+				}
+			}
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// thinkSplitter separates inline <think> blocks from visible answer text.
+//
+// It retains a partial tag at the end of a chunk so an opening or closing tag
+// split across SSE deltas is still recognized, and it never emits the tags
+// themselves as answer text.
+type thinkSplitter struct {
+	inside  bool
+	pending string
+}
+
+// split returns the visible and reasoning portions of one content delta.
+func (s *thinkSplitter) split(text string) (visible, reasoning string) {
+	data := s.pending + text
+	s.pending = ""
+	var vis, thought strings.Builder
+	for data != "" {
+		lower := strings.ToLower(data)
+		if s.inside {
+			if idx := strings.Index(lower, "</think"); idx >= 0 {
+				thought.WriteString(data[:idx])
+				after := data[idx+len("</think"):]
+				gt := strings.IndexByte(after, '>')
+				if gt < 0 {
+					s.pending = data[idx:]
+					break
+				}
+				data = after[gt+1:]
+				s.inside = false
+				continue
+			}
+			keep := partialTagSuffix(data, "</think")
+			thought.WriteString(data[:len(data)-keep])
+			s.pending = data[len(data)-keep:]
+			break
+		}
+		idx := strings.Index(lower, "<think")
+		if idx < 0 {
+			keep := partialTagSuffix(data, "<think")
+			vis.WriteString(data[:len(data)-keep])
+			s.pending = data[len(data)-keep:]
+			break
+		}
+		vis.WriteString(data[:idx])
+		rest := data[idx:]
+		end := strings.IndexByte(rest, '>')
+		if end < 0 {
+			s.pending = rest
+			break
+		}
+		tag := strings.ToLower(rest[:end+1])
+		next := tag[len("<think")]
+		if next != '>' && next != ' ' && next != '\t' {
+			// A longer tag such as <thinking> is ordinary text, not our
+			// reasoning marker.
+			vis.WriteString(rest[:1])
+			data = rest[1:]
+			continue
+		}
+		data = rest[end+1:]
+		s.inside = true
+	}
+	return vis.String(), thought.String()
+}
+
+// partialTagSuffix reports how many trailing bytes could be the start of tag.
+func partialTagSuffix(data, tag string) int {
+	max := len(tag)
+	if len(data) < max {
+		max = len(data)
+	}
+	lowerData := strings.ToLower(data)
+	lowerTag := strings.ToLower(tag)
+	for n := max; n > 0; n-- {
+		if strings.HasSuffix(lowerData, lowerTag[:n]) {
+			return n
+		}
+	}
+	return 0
 }
 
 // appendThinking extends the trailing thinking block.

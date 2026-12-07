@@ -7,6 +7,17 @@ immutable.
 
 ### Fixed
 
+- OpenCode Go tool continuations no longer fail upstream validation with
+  `input/N/output: must be string`. Tool results for that gateway travel in
+  the Responses-style `output` string (with an explicit empty `content`) and
+  omit the optional name that translated Google models reject. Call ids stay
+  paired across parallel calls, including empty results.
+- Newly discovered gateway models infer thinking support from published
+  reasoning metadata or their family name, so an explicit effort is sent
+  instead of suppressed. The OpenAI-compatible stream also publishes
+  `delta.thought`, visible reasoning-detail summaries, and inline
+  `<think>...</think>` blocks as TUI thought events, including tags split
+  across SSE deltas.
 - Shell-only mutations now reach completion evidence in both the durable TUI
   and the stateless `ohgo run` path. A verify command check opens the journal;
   the headless projector folds the journal diff in before the verdict. Runtime

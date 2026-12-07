@@ -332,6 +332,7 @@ func synthesizedGatewayRecord(id, provider string, entry map[string]any) record 
 	rec.Priced = rich.Priced
 	rec.Reasoning = rich.Reasoning
 	rec.Thinking = rich.Thinking
+	inferGatewayReasoning(&rec, entry, rec.API)
 	return rec
 }
 
@@ -420,7 +421,91 @@ func recordFromGatewayEntry(id, provider string, entry map[string]any) (record, 
 	if supported {
 		rec.Thinking = gatewayThinking(apiName, stringsOf(reasoning["effort"]))
 	}
+	inferGatewayReasoning(&rec, entry, apiName)
 	return rec, true
+}
+
+// inferGatewayReasoning fills reasoning capability for discovery rows whose
+// upstream payload omits the Console capabilities object.
+//
+// It prefers explicit metadata (capabilities.reasoning, reasoning/thinking
+// flags, supported_parameters) and falls back to the model's published family
+// markers. Inference only ever adds a capability claim; an explicit
+// supported:false stays authoritative.
+func inferGatewayReasoning(rec *record, entry map[string]any, apiName string) {
+	if rec.Reasoning {
+		if rec.Thinking == nil {
+			rec.Thinking = gatewayThinking(apiName, nil)
+		}
+		return
+	}
+	if supported, known, efforts := gatewayReasoningFacts(entry); known {
+		if !supported {
+			return
+		}
+		rec.Reasoning = true
+		rec.Thinking = gatewayThinking(apiName, efforts)
+		return
+	}
+	if gatewayReasoningName(rec) {
+		rec.Reasoning = true
+		rec.Thinking = gatewayThinking(apiName, nil)
+	}
+}
+
+// gatewayReasoningFacts reads the provider-published reasoning signals. known
+// reports that the entry made an explicit support decision in either
+// direction; when it did, a family-name heuristic must not override it.
+func gatewayReasoningFacts(entry map[string]any) (supported, known bool, efforts []string) {
+	capabilities := mapOf(entry["capabilities"])
+	if reasoning, ok := capabilities["reasoning"].(map[string]any); ok {
+		if flag, present := reasoning["supported"].(bool); present {
+			return flag, true, stringsOf(reasoning["effort"])
+		}
+	}
+	for _, key := range []string{"reasoning", "thinking"} {
+		switch value := entry[key].(type) {
+		case bool:
+			return value, true, nil
+		case map[string]any:
+			return true, true, stringsOf(value["supported_efforts"])
+		}
+	}
+	for _, parameter := range stringsOf(entry["supported_parameters"]) {
+		switch parameter {
+		case "reasoning", "include_reasoning":
+			return true, true, nil
+		}
+	}
+	return false, false, nil
+}
+
+// gatewayReasoningName recognizes reasoning families when the roster carries
+// no capability metadata at all. It is a family signal, not an allowlist:
+// the model still has to come from the provider's live list.
+func gatewayReasoningName(rec *record) bool {
+	haystack := strings.ToLower(rec.ID + " " + rec.Name)
+	for _, marker := range []string{
+		"savant", "qwen3", "qwen4", "deepseek-r1", "minimax-m", "step-",
+		"thinking", "reasoner",
+	} {
+		if strings.Contains(haystack, marker) {
+			return true
+		}
+	}
+	for _, marker := range []string{"o1", "o3", "o4"} {
+		for _, bounded := range []string{
+			" " + marker, "-" + marker, "/" + marker, "_" + marker,
+		} {
+			if strings.Contains(haystack, bounded) {
+				return true
+			}
+		}
+		if strings.HasPrefix(haystack, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // gatewayThinking turns the published effort ladder into the catalog shape.
@@ -445,7 +530,7 @@ func gatewayThinking(apiName string, efforts []string) *Thinking {
 		}
 	}
 	if len(ladder) == 0 {
-		ladder = []string{"minimal", "low", "medium", "high", "xhigh"}
+		ladder = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 	}
 	return &Thinking{Mode: "effort", Efforts: ladder, Disable: disable}
 }
