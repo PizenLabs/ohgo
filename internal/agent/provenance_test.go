@@ -304,3 +304,28 @@ func TestAssessDocumentationConflictsRequiresBothSides(t *testing.T) {
 		t.Fatalf("an answer naming both versions was rejected: %s", assessment.Reason())
 	}
 }
+
+// A help-text attribution is documentation attribution. The CLI's own usage
+// text is where a command description comes from, so a claim introduced by
+// "the help text documents ..." is not an unattributed implementation fact.
+func TestHelpTextAttributionPasses(t *testing.T) {
+	provenance := EvidenceProvenance{
+		RequireAttribution: true,
+		HasDocumentation:   true,
+		DocumentationTerms: []string{"indexing", "sqlite"},
+	}
+	answer := "The CLI's help text documents the command as indexing a repository."
+	if assessment := AssessAnswerProvenance(provenanceContract("explain this project"), answer, provenance); !assessment.Pass() {
+		t.Fatalf("a help-text attribution was rejected: %s", assessment.Reason())
+	}
+	// Indexing is a generic process term, so it does not need attribution on
+	// its own; a specific technology name still does.
+	answer = "The tool performs indexing of a repository."
+	if assessment := AssessAnswerProvenance(provenanceContract("explain this project"), answer, provenance); !assessment.Pass() {
+		t.Fatalf("a generic indexing description was rejected: %s", assessment.Reason())
+	}
+	answer = "The tool stores data in SQLite."
+	if assessment := AssessAnswerProvenance(provenanceContract("explain this project"), answer, provenance); assessment.Pass() {
+		t.Fatal("an unattributed specific documentation claim passed")
+	}
+}
