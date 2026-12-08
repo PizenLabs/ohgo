@@ -1120,7 +1120,10 @@ Specific rules:
   repeated final answer cannot consume the claim-repair key and end the run:
   the plan continuation has its own small bound, and only after that bound does
   publication refuse the answer. The plan tool is bookkeeping, not evidence, so
-  neither allowance consumes it. An unreconciled
+  neither allowance consumes it. An item whose only deliverable is the final
+  synthesis ("conclude the analysis", "synthesize findings") is completed by
+  the answer itself and does not block publication; an item that still names
+  evidence or mutation work keeps the task open. An unreconciled
   plan leaves the task `RUNNING` and renders a review footer, never a clean
   verification;
 - a non-complete evaluation is refused;

@@ -468,9 +468,22 @@ runtime suffix       ONE ai.RuntimeStateMessage: the per-turn briefing
   admitted turns are the answer window: a model that keeps surveying through
   the grant still receives prose-only requests, so a run cannot end with a
   tool result and no answer. A call emitted in that window is discarded, not
-  executed; when it carries no prose the loop spends one same-turn retry for
-  the answer, so the retry does not consume the turn grant. The publication
-  review still governs the claims.
+  executed; when it carries no prose the loop spends up to two same-turn
+  retries for the answer, so a retry does not consume the turn grant. The
+  publication review still governs the claims.
+- **A provider's tool_choice dialect is discovered, not assumed.** The
+  transports map the neutral choice to the provider's wire shape, but public
+  models disagree on the accepted values: some accept only `auto`, others
+  accept `auto`/`required`/`none` but no named function. A 400 that names
+  `tool_choice` is a capability rejection, not a request failure. The loop
+  removes the field in place and retries the same turn, preserving the
+  guarantee the choice carried: a pinned capability remains the only offered
+  tool, and an answer-only surface stays empty. The downgrade is latched for
+  the run so later turns do not repeat the rejected shape. A rejection that
+  does not name `tool_choice` retains the ordinary non-retryable contract. The
+  same discovery applies to `reasoning_effort`: a catalog disable token may be
+  absent from the upstream model's ladder, so a 400 naming that field retries
+  with reasoning omitted and latches the omission for the run.
 
 `agent.UsageLog` records one `CacheSample` per request — the provider's reported
 input, output, reasoning, cache read/write, and the structural `RequestShape`
