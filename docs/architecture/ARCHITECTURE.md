@@ -467,7 +467,10 @@ runtime suffix       ONE ai.RuntimeStateMessage: the per-turn briefing
   the live conversation and the stored turn before dispatch. The final two
   admitted turns are the answer window: a model that keeps surveying through
   the grant still receives prose-only requests, so a run cannot end with a
-  tool result and no answer. The publication review still governs the claims.
+  tool result and no answer. A call emitted in that window is discarded, not
+  executed; when it carries no prose the loop spends one same-turn retry for
+  the answer, so the retry does not consume the turn grant. The publication
+  review still governs the claims.
 
 `agent.UsageLog` records one `CacheSample` per request — the provider's reported
 input, output, reasoning, cache read/write, and the structural `RequestShape`
