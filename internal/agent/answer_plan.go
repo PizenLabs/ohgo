@@ -442,6 +442,12 @@ func (l *Loop) answerPlanGate(in answerPlanGateInput) answerPlanGateDecision {
 	if l == nil || l.cfg.AnswerPlanReview == nil || in.Correcting || in.Terminal {
 		return out
 	}
+	// A forced answer is a loop-owned recovery or the answer turn after a
+	// terminal control observation. Re-arming the preflight would spend that
+	// turn on a plan and leave the run with no prose answer.
+	if in.ForceAnswer {
+		return out
+	}
 	planTool := toolNamed(in.Built, AnswerPlanToolName)
 	switch {
 	case in.HasGaps && planTool != nil:

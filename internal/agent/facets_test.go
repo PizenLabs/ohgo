@@ -286,3 +286,31 @@ func TestProjectedLimitationMustCoverTheFacet(t *testing.T) {
 		t.Fatal("a relationship limitation excused a test facet")
 	}
 }
+
+// A projected relationship limitation covers the unbound remainder of a
+// callers list. The answer names the direct caller and states that dynamic
+// dispatch remains unobserved; demanding a complete list asks for an edge the
+// runtime already established no offered lookup can produce.
+func TestProjectedLimitationAcceptsPartialCallerList(t *testing.T) {
+	intent := contract.IntentContract{Kind: contract.ObjectiveInformational}
+	intent.RequiredFacets = []contract.RequiredFacet{{Facet: contract.FacetCallers, Subject: "NewOrder"}}
+	outcome := ToolOutcome{
+		ToolName: "refs",
+		Args:     map[string]any{"symbol": "NewOrder"},
+		Result: Result{
+			Text: "1 reference for NewOrder; 10 dynamic calls unresolved",
+			Details: map[string]any{
+				"relation":      "callers",
+				"symbol":        "NewOrder",
+				"total_edges":   1,
+				"dynamic_calls": 10,
+			},
+		},
+	}
+	answer := "Callers of NewOrder include service/order.go:12 but remain unverified for 3 static call sites and 10 dynamic calls."
+	limits := GroundingLimits{UnresolvedFacets: []string{"facet:relationship"}}
+	assessment := AssessRequiredFacetsWithLimits(intent, facetTurns(answer, outcome), answer, limits)
+	if !assessment.Pass() {
+		t.Fatalf("a partial caller list with a projected limitation was reviewed: %s", assessment.Reason())
+	}
+}

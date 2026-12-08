@@ -1821,6 +1821,18 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			return turns, ErrTurnLimit
 		}
 
+		// The last two admitted turns are the answer window. A tool result on
+		// the final turn has no successor, and a model that keeps surveying
+		// through the grant ends with no visible answer. The publication
+		// review still decides what that answer may claim.
+		answerWindow := 1
+		if l.cfg.MaxTurns >= 4 {
+			answerWindow = 2
+		}
+		if l.cfg.MaxTurns > 0 && len(turns) >= l.cfg.MaxTurns-answerWindow {
+			forceAnswer = true
+		}
+
 		// The deadline bounds wall-clock time, not a turn count.
 		//
 		// Each iteration makes a provider call, so time is what actually costs
@@ -2257,6 +2269,13 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// would ask the provider to call an unavailable capability.
 			toolChoice = ai.ToolChoice{}
 		}
+		if forceAnswer || closed {
+			// The surface is answer-only. Say so in the provider's own
+			// vocabulary: an omitted tool block is a hint some models still
+			// answer with a call, spending the last turn on a refusal instead
+			// of prose.
+			toolChoice = ai.ToolChoiceNone
+		}
 
 		if err := ctx.Err(); err != nil {
 			return turns, err
@@ -2376,6 +2395,18 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		origins = append(origins, ai.ProvenanceAssistant)
 
 		calls := assistant.ToolCalls()
+		// A control action is terminal for the batch. Calls the model emitted
+		// after an accepted answer plan or a recorded conclusion are
+		// continuation, not evidence: executing them spends the turn the
+		// answer needs and leaves the next request without a result for every
+		// call. Keep the prefix through the control and drop the suffix from
+		// both the live conversation and the stored turn.
+		if kept := keepThroughFirstControl(calls); len(kept) != len(calls) {
+			calls = kept
+			assistant = assistantWithToolCalls(assistant, calls)
+			turn.Assistant = assistant
+			live[len(live)-1] = AssistantMessage{Message: assistant}
+		}
 		if len(calls) > 0 || strings.TrimSpace(assistant.Text()) != "" {
 			activityObserved = true
 		}
@@ -2682,7 +2713,9 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			}
 		}
 
-		outcomes, admissionErr := l.dispatch(ctx, activeByName, surface, refusals, assistant, calls, turn, len(turns), turns, edit)
+		forcedConclusion := projectedToolChoice.Type == "tool" &&
+			projectedToolChoice.ToolName == "conclude"
+		outcomes, admissionErr := l.dispatch(ctx, activeByName, surface, refusals, assistant, calls, turn, len(turns), turns, edit, forcedConclusion)
 		for _, outcome := range outcomes {
 			if outcome.ToolName != AnswerPlanToolName {
 				continue
@@ -2710,6 +2743,12 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			planGaps = result.Issues
 			l.acceptedPlan = AnswerPlan{}
 			l.planAccepted = false
+		}
+		if finalConclusionRecorded(outcomes) {
+			// The terminal verdict is recorded; answer synthesis is the only
+			// remaining step. Without this, a model that concludes at the last
+			// affordable turn ends the run with a record and no answer.
+			forceAnswer = true
 		}
 		if len(planGaps) > 0 {
 			for _, outcome := range outcomes {
@@ -2906,6 +2945,19 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			}
 		}
 		reportTurn()
+		// A model that ignored the final answer window did not prove a task
+		// block; it exhausted the turn grant. Keep the frozen limit sentinel
+		// so callers still classify the stop as a budget outcome.
+		if forceAnswer && l.cfg.MaxTurns > 0 && len(turns) >= l.cfg.MaxTurns {
+			if l.explicitBudget {
+				return turns, turnBudgetError(&budget.ExhaustedError{
+					Dimension: budget.DimensionTurns,
+					Limit:     l.cfg.MaxTurns,
+					Used:      len(turns),
+				})
+			}
+			return turns, ErrTurnLimit
+		}
 		return turns, fmt.Errorf("%w: %s", ErrTaskBlocked, reason)
 	}
 }
@@ -3038,6 +3090,22 @@ func turnBudgetError(err error) error {
 		return fmt.Errorf("%w: %w", ErrTurnLimit, err)
 	}
 	return err
+}
+
+// finalConclusionRecorded reports a successful terminal investigation
+// conclusion. The verdict is a control observation, not the deliverable: the
+// model still owes the answer synthesis, and that turn must be protected from
+// another survey.
+func finalConclusionRecorded(outcomes []ToolOutcome) bool {
+	for _, outcome := range outcomes {
+		if outcome.ToolName != "conclude" || outcome.Result.IsError {
+			continue
+		}
+		if strings.EqualFold(detailString(outcome.Result.Details, "status"), "FINAL") {
+			return true
+		}
+	}
+	return false
 }
 
 // Model returns the model that will serve the next request. A configured
@@ -3315,6 +3383,7 @@ func (l *Loop) dispatch(
 	turnIndex int,
 	history []Turn,
 	edit *runEdit,
+	forcedConclusion bool,
 ) ([]ToolOutcome, error) {
 	// The recovery point is captured before the first batch that can change the
 	// workspace, and before any call in it is authorized. A journal failure
@@ -3378,7 +3447,7 @@ func (l *Loop) dispatch(
 	// concurrency.
 	serial := l.correctionActive.Load()
 	run := func(position int, call ai.ToolCall) {
-		outcome := l.execute(ctx, byName, surface, refusals, assistant, call, turn, turnIndex, history)
+		outcome := l.execute(ctx, byName, surface, refusals, assistant, call, turn, turnIndex, history, forcedConclusion)
 		l.noteEvidence(outcome.Result)
 		l.noteObservation(call, outcome.Result, turnIndex)
 		record(position, outcome)
@@ -3645,6 +3714,39 @@ func answerWithoutToolCalls(message ai.AssistantMessage) ai.AssistantMessage {
 	return message
 }
 
+// keepThroughFirstControl returns calls through the first control action
+// (the answer plan or the terminal conclusion). A suffix after a control
+// action is continuation: the control result decides the next step, and a
+// same-batch probe cannot change the accepted plan or the recorded verdict.
+func keepThroughFirstControl(calls []ai.ToolCall) []ai.ToolCall {
+	for index, call := range calls {
+		if call.Name == AnswerPlanToolName || call.Name == "conclude" {
+			return calls[:index+1]
+		}
+	}
+	return calls
+}
+
+// assistantWithToolCalls returns msg with only the kept tool-call blocks.
+// Text and reasoning blocks are preserved; the dropped calls never existed in
+// the live conversation, so the next request has a result for every call it
+// shows.
+func assistantWithToolCalls(msg ai.AssistantMessage, calls []ai.ToolCall) ai.AssistantMessage {
+	keep := make(map[string]bool, len(calls))
+	for _, call := range calls {
+		keep[call.ID] = true
+	}
+	out := msg
+	out.Content = make([]ai.ContentBlock, 0, len(msg.Content))
+	for _, block := range msg.Content {
+		if call, ok := block.(ai.ToolCall); ok && !keep[call.ID] {
+			continue
+		}
+		out.Content = append(out.Content, block)
+	}
+	return out
+}
+
 // noEvidenceInBatch reports whether every call is a non-policy capability that
 // cannot add evidence: the task projection withheld it, or it repeats an
 // observation already current in this run.
@@ -3710,6 +3812,7 @@ func (l *Loop) execute(
 	turn Turn,
 	turnIndex int,
 	history []Turn,
+	forcedConclusion bool,
 ) (out ToolOutcome) {
 	fail := func(text string) ToolOutcome {
 		return ToolOutcome{CallID: call.ID, ToolName: call.Name, Result: Result{Text: text, IsError: true}}
@@ -4081,14 +4184,15 @@ func (l *Loop) execute(
 
 	started = time.Now()
 	toolCtx := Context{
-		Ctx:            ctx,
-		CallID:         call.ID,
-		ToolName:       call.Name,
-		SessionID:      l.cfg.SessionID,
-		ReadOnly:       decision != nil && decision.ReadOnly,
-		ConclusionMode: l.cfg.ConclusionMode,
-		Budget:         l.budget,
-		Deadline:       l.deadline(),
+		Ctx:             ctx,
+		CallID:          call.ID,
+		ToolName:        call.Name,
+		SessionID:       l.cfg.SessionID,
+		ReadOnly:        decision != nil && decision.ReadOnly,
+		ConclusionMode:  l.cfg.ConclusionMode,
+		ConclusionFinal: forcedConclusion,
+		Budget:          l.budget,
+		Deadline:        l.deadline(),
 	}
 	if call.Name == AnswerPlanToolName && l.cfg.AnswerPlanReview != nil {
 		// The plan is a control observation: the audit sees the evidence from

@@ -571,6 +571,19 @@ structural impact depth.
 | implementation | observed source content or a concrete IMPLEMENTS/OVERRIDES edge | a manifest, README, or declaration |
 | flow | an observed call/reference chain from the target | a documentation statement about flow |
 
+`call flow`, `control flow`, `execution flow`, and `call path` carry the same
+flow requirement as `request flow` and `call chain`. "Trace the call flow from
+A to B" therefore asks for an observed chain; an answer that names both
+endpoints but leaves the intermediate hops unverified is a review, not a
+completed trace.
+
+A symbol, path, package, command, or technology is a repository coordinate,
+not a named external scope. It must not make an answer that says "only this
+repository was inspected" a scope-narrowing review. A negative test statement
+followed by a coverage verb ("no test covers Store.Save") is a scoped
+coverage claim, not the repository-wide conclusion "there are no tests"; the
+inventory proves a test file exists but not what it exercises.
+
 Facet requirements are added to `TaskShape.RequiredKnowledge` before supporting
 repository requirements. That ordering is the repair policy: mandatory intent
 facets first, then direct claims, then supporting/enrichment claims. An
@@ -605,20 +618,30 @@ to observe that type or state the concrete dispatch as `UNKNOWN`, and a later
 observation of the interface type clears the limitation. A `not_found` with no base type stays an
 absent-symbol lookup and does not open the answer boundary.
 
-The answer-side facet audit keeps one matching exception. An answer that states
-a requested facet as `UNKNOWN` is a completion gap unless all four conditions
-hold: the facet depends on a structural edge, the run's own lookup reported an
-interface base, the run observed no positive item for that facet, and the
-sentence that names the facet also states the limitation. Then the `UNKNOWN`
-statement is the honest result the offered capability supports, and completion
-accepts it. The limitation travels as projection state: the projector records
-the unresolved facet keys in `ProjectionReport.UnresolvedFacets`, and the
-answer review, publication gate, and completion evaluator read that set. They do
-not re-derive it from individual tool turns, so a compacted or elided result
-cannot turn the same honest answer back into a review. The turn-derived scan is
-a fallback for a host that does not project. Silence, an unrelated subject, a
-non-interface miss, or a run that did observe the edge still leaves the facet a
-review; an asserted edge is still refused by the claim audit.
+The answer-side facet audit has two exceptions, in order of strength.
+
+**A projection-time relationship or flow limitation is authoritative.** The
+projector records `facet:relationship` or `facet:flow` in
+`ProjectionReport.UnresolvedFacets` once the structural capabilities have
+established that the remaining edges cannot be bound: both a reference lookup
+and a structural inventory reported the target with unresolved or ambiguous
+call sites, or the target is an interface method selector. An answer that
+mentions the requested facet and marks the unbound remainder `UNKNOWN` is then
+the completed result, even when it names some positive items. The observed items
+are the bound part; the limit is the runtime's statement that the rest is
+unobtainable by the offered capabilities. The claim audit still refuses an
+asserted edge, so this accepts a partial list only when its limitation is
+explicit. Completion does not re-derive the limit from tool turns, so a
+compacted or elided result cannot turn the same honest answer back into a
+review.
+
+**A turn-derived interface negative is the fallback.** A host that does not
+project falls back to scanning the turns. That path is narrower because it is
+inferred from history rather than recorded runtime state: the facet must depend
+on a structural edge, the run's own lookup must report an interface base, the
+run must observe no positive item for that facet, and the sentence naming the
+facet must state the limitation. Silence, an unrelated subject, a non-interface
+miss, or a run that did observe the edge still leaves the facet a review.
 
 Sufficiency is therefore:
 

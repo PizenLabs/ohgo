@@ -114,7 +114,8 @@ func deriveRequiredFacets(shape TaskShape, intent contract.IntentContract) []Fac
 		add(FacetImplementation, "an interface or implementation claim needs observed implementation source or a concrete IMPLEMENTS/OVERRIDES edge")
 	}
 	if containsAnyPhrase(normalized, []string{
-		" request flow ", " data flow ", " data flows ", " call chain ", " call graph ",
+		" request flow ", " data flow ", " data flows ", " call flow ", " control flow ",
+		" execution flow ", " call path ", " call chain ", " call graph ",
 		" reaches ", " reach ", " end-to-end ", " end to end ",
 	}) {
 		add(FacetFlow, "a flow claim needs an observed call/reference chain, not only a file name or documentation statement")
@@ -147,7 +148,8 @@ func explicitRelationshipIntent(normalized string) bool {
 		" implements ", " implemented by ", " implementation of ",
 		" interface ", " interfaces ", " adapter ", " adapters ",
 		" impact ", " affected ",
-		" request flow ", " data flow ", " end-to-end ", " end to end ",
+		" request flow ", " data flow ", " call flow ", " control flow ",
+		" execution flow ", " call path ", " end-to-end ", " end to end ",
 		" reaches ", " reach ",
 	})
 }

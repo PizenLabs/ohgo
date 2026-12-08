@@ -536,7 +536,12 @@ func groundingScope(text string, entities []contract.Entity) contract.GroundingS
 	repository := false
 	for _, entity := range entities {
 		switch entity.Kind {
-		case contract.EntityTopic:
+		case contract.EntityTopic, contract.EntitySymbol, contract.EntityPath,
+			contract.EntityPackage, contract.EntityCommand, contract.EntityTechnology:
+			// A code coordinate, package, command or technology is inside the
+			// repository, not a named external scope. Promoting it made the
+			// answer review treat "only this repository was inspected" as
+			// narrowing the request's scope.
 			continue
 		case contract.EntityRepository:
 			repository = true

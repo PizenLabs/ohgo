@@ -364,3 +364,11 @@ func TestFacetRequirementsFollowShapeRescoping(t *testing.T) {
 		t.Fatalf("reset state retained requirements: %+v", state.Requirements)
 	}
 }
+
+// "Trace the call flow" names the same deliverable as "request flow"/"call
+// chain". Without the phrase in the trigger vocabulary the shape required only
+// a relationship, so an answer that called the flow unverified could complete.
+func TestCallFlowPhraseRequiresFlowFacet(t *testing.T) {
+	shape := relationshipFacetShape(t, "Trace the call flow from Handler.ServeHTTP to Store.Save.")
+	requireNeed(t, shape, FacetKey(FacetFlow), true)
+}

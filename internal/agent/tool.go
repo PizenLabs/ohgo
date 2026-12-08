@@ -255,6 +255,11 @@ type Context struct {
 	// request did not ask for; the empty mode preserves the legacy unrestricted
 	// vocabulary for embedders that do not install a contract.
 	ConclusionMode contract.ConclusionMode
+	// ConclusionFinal reports that the control plane's conclusion window is
+	// closed and the terminal verdict is the only remaining action. A progress
+	// observation at this boundary cannot satisfy the requirement and would
+	// spend the turns the answer needs.
+	ConclusionFinal bool
 	// AnswerPlanReview audits the claims of a pre-prose answer plan against
 	// the evidence already observed. The loop installs it only for the plan
 	// tool and only when the host authorized the preflight; nil means no

@@ -259,8 +259,16 @@ func AssessRequiredFacetsWithLimits(intent contract.IntentContract, turns []Turn
 			// facet; silence is never accepted. This is a reported limitation,
 			// not a manufactured absence: an asserted edge still fails the
 			// claim audit, and a facet the runtime could acquire stays REVIEW.
-			if observedFacetItems(facet, turns) == 0 &&
-				(limits.Allows(facet.Facet) || facetUnresolvableByRun(facet, turns)) {
+			// A projection-time relationship or flow limitation is runtime
+			// state: the offered structural capabilities established that the
+			// remaining edges cannot be bound. An answer that names the
+			// observed items and marks the unbound remainder unverified is the
+			// complete result, not a partial list; the claim audit still
+			// refuses any asserted edge. The selector exception below is
+			// narrower because it is inferred from turn history and must not
+			// excuse ignoring positive evidence.
+			if limits.Allows(facet.Facet) ||
+				(observedFacetItems(facet, turns) == 0 && facetUnresolvableByRun(facet, turns)) {
 				continue
 			}
 			add("required_facet_unverified",

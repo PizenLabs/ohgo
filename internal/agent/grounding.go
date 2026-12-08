@@ -583,6 +583,15 @@ func negativeClaims(answer string) []negativeClaim {
 				continue
 			}
 			value := answer[match[2]:match[3]]
+			// "No test covers Store.Save" is a coverage claim about the named
+			// subject, not the repository-wide conclusion "there are no
+			// tests". The inventory proves a test file exists; it does not
+			// prove that file exercises this subject. Treating the coverage
+			// claim as test absence refused an honest root-cause answer.
+			if strings.Contains(strings.ToLower(value), "test") &&
+				scopedTestCoverageClaim(answer, match[3]) {
+				continue
+			}
 			global := repositoryWide || claimContextIsGlobal(answer, match[0], match[1])
 			add(value, global, match[0], match[1])
 		}
@@ -771,6 +780,26 @@ func claimSubjectIsEvidenceGap(subject string) bool {
 	// claim the answer declines to make, not an artifact it asserts absent.
 	for _, prefix := range []string{"claim", "claims", "statement", "statements", "assertion", "assertions", "conclusion", "conclusions"} {
 		if subject == prefix || strings.HasPrefix(subject, prefix+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+// scopedTestCoverageClaim reports a negative test statement followed by a
+// coverage verb or "for <subject>" ("no test covers X", "no test for X").
+// The claim is bounded to that subject; it is not a repository-wide absence.
+func scopedTestCoverageClaim(answer string, end int) bool {
+	if end < 0 || end >= len(answer) {
+		return false
+	}
+	tail := answer[end:]
+	if cut := strings.IndexAny(tail, ".;\n"); cut >= 0 {
+		tail = tail[:cut]
+	}
+	tail = strings.ToLower(strings.TrimSpace(tail))
+	for _, prefix := range []string{"covers", "cover ", "exercises", "exercise ", "asserts", "assert ", "checks", "check ", "verifies", "verify ", "for "} {
+		if strings.HasPrefix(tail, prefix) {
 			return true
 		}
 	}

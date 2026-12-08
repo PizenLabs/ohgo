@@ -160,6 +160,22 @@ func PreActionObservationAllowance(shape TaskShape) int {
 // the bound stays finite while leaving room for the closing evidence chain.
 const MaxConclusionObservationTurns = 10
 
+// ConclusionObservationAllowance bounds the conclusion window by the remaining
+// grant. A forced conclusion is not the deliverable: answer synthesis is a
+// separate turn, and the model may need one refused progress observation to
+// understand that the window is closed. Leave three turns so a forced
+// conclusion, one correction, and the answer all fit.
+func ConclusionObservationAllowance(shape TaskShape) int {
+	remaining := shape.Budget.MaxTurns - shape.Budget.TurnsUsed
+	if remaining <= 0 {
+		return MaxConclusionObservationTurns
+	}
+	if remaining-3 < MaxConclusionObservationTurns {
+		return max(0, remaining-3)
+	}
+	return MaxConclusionObservationTurns
+}
+
 // MaxVerifyObservationTurns bounds how long a change may remain at the
 // verification boundary without a successful check. A change is new work and
 // restarts the window; without one, another turn cannot establish the pending

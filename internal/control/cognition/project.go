@@ -754,7 +754,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// rather than advisory. A provider may ignore tool_choice; narrowing the
 	// surface means a continued read is refused by the loop instead of
 	// consuming the last turn on another survey.
-	if p.conclusionTurns >= MaxConclusionObservationTurns &&
+	if p.conclusionTurns >= ConclusionObservationAllowance(shape) &&
 		suff.State == Insufficient && len(suff.Missing) == 1 &&
 		suff.Missing[0] == "investigation_conclusion" {
 		if forced := toolNamed(req.Tools, "conclude"); forced != nil {
@@ -1041,7 +1041,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		Refusals: failures.Refusals,
 		Report:   report,
 	}
-	if p.conclusionTurns >= MaxConclusionObservationTurns &&
+	if p.conclusionTurns >= ConclusionObservationAllowance(shape) &&
 		len(suff.Missing) == 1 && suff.Missing[0] == "investigation_conclusion" {
 		// Force the terminal action after the bounded evidence window. The
 		// tool is in the offered set; choosing it is a control-plane

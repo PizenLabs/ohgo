@@ -1801,3 +1801,28 @@ func TestProjectionReportsTheBytesItsBoundsActuallyReclaimed(t *testing.T) {
 		t.Fatalf("bytes before-after = %d, elided = %d", report.BytesBefore-report.BytesAfter, report.ElidedBytes)
 	}
 }
+
+// The conclusion window must leave room for the verdict and the answer. With
+// three turns remaining, another survey cannot be spent before concluding.
+func TestConclusionWindowLeavesAnswerTurns(t *testing.T) {
+	shape := BuildShape(contract.IntentContract{
+		Kind:      contract.ObjectiveInformational,
+		Objective: "Investigate CheckoutService.Place and conclude SAFE, BUG, or UNRESOLVED.",
+	}, ShapeParams{Authority: "fuzz", Intent: "investigate", Facts: RepositoryFacts{Go: true}})
+	shape.Budget = BudgetShape{MaxTurns: 4}
+	projector := NewProjector(shape, NewEvidenceState(), RepositoryFacts{Go: true})
+	tools := []agent.Tool{
+		testTool{name: "read", tier: agent.TierRead},
+		testTool{name: "conclude", tier: agent.TierRead},
+	}
+	turns := []agent.Turn{readTurn("read-0", "checkout.go", "package checkout\n\nfunc Place() {}")}
+	projected := projector.Project(agent.ProjectionRequest{
+		Messages: []agent.Message{agent.UserMessage{Text: shape.Objective}},
+		Turns:    turns,
+		Tools:    tools,
+		System:   []ai.SystemPromptBlock{{Text: "base"}},
+	})
+	if projected.ToolChoice.ToolName != "conclude" {
+		t.Fatalf("tool choice = %+v, want the conclusion forced with three turns remaining", projected.ToolChoice)
+	}
+}

@@ -584,3 +584,141 @@ func TestRuntimeContextIsTheFinalMessage(t *testing.T) {
 		t.Fatalf("second request still carries cleared runtime context")
 	}
 }
+
+// A terminal conclusion records the verdict, not the deliverable. The next
+// request must be the answer: spending it on another survey can exhaust the
+// grant with a recorded conclusion and no user-visible text.
+func TestFinalConclusionForcesTheAnswer(t *testing.T) {
+	conclude := newScriptedTool("conclude", "")
+	conclude.result = Result{
+		Text:    "conclusion: ANSWERED\nstatus: FINAL",
+		Details: map[string]any{"status": "FINAL"},
+	}
+	streamFn, requests := scriptedStream(
+		ai.AssistantMessage{
+			Content: []ai.ContentBlock{ai.ToolCall{
+				ID: "conclude-1", Name: "conclude",
+				Arguments: map[string]any{"value": "done"},
+			}},
+			StopReason: ai.StopToolUse,
+		},
+		ai.AssistantMessage{
+			Content:    []ai.ContentBlock{ai.TextContent{Text: "The tests fail because Store.Save returns nil for an empty value."}},
+			StopReason: ai.StopEndTurn,
+		},
+	)
+	loop, err := New(Config{
+		Model:  catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream: streamFn,
+		Tools:  []Tool{conclude},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "why do the tests fail?"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	seen := requests()
+	if len(seen) != 2 {
+		t.Fatalf("requests = %d, want conclude then answer", len(seen))
+	}
+	if len(seen[1].Tools) != 0 {
+		t.Fatalf("answer request after a final conclusion offered %d tool(s), want none", len(seen[1].Tools))
+	}
+	if len(turns) != 2 || turns[1].Answer != AnswerCommitted {
+		t.Fatalf("turns = %+v, want the answer committed after the conclusion", turns)
+	}
+}
+
+// A control action ends the batch. A sibling probe emitted after a recorded
+// conclusion is continuation, not evidence; executing it spends the turn the
+// answer needs and leaves no result for the dropped call.
+func TestControlCallDropsSiblingCalls(t *testing.T) {
+	conclude := newScriptedTool("conclude", "")
+	conclude.result = Result{
+		Text:    "conclusion: ANSWERED\nstatus: FINAL",
+		Details: map[string]any{"status": "FINAL"},
+	}
+	read := newScriptedTool("read", "package store")
+	streamFn, requests := scriptedStream(
+		ai.AssistantMessage{
+			Content: []ai.ContentBlock{
+				ai.ToolCall{ID: "conclude-1", Name: "conclude", Arguments: map[string]any{"value": "done"}},
+				ai.ToolCall{ID: "read-1", Name: "read", Arguments: map[string]any{"value": "store.go"}},
+			},
+			StopReason: ai.StopToolUse,
+		},
+		ai.AssistantMessage{
+			Content:    []ai.ContentBlock{ai.TextContent{Text: "The tests fail because Store.Save returns nil for an empty value."}},
+			StopReason: ai.StopEndTurn,
+		},
+	)
+	loop, err := New(Config{
+		Model:  catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream: streamFn,
+		Tools:  []Tool{conclude, read},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "why do the tests fail?"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(read.calls) != 0 {
+		t.Fatalf("read executed %d time(s) after the conclusion, want dropped", len(read.calls))
+	}
+	seen := requests()
+	if len(seen) != 2 {
+		t.Fatalf("requests = %d, want conclusion then answer", len(seen))
+	}
+	if len(seen[1].Tools) != 0 {
+		t.Fatalf("answer request offered %d tool(s), want none", len(seen[1].Tools))
+	}
+	if len(turns) != 2 || turns[1].Answer != AnswerCommitted {
+		t.Fatalf("turns = %+v, want the answer committed", turns)
+	}
+}
+
+// The final two turns are the answer window. A model that ignores the first
+// answer-only request still gets one prose turn; a forced answer wasted on a
+// refused call must not end the run with no answer.
+func TestFinalTwoTurnsAreAnswerWindow(t *testing.T) {
+	read := newScriptedTool("read", "package store")
+	toolTurn := func(id string) ai.AssistantMessage {
+		return ai.AssistantMessage{
+			Content: []ai.ContentBlock{ai.ToolCall{
+				ID: id, Name: "read",
+				Arguments: map[string]any{"value": "store.go"},
+			}},
+			StopReason: ai.StopToolUse,
+		}
+	}
+	streamFn, requests := scriptedStream(
+		toolTurn("read-1"), toolTurn("read-2"), toolTurn("read-3"),
+		ai.AssistantMessage{
+			Content:    []ai.ContentBlock{ai.TextContent{Text: "The store persists values in memory."}},
+			StopReason: ai.StopEndTurn,
+		},
+	)
+	loop, err := New(Config{
+		Model:    catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream:   streamFn,
+		Tools:    []Tool{read},
+		MaxTurns: 5,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := loop.Run(context.Background(), []Message{UserMessage{Text: "what does the store do?"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	seen := requests()
+	if len(seen) != 4 {
+		t.Fatalf("requests = %d, want three tool turns then answer", len(seen))
+	}
+	if len(seen[3].Tools) != 0 || seen[3].ToolChoice != ai.ToolChoiceNone {
+		t.Fatalf("final answer request tools=%d choice=%+v, want answer-only", len(seen[3].Tools), seen[3].ToolChoice)
+	}
+}
