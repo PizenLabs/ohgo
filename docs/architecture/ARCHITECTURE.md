@@ -457,7 +457,17 @@ runtime suffix       ONE ai.RuntimeStateMessage: the per-turn briefing
   and tool definitions, rebuilds from durable state, and is reported as an
   expected rewind rather than a provider fault. Surface closure (answer, block,
   or complete) is the one deliberate change to the tool block, and it ends the
-  run's exploration rather than continuing it.
+  run's exploration rather than continuing it. An answer-only request carries
+  `tool_choice: none` with the empty surface: an omitted tool block is only a
+  hint, and a model that answers it with a call spends the closing request on a
+  refusal instead of prose. A forced answer also bypasses the pre-prose plan
+  gate; the ordinary publication audit still owns what that prose may claim.
+  A control call (`prepare_answer` or `conclude`) ends its batch: sibling
+  calls emitted after it are continuation, not evidence, and are dropped from
+  the live conversation and the stored turn before dispatch. The final two
+  admitted turns are the answer window: a model that keeps surveying through
+  the grant still receives prose-only requests, so a run cannot end with a
+  tool result and no answer. The publication review still governs the claims.
 
 `agent.UsageLog` records one `CacheSample` per request — the provider's reported
 input, output, reasoning, cache read/write, and the structural `RequestShape`

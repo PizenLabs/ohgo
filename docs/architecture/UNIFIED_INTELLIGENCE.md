@@ -691,7 +691,14 @@ text.
 Once the conclusion is the only missing requirement, a bounded ten-turn
 conclusion window still allows concrete closing reads, but further surveying
 does not reset the requirement; after the window the run reports instead of
-consuming the model-turn grant. A deferred mutation phase keeps its executable
+consuming the model-turn grant. The window is also bounded by the remaining
+grant and leaves three turns for the forced verdict, one correction, and the
+answer; a verdict is not the deliverable. At the closed window an
+`IN_PROGRESS` observation is refused, because it cannot satisfy the requirement
+and spends a turn the answer needs. A control call ends its batch: sibling
+calls emitted after `prepare_answer` or `conclude` are continuation, not
+evidence, and are dropped before dispatch so the next request owns the answer.
+A deferred mutation phase keeps its executable
 surface for the later probe; an ordinary investigation closes at its required
 evidence.
 A targetless mutation gets a separate eight-turn act window: it may read the
