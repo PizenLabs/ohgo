@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
@@ -162,6 +163,77 @@ func (p RetryPolicy) delay(attempt int, err error) time.Duration {
 	return d
 }
 
+// isToolChoiceRejection reports a provider that refuses the request's
+// tool_choice value rather than the request itself. Providers disagree on the
+// accepted modes: some accept only "auto", some accept auto/required/none but
+// no named function. The status and the wire field name are the only
+// provider-neutral signals; a 400 that names tool_choice is safe to retry with
+// the field omitted.
+func isToolChoiceRejection(err error) bool {
+	if err == nil {
+		return false
+	}
+	var status providerStatus
+	if !errors.As(err, &status) || status.StatusCode() != 400 {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	if !strings.Contains(message, "tool_choice") {
+		return false
+	}
+	return strings.Contains(message, "not supported") ||
+		strings.Contains(message, "only") ||
+		strings.Contains(message, "invalid")
+}
+
+// downgradeToolChoice removes the unsupported choice while preserving what it
+// guaranteed. A pinned capability remains the only offered tool, so the model
+// still cannot call an unrelated capability; an answer-only window keeps an
+// empty tool list. Only the transport hint is dropped.
+func downgradeToolChoice(req *ai.Request) {
+	if req == nil {
+		return
+	}
+	switch {
+	case req.ToolChoice.ToolName != "":
+		var kept []ai.ToolSpec
+		for _, spec := range req.Tools {
+			if spec.Name == req.ToolChoice.ToolName {
+				kept = []ai.ToolSpec{spec}
+				break
+			}
+		}
+		if len(kept) > 0 {
+			req.Tools = kept
+		}
+	case req.ToolChoice.Type == "none":
+		req.Tools = nil
+	}
+	req.ToolChoice = ai.ToolChoice{}
+}
+
+// isReasoningEffortRejection reports a provider that rejects the requested
+// reasoning_effort value. The catalog's disable token is not universal: some
+// models list a ladder that excludes it and reject the request instead of
+// ignoring it. The field can always be omitted, which leaves the model's
+// default behavior rather than failing the turn.
+func isReasoningEffortRejection(err error) bool {
+	if err == nil {
+		return false
+	}
+	var status providerStatus
+	if !errors.As(err, &status) || status.StatusCode() != 400 {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	if !strings.Contains(message, "reasoning_effort") && !strings.Contains(message, "reasoning effort") {
+		return false
+	}
+	return strings.Contains(message, "not supported") ||
+		strings.Contains(message, "only") ||
+		strings.Contains(message, "invalid")
+}
+
 // openStream issues one provider request, retrying only a transient transport
 // failure. The request is identical on every attempt, so a rate limit cannot
 // duplicate model-visible work.
@@ -174,7 +246,16 @@ func (p RetryPolicy) delay(attempt int, err error) time.Duration {
 func (l *Loop) openStream(ctx context.Context, req ai.Request) (*ai.Stream, error) {
 	policy := l.cfg.Retry.normalized()
 	started := time.Now()
+	if l.toolChoiceAutoOnly.Load() {
+		downgradeToolChoice(&req)
+	}
+	if l.reasoningAutoOnly.Load() {
+		req.Reasoning = false
+		req.ReasoningEffort = ""
+	}
 	var lastErr error
+	downgraded := false
+	reasoningDowngraded := false
 	for attempt := 0; attempt < policy.Attempts; attempt++ {
 		if attempt > 0 && time.Since(started) >= policy.Budget {
 			l.reportProvider(ProviderActivity{
@@ -199,6 +280,34 @@ func (l *Loop) openStream(ctx context.Context, req ai.Request) (*ai.Stream, erro
 		// count, or an interrupt would be reported as a transport failure.
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
+		}
+		if !reasoningDowngraded && isReasoningEffortRejection(err) {
+			reasoningDowngraded = true
+			l.reasoningAutoOnly.Store(true)
+			l.reportProvider(ProviderActivity{
+				Phase: ProviderRetrying, Attempt: attempt + 1, Attempts: policy.Attempts,
+				Status: providerHTTPStatus(err), Err: err,
+			})
+			req.Reasoning = false
+			req.ReasoningEffort = ""
+			attempt--
+			continue
+		}
+		if !downgraded && isToolChoiceRejection(err) &&
+			(req.ToolChoice.Type != "" || req.ToolChoice.ToolName != "") {
+			// The model rejected the choice, not the conversation. Retry in
+			// place after removing the hint, without spending the attempt or
+			// waiting: the same request is valid under the provider's only
+			// supported mode.
+			downgraded = true
+			l.toolChoiceAutoOnly.Store(true)
+			l.reportProvider(ProviderActivity{
+				Phase: ProviderRetrying, Attempt: attempt + 1, Attempts: policy.Attempts,
+				Status: providerHTTPStatus(err), Err: err,
+			})
+			downgradeToolChoice(&req)
+			attempt--
+			continue
 		}
 		if attempt == policy.Attempts-1 || !retryableProviderError(err) {
 			l.reportProvider(ProviderActivity{

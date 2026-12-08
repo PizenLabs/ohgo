@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -195,9 +196,49 @@ func (l *Loop) planReviewReason() string {
 	if len(items) == 0 {
 		return ""
 	}
+	open := make([]string, 0, len(items))
+	for _, item := range items {
+		// A synthesis item is fulfilled by the answer that is being reviewed.
+		// Requiring the model to mark "conclude the analysis" done before it
+		// may write the conclusion is a chicken-and-egg bound: the model can
+		// only complete the item by answering. Items that still name work
+		// (read, survey, test, verify) remain open and block the answer.
+		if planItemSatisfiedByAnswer(item) {
+			continue
+		}
+		open = append(open, item)
+	}
+	if len(open) == 0 {
+		return ""
+	}
 	return fmt.Sprintf(
 		"the task plan still has %d open item(s) (%s); continue that work before the final answer and mark each item done only when it is complete. Remove an item only when it is no longer required; a blocked item keeps the task open",
-		len(items), boundRepair(strings.Join(items, "; "), 240))
+		len(open), boundRepair(strings.Join(open, "; "), 240))
+}
+
+// planSynthesisItemPattern names a plan item whose deliverable is the answer.
+var planSynthesisItemPattern = regexp.MustCompile(`(?i)\b(?:` +
+	`conclude|conclusion|synthesis|synthesi[sz]e|summari[sz]e|summary|` +
+	`final answer|write the answer|report findings|report the findings|explain|` +
+	`present (?:the )?(?:findings|analysis)|deliver (?:the )?(?:answer|analysis)` +
+	`)\b`)
+
+// planWorkItemPattern names an item that still requires an observation or a
+// mutation. Its presence keeps an otherwise synthesis-shaped item open: "read
+// the store and conclude" is still work.
+var planWorkItemPattern = regexp.MustCompile(`(?i)\b(?:` +
+	`read|inspect|survey|search|examine|explore|map|trace|test|verify|run|` +
+	`check|edit|fix|implement|review|investigate|analy[sz]e|collect|gather|` +
+	`compare|validate|benchmark|measure|reproduce|wire|register|update` +
+	`)\b`)
+
+// planItemSatisfiedByAnswer reports whether a plan item can only be completed
+// by publishing the answer.
+func planItemSatisfiedByAnswer(item string) bool {
+	if !planSynthesisItemPattern.MatchString(item) {
+		return false
+	}
+	return !planWorkItemPattern.MatchString(item)
 }
 
 // planContinuationDirective renders the request that follows a final answer
@@ -352,7 +393,12 @@ func (l *Loop) answerPlanConformance(turns []Turn) []contract.GroundingIssue {
 	if l == nil || !l.planAccepted || len(turns) == 0 {
 		return nil
 	}
-	return ReviewAnswerPlanConformance(turns, turns[len(turns)-1].Assistant.Text(), l.acceptedPlan)
+	answer := turns[len(turns)-1].Assistant.Text()
+	if l.answerProvenance != nil {
+		provenance := l.answerProvenance()
+		return ReviewAnswerPlanConformanceDocumented(turns, answer, l.acceptedPlan, provenance.DocumentationTerms)
+	}
+	return ReviewAnswerPlanConformance(turns, answer, l.acceptedPlan)
 }
 
 // answerPassesReview evaluates a candidate text without mutating the run's
@@ -816,6 +862,7 @@ func (l *Loop) SetInformationalReviews(intent contract.IntentContract, provenanc
 		}
 		return limits()
 	}
+	l.answerProvenance = summary
 	if intent.Kind != contract.ObjectiveInformational {
 		// A mutation answer is judged by the same deterministic gate the host
 		// runs after the turn. Installing it here gives the model one bounded

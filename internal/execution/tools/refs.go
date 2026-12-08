@@ -284,6 +284,7 @@ func (t *RefsTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		text.WriteString("coverage: static_direct_calls\n")
 	}
 	writeRefUnknown(&text, result.Unknown)
+	writeRelationshipNext(&text, symbol, result)
 	if result.Relation == ast.RelationReferences {
 		fmt.Fprintf(&text, "returned: %d\n", len(result.References))
 		fmt.Fprintf(&text, "total: %d\n", result.TotalReferences)
@@ -387,6 +388,32 @@ func referenceKind(ref ast.ReferenceSite) string {
 		return "qualified"
 	}
 	return "unqualified"
+}
+
+// writeRelationshipNext names the second structural mechanism a callers or
+// references query still needs. One unbindable lookup is not proof that the
+// edge cannot be established: the structural inventory resolves a different
+// subset of sites. Without the next coordinate the model repeats the same
+// reference query until the turn budget expires, even though the answer could
+// truthfully state the relationship as UNKNOWN after both mechanisms.
+func writeRelationshipNext(sb *strings.Builder, symbol string, result ast.RefResult) {
+	if !result.Found || result.Truncated || result.ParseFailures > 0 {
+		return
+	}
+	if len(result.Edges) > 0 || len(result.References) > 0 ||
+		result.TotalEdges > 0 || result.TotalReferences > 0 {
+		return
+	}
+	unknown := result.Unknown
+	unresolved := unknown.DynamicCalls + unknown.UnresolvedUses + unknown.AmbiguousUses
+	if unresolved == 0 {
+		return
+	}
+	target := strings.TrimSpace(result.Target.QualifiedName)
+	if target == "" {
+		target = symbol
+	}
+	fmt.Fprintf(sb, "next_evidence: no edge was bound and %d call/reference site(s) are unresolved; query structure with view=\"relations\" (or view=\"impact\") and symbol=%q before treating the relationship as UNKNOWN\n", unresolved, target)
 }
 
 func writeRefUnknown(sb *strings.Builder, unknown ast.UnknownSummary) {

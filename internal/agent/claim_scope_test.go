@@ -982,3 +982,53 @@ func TestAttributedAbsenceSectionScopesItsBullets(t *testing.T) {
 		t.Fatalf("section-attributed absence produced world claims: %+v", claims)
 	}
 }
+
+// A source file's own documentation says what the file claims; the audit must
+// treat that as attribution, not as an unsupported implementation claim.
+func TestDocumentedSourceClaimIsAttribution(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{
+		claimRead("crates/gry-store/src/lib.rs", "//! SQLite persistence for the gry knowledge graph.", 2317),
+	}}}
+	answer := "crates/gry-store/src/lib.rs line 1 documents the crate as SQLite persistence for the knowledge graph."
+	if issues := claimScopeIssues(answer, turns); len(issues) != 0 {
+		t.Fatalf("documented source claim was audited as an implementation claim: %+v", issues)
+	}
+}
+
+// A read window that shows the SQL call is a concrete source operation for the
+// SQLite dependency, even when the alias appears in a different line of the
+// same file.
+func TestSQLiteOperationIsCreditedFromSQLCall(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{
+		claimRead("crates/gry-store/src/schema.rs", "use rusqlite::Connection;\nconn.execute_batch(\"CREATE TABLE nodes (id INTEGER)\");", 80),
+	}}}
+	answer := "gry-store performs SQLite database operations over the nodes table."
+	if issues := claimScopeIssues(answer, turns); len(issues) != 0 {
+		t.Fatalf("a concrete SQL operation was not credited: %+v", issues)
+	}
+
+	importOnly := []Turn{{Results: []ToolOutcome{
+		claimRead("crates/gry-store/src/schema.rs", "use rusqlite::Connection;", 80),
+	}}}
+	if issues := claimScopeIssues(answer, importOnly); len(issues) == 0 {
+		t.Fatal("an import was credited as an operation")
+	}
+}
+
+// A deliberate wc -l measurement is authoritative for the named file; a
+// same-named partial read from another crate must not override it.
+func TestMeasuredLineCountBeatsASameNamedRead(t *testing.T) {
+	command := ToolOutcome{
+		ToolName: "bash",
+		Args:     map[string]any{"command": "wc -l crates/gry-store/src/lib.rs"},
+		Result:   Result{Text: "2317 crates/gry-store/src/lib.rs\n", Executes: true},
+	}
+	turns := []Turn{{Results: []ToolOutcome{
+		claimRead("crates/gry-parse/src/lib.rs", "pub mod config;", 23),
+		command,
+	}}}
+	answer := "gry-store keeps its graph in one large `lib.rs`, measured at 2317 lines by `wc -l` in this session."
+	if issues := claimScopeIssues(answer, turns); len(issues) != 0 {
+		t.Fatalf("the measured total was overridden by a partial read: %+v", issues)
+	}
+}

@@ -214,6 +214,28 @@ func RenderAnswerPlanLedger(template string, plan AnswerPlan) string {
 // documentation-attributed, the final answer may keep that attribution; it may
 // not strengthen the same subject into an unattributed world fact.
 func ReviewAnswerPlanConformance(turns []Turn, answer string, plan AnswerPlan) []contract.GroundingIssue {
+	return reviewAnswerPlanConformance(turns, answer, plan, nil)
+}
+
+// ReviewAnswerPlanConformanceDocumented scopes the plan contract to the terms
+// that are documentation-only in the run's provenance. A plan claim may be
+// attributed at the sentence level and still contain source identifiers,
+// filenames, and generic words; treating those as documented subjects made a
+// source-observed `tree_sitter::{Node, Parser, Tree}` require README
+// attribution. When the provenance set is empty, the run has no
+// documentation-only subject and the plan imposes no attribution rule.
+func ReviewAnswerPlanConformanceDocumented(turns []Turn, answer string, plan AnswerPlan, documentedTerms []string) []contract.GroundingIssue {
+	docOnly := make(map[string]bool, len(documentedTerms))
+	for _, term := range documentedTerms {
+		term = strings.ToLower(strings.TrimSpace(term))
+		if term != "" {
+			docOnly[term] = true
+		}
+	}
+	return reviewAnswerPlanConformance(turns, answer, plan, docOnly)
+}
+
+func reviewAnswerPlanConformance(turns []Turn, answer string, plan AnswerPlan, docOnly map[string]bool) []contract.GroundingIssue {
 	if strings.TrimSpace(answer) == "" || len(plan.Claims) == 0 {
 		return nil
 	}
@@ -247,6 +269,16 @@ func ReviewAnswerPlanConformance(turns []Turn, answer string, plan AnswerPlan) [
 	}
 	if len(documented) == 0 {
 		return nil
+	}
+	if docOnly != nil {
+		for term := range documented {
+			if !docOnly[term] {
+				delete(documented, term)
+			}
+		}
+		if len(documented) == 0 {
+			return nil
+		}
 	}
 	var issues []contract.GroundingIssue
 	seen := map[string]bool{}

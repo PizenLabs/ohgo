@@ -657,6 +657,18 @@ type Loop struct {
 	// Run after the batch joins.
 	admissionMu  sync.Mutex
 	admissionErr error
+	// toolChoiceAutoOnly latches a provider rejection of the request's
+	// tool_choice. Some models expose only "auto"; continuing to pin a tool or
+	// forbid calls would spend every later turn on the same HTTP 400. The
+	// latch is per run and per model, and it downgrades the transport hint to
+	// omission while keeping the repaired tool surface (a pinned capability
+	// stays the only offered tool, a prose window stays empty).
+	toolChoiceAutoOnly atomic.Bool
+	// reasoningAutoOnly latches a provider rejection of reasoning_effort.
+	// The catalog can carry a disable token the upstream model does not
+	// accept; retrying with reasoning omitted is valid for every
+	// OpenAI-compatible endpoint and avoids blocking the answer turn.
+	reasoningAutoOnly atomic.Bool
 	// lastProviderTokens is the context size the provider reported for the
 	// previous request. It floors the local estimate so on-wire compression
 	// cannot hide real growth.
@@ -697,6 +709,10 @@ type Loop struct {
 	// context is the smallest truthful one available; re-running compaction
 	// before the provider sees it would summarise the summary.
 	compactionCooldown int
+	// answerProvenance is the host's last projection summary, evaluated at
+	// audit time. Plan conformance uses it to keep documentation-only terms
+	// from imposing an attribution rule on source-observed identifiers.
+	answerProvenance func() EvidenceProvenance
 	// frozen and prefix carry the previous request's message list and shape.
 	// They enforce the append-only conversation and make cache locality
 	// observable; both survive across Run calls, because the provider cache
@@ -2340,6 +2356,12 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		if err != nil {
 			requestCancel()
 			return turns, fmt.Errorf("%w: %w", ErrProviderRequest, err)
+		}
+		// A reasoning-effort fallback means the transport omitted the level;
+		// the trace must report what actually reached the provider, not the
+		// rejected setting.
+		if l.reasoningAutoOnly.Load() {
+			reasoningEnabled, reasoningEffort = false, ""
 		}
 		// The trace records only a request that actually reached the provider,
 		// so diagnostics cannot claim a configuration from a refused budget or

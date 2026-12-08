@@ -179,3 +179,107 @@ func TestProviderActivityReportsTerminalFailure(t *testing.T) {
 		t.Fatalf("last activity = %+v, want failed 401 on attempt 1", last)
 	}
 }
+
+// A model that accepts only tool_choice "auto" rejects the pinned capability
+// or prose mode with HTTP 400. The loop must drop the transport hint, keep the
+// narrowed surface, and retry without losing the turn; later requests must not
+// repeat the rejected shape.
+func TestLoopDowngradesAnUnsupportedToolChoice(t *testing.T) {
+	var requests []ai.Request
+	stream := func(_ context.Context, req ai.Request) (*ai.Stream, error) {
+		requests = append(requests, req)
+		if len(requests) == 1 {
+			return nil, toolChoiceStatusError{}
+		}
+		return ai.NewCompletedStream(ai.AssistantMessage{
+			Content:    []ai.ContentBlock{ai.TextContent{Text: "done"}},
+			StopReason: ai.StopEndTurn,
+		}), nil
+	}
+	loop := retryLoop(t, stream, RetryPolicy{Attempts: 2}, time.Time{})
+	specs := []ai.ToolSpec{{Name: "read"}, {Name: "ls"}}
+	_, err := loop.openStream(context.Background(), ai.Request{
+		Tools:      specs,
+		ToolChoice: ai.ToolChoice{Type: "tool", ToolName: "read"},
+	})
+	if err != nil {
+		t.Fatalf("openStream: %v", err)
+	}
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, want the rejected request and one retry", len(requests))
+	}
+	if requests[1].ToolChoice != (ai.ToolChoice{}) {
+		t.Fatalf("retry tool choice = %+v, want omitted", requests[1].ToolChoice)
+	}
+	if len(requests[1].Tools) != 1 || requests[1].Tools[0].Name != "read" {
+		t.Fatalf("retry tools = %+v, want only the pinned capability", requests[1].Tools)
+	}
+	if !loop.toolChoiceAutoOnly.Load() {
+		t.Fatal("the rejection was not latched for later requests")
+	}
+
+	// The latch applies before the transport: a prose-only request must not
+	// send the unsupported "none" value at all.
+	before := len(requests)
+	if _, err := loop.openStream(context.Background(), ai.Request{
+		Tools:      specs,
+		ToolChoice: ai.ToolChoiceNone,
+	}); err != nil {
+		t.Fatalf("second openStream: %v", err)
+	}
+	if len(requests) != before+1 {
+		t.Fatalf("latch did not suppress the rejected shape")
+	}
+	last := requests[len(requests)-1]
+	if last.ToolChoice != (ai.ToolChoice{}) || len(last.Tools) != 0 {
+		t.Fatalf("prose request = choice %+v tools %d, want omitted choice and no tools", last.ToolChoice, len(last.Tools))
+	}
+}
+
+type toolChoiceStatusError struct{}
+
+func (toolChoiceStatusError) Error() string {
+	return `ai: provider returned HTTP 400: only "auto" is supported for tool_choice; none, required, and named function choices are not currently supported`
+}
+func (toolChoiceStatusError) StatusCode() int { return 400 }
+
+// A catalog disable token can be rejected by the upstream model even though
+// the ladder and the token are advertised. The loop must omit the field and
+// retry rather than block the answer turn.
+func TestLoopDowngradesAnUnsupportedReasoningEffort(t *testing.T) {
+	var requests []ai.Request
+	stream := func(_ context.Context, req ai.Request) (*ai.Stream, error) {
+		requests = append(requests, req)
+		if len(requests) == 1 {
+			return nil, reasoningStatusError{}
+		}
+		return ai.NewCompletedStream(ai.AssistantMessage{
+			Content:    []ai.ContentBlock{ai.TextContent{Text: "done"}},
+			StopReason: ai.StopEndTurn,
+		}), nil
+	}
+	loop := retryLoop(t, stream, RetryPolicy{Attempts: 2}, time.Time{})
+	_, err := loop.openStream(context.Background(), ai.Request{
+		Reasoning:       true,
+		ReasoningEffort: "none",
+	})
+	if err != nil {
+		t.Fatalf("openStream: %v", err)
+	}
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, want the rejected request and one retry", len(requests))
+	}
+	if requests[1].Reasoning || requests[1].ReasoningEffort != "" {
+		t.Fatalf("retry reasoning = %v/%q, want omitted", requests[1].Reasoning, requests[1].ReasoningEffort)
+	}
+	if !loop.reasoningAutoOnly.Load() {
+		t.Fatal("the rejection was not latched for later requests")
+	}
+}
+
+type reasoningStatusError struct{}
+
+func (reasoningStatusError) Error() string {
+	return `ai: provider returned HTTP 400: reasoning_effort 'none' is not supported for model; supported values: [minimal, low, medium, high]`
+}
+func (reasoningStatusError) StatusCode() int { return 400 }

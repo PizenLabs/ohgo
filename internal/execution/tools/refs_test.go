@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/intelligence/ast"
 )
 
 func refsFixtureRepo(t *testing.T) string {
@@ -252,5 +253,29 @@ func TestRefsToolBoundsAreExplicit(t *testing.T) {
 		if !strings.Contains(result.Text, want) {
 			t.Errorf("bounded text omits %q:\n%s", want, result.Text)
 		}
+	}
+}
+
+// One unbindable reference query must name the second structural mechanism
+// instead of inviting the same lookup again; a bound edge or reference closes
+// the need.
+func TestRefsNamesTheSecondMechanismForUnboundCalls(t *testing.T) {
+	var sb strings.Builder
+	result := ast.RefResult{
+		Found:   true,
+		Symbol:  "Store.Save",
+		Target:  ast.RefTarget{QualifiedName: "store.Store.Save"},
+		Unknown: ast.UnknownSummary{DynamicCalls: 11},
+	}
+	writeRelationshipNext(&sb, "Store.Save", result)
+	if got := sb.String(); !strings.Contains(got, `view="relations"`) || !strings.Contains(got, `symbol="store.Store.Save"`) {
+		t.Fatalf("next evidence = %q, want the structural relations coordinate", got)
+	}
+
+	sb.Reset()
+	result.Edges = []ast.CallEdge{{}}
+	writeRelationshipNext(&sb, "Store.Save", result)
+	if sb.Len() != 0 {
+		t.Fatalf("a bound edge still requested another mechanism: %q", sb.String())
 	}
 }

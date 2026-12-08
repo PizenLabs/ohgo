@@ -225,7 +225,10 @@ func hasAttribution(sentence string) bool {
 	for _, marker := range []string{
 		"readme", "documentation", "documented",
 		"help text", "help output", "usage text", "cli help", "command help",
-		"documents", "documented as",
+		"documents", "documented as", "documents that", "documents the",
+		"module doc", "module comment", "doc comment", "source comment",
+		"comment states", "comment says", "comment describes",
+		"file states", "file says", "file describes",
 		"according to", "described in", "stated in", "reported in",
 		"project description", "repository description",
 		"project says", "project states", "project claims", "project describes", "project reports",

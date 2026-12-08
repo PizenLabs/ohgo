@@ -443,14 +443,17 @@ func lineCountClaimIssue(sentence string, turns []Turn) *claimIssue {
 				Action:      "read the file, run a line-count command, or remove the count",
 			}
 		}
-		total, observed := observedReadLineCount(turns, path)
+		// A deliberate line-count command is the authoritative total for the
+		// path. A partial read also reports totalLines, but the read window
+		// and a same-named file in another crate made the audit prefer 23
+		// lines over a `wc -l` measurement of 2317 for the file the answer
+		// named.
+		total, observed := commandLineCountForPath(turns, path)
 		if !observed {
-			total, observed = shellReadLineCount(turns, path)
+			total, observed = observedReadLineCount(turns, path)
 		}
 		if !observed {
-			if measured, ok := commandLineCountForPath(turns, path); ok {
-				total, observed = measured, true
-			}
+			total, observed = shellReadLineCount(turns, path)
 		}
 		if !observed {
 			detail := fmt.Sprintf(
@@ -1205,6 +1208,10 @@ func claimIsDocumentationAttributed(sentence string) bool {
 		"stated in", "reported in", "project says", "project states",
 		"project claims", "project describes", "repository says",
 		"repository states", "repository claims", "repository describes",
+		"documents that", "documents the", "documented that", "documented as",
+		"module doc", "module comment", "doc comment", "source comment",
+		"comment states", "comment says", "comment describes",
+		"file states", "file says", "file describes",
 	} {
 		if strings.Contains(lower, marker) {
 			return true

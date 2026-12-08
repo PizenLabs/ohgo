@@ -277,3 +277,27 @@ func TestWithdrawnDraftRequiresTheActionNotAnotherPromise(t *testing.T) {
 		t.Fatalf("requests = %d, want the prompt plus one recovery, not another correction loop", len(stream.requests))
 	}
 }
+
+// A synthesis item is completed by the answer. It must not block publication,
+// while an item that still names evidence work must keep the task open.
+func TestSynthesisPlanItemDoesNotBlockTheAnswer(t *testing.T) {
+	plan := &scriptedPlanTool{items: []string{"Conclude project analysis"}}
+	loop := &Loop{cfg: Config{Tools: []Tool{plan}}}
+	if reason := loop.planReviewReason(); reason != "" {
+		t.Fatalf("a conclusion-only item blocked the answer: %s", reason)
+	}
+
+	plan.items = []string{"Survey crates source implementation"}
+	if reason := loop.planReviewReason(); !strings.Contains(reason, "Survey crates source implementation") {
+		t.Fatalf("an evidence item stopped blocking the answer: %q", reason)
+	}
+
+	plan.items = []string{"Conclude project analysis", "Survey crates source implementation"}
+	reason := loop.planReviewReason()
+	if !strings.Contains(reason, "Survey crates source implementation") {
+		t.Fatalf("mixed plan lost its evidence item: %q", reason)
+	}
+	if strings.Contains(reason, "Conclude project analysis") {
+		t.Fatalf("mixed plan still counted the conclusion item: %q", reason)
+	}
+}
