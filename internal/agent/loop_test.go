@@ -722,3 +722,48 @@ func TestFinalTwoTurnsAreAnswerWindow(t *testing.T) {
 		t.Fatalf("final answer request tools=%d choice=%+v, want answer-only", len(seen[3].Tools), seen[3].ToolChoice)
 	}
 }
+
+// A closed answer window that receives only a tool call retries prose at the
+// same turn. The discarded call must not execute, and the retry must not need
+// another turn from the grant.
+func TestForcedAnswerRetriesProseAfterIgnoredCall(t *testing.T) {
+	read := newScriptedTool("read", "package store")
+	toolTurn := func(id, file string) ai.AssistantMessage {
+		return ai.AssistantMessage{
+			Content: []ai.ContentBlock{ai.ToolCall{
+				ID: id, Name: "read",
+				Arguments: map[string]any{"value": file},
+			}},
+			StopReason: ai.StopToolUse,
+		}
+	}
+	streamFn, requests := scriptedStream(
+		toolTurn("read-1", "store.go"), toolTurn("read-2", "other.go"),
+		toolTurn("ignored-on-answer", "third.go"), // forced answer window: dropped, not executed
+		ai.AssistantMessage{
+			Content:    []ai.ContentBlock{ai.TextContent{Text: "The store keeps values in memory."}},
+			StopReason: ai.StopEndTurn,
+		},
+	)
+	loop, err := New(Config{
+		Model:    catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream:   streamFn,
+		Tools:    []Tool{read},
+		MaxTurns: 4,
+		Project: func(ProjectionRequest) ProjectionResult {
+			return ProjectionResult{}
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := loop.Run(context.Background(), []Message{UserMessage{Text: "what does the store do?"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := len(read.calls); got != 2 {
+		t.Fatalf("read executed %d times, want the two actionable calls only", got)
+	}
+	if got := len(requests()); got != 4 {
+		t.Fatalf("requests = %d, want the same-turn prose retry", got)
+	}
+}

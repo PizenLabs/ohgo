@@ -1301,11 +1301,18 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// the model's answer instead of a hard block; completion still decides
 	// whether that answer is sufficient.
 	forceAnswer := false
+	// timeAnswerWindow marks the grant's closing turns, distinct from a
+	// projector that closed the surface earlier after sufficiency.
+	timeAnswerWindow := false
 	// answerRetried records that the bounded answer-only recovery has been
 	// spent, either because a forced answer came back without visible text or
 	// because the runtime just spent it after repeated refusals. The action
 	// surface is closed, so one further request is the whole recovery.
 	answerRetried := false
+	// answerGrace counts prose retries spent when the closing answer window
+	// receives a tool call instead of text. The call is discarded, so a retry
+	// does not consume a turn and cannot execute anything.
+	answerGrace := 0
 	// reasoningRetried bounds the recovery for a mid-run turn that produced
 	// only hidden reasoning. The turn cannot act or answer, so one directive
 	// asks for a concrete next output; a second reasoning-only turn is a
@@ -1831,6 +1838,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		}
 		if l.cfg.MaxTurns > 0 && len(turns) >= l.cfg.MaxTurns-answerWindow {
 			forceAnswer = true
+			timeAnswerWindow = true
 		}
 
 		// The deadline bounds wall-clock time, not a turn count.
@@ -2395,6 +2403,29 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		origins = append(origins, ai.ProvenanceAssistant)
 
 		calls := assistant.ToolCalls()
+		// The answer surface is closed, so a tool call here is not an action.
+		// If the model also wrote prose, that prose is the candidate answer;
+		// the call is stripped and nothing executes. If it wrote only a call,
+		// one retry at the same turn asks for prose from the evidence already
+		// observed instead of ending the grant with a refusal trace and no
+		// answer. The retry is bounded once and cannot reopen the surface.
+		if timeAnswerWindow && l.cfg.Project != nil && len(calls) > 0 {
+			if strings.TrimSpace(assistant.Text()) != "" {
+				calls = nil
+				assistant = assistantWithToolCalls(assistant, nil)
+				assistant.StopReason = ai.StopEndTurn
+				turn.Assistant = assistant
+				live[len(live)-1] = AssistantMessage{Message: assistant}
+			} else if answerGrace < 2 {
+				answerGrace++
+				live = live[:len(live)-1]
+				origins = origins[:len(origins)-1]
+				if strings.TrimSpace(l.cfg.AnswerRequest) != "" {
+					nudges = append(nudges, l.cfg.AnswerRequest)
+				}
+				continue
+			}
+		}
 		// A control action is terminal for the batch. Calls the model emitted
 		// after an accepted answer plan or a recorded conclusion are
 		// continuation, not evidence: executing them spends the turn the
