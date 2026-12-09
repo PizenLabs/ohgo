@@ -10,7 +10,9 @@ package agent
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/PizenLabs/ohgo/internal/control/budget"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
@@ -219,6 +221,7 @@ func (r Result) NegativeObservation() bool {
 func (r Result) Rejected() bool {
 	switch r.FailureClass {
 	case ToolFailureInvalidArgument, ToolFailureInvalidSelector,
+		ToolFailureInvalidTarget, ToolFailureInvocationRejected,
 		ToolFailureUnknownTool, ToolFailureUnsupported,
 		ToolFailureAuthorization, ToolFailureCorrectionBudget,
 		ToolFailureAnswerPlan, ToolFailureCapabilityUnavailable,
@@ -260,6 +263,11 @@ type Context struct {
 	// observation at this boundary cannot satisfy the requirement and would
 	// spend the turns the answer needs.
 	ConclusionFinal bool
+	// EvidenceGap is the control plane's current evidence-frontier review: the
+	// requirement that is still unsatisfied, or empty when the contract is
+	// met. A control tool reads it so its output never tells the model to
+	// answer while the runtime still holds the answer boundary closed.
+	EvidenceGap string
 	// AnswerPlanReview audits the claims of a pre-prose answer plan against
 	// the evidence already observed. The loop installs it only for the plan
 	// tool and only when the host authorized the preflight; nil means no
@@ -318,6 +326,47 @@ func Spec(tool Tool) ai.ToolSpec {
 		Description: tool.Description(),
 		Parameters:  tool.Parameters().RawJSON(),
 	}
+}
+
+// CompactDescriptionBytes bounds one tool description for a local model. The
+// schema stays exact; only prose shrinks, because a local model pays the whole
+// static prompt in prefill and attends to all of it on every turn.
+const CompactDescriptionBytes = 220
+
+// SpecsFor renders every tool for one wire request. compact is the local-model
+// view: the parameter schema is unchanged, while a long description is cut at
+// its first sentence (or the byte bound) so prefill cost and attention load
+// drop without changing what any argument means.
+func SpecsFor(tools []Tool, compact bool) []ai.ToolSpec {
+	out := make([]ai.ToolSpec, 0, len(tools))
+	for _, tool := range tools {
+		spec := Spec(tool)
+		if compact {
+			spec.Description = compactToolDescription(spec.Description)
+		}
+		out = append(out, spec)
+	}
+	return out
+}
+
+// compactToolDescription keeps the leading sentence a model needs to choose a
+// tool and drops the usage essay after it.
+func compactToolDescription(text string) string {
+	text = strings.TrimSpace(text)
+	if len(text) <= CompactDescriptionBytes {
+		return text
+	}
+	// A sentence boundary inside the bound is better than a hard cut: the
+	// first sentence states what the tool does, later ones state policy.
+	window := text[:CompactDescriptionBytes]
+	if i := strings.Index(window, ". "); i >= 20 {
+		return window[:i+1]
+	}
+	cut := CompactDescriptionBytes - len("…")
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + "…"
 }
 
 // Specs renders every tool in order.

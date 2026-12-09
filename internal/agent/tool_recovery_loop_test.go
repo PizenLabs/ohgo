@@ -293,6 +293,115 @@ func TestMixedProviderHealthPreservesSuccessfulObservations(t *testing.T) {
 	}
 }
 
+// Session #2565: the model read an index file, then passed the file's byte
+// size as a line offset. The handler correctly rejected the invocation, but
+// the unclassified error was recorded as a remote capability failure: the
+// identical call was refused with "Capability \"read\" already failed", and
+// the review blamed a missing later success even though the runtime blocked
+// the retry. A requirement-level rejection must stay request-level: the
+// repeated bytes are refused, a corrected read of the same file executes, and
+// the capability is never reported broken.
+func TestSession2565OffsetRejectionDoesNotPoisonRead(t *testing.T) {
+	root := recoveryRepo(t)
+	source := tools.NewStructuralSource(root)
+	structure := tools.NewStructureTool(source)
+	read := tools.NewReadTool(root)
+	list := tools.NewLsTool(root)
+
+	prompt := "investigate this project and analyze what this project is about?"
+	answer := "According to the README, the project is a Go service with an API gateway " +
+		"and an order backend. The inspected backend/cmd/api/main.go starts an HTTP listener."
+	badArgs := map[string]any{"path": "README.md", "offset": 1935031.0}
+
+	result := runFailureLoop(t, prompt, []agent.Tool{structure, read, list}, []ai.AssistantMessage{
+		{Content: []ai.ContentBlock{toolCall("ls", "ls", map[string]any{"path": "."})}, StopReason: ai.StopToolUse},
+		{Content: []ai.ContentBlock{toolCall("bad-1", "read", badArgs)}, StopReason: ai.StopToolUse},
+		{Content: []ai.ContentBlock{toolCall("bad-2", "read", badArgs)}, StopReason: ai.StopToolUse},
+		{
+			Content: []ai.ContentBlock{
+				toolCall("overview", "structure", map[string]any{"view": "overview"}),
+				toolCall("readme", "read", map[string]any{"path": "README.md"}),
+				toolCall("main", "read", map[string]any{"path": "backend/cmd/api/main.go"}),
+			},
+			StopReason: ai.StopToolUse,
+		},
+		{Content: []ai.ContentBlock{ai.TextContent{Text: answer}}},
+	})
+
+	if errors.Is(result.err, agent.ErrTaskBlocked) {
+		t.Fatalf("one bad offset blocked the task: %v", result.err)
+	}
+	if result.err != nil {
+		t.Fatalf("run: %v", result.err)
+	}
+
+	var record *cognitionFailure
+	for i := range result.evidence.Failures {
+		if result.evidence.Failures[i].Signature == agent.CallSignature("read", badArgs) {
+			r := result.evidence.Failures[i]
+			record = &cognitionFailure{Class: r.Class, Failures: r.Failures, Refusals: r.Refusals, Blocks: r.Blocks()}
+		}
+	}
+	if record == nil {
+		t.Fatal("the offset rejection was not recorded")
+	}
+	if record.Class != knowledge.FailureInvalidArgument {
+		t.Fatalf("class = %q, want invalid_argument", record.Class)
+	}
+	if record.Blocks {
+		t.Fatal("the offset rejection blocked capability health")
+	}
+	if record.Failures != 1 {
+		t.Fatalf("executions = %d, want exactly the one failed read", record.Failures)
+	}
+	if record.Refusals == 0 {
+		t.Fatal("identical retries were not refused")
+	}
+
+	var refusalText string
+	for _, turn := range result.turns {
+		for _, outcome := range turn.Results {
+			if outcome.Result.FailureRejected {
+				refusalText = outcome.Result.Text
+			}
+		}
+	}
+	if refusalText == "" {
+		t.Fatal("no refusal reached the model")
+	}
+	if strings.Contains(refusalText, `Capability "read" already failed`) ||
+		strings.Contains(refusalText, "remote_tool_error") {
+		t.Fatalf("refusal reported a capability outage: %q", refusalText)
+	}
+	if !strings.Contains(refusalText, "remains available") {
+		t.Fatalf("refusal did not say the capability remains available: %q", refusalText)
+	}
+
+	if _, ok := result.evidence.Find("file:README.md"); !ok {
+		t.Fatal("the corrected read of the same file produced no evidence")
+	}
+	if _, ok := result.evidence.Find("file:backend/cmd/api/main.go"); !ok {
+		t.Fatal("an independent read produced no evidence")
+	}
+	completion := agent.EvaluateTaskCompletion(agent.CompletionInput{
+		Turns:          result.turns,
+		Contract:       result.intent,
+		EvidenceReview: result.report.EvidenceReview(),
+		Provenance:     result.report.Provenance,
+		Root:           root,
+	})
+	// The run may still stop at the evidence boundary (this repository has no
+	// overview evidence), but the boundary must be the missing evidence, never
+	// the rejected offset the runtime itself refused to retry.
+	if completion.Complete() {
+		t.Fatal("a run that never established the repository survey was certified complete")
+	}
+	if strings.Contains(completion.Reason, "no later success") ||
+		strings.Contains(completion.Reason, "tool call failed") {
+		t.Fatalf("completion blamed an unrecovered call the runtime refused: %s", completion.Reason)
+	}
+}
+
 // Scenario C: the model repeats only an invalid selector. The runtime gives one
 // correction window, refuses every identical repeat, and closes with a bounded
 // review verdict rather than a false remote-capability failure.

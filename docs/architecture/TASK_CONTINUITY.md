@@ -496,7 +496,23 @@ authoritative state.
 The loop bounds rewrites per run. If the rebuilt request is still projected
 over the window after the configured attempts, it returns
 `agent.ErrContextOverflow` instead of sending an impossible request or claiming
-completion. Replaced tool output is archived under stable ids (`E1`, `E2`, …)
+completion.
+
+Three guards keep a rewrite from being attempted where it cannot help. A turn
+with no compactable prefix (`selectCut` finds no earlier turn) sends the
+request unchanged when it fits, instead of reporting a failed compaction for an
+empty history. A rewrite that runs but cannot shrink the history
+(`agent.ErrCompactionIneffective`) is likewise not fatal while the request
+still fits: the pressure is then the fixed per-request cost, not the
+conversation, so the request is sent and the next turn re-decides. Only an
+actual window overflow is fatal. And when the fixed per-request cost — system
+prompt, tool schemas, durable task state — plus the output reserve cannot fit
+the window at all, the loop returns `agent.ErrStaticOverhead` with the measured
+components and the window, because no history rewrite can remove bytes that
+are sent on every request. A local provider whose window is caller-allocated may first
+raise that window through the host's `AdaptWindow` seam (Ollama `num_ctx`),
+within the model's ceiling; a hosted model's window is the provider's, so the
+seam declines. Replaced tool output is archived under stable ids (`E1`, `E2`, …)
 and the model may retrieve one with the read-only `recall` tool.
 
 `/compact` runs the same path manually: the Program supplies the authoritative

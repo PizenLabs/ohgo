@@ -46,6 +46,31 @@ func TestReviewDetailPrefersTheTerminalConclusion(t *testing.T) {
 	}
 }
 
+// A failed read is not completed work. In the live transcript one read of
+// index.html succeeded while a read of styles.css failed; the footer must name
+// only the file whose content was actually returned.
+func TestReviewProgressCountsOnlySuccessfulReads(t *testing.T) {
+	turns := []agent.Turn{{Results: []agent.ToolOutcome{
+		{
+			ToolName: "read",
+			Args:     map[string]any{"path": "index.html"},
+			Result:   agent.Result{Text: "1\t<html>"},
+		},
+		{
+			ToolName: "read",
+			Args:     map[string]any{"path": "styles.css"},
+			Result:   agent.Result{Text: "offset 1361677760000000 is past the end of \"styles.css\"", IsError: true},
+		},
+	}}}
+	progress := reviewProgress(turns)
+	if !strings.Contains(progress, "Read: index.html") {
+		t.Fatalf("progress = %q, want the successful read", progress)
+	}
+	if strings.Contains(progress, "styles.css") {
+		t.Fatalf("progress = %q, a failed read was reported as completed", progress)
+	}
+}
+
 // A shell mutation the journal attributed is a changed file even though the
 // bash tool itself did not name the path. Counting only native edits made a
 // live four-file change look like one file.

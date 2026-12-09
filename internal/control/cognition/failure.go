@@ -357,7 +357,8 @@ func (s *EvidenceState) resolveFailure(outcome agent.ToolOutcome) {
 
 // failureDetails reads the structured classification a capability attached to
 // its failure. It never classifies from model prose: an unclassified failure is
-// recorded conservatively as non-retryable tool_error.
+// recorded as a request-level rejection, because the only fact it establishes
+// is that this invocation produced no result.
 func failureDetails(outcome agent.ToolOutcome) (knowledge.FailureClass, bool, bool, string) {
 	if outcome.Result.Exhausted != nil {
 		return knowledge.FailureBudgetExhausted, false, false, firstLine(outcome.Result.Text)
@@ -383,7 +384,13 @@ func failureDetails(outcome agent.ToolOutcome) (knowledge.FailureClass, bool, bo
 	}
 	class = normalizeFailureClass(class)
 	if class == "" {
-		class = knowledge.FailureToolError
+		// An unclassified result is not a remote outage. A capability that
+		// ran and returned an error rejected this invocation; the failure is
+		// request-level, so an identical repeat is still refused by the
+		// ledger but the capability and the task are not closed on a bad
+		// argument. A producer that knows the failure is a broken capability
+		// must say so with a class.
+		class = knowledge.FailureInvalidRequest
 	}
 	// A rejected invocation is not an external-provider outage. Keeping the
 	// external bit clear is what stops request-level failures from consuming
@@ -410,6 +417,12 @@ func normalizeFailureClass(class knowledge.FailureClass) knowledge.FailureClass 
 		return knowledge.FailureUnsupported
 	case agent.ToolFailureAuthorization:
 		return knowledge.FailureAuthorityDenied
+	case agent.ToolFailureInvalidTarget:
+		return knowledge.FailureInvalidTarget
+	case agent.ToolFailureInvocationRejected:
+		return knowledge.FailureInvalidRequest
+	case agent.ToolFailureTransport:
+		return knowledge.FailureTransport
 	case agent.ToolFailureExecutionFailed, agent.ToolFailureDispatch,
 		agent.ToolFailureStart, agent.ToolFailureRuntime:
 		return knowledge.FailureExecutionFailed

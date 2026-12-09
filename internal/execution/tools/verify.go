@@ -69,19 +69,16 @@ type VerifyTool struct {
 func NewVerifyTool(root string) *VerifyTool {
 	tool := &VerifyTool{Root: root, Now: time.Now}
 	tool.Base = NewBase("verify",
-		"Execute a verification plan with deterministic lifecycle ownership: "+
-			"start a long-running service, wait for HTTP/TCP/output/process "+
-			"readiness, run HTTP, command, and optional headless-browser checks, "+
-			"then stop the service and return compact structured evidence. Use "+
-			"this instead of starting a server and polling it by hand. A page "+
-			"that is already served does not need a service block: omit it and "+
-			"give each check the URL that is already running. Browser "+
-			"checks are optional and report unsupported when no headless browser "+
-			"is available; they can measure DOM geometry across viewports, sample "+
-			"motion over one cycle, and measure the resolved appearance, so "+
-			"geometry, movement, and surfaces are evidence rather than prose. "+
-			"measure reports box values without asserting. Browser checks emulate "+
-			"the default motion preference.",
+		"Run a verification plan with deterministic lifecycle ownership: "+
+			"optionally start a service, wait for HTTP/TCP/output/process "+
+			"readiness, run HTTP, command, or headless-browser checks, then stop "+
+			"the service and return structured evidence. Prefer this over starting "+
+			"a server and polling it by hand; a page already served needs no "+
+			"service block, so give each check its URL. Browser checks report "+
+			"unsupported without a headless browser and can measure geometry, "+
+			"motion over one cycle, and resolved appearance. measure reports box "+
+			"values without asserting; browser checks emulate the default motion "+
+			"preference.",
 		map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,

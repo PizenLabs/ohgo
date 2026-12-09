@@ -448,10 +448,18 @@ func NeedsCompaction(m RequestMeasurement) bool {
 // estimate never sees. A large MCP surface can consume a meaningful fraction
 // of a small window, so the predictive trigger counts it explicitly.
 func EstimateToolTokens(tools []Tool) int {
+	return EstimateToolTokensFor(tools, false)
+}
+
+// EstimateToolTokensFor measures the tool surface in the same form the request
+// will send it. A local model receives compact descriptions, so measuring the
+// full prose would overstate the fixed overhead and spend the window
+// adaptation on tokens the provider never sees.
+func EstimateToolTokensFor(tools []Tool, compact bool) int {
 	if len(tools) == 0 {
 		return 0
 	}
-	data, err := json.Marshal(Specs(tools))
+	data, err := json.Marshal(SpecsFor(tools, compact))
 	if err != nil {
 		// A tool spec that cannot be serialized is a construction bug, not a
 		// measurement failure. Fall back to names so the estimate errs low but
@@ -1434,4 +1442,43 @@ var (
 	// fits the model window. It is a truthful, actionable failure: the task
 	// state is intact and the caller must report review rather than success.
 	ErrContextOverflow = errors.New("agent: context cannot be reduced to fit the model window")
+	// ErrStaticOverhead means the request's non-conversation cost alone cannot
+	// fit the window: the system prompt, tool schemas, and durable task state
+	// are sent on every request, so no history rewrite can make room.
+	ErrStaticOverhead = errors.New("agent: static prompt and tool schemas exceed the model window")
 )
+
+// StaticOverheadError reports a request whose fixed cost cannot fit the model
+// window.
+//
+// It exists so a turn with nothing to compact fails with the constraint that
+// actually binds. Reporting a failed compaction for an empty history described
+// an operation the runtime never needed and hid the actionable fact: the model
+// window is smaller than what every request must carry.
+type StaticOverheadError struct {
+	// SystemTokens, ToolTokens, and TaskStateTokens are the fixed
+	// per-request costs that compaction cannot remove.
+	SystemTokens    int
+	ToolTokens      int
+	TaskStateTokens int
+	// ContextTokens is the conversation the request would also carry.
+	ContextTokens int
+	// Window is the model's context limit.
+	Window int
+}
+
+// Error renders the constraint with the numbers that produced it.
+func (e *StaticOverheadError) Error() string {
+	fixed := e.SystemTokens + e.ToolTokens + e.TaskStateTokens
+	if fixed == 0 {
+		return fmt.Sprintf(
+			"agent: the request (%d tokens) exceeds the model window (%d tokens) and there is no history to compact; shorten the request or use a model with a larger context window.",
+			e.ContextTokens, e.Window)
+	}
+	return fmt.Sprintf(
+		"agent: static prompt + tool schemas (%d tokens: system %d, tools %d, task state %d) plus the conversation (%d tokens) exceed the model window (%d tokens); no history rewrite can make room. Use a model with a larger context window, or narrow the tool surface.",
+		fixed, e.SystemTokens, e.ToolTokens, e.TaskStateTokens, e.ContextTokens, e.Window)
+}
+
+// Unwrap lets errors.Is match the sentinel.
+func (e *StaticOverheadError) Unwrap() error { return ErrStaticOverhead }

@@ -275,6 +275,8 @@ type Program struct {
 
 	// window is the context window used for the budget display.
 	window int
+	// (windowTokens below prefers the loop's live allocation, which a local
+	// provider may raise after the constructor value was captured.)
 
 	// store and session persist the transcript. Both nil means the program is
 	// running without persistence, which is a valid mode for a throwaway or
@@ -1048,6 +1050,9 @@ func NewProgram(loop *agent.Loop, model string, window int, opts ...ProgramOptio
 		opt(p)
 	}
 	p.state.Status.Model = model
+	if loop != nil {
+		p.state.Status.Advisory = localStatusAdvisory(loop.Model())
+	}
 	p.state.Status.ContextWindow = window
 	p.detectAppearance = DetectSystemAppearance
 	// OSC 52 is the only clipboard transport. A dumb terminal or an explicit
@@ -3108,9 +3113,64 @@ func (p *Program) applyModelSwitch(id string) {
 	// set: a bare id switch carries no level, so the existing badge (or a
 	// variant suffix in the new id) stands.
 	p.state.Status.Model = p.currentModel()
+	if p.loop != nil {
+		p.state.Status.Advisory = localStatusAdvisory(p.loop.Model())
+	}
+	// A small local model still runs; the note names the measured reliability
+	// limit once per switch so the user can supervise rather than discover it
+	// through a failed evidence contract.
+	if p.loop != nil {
+		if note := localCapabilityNote(p.loop.Model()); note != "" {
+			p.state.Apply(Notice{Text: note})
+		}
+	}
 	// The new model carries a new price schedule; the existing session counts
 	// must be revalued or the footer keeps the old model's spend.
 	p.publishSessionUsage()
+}
+
+// smallLocalModelBillions is the parameter count below which multi-step tool
+// use on a local model is worth naming as a reliability limit.
+const smallLocalModelBillions = 7
+
+// localStatusAdvisory is the one-segment status-bar form of the local-model
+// limit. It names the consequence, not the parameter count, so a narrow
+// terminal keeps the useful half.
+//
+// The gate reads ParameterBillions, which a local runtime reports as the
+// model's *total* size. An MoE's active parameter count is not published in a
+// provider-agnostic field, so no note is inferred from expert ratios: a
+// fabricated number would be worse than silence. The review footer's narrowing
+// hint covers every local model regardless of size.
+func localStatusAdvisory(model ai.Model) string {
+	if !model.Local || model.ParameterBillions <= 0 || model.ParameterBillions >= smallLocalModelBillions {
+		return ""
+	}
+	return fmt.Sprintf("local %.0fB: exploration may stall", model.ParameterBillions)
+}
+
+// localNarrowHint suggests the cheapest way to make an open-ended request
+// tractable for a local model: name the files instead of asking it to plan a
+// survey. It is advice for the human, appended to the review footer.
+func localNarrowHint(model ai.Model) string {
+	if !model.Local {
+		return ""
+	}
+	return `Local model: name the files to read, e.g. "read index.html and styles.css, then summarize the project".`
+}
+
+// localCapabilityNote is the non-blocking advisory for a small local model.
+//
+// It reports the parameter count the local runtime published, never an
+// inference from the model id, and it withholds no capability: the model still
+// runs, and the runtime still stops a run that cannot meet its evidence
+// contract.
+func localCapabilityNote(model ai.Model) string {
+	if !model.Local || model.ParameterBillions <= 0 || model.ParameterBillions >= smallLocalModelBillions {
+		return ""
+	}
+	return fmt.Sprintf("%s is a %.1fB local model: multi-step tool use is less reliable. The runtime will stop a run that cannot meet its evidence contract; supervise or switch to a larger model.",
+		model.Ref(), model.ParameterBillions)
 }
 
 // effortCommand reports or changes the active workspace role's thinking
@@ -4292,6 +4352,9 @@ func (p *Program) assignPlane(update RoleAssignment) {
 		}
 		if p.modelControl.EffectiveWindow != nil {
 			p.state.Status.ContextWindow = p.modelControl.EffectiveWindow()
+		}
+		if p.loop != nil {
+			p.state.Status.Advisory = localStatusAdvisory(p.loop.Model())
 		}
 		p.publishSessionUsage()
 	}
@@ -6553,15 +6616,17 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 		projector.TaskID = taskID
 		p.loop.SetProjectionHook(projector.Project)
 		p.loop.SetProjectionReportHook(p.task.RecordProjection)
-		var taskBlocks []string
-		if p.task.Context != nil {
-			taskBlocks = p.task.Context()
-		}
 		// Capture the projection at the turn boundary. The loop runs on its own
 		// goroutine and the task controller is not concurrent; a fixed snapshot
 		// is both true (durable state changes only at checkpoint boundaries) and
 		// race-free. The bounded recent suffix carries anything observed during
-		// this run.
+		// this run. A conversational turn carries no task state: rebuilding a
+		// greeting from a paused objective would reintroduce the exact context
+		// the runtime blocks withhold.
+		var taskBlocks []string
+		if !conversationalTurn && p.task.Context != nil {
+			taskBlocks = p.task.Context()
+		}
 		projection := cognition.CompactionProjection(
 			shape, p.task.Evidence().Clone(), taskObjectiveState, "", taskBlocks)
 		baseline := cognition.CompactionProjection(shape, nil, taskObjectiveState, "", taskBlocks)
@@ -6798,8 +6863,14 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 	// briefing that changes per turn placed there would invalidate the cached
 	// conversation on every request; as the final message it costs only its own
 	// bytes.
+	//
+	// Task continuity is orientation for continuing this task's work. A
+	// conversational turn has no task work, so a paused task's unresolved
+	// objective must not ride along: a small model reads the briefing as the
+	// current request and answers the old objective instead of the user's
+	// message. /task resume binds the task again, which makes taskOwned true.
 	blocks := systemContextBlocks(contextText)
-	if p.task.Context != nil {
+	if !conversationalTurn && p.task.Context != nil {
 		if taskContext := p.task.Context(); len(taskContext) > 0 {
 			blocks = append(blocks, "Task continuity (runtime state, not a new user request):\n\n"+
 				strings.Join(taskContext, "\n")+
@@ -6902,7 +6973,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 		}
 		p.publishSessionMetrics(turnBaselineIn+seenIn, turnBaselineOut+seenOut, time.Since(turnSessionStart))
 		if turn.Assistant.Usage.Total > 0 {
-			p.publish(ContextUpdated{Used: turn.Assistant.Usage.Total, Window: p.window})
+			p.publish(ContextUpdated{Used: turn.Assistant.Usage.Total, Window: p.windowTokens()})
 		}
 	})
 
@@ -7089,7 +7160,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 	// estimate: a wrong percentage here misleads more than it helps.
 	for _, turn := range turns {
 		if used := turn.Assistant.Usage.Total; used > 0 {
-			p.publish(ContextUpdated{Used: used, Window: p.window})
+			p.publish(ContextUpdated{Used: used, Window: p.windowTokens()})
 		}
 	}
 
@@ -7310,7 +7381,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 		// what the run observed instead of showing only a hard-stop footer.
 		if conclusion == nil && strings.TrimSpace(committedAnswer) == "" &&
 			strings.TrimSpace(rejectedReason) == "" {
-			synthesized := runtimeFinalizationConclusion(reason, turns, proof, taskID)
+			synthesized := runtimeFinalizationConclusion(reason, turns, proof, taskID, p.state.Status.Workspace)
 			conclusion = &synthesized
 		}
 		p.publishReviewBoundary(reason, reviewIssues, conclusion, proof)
@@ -7410,6 +7481,11 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 	// derived from the runtime's own action, never from the model's closing
 	// sentence; a cancelled turn is closed by TurnCancelled in the same slot.
 	footer := turnFooterForOutcomeWithTask(action, reason, reviewNotice, loopErr, turns, activeAuthority, proof, taskID)
+	if footer != nil && footer.Kind == FooterReview && p.loop != nil {
+		if hint := localNarrowHint(p.loop.Model()); hint != "" {
+			footer.Next = strings.TrimSpace(footer.Next + "\n" + hint)
+		}
+	}
 	p.publishCritical(AssistantDone{
 		Seq:    seq,
 		At:     time.Now(),
@@ -7463,6 +7539,34 @@ func reviewDetail(reason string, conclusion *agent.RunConclusion) string {
 	return strings.TrimSpace(reason)
 }
 
+// windowTokens reports the context budget the runtime is actually bound by.
+//
+// A local provider may raise its window once the run starts (the loop widens
+// num_ctx within the model's ceiling), so the constructor value is only the
+// initial budget. A percentage computed against it would report a real
+// allocation as overflow: one live run showed 107% against a window the
+// server had already replaced.
+func (p *Program) windowTokens() int {
+	if p.loop != nil {
+		if window := p.loop.Model().ContextWindow; window > 0 {
+			return window
+		}
+	}
+	return p.window
+}
+
+// readOnlyAuthority reports whether the workspace can only observe.
+//
+// FUZZ may execute, but it cannot change source: both surfaces offer
+// discovery tools and withhold edit, write, and delete.
+func readOnlyAuthority(authority string) bool {
+	switch strings.ToUpper(strings.TrimSpace(authority)) {
+	case "ASK", "FUZZ":
+		return true
+	}
+	return false
+}
+
 // runtimeFinalizationConclusion builds the fallback outcome for a run that
 // reached a review boundary without a publishable final answer.
 //
@@ -7470,7 +7574,11 @@ func reviewDetail(reason string, conclusion *agent.RunConclusion) string {
 // lines come from observed tool activity and the evaluator's reason. It is
 // deliberately bounded and never claims a completion or an action the run did
 // not observe.
-func runtimeFinalizationConclusion(reason string, turns []agent.Turn, proof agent.Proof, taskID string) agent.RunConclusion {
+//
+// authority is the workspace in force. Recovery guidance must match what the
+// authority offers: telling a read-only ASK or FUZZ run to "take the offered
+// edit action" names an action the surface never had.
+func runtimeFinalizationConclusion(reason string, turns []agent.Turn, proof agent.Proof, taskID, authority string) agent.RunConclusion {
 	lower := strings.ToLower(strings.TrimSpace(reason))
 	state := agent.ConclusionToolSurfaceClosed
 	next := "Resolve the named blocker, or refine the request; /new starts fresh."
@@ -7480,7 +7588,11 @@ func runtimeFinalizationConclusion(reason string, turns []agent.Turn, proof agen
 		next = "Run the required check on a target that currently lacks the behavior; if the page is already served, call verify without a service block against that URL, then apply the change and run the same check again."
 	case strings.Contains(lower, "repetitive") || strings.Contains(lower, "repeated status"):
 		state = agent.ConclusionRepetitionStalled
-		next = "Take the offered edit or verify action instead of restating the plan; no result was recorded."
+		if readOnlyAuthority(authority) {
+			next = "Call a concrete discovery tool (read with offset=1, glob, or grep) and answer from the evidence you gathered instead of restating the plan."
+		} else {
+			next = "Take the offered edit or verify action instead of restating the plan; no result was recorded."
+		}
 	case strings.Contains(lower, "not applied") || strings.Contains(lower, "approval rejected") ||
 		strings.Contains(lower, "edit was refused") || strings.Contains(lower, "consecutive turns of edit"):
 		state = agent.ConclusionChangeNotApplied

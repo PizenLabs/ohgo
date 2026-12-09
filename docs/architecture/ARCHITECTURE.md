@@ -1025,10 +1025,30 @@ the model said. Two properties keep the loop honest and small:
   dozens of shell transcripts.
 - **Known workspace facts are surfaced before they are re-queried.** The cheap,
   model-free root probe already knows the project's markers, detected
-  languages, and root entry count; the runtime state block carries that bounded
-  line so the model does not spend a tool call rediscovering its own
-  environment. The probe is orientation, never evidence: completion still
-  requires an observation.
+  languages, root entry count, and a bounded list of text sources (root first);
+  the runtime state block carries that bounded line so the model does not spend
+  a tool call rediscovering its own environment. When the evidence holds no
+  source content yet, the block's first guidance line names up to three unread
+  probe files (`UNVERIFIED: no source content observed yet — read X, Y, or Z
+  next`) before the status vocabulary, so a weak model acts on a concrete target
+  instead of narrating `INSUFFICIENT`. The directive is an offer, never
+  evidence: it appears only while a read tool is offered, names no file the
+  evidence already holds, and the read still has to happen. The probe is
+  orientation; completion still requires an observation.
+- **A local model receives the same contract in less prose.** Tool descriptions
+  are cut at the first sentence for a local model (bounded at 220 bytes); the
+  parameter schema is byte-identical to the cloud surface, so no argument
+  meaning changes. The budget measures the compact form the provider actually
+  receives, keeping the window allocation and the request in sync. Measured
+  static cost falls from 9.2k to 7.2k tokens for BUILD, 8.7k to 6.6k for FUZZ,
+  and 5.6k to 4.0k for ASK.
+- **A model's terminal verdict does not outrank an open contract.** A FINAL
+  `conclude`, like any control observation, is a proposal. If the control
+  plane's evidence gap is non-empty, the loop keeps the evidence surface open
+  for one corrective turn instead of forcing prose the completion review will
+  withhold; the `conclude` result names the same gap and the next projection
+  repeats the concrete next observation. A second terminal conclusion answers
+  under the ordinary publication review, so this cannot loop.
 - **A coordinate and a concept are different claims.** A slash compound is not
   a filesystem path by itself. A token with a file extension, a following path
   noun ("directory", "file"), a direct path verb/preposition, or backticks is a
@@ -1090,16 +1110,23 @@ the model said. Two properties keep the loop honest and small:
 - **Failure is durable evidence, not a transient error string.** Every failed
   execution is recorded under `agent.CallSignature` with its target, failure
   class, and retryability. The taxonomy separates request-level rejection from
-  capability health. Invalid arguments, an invalid selector, an unknown tool,
-  an unsupported operation, an authority denial, budget exhaustion, and stale
-  evidence are request-level: the operation was never exercised with a valid
-  request, so the capability remains available. The identical invocation is
-  refused after one rejection, a corrected invocation has a different signature
-  and is eligible immediately, and the rejection never trips a provider or task
-  circuit breaker. Capability classes keep their own policy: authentication,
-  not-configured, and protocol failures are fatal; a retryable class gets one
-  retry; an unclassified or non-retryable class is refused on the identical
-  repeat. The ledger is persisted in `EvidenceState`, so a resumed turn cannot
+  capability health. Invalid arguments, an invalid selector, an invalid target
+  (a directory where a file is required, a binary read as text, an unreadable
+  path), an unknown tool, an unsupported operation, an authority denial, budget
+  exhaustion, and stale evidence are request-level: the operation was never
+  exercised with a valid request, so the capability remains available. The
+  identical invocation is refused after one rejection, a corrected invocation
+  has a different signature and is eligible immediately, and the rejection never
+  trips a provider or task circuit breaker. A tool that ran and returned an
+  error without a class is the same boundary: the loop records it as
+  `tool_invocation_rejected`, because the only fact an unclassified result
+  establishes is that this invocation produced no result. Capability classes
+  keep their own policy: authentication, not-configured, and protocol failures
+  are fatal; a retryable class (a transport failure, for example) gets one
+  retry; a non-retryable capability class is refused on the identical repeat. A
+  producer that knows the fault is transport, authentication, execution, or
+  timeout must name it; guessing a capability outage from an unclassified error
+  closed a live read capability after one hallucinated offset. The ledger is persisted in `EvidenceState`, so a resumed turn cannot
   replay a spent failure. A definite workspace change invalidates non-fatal
   failures, because the same command observes a different state after the fix.
   A refusal is a control decision: nothing executes and completion does not
@@ -1791,10 +1818,12 @@ provider cut off at the completion ceiling is `OUTPUT_TRUNCATED`: the recovery
 raises the per-run budget to the model's own ceiling because the configured cap
 demonstrably produced no action, and a second truncation is truthful review. Tool
 outcomes carry a provider-agnostic `FailureClass` such as `tool_start_failed`,
-`tool_runtime_failed`, `command_failed`, `tool_timeout`, `tool_cancelled`,
-`tool_authorization_denied`, `tool_capability_unavailable`,
-`verification_failed`, or `verification_insufficient`, so the UI can say whether
-failure happened before or after execution. A model claim, a tool emission, and a
+`tool_runtime_failed`, `tool_transport_failed`, `command_failed`, `tool_timeout`,
+`tool_cancelled`, `tool_authorization_denied`, `tool_invalid_arguments`,
+`tool_invalid_selector`, `tool_invalid_target`, `tool_invocation_rejected`,
+`tool_capability_unavailable`, `verification_failed`, or
+`verification_insufficient`, so the UI can say whether failure happened before
+or after execution. A model claim, a tool emission, and a
 zero exit code remain distinct from verification and proof.
 
 A shell command that ran to completion and returned a non-zero status is

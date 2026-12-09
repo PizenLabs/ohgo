@@ -201,6 +201,12 @@ func EvaluateCompletion(turns []Turn, mutationIntent bool) Completion {
 		return needsReview("a tool call failed and no later success or verification recovered it: %s",
 			pendingFailureNames(evidence.pendingFailures, evidence.pendingFailureClasses))
 	}
+	// Rejected invocations are not pending failures, but a run made only of
+	// them observed nothing and answered nothing. Certifying it complete
+	// would reward a loop of malformed proposals the runtime already refused.
+	if !evidence.observed && evidence.rejected > 0 && strings.TrimSpace(last.Assistant.Text()) == "" {
+		return needsReview("the runtime rejected every proposed invocation and the model did not submit a corrected action")
+	}
 	if mutationIntent && !evidence.mutated {
 		return needsReview("the request asked for a repository change but no change was observed")
 	}
@@ -267,6 +273,14 @@ type completionEvidence struct {
 	lastVerification      int
 	pendingFailures       map[string]int
 	pendingFailureClasses map[string]string
+	// observed reports that at least one call produced a usable result:
+	// success, a negative observation, or a completed command. rejected
+	// counts invocations the runtime refused or the capability rejected.
+	// Together they distinguish "the run worked and answered" from "the
+	// model only submitted rejected proposals", which the completion rule
+	// must not certify even though a rejected call is not pending failure.
+	observed bool
+	rejected int
 	// verifications records every successful check and the scope it covered.
 	// The position is the outcome's index in the run, so a check that happened
 	// before the last change can be excluded.
@@ -343,15 +357,20 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 				// late continuation downgrade a proof the runtime already
 				// holds; the missing-evidence rules still decide the objective
 				// on its own terms.
-				if !outcome.Refused() && !outcome.Result.NegativeObservation() && !outcome.Result.Rejected() {
+				if outcome.Refused() || outcome.Result.Rejected() {
+					evidence.rejected++
+				} else if !outcome.Result.NegativeObservation() {
 					evidence.pendingFailures[outcome.ToolName]++
 					if class := strings.TrimSpace(outcome.Result.FailureClass); class != "" {
 						evidence.pendingFailureClasses[outcome.ToolName] = class
 					}
+				} else {
+					evidence.observed = true
 				}
 				position++
 				continue
 			}
+			evidence.observed = true
 
 			definite := outcome.Result.Mutates || (outcome.Authorization != nil && outcome.Authorization.Mutates)
 			if definite {

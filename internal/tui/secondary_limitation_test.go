@@ -170,7 +170,7 @@ func TestRepetitiveOutputClosesWithClearHandoff(t *testing.T) {
 	if !strings.Contains(footer.Next, "/task resume t1") {
 		t.Fatalf("next = %q, want the resumable task", footer.Next)
 	}
-	conclusion := runtimeFinalizationConclusion(out.Reason, nil, out.Proof, "t1")
+	conclusion := runtimeFinalizationConclusion(out.Reason, nil, out.Proof, "t1", "BUILD")
 	if conclusion.Reason != agent.ConclusionRepetitionStalled {
 		t.Fatalf("conclusion reason = %q, want %q", conclusion.Reason, agent.ConclusionRepetitionStalled)
 	}

@@ -427,6 +427,7 @@ func TestCorruptCacheReadsAsAbsent(t *testing.T) {
 // as "program was killed: program experienced a panic").
 func TestOllamaDiscoveryWithNilClient(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("OHGO_LOCAL_NUM_CTX", "16384")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -449,8 +450,16 @@ func TestOllamaDiscoveryWithNilClient(t *testing.T) {
 		t.Fatalf("models = %d, want the tagged model, not a panic", len(models))
 	}
 	got := models[0]
-	if got.ID != "llama3.1:8b" || got.ContextWindow != 64000 {
-		t.Errorf("model = %+v, want the shown caps, not the fallback", got)
+	// The trained window is the ceiling; the allocation is bounded by the
+	// machine's ceiling so a local server does not reserve memory the model
+	// was never going to use in one request.
+	// The environment bound is the hard cap, so the trained 64000 window is
+	// not a licence to allocate past it.
+	if got.ID != "llama3.1:8b" || got.ContextWindow != 16384 || got.ContextCeiling != 16384 {
+		t.Errorf("model = %+v, want the allocation and ceiling bounded by the configured cap", got)
+	}
+	if !got.Local {
+		t.Errorf("model = %+v, want the local runtime flagged", got)
 	}
 	if !got.SupportsImages() || !got.Reasoning {
 		t.Errorf("model = %+v, want vision and thinking from /api/show", got)
@@ -462,6 +471,7 @@ func TestOllamaDiscoveryWithNilClient(t *testing.T) {
 // client and without failing the roster.
 func TestOllamaShowFailureWithNilClient(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("OHGO_LOCAL_NUM_CTX", "16384")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/api/tags" {
@@ -476,8 +486,8 @@ func TestOllamaShowFailureWithNilClient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DiscoverModelsFresh with nil client: %v", err)
 	}
-	if len(models) != 1 || models[0].ContextWindow != 128_000 {
-		t.Errorf("models = %+v, want the documented fallback window", models)
+	if len(models) != 1 || models[0].ContextWindow != 16384 || models[0].ContextCeiling != 16384 {
+		t.Errorf("models = %+v, want the fallback ceiling bounded by the configured cap", models)
 	}
 }
 

@@ -143,14 +143,19 @@ type record struct {
 	// Models that genuinely only speak Responses — the codex line and internal
 	// codenames — are excluded from the catalog rather than routed to a
 	// protocol they do not speak.
-	Route     string    `json:"route"`
-	BaseURL   string    `json:"baseUrl"`
-	Context   int       `json:"contextWindow"`
-	MaxTokens int       `json:"maxTokens"`
-	Reasoning bool      `json:"reasoning"`
-	Input     []string  `json:"input"`
-	Cost      costJSON  `json:"cost"`
-	Thinking  *Thinking `json:"thinking"`
+	Route   string `json:"route"`
+	BaseURL string `json:"baseUrl"`
+	Context int    `json:"contextWindow"`
+	// ContextCeiling is the window the provider declares when Context is a
+	// caller-allocated size below it. Zero means Context is the limit.
+	ContextCeiling int       `json:"contextCeiling,omitempty"`
+	Local          bool      `json:"local,omitempty"`
+	Parameters     float64   `json:"parameterBillions,omitempty"`
+	MaxTokens      int       `json:"maxTokens"`
+	Reasoning      bool      `json:"reasoning"`
+	Input          []string  `json:"input"`
+	Cost           costJSON  `json:"cost"`
+	Thinking       *Thinking `json:"thinking"`
 	// Priced reports explicit pricing metadata backs Cost. Bundled rows are
 	// curated, so load() marks them priced; discovered rows set it when the
 	// source supplied a pricing object. A zero Cost with Priced=false is
@@ -312,13 +317,16 @@ func (r record) toModel(provider Provider) (ai.Model, error) {
 	}
 
 	return ai.Model{
-		ID:              r.ID,
-		Provider:        r.Provider,
-		Name:            r.Name,
-		API:             ai.API(r.api()),
-		BaseURL:         baseURL,
-		ContextWindow:   r.Context,
-		MaxOutputTokens: r.MaxTokens,
+		ID:                r.ID,
+		Provider:          r.Provider,
+		Name:              r.Name,
+		API:               ai.API(r.api()),
+		BaseURL:           baseURL,
+		ContextWindow:     r.Context,
+		ContextCeiling:    r.ContextCeiling,
+		Local:             r.Local,
+		ParameterBillions: r.Parameters,
+		MaxOutputTokens:   r.MaxTokens,
 		Cost: ai.Cost{
 			Input:      r.Cost.Input,
 			Output:     r.Cost.Output,

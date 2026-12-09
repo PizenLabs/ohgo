@@ -652,6 +652,10 @@ func (t *TransitionPrompt) Move(delta int) {
 type Status struct {
 	// Model is the model in use.
 	Model string
+	// Advisory is a short, non-blocking reliability note about the active
+	// model, e.g. a small local model whose multi-step tool use may stall. It
+	// never gates a capability. Empty hides the segment.
+	Advisory string
 	// Effort is the active thinking effort for the header badge, e.g. "max".
 	// Empty hides the badge: the view never invents a level, and "off"
 	// normalizes to empty since disabled thinking has no level to show.

@@ -120,6 +120,82 @@ func TestReadToolRejectsOffsetPastEnd(t *testing.T) {
 	}
 }
 
+// A timestamp-sized offset must be rejected from file metadata, before the
+// file is read, and the error must name the file whose size was checked.
+// The live failure cost a full read of styles.css and 57s of the turn to
+// learn that the offset was absurd.
+func TestReadToolRejectsAbsurdOffsetFromMetadata(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "styles.css"), []byte("one\ntwo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	result := NewReadTool(root).Execute(testContext(), map[string]any{
+		"path":   "styles.css",
+		"offset": 1361677760000000.0,
+	})
+	if !result.IsError {
+		t.Fatal("expected an error for an absurd offset")
+	}
+	for _, want := range []string{"past the end", `"styles.css"`, "8 bytes", "offset=1"} {
+		if !strings.Contains(result.Text, want) {
+			t.Fatalf("error = %q, want it to contain %q", result.Text, want)
+		}
+	}
+}
+
+// The metadata bound must not turn an empty file's own "is empty" result
+// into a page error: it has zero bytes and one valid offset.
+func TestReadToolKeepsEmptyFileResult(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "empty.md"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result := NewReadTool(root).Execute(testContext(), map[string]any{"path": "empty.md", "offset": 1.0})
+	if result.IsError {
+		t.Fatalf("error = %q, want the empty-file result", result.Text)
+	}
+	if !strings.Contains(result.Text, "is empty") {
+		t.Fatalf("text = %q, want the empty file named", result.Text)
+	}
+}
+
+// Invocation and target faults are request-level: the capability stays
+// available and another argument or target remains eligible. Without these
+// labels an argument typo was recorded as a remote capability outage and
+// locked every later read.
+func TestReadToolClassifiesInvocationAndTargetFaults(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.go"), []byte("one\ntwo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name  string
+		args  map[string]any
+		class string
+	}{
+		{"offset past the end", map[string]any{"path": "a.go", "offset": 99.0}, agent.ToolFailureInvalidArgument},
+		{"absurd offset", map[string]any{"path": "a.go", "offset": 1361677760000000.0}, agent.ToolFailureInvalidArgument},
+		{"directory", map[string]any{"path": "sub"}, agent.ToolFailureInvalidTarget},
+	}
+	for _, c := range cases {
+		result := NewReadTool(root).Execute(testContext(), c.args)
+		if !result.IsError {
+			t.Fatalf("%s: expected an error", c.name)
+		}
+		if result.FailureClass != c.class {
+			t.Fatalf("%s: class = %q, want %q", c.name, result.FailureClass, c.class)
+		}
+		if !result.Rejected() {
+			t.Fatalf("%s: class %q is not request-level", c.name, result.FailureClass)
+		}
+	}
+}
+
 func TestReadToolReportsDirectoryAndMissingFile(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, "sub"), 0o755); err != nil {
@@ -780,5 +856,37 @@ func TestBashRefusesWorktreeDiscard(t *testing.T) {
 	}
 	if !strings.Contains(result.Text, "discards uncommitted") {
 		t.Fatalf("error = %q, want the discard reason", result.Text)
+	}
+}
+
+// A past-the-end offset must name the correction and a real alternative. The
+// live small-model failure repeated the same out-of-range offset on the same
+// file; "396 lines" alone gave it nothing to change.
+func TestReadToolPastEndNamesCorrectionAndSibling(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "index.html"), []byte("<html></html>\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "styles.css"), []byte("body{margin:0}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "logo.png"), []byte("not really a png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	result := NewReadTool(root).Execute(testContext(), map[string]any{
+		"path":   "index.html",
+		"offset": 6.0, // past the single line, inside the byte size
+	})
+	if !result.IsError {
+		t.Fatal("expected an error for an offset past the end of the file")
+	}
+	for _, want := range []string{"past the end", "1 lines", "offset=1", "other files here", "styles.css"} {
+		if !strings.Contains(result.Text, want) {
+			t.Errorf("error = %q, want it to contain %q", result.Text, want)
+		}
+	}
+	if strings.Contains(result.Text, "logo.png") {
+		t.Errorf("error = %q, want only text siblings named", result.Text)
 	}
 }

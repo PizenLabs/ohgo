@@ -49,8 +49,12 @@ func renderState(shape TaskShape, evidence *EvidenceState, execution ExecutionSt
 	// workspace root cannot be enumerated, the block is the only place that
 	// says so. Returning "" there left the model with no tools, no evidence,
 	// and no explanation of why its surface was empty.
+	// The next-action directive is the second exception to an otherwise empty
+	// state: on turn zero a local model needs the concrete read target before
+	// it has produced any observation to summarize.
+	directive := nextActionDirective(evidence, suff, candidates, shape.RepositoryFacts)
 	if len(evidence.Items) == 0 && execution.ToolCalls == 0 && shape.RepositoryFacts.RootError == "" &&
-		len(suff.Facets) == 0 {
+		len(suff.Facets) == 0 && directive == "" {
 		return ""
 	}
 	if maxBytes <= 0 {
@@ -76,6 +80,14 @@ func renderState(shape TaskShape, evidence *EvidenceState, execution ExecutionSt
 	}
 	if probe := workspaceProbeSummary(shape.RepositoryFacts); probe != "" {
 		fmt.Fprintf(&head, "Workspace probe: %s\n", probe)
+	}
+	// The first guidance after the objective is the next observation, not the
+	// status vocabulary. A weak model that reads "INSUFFICIENT" first tends to
+	// narrate the gap; one that reads "read index.html next" takes the action.
+	// The verdict block below is unchanged, so nothing is hidden from a model
+	// that does parse status.
+	if directive != "" {
+		fmt.Fprintf(&head, "%s\n", directive)
 	}
 	sections = append(sections, head.String())
 
@@ -735,4 +747,77 @@ func uniqueStrings(values []string) []string {
 		out = append(out, value)
 	}
 	return out
+}
+
+// nextActionDirective names the concrete first observation when the runtime
+// can derive one from the bounded probe and the evidence still has no source
+// content. It is projection guidance, not permission: the evidence gate still
+// requires the read to happen, and the directive is absent once a source file
+// has actually been observed.
+func nextActionDirective(evidence *EvidenceState, suff Sufficiency, candidates CandidateSet, facts RepositoryFacts) string {
+	if suff.State != Insufficient || len(candidates.Tools) == 0 || !offersTool(candidates.Tools, "read") {
+		return ""
+	}
+	if evidence == nil || evidence.hasImplementationObservation() {
+		return ""
+	}
+	files := unreadProbeSources(evidence, facts.SourceFiles, 3)
+	if len(files) == 0 {
+		return ""
+	}
+	return "UNVERIFIED: no source content observed yet — read " + joinChoices(files) + " next."
+}
+
+// unreadProbeSources filters the probe's bounded list against the files the
+// evidence already holds. It returns at most limit names, in probe order
+// (root-first), so the directive names the shallowest real targets.
+func unreadProbeSources(evidence *EvidenceState, files []string, limit int) []string {
+	if len(files) == 0 || limit <= 0 {
+		return nil
+	}
+	read := make(map[string]bool, len(files))
+	if evidence != nil {
+		for _, item := range evidence.Items {
+			if strings.HasPrefix(item.ID, "file:") && strings.TrimSpace(item.Value) != "" {
+				read[strings.TrimPrefix(item.ID, "file:")] = true
+			}
+		}
+	}
+	out := make([]string, 0, limit)
+	for _, file := range files {
+		cleaned := cleanPath(file)
+		if cleaned == "" || read[cleaned] {
+			continue
+		}
+		out = append(out, cleaned)
+		if len(out) == limit {
+			break
+		}
+	}
+	return out
+}
+
+// offersTool reports whether the projected surface still contains name. A
+// directive that names a read the surface withheld would be a false offer.
+func offersTool(tools []agent.Tool, name string) bool {
+	for _, tool := range tools {
+		if tool != nil && tool.Name() == name {
+			return true
+		}
+	}
+	return false
+}
+
+// joinChoices renders a short target list as prose: "a", "a or b", "a, b, or c".
+func joinChoices(values []string) string {
+	switch len(values) {
+	case 0:
+		return ""
+	case 1:
+		return values[0]
+	case 2:
+		return values[0] + " or " + values[1]
+	default:
+		return strings.Join(values[:len(values)-1], ", ") + ", or " + values[len(values)-1]
+	}
 }

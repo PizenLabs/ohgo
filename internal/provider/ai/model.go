@@ -57,6 +57,21 @@ type Model struct {
 	BaseURL string
 	// ContextWindow is the maximum total tokens the model accepts.
 	ContextWindow int
+	// ContextCeiling is the largest window the provider itself declares, when
+	// that is larger than ContextWindow. A local runtime allocates its window
+	// per request for memory safety, so ContextWindow may sit below the
+	// model's trained limit; the ceiling is the bound that window may still
+	// grow into when the request overhead needs it. Zero means ContextWindow
+	// is the provider's own limit.
+	ContextCeiling int
+	// Local reports the model runs on this machine. It distinguishes a server
+	// whose allocation the caller controls from a hosted API that already
+	// allocates what it announces.
+	Local bool
+	// ParameterBillions is the model's parameter count in billions when the
+	// local runtime publishes it. Zero means unknown. It is advisory input for
+	// a capability note, never a capability gate.
+	ParameterBillions float64
 	// ContextAutomatic reports ContextWindow is a conservative fallback,
 	// not discovered or user-verified metadata. Display-only.
 	ContextAutomatic bool

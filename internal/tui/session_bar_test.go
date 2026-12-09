@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,34 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 )
+
+// The context percentage must use the window the runtime is actually bound
+// by. A local provider raises num_ctx after the constructor captured its
+// initial window; a live run then showed 107% although the server had already
+// been told a larger allocation.
+func TestContextPercentUsesTheLiveAllocation(t *testing.T) {
+	loop, err := agent.New(agent.Config{
+		Model: ai.Model{ID: "m", Provider: "p", ContextWindow: 20000},
+		Stream: func(context.Context, ai.Request) (*ai.Stream, error) {
+			return ai.NewCompletedStream(ai.AssistantMessage{}), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	p := NewProgram(loop, "p/m", 16384)
+	if got := p.windowTokens(); got != 20000 {
+		t.Fatalf("window = %d, want the loop's allocation", got)
+	}
+	p.state.Apply(ContextUpdated{Used: 17000, Window: p.windowTokens()})
+	if pct := livePercent(p.state); pct != 85 {
+		t.Fatalf("percent = %d, want 85 of the live window", pct)
+	}
+	fallback := NewProgram(nil, "p/m", 16384)
+	if got := fallback.windowTokens(); got != 16384 {
+		t.Fatalf("fallback window = %d, want the constructor value", got)
+	}
+}
 
 // The footer's spend must distinguish three states the ledger knows apart: a
 // verified free model, a priced model, and an unknown price. A zero price is

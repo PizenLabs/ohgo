@@ -477,7 +477,13 @@ choose a category that makes its answer look terminal.
 
 The requirement is a convergence point, not a proof. `conclude` records an
 observation; the completion evaluator still decides whether the answer is
-supportable. Calling the tool is a proposal, not the transition itself:
+supportable. A **FINAL** verdict is therefore not the answer boundary by
+itself: when the control plane still reports an unmet evidence requirement,
+the loop allows one corrective turn with the evidence surface open, and the
+tool result names that gap instead of instructing the model to write the final
+answer. A second terminal conclusion proceeds to the answer, where the ordinary
+publication review decides. Calling the tool is a proposal, not the transition
+itself:
 `status: IN_PROGRESS`, a placeholder, an explicit insufficiency marker, missing
 evidence, or an unrecognized status is recorded as a progress observation. It
 creates no conclusion item, satisfies no conclusion requirement, and consumes no

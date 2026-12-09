@@ -112,6 +112,28 @@ func ClassifyPath(path string) PathClass {
 	return PathUnknown
 }
 
+// IsTextFilePath reports whether a path names content a reader can interpret
+// as text. It is the one allowlist shared by the workspace probe (which names
+// a next read target) and the read tool (which names a sibling after a failed
+// target). Naming a binary in either place would cost the model a failed call.
+func IsTextFilePath(path string) bool {
+	base := strings.ToLower(filepath.Base(filepath.ToSlash(strings.TrimSpace(path))))
+	// Extensionless conventions: their content is text by definition.
+	switch base {
+	case "readme", "changelog", "makefile", "dockerfile", "license", "licence", "notice":
+		return true
+	}
+	switch filepath.Ext(base) {
+	case ".go", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".css", ".scss", ".sass",
+		".less", ".html", ".htm", ".vue", ".svelte", ".py", ".rb", ".rs", ".java",
+		".kt", ".kts", ".cs", ".c", ".h", ".cc", ".cpp", ".hpp", ".cxx", ".php",
+		".swift", ".scala", ".sh", ".bash", ".zsh", ".sql", ".md", ".markdown", ".rst",
+		".txt", ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".xml", ".svg":
+		return true
+	}
+	return false
+}
+
 // IsTestPath reports whether a source path belongs to a test suite.
 //
 // It is deliberately path-based: a test's behavior is established by reading

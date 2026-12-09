@@ -41,8 +41,12 @@ func NewReadTool(root string) *ReadTool {
 					"description": "Path to the file, absolute or relative to the working directory.",
 				},
 				"offset": map[string]any{
-					"type":        "integer",
-					"description": "1-based line to start from.",
+					"type": "integer",
+					// The line/byte distinction is the mistake a small model
+					// actually made: it passed a file's byte size as the line
+					// offset. Naming both units here is cheaper than one failed
+					// call and a refusal.
+					"description": "1-based line number to start from, not a byte offset. Defaults to 1.",
 					"minimum":     1.0,
 				},
 				"limit": map[string]any{
@@ -68,14 +72,14 @@ func (t *ReadTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 
 	raw, err := pathArg(args)
 	if err != nil {
-		return agent.ErrorResult("%v", err)
+		return argumentError("%v", err)
 	}
 	path, err := resolvePath(t.Root, raw)
 	if err != nil {
-		return agent.ErrorResult("resolve path: %v", err)
+		return targetError("resolve path: %v", err)
 	}
 	if isProjectState(t.Root, path) {
-		return agent.ErrorResult("%s is this run's own task state (objective, plan, progress), not project source; "+
+		return targetError("%s is this run's own task state (objective, plan, progress), not project source; "+
 			"it is already part of your context. Read the project files the change needs instead.", raw)
 	}
 
@@ -84,15 +88,15 @@ func (t *ReadTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		if os.IsNotExist(err) {
 			return absenceResult("stat %q: %v", raw, err)
 		}
-		return agent.ErrorResult("stat %q: %v", raw, err)
+		return targetError("stat %q: %v", raw, err)
 	}
 	if info.IsDir() {
 		entries, readErr := os.ReadDir(path)
 		if readErr != nil {
-			return agent.ErrorResult("%q is a directory, not a file", raw)
+			return targetError("%q is a directory, not a file", raw)
 		}
 		if len(entries) == 0 {
-			return agent.ErrorResult("%q is an empty directory, not a file", raw)
+			return targetError("%q is an empty directory, not a file", raw)
 		}
 		names := make([]string, 0, len(entries))
 		for i, entry := range entries {
@@ -109,26 +113,37 @@ func (t *ReadTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		if len(entries) > len(names) {
 			suffix = fmt.Sprintf(" … (%d entries total)", len(entries))
 		}
-		return agent.ErrorResult("%q is a directory, not a file; entries: %s%s",
+		return targetError("%q is a directory, not a file; entries: %s%s",
 			raw, strings.Join(names, ", "), suffix)
 	}
 
 	offset, err := intArg(args, "offset", 1)
 	if err != nil {
-		return agent.ErrorResult("%v", err)
+		return argumentError("%v", err)
 	}
 	limit, err := intArg(args, "limit", ReadDefaultLimit)
 	if err != nil {
-		return agent.ErrorResult("%v", err)
+		return argumentError("%v", err)
 	}
 	if offset < 1 {
-		return agent.ErrorResult("offset must be >= 1, got %d", offset)
+		return argumentError("offset must be >= 1, got %d", offset)
 	}
 	if limit < 1 {
-		return agent.ErrorResult("limit must be >= 1, got %d", limit)
+		return argumentError("limit must be >= 1, got %d", limit)
 	}
 	if limit > ReadMaxLines {
 		limit = ReadMaxLines
+	}
+	// No file has more lines than bytes, so an offset beyond the byte size is
+	// already past the end. Reject it from metadata instead of reading and
+	// splitting the file: a model that emitted a timestamp-sized number as an
+	// offset otherwise paid the whole file cost to learn the same fact, and
+	// the message can name the size it knows.
+	// An empty file has no line to page to and keeps its own "is empty"
+	// result below; a non-regular file's size says nothing about its content.
+	if info.Mode().IsRegular() && info.Size() > 0 && int64(offset) > info.Size() {
+		return argumentError("offset %d is past the end of %q (%d bytes); pass offset=1 to read from the start%s",
+			offset, raw, info.Size(), siblingHint(path, raw))
 	}
 
 	data, err := os.ReadFile(path)
@@ -136,20 +151,20 @@ func (t *ReadTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		if os.IsNotExist(err) {
 			return absenceResult("read %q: %v", raw, err)
 		}
-		return agent.ErrorResult("read %q: %v", raw, err)
+		return targetError("read %q: %v", raw, err)
 	}
 	if len(data) == 0 {
 		return agent.Result{Text: fmt.Sprintf("%s is empty.", raw), Useless: true}
 	}
 	if kind, image := rasterImageKind(raw); image {
-		return agent.ErrorResult("%s", imageInputRefusal(raw, kind, len(data)))
+		return targetError("%s", imageInputRefusal(raw, kind, len(data)))
 	}
 	// A binary file is not text. Returning the bytes with line numbers invites
 	// a model to interpret noise; name the file's kind and let it choose a
 	// text source or an observable check instead.
 	text := string(data)
 	if !isTextContent(text) {
-		return agent.ErrorResult("%s is a binary file (%d bytes); the read tool returns text only. Use a text source or verify the rendered result instead.", raw, len(data))
+		return targetError("%s is a binary file (%d bytes); the read tool returns text only. Use a text source or verify the rendered result instead.", raw, len(data))
 	}
 
 	lines := strings.Split(text, "\n")
@@ -161,7 +176,8 @@ func (t *ReadTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	total := len(lines)
 	start := offset - 1
 	if start >= total {
-		return agent.ErrorResult("offset %d is past the end of %q (%d lines)", offset, raw, total)
+		return argumentError("offset %d is past the end of %q (%d lines); pass offset=1 to read from the start%s",
+			offset, raw, total, siblingHint(path, raw))
 	}
 	end := min(start+limit, total)
 
@@ -194,6 +210,33 @@ func (t *ReadTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			"totalLines": total,
 		},
 	}
+}
+
+// siblingHint names other text files beside a failed target. The read tool
+// already knows the directory; one bounded listing turns a dead end into a
+// concrete alternative without the model planning a survey. It is guidance,
+// never evidence: the sibling still has to be read.
+func siblingHint(resolved, raw string) string {
+	entries, err := os.ReadDir(filepath.Dir(resolved))
+	if err != nil {
+		return ""
+	}
+	base := filepath.Base(resolved)
+	names := make([]string, 0, 3)
+	for _, entry := range entries {
+		if len(names) == 3 {
+			break
+		}
+		name := entry.Name()
+		if name == base || entry.IsDir() || strings.HasPrefix(name, ".") || !agent.IsTextFilePath(name) {
+			continue
+		}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "; other files here: " + joinChoices(names)
 }
 
 // WriteTool writes a file, replacing its contents.
@@ -237,19 +280,19 @@ func (t *WriteTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 
 	raw, err := pathArg(args)
 	if err != nil {
-		return agent.ErrorResult("%v", err)
+		return argumentError("%v", err)
 	}
 	content, err := strArg(args, "content", "")
 	if err != nil {
-		return agent.ErrorResult("%v", err)
+		return argumentError("%v", err)
 	}
 	if _, present := args["content"]; !present {
-		return agent.ErrorResult("missing required argument %q", "content")
+		return argumentError("missing required argument %q", "content")
 	}
 
 	path, err := resolvePath(t.Root, raw)
 	if err != nil {
-		return agent.ErrorResult("resolve path: %v", err)
+		return targetError("resolve path: %v", err)
 	}
 
 	oldContent := ""
@@ -258,14 +301,14 @@ func (t *WriteTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 		op = agent.MutationModify
 		oldContent = string(data)
 	} else if !os.IsNotExist(err) {
-		return agent.ErrorResult("read %q: %v", raw, err)
+		return targetError("read %q: %v", raw, err)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return agent.ErrorResult("create parent directory: %v", err)
+		return targetError("create parent directory: %v", err)
 	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		return agent.ErrorResult("write %q: %v", raw, err)
+		return targetError("write %q: %v", raw, err)
 	}
 
 	binary := !isTextContent(oldContent) || !isTextContent(content)
@@ -292,5 +335,17 @@ func (t *WriteTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 			"status":            "success",
 			"mutation_evidence": ev,
 		},
+	}
+}
+
+// joinChoices renders a bounded target list as prose.
+func joinChoices(values []string) string {
+	switch len(values) {
+	case 1:
+		return values[0]
+	case 2:
+		return values[0] + " or " + values[1]
+	default:
+		return strings.Join(values[:len(values)-1], ", ") + ", or " + values[len(values)-1]
 	}
 }
