@@ -26,7 +26,7 @@ func TestWelcomeShowsOnEmptyTranscriptWithoutPersisting(t *testing.T) {
 	if !strings.Contains(out, welcomeInvite) {
 		t.Fatalf("empty render lacks the identity surface: %q", out)
 	}
-	for _, want := range []string{"OHGO", "quickstart", "ASK", "BUILD", "FUZZ", "$sup", "groq/m"} {
+	for _, want := range []string{"ohgo", "quickstart", "ASK", "BUILD", "FUZZ", "$sup", "groq/m"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("identity surface lacks %q: %q", want, out)
 		}
@@ -151,7 +151,7 @@ func TestWelcomePanelScalesAcrossWidths(t *testing.T) {
 	narrowOut := Render(narrow)
 	// Both tiers keep the semantic content: identity, modes, affordances.
 	for _, out := range []string{wideOut, narrowOut} {
-		for _, want := range []string{"OHGO", "ASK", "BUILD", "FUZZ"} {
+		for _, want := range []string{"ohgo", "ASK", "BUILD", "FUZZ"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("tier lost essential content %q: %q", want, out)
 			}
@@ -363,7 +363,7 @@ func TestWelcomeCardFitsAcceptanceViewports(t *testing.T) {
 				t.Errorf("%dx%d line %d = %d cells, want <= %d:\n%s", size[0], size[1], i, CellWidth(line), size[0], line)
 			}
 		}
-		for _, want := range []string{"quickstart", "OHGO", "ASK", "BUILD", "FUZZ", "$sup"} {
+		for _, want := range []string{"quickstart", "ohgo", "ASK", "BUILD", "FUZZ", "$sup"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("%dx%d lost %q:\n%s", size[0], size[1], want, out)
 			}
