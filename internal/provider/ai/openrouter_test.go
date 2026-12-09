@@ -164,8 +164,8 @@ func TestAgenticHarnessRestrictionIsClassified(t *testing.T) {
 	if !strings.Contains(message, "attribution is not eligibility") {
 		t.Errorf("message = %q, want the attribution/eligibility distinction", message)
 	}
-	if strings.Contains(message, "OHGO is approved") || strings.Contains(message, "OHGO is recognized") {
-		t.Errorf("message = %q, must not claim OHGO eligibility", message)
+	if strings.Contains(message, "ohgo is approved") || strings.Contains(message, "ohgo is recognized") {
+		t.Errorf("message = %q, must not claim ohgo eligibility", message)
 	}
 }
 

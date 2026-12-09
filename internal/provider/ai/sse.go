@@ -144,7 +144,7 @@ func (e *httpError) Unwrap() error {
 
 // agenticHarnessDiagnostic explains the gate without claiming that OHGO is
 // approved. Attribution and eligibility are independent states.
-const agenticHarnessDiagnostic = `OpenRouter blocked this request at "` + OpenRouterAgenticHarnessStep + `": the selected free endpoint is available only to applications OpenRouter recognizes as agentic harnesses. OHGO sends app attribution (HTTP-Referer, X-OpenRouter-Title, X-OpenRouter-Categories: ` + OpenRouterCategories + `), but attribution is not eligibility. Check the app listing at https://openrouter.ai/apps?url=https%3A%2F%2Fohgo.pizenlabs.dev%2F or contact OpenRouter support. OHGO did not substitute another model.`
+const agenticHarnessDiagnostic = `OpenRouter blocked this request at "` + OpenRouterAgenticHarnessStep + `": the selected free endpoint is available only to applications OpenRouter recognizes as agentic harnesses. ohgo sends app attribution (HTTP-Referer, X-OpenRouter-Title, X-OpenRouter-Categories: ` + OpenRouterCategories + `), but attribution is not eligibility. Check the app listing at https://openrouter.ai/apps?url=https%3A%2F%2Fohgo.pizenlabs.dev%2F or contact OpenRouter support. ohgo did not substitute another model.`
 
 // StatusCode returns the HTTP status code, for errors.As consumers.
 func (e *httpError) StatusCode() int { return e.Status }

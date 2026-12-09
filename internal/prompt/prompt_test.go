@@ -65,7 +65,7 @@ func TestProjectContextReadsRootAlone(t *testing.T) {
 	if !strings.Contains(got, "root only") {
 		t.Errorf("root AGENTS.md was ignored: %q", got)
 	}
-	if strings.Contains(got, "OHGO project instructions") {
+	if strings.Contains(got, "ohgo project instructions") {
 		t.Errorf("a supplementary section appeared with no .ohgo/AGENTS.md: %q", got)
 	}
 }

@@ -11,7 +11,7 @@ Every OpenRouter request carries the application identity:
 
 ```http
 HTTP-Referer: https://ohgo.pizenlabs.dev/
-X-OpenRouter-Title: OHGO
+X-OpenRouter-Title: ohgo
 X-OpenRouter-Categories: cli-agent
 ```
 

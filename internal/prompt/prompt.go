@@ -516,7 +516,7 @@ func ProjectContext(root string) string {
 	local := filepath.Join(project.Root(root), project.DirName, "AGENTS.md")
 	if data, err := os.ReadFile(local); err == nil {
 		if trimmed := strings.TrimSpace(string(data)); trimmed != "" {
-			blocks = append(blocks, "# OHGO project instructions\n\n"+trimmed)
+			blocks = append(blocks, "# ohgo project instructions\n\n"+trimmed)
 		}
 	}
 	return strings.Join(blocks, "\n\n")
