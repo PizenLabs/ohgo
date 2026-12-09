@@ -7,6 +7,16 @@ immutable.
 
 ### Fixed
 
+- An unqualified directory file or entry count no longer completes over an
+  incomplete listing. “The project root contains four files” and “the workspace
+  root contains five entries” need a complete listing of that scope: a
+  recursive walk that excluded a path by `.gitignore`, a flat listing that
+  skipped hidden entries, or a truncated scan cannot establish the total, and a
+  complete listing that observed more files or entries contradicts it. The
+  answer plan and the final prose now ask for the bounded form (“four visible,
+  non-ignored files”) or for a complete listing, instead of publishing a count
+  the run cannot prove.
+
 - The answer plan is offered only at the answer boundary. `prepare_answer`
   previously stayed in the exploration tool block, so a model could declare an
   answer while the required evidence was still open; the accepted ledger then
