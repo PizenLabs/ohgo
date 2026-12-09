@@ -1090,16 +1090,23 @@ the model said. Two properties keep the loop honest and small:
 - **Failure is durable evidence, not a transient error string.** Every failed
   execution is recorded under `agent.CallSignature` with its target, failure
   class, and retryability. The taxonomy separates request-level rejection from
-  capability health. Invalid arguments, an invalid selector, an unknown tool,
-  an unsupported operation, an authority denial, budget exhaustion, and stale
-  evidence are request-level: the operation was never exercised with a valid
-  request, so the capability remains available. The identical invocation is
-  refused after one rejection, a corrected invocation has a different signature
-  and is eligible immediately, and the rejection never trips a provider or task
-  circuit breaker. Capability classes keep their own policy: authentication,
-  not-configured, and protocol failures are fatal; a retryable class gets one
-  retry; an unclassified or non-retryable class is refused on the identical
-  repeat. The ledger is persisted in `EvidenceState`, so a resumed turn cannot
+  capability health. Invalid arguments, an invalid selector, an invalid target
+  (a directory where a file is required, a binary read as text, an unreadable
+  path), an unknown tool, an unsupported operation, an authority denial, budget
+  exhaustion, and stale evidence are request-level: the operation was never
+  exercised with a valid request, so the capability remains available. The
+  identical invocation is refused after one rejection, a corrected invocation
+  has a different signature and is eligible immediately, and the rejection never
+  trips a provider or task circuit breaker. A tool that ran and returned an
+  error without a class is the same boundary: the loop records it as
+  `tool_invocation_rejected`, because the only fact an unclassified result
+  establishes is that this invocation produced no result. Capability classes
+  keep their own policy: authentication, not-configured, and protocol failures
+  are fatal; a retryable class (a transport failure, for example) gets one
+  retry; a non-retryable capability class is refused on the identical repeat. A
+  producer that knows the fault is transport, authentication, execution, or
+  timeout must name it; guessing a capability outage from an unclassified error
+  closed a live read capability after one hallucinated offset. The ledger is persisted in `EvidenceState`, so a resumed turn cannot
   replay a spent failure. A definite workspace change invalidates non-fatal
   failures, because the same command observes a different state after the fix.
   A refusal is a control decision: nothing executes and completion does not
@@ -1791,10 +1798,12 @@ provider cut off at the completion ceiling is `OUTPUT_TRUNCATED`: the recovery
 raises the per-run budget to the model's own ceiling because the configured cap
 demonstrably produced no action, and a second truncation is truthful review. Tool
 outcomes carry a provider-agnostic `FailureClass` such as `tool_start_failed`,
-`tool_runtime_failed`, `command_failed`, `tool_timeout`, `tool_cancelled`,
-`tool_authorization_denied`, `tool_capability_unavailable`,
-`verification_failed`, or `verification_insufficient`, so the UI can say whether
-failure happened before or after execution. A model claim, a tool emission, and a
+`tool_runtime_failed`, `tool_transport_failed`, `command_failed`, `tool_timeout`,
+`tool_cancelled`, `tool_authorization_denied`, `tool_invalid_arguments`,
+`tool_invalid_selector`, `tool_invalid_target`, `tool_invocation_rejected`,
+`tool_capability_unavailable`, `verification_failed`, or
+`verification_insufficient`, so the UI can say whether failure happened before
+or after execution. A model claim, a tool emission, and a
 zero exit code remain distinct from verification and proof.
 
 A shell command that ran to completion and returned a non-zero status is

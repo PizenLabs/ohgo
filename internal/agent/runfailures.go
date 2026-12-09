@@ -87,12 +87,28 @@ const (
 	// ToolFailureInvalidSelector is the request-level failure of a valid tool
 	// asked to use a selector its selected operation does not accept.
 	ToolFailureInvalidSelector = "tool_invalid_selector"
+	// ToolFailureInvalidTarget is a request-level failure of a valid tool
+	// asked to act on a coordinate it cannot use: a directory where a file is
+	// required, a binary read as text, an unreadable path. The capability is
+	// healthy and other targets remain eligible.
+	ToolFailureInvalidTarget = "tool_invalid_target"
+	// ToolFailureInvocationRejected is the class the loop assigns to a tool
+	// error result the tool did not classify. A capability that ran and
+	// answered with an error has rejected this invocation; it has not
+	// reported itself broken. The class is request-level so one bad argument
+	// cannot poison capability health or veto completion, while the failure
+	// ledger still refuses the identical bytes.
+	ToolFailureInvocationRejected = "tool_invocation_rejected"
 	// ToolFailureUnknownTool is a proposal for a name the runtime does not
 	// register. It is discovery feedback for the model, not capability health.
 	ToolFailureUnknownTool = "tool_unknown_tool"
 	// ToolFailureExecutionFailed is an execution that started and did not
 	// complete. It never implies that retrying is safe.
 	ToolFailureExecutionFailed = "tool_execution_failed"
+	// ToolFailureTransport is a network transport that failed before a
+	// response existed. It is a capability fault, retryable within the
+	// ledger's bound, and never a rejected invocation.
+	ToolFailureTransport = "tool_transport_failed"
 	// ToolFailureOutsideWorkspace is a command refused before execution
 	// because its own syntax names a persistent write outside the authorized
 	// workspace. Nothing ran, so this is a control decision, not a failed

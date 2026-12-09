@@ -221,6 +221,10 @@ func CompactionErrorText(err error) string {
 	switch {
 	case errors.Is(err, agent.ErrEmptySummary):
 		reason = "no valid compaction summary was produced"
+	case errors.Is(err, agent.ErrStaticOverhead):
+		// The request cannot be compacted because nothing in it is history.
+		// The error's own numbers are the actionable message.
+		return strings.TrimSpace(strings.TrimPrefix(err.Error(), "agent: ")) + "\nTask state was not modified; conversation left unchanged."
 	case errors.Is(err, agent.ErrContextOverflow):
 		reason = "context remains too large after bounded compaction"
 	case errors.Is(err, agent.ErrCompactionIneffective):

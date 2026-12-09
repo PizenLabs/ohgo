@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
+	"time"
 )
 
 // APIOllamaChat is the native Ollama chat protocol: POST {base}/api/chat with
@@ -209,8 +211,19 @@ func (p *OllamaProvider) Stream(ctx context.Context, req Request) (*Stream, erro
 		return nil, err
 	}
 	body := ollamaRequest{Model: req.Model.ID, Messages: messages, Tools: tools, Stream: true}
+	if req.Model.Local && req.Model.ContextWindow > 0 {
+		// A local server allocates num_ctx per load and defaults it far below
+		// the window the model was trained for. Leaving it unset made the
+		// server silently drop the front of a request this runtime had
+		// measured as fitting — including the system prompt and tool schemas.
+		// The budget and the allocation must be the same number.
+		body.Options = map[string]any{"num_ctx": req.Model.ContextWindow}
+	}
 	if req.MaxTokens > 0 {
-		body.Options = map[string]any{"num_predict": req.MaxTokens}
+		if body.Options == nil {
+			body.Options = map[string]any{}
+		}
+		body.Options["num_predict"] = req.MaxTokens
 	}
 	if req.Temperature != nil {
 		if body.Options == nil {
@@ -352,13 +365,26 @@ func readOllamaError(resp *http.Response, base string) error {
 
 // ollamaAccumulator reassembles one response.
 type ollamaAccumulator struct {
-	msg       *AssistantMessage
-	textOpen  bool
-	calls     []ollamaCall
-	usageIn   int
-	usageOut  int
-	idCounter int
+	msg      *AssistantMessage
+	textOpen bool
+	calls    []ollamaCall
+	usageIn  int
+	usageOut int
 }
+
+// ollamaCallSeq makes a client-generated call id unique for the process.
+//
+// Ollama's NDJSON tool calls carry no id, and the transcript keys every card
+// and result by id. A per-response counter restarts at 1 for every request, so
+// a second request that called the same tool reused "ollama:1:read": the
+// transcript then attached the new failure to the earlier card, keeping its
+// title and start time. The id is identity, so it cannot be request-local.
+var ollamaCallSeq atomic.Uint64
+
+// ollamaCallPrefix separates this process's ids from ids a persisted
+// transcript already contains. A resumed session replays earlier cards, so a
+// counter that restarts at 1 after a restart reused their ids too.
+var ollamaCallPrefix = fmt.Sprintf("%x", time.Now().UnixNano())
 
 // ollamaCall is one reassembled tool call.
 type ollamaCall struct {
@@ -415,8 +441,7 @@ func (a *ollamaAccumulator) apply(ctx context.Context, chunk ollamaChunk) ([]Str
 			if err != nil {
 				return out, classifyToolArgumentError(name, a.msg.StopReason, err)
 			}
-			a.idCounter++
-			id := fmt.Sprintf("ollama:%d:%s", a.idCounter, name)
+			id := fmt.Sprintf("ollama:%s:%d:%s", ollamaCallPrefix, ollamaCallSeq.Add(1), name)
 			out = append(out, EventToolCallStart{ID: id, Name: name})
 			out = append(out, EventToolCallDelta{ID: id, Delta: rawArgs})
 			// Place the call in the content sequence when it arrives, not at

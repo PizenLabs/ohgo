@@ -219,6 +219,7 @@ func (r Result) NegativeObservation() bool {
 func (r Result) Rejected() bool {
 	switch r.FailureClass {
 	case ToolFailureInvalidArgument, ToolFailureInvalidSelector,
+		ToolFailureInvalidTarget, ToolFailureInvocationRejected,
 		ToolFailureUnknownTool, ToolFailureUnsupported,
 		ToolFailureAuthorization, ToolFailureCorrectionBudget,
 		ToolFailureAnswerPlan, ToolFailureCapabilityUnavailable,

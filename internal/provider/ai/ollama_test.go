@@ -116,6 +116,39 @@ func TestOllamaReassemblesToolCalls(t *testing.T) {
 	}
 }
 
+// A second request that calls the same tool must not reuse the first
+// request's call id. Ollama sends no id, so the client generates one; a
+// per-response counter restarted at 1 and two requests both produced
+// "ollama:1:read". The transcript keys cards and results by id, so a later
+// failure updated the earlier card in place: its title stayed read index.html
+// while its text and duration came from a read of styles.css.
+func TestOllamaToolCallIDsAreUniqueAcrossRequests(t *testing.T) {
+	lines := []string{
+		`{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"read","arguments":"{\"path\":\"a.go\"}"}}]},"done":false}`,
+		`{"done":true,"done_reason":"tool_calls"}`,
+	}
+	first := toolCallsOf(mustRunOllama(t, lines))
+	second := toolCallsOf(mustRunOllama(t, lines))
+	if len(first) != 1 || len(second) != 1 {
+		t.Fatalf("calls = %v / %v, want one call each", first, second)
+	}
+	if first[0].ID == "" {
+		t.Fatal("first id is empty, want a generated id")
+	}
+	if first[0].ID == second[0].ID {
+		t.Fatalf("ids collide across requests: %q", first[0].ID)
+	}
+}
+
+func mustRunOllama(t *testing.T, lines []string) AssistantMessage {
+	t.Helper()
+	msg, err := runOllama(t, newOllamaHarness(t, 200, lines), ollamaTestModel(""))
+	if err != nil {
+		t.Fatalf("Result: %v", err)
+	}
+	return msg
+}
+
 // TestOllamaPreservesTextAfterNativeToolCall keeps the content sequence the
 // model produced: a call that arrives between two text chunks stays between
 // them, rather than being moved to the end.
@@ -314,5 +347,39 @@ func TestOllamaSendsNumPredict(t *testing.T) {
 	}
 	if !strings.Contains(h.gotBody, `"num_predict":64`) {
 		t.Errorf("body = %s, want the output bound sent", h.gotBody)
+	}
+}
+
+// TestOllamaSendsAllocatedContext pins the transport half of the local window
+// contract: the server allocates num_ctx per load, so the number the runtime
+// budgeted must be the number it asks for. Without it a local server keeps its
+// small default and silently truncates a request measured as fitting.
+func TestOllamaSendsAllocatedContext(t *testing.T) {
+	h := newOllamaHarness(t, 200, []string{
+		`{"done":true,"done_reason":"stop","prompt_eval_count":5,"eval_count":1}`,
+	})
+	model := ollamaTestModel("")
+	model.Local = true
+	model.ContextWindow = 24576
+	if _, err := runOllama(t, h, model); err != nil {
+		t.Fatalf("Result: %v", err)
+	}
+	if !strings.Contains(h.gotBody, `"num_ctx":24576`) {
+		t.Errorf("body = %s, want the budgeted num_ctx", h.gotBody)
+	}
+}
+
+// TestOllamaOmitsContextForHostedModel is the negative contract: Ollama Cloud
+// owns its allocation, and sending num_ctx would be a claim about a window the
+// caller does not control.
+func TestOllamaOmitsContextForHostedModel(t *testing.T) {
+	h := newOllamaHarness(t, 200, []string{
+		`{"done":true,"done_reason":"stop","prompt_eval_count":5,"eval_count":1}`,
+	})
+	if _, err := runOllama(t, h, ollamaTestModel("")); err != nil {
+		t.Fatalf("Result: %v", err)
+	}
+	if strings.Contains(h.gotBody, "num_ctx") {
+		t.Errorf("body = %s, want no num_ctx for a hosted model", h.gotBody)
 	}
 }

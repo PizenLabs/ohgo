@@ -70,23 +70,23 @@ func (t *WebFetchTool) Execute(ctx agent.Context, args map[string]any) agent.Res
 
 	rawURL, err := strArg(args, "url", "")
 	if err != nil {
-		return agent.ErrorResult("%v", err)
+		return argumentError("%v", err)
 	}
 	if strings.TrimSpace(rawURL) == "" {
-		return agent.ErrorResult("url must not be empty")
+		return argumentError("url must not be empty")
 	}
 
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
-		return agent.ErrorResult("invalid url %q: %v", rawURL, err)
+		return argumentError("invalid url %q: %v", rawURL, err)
 	}
 	// Only network-fetchable schemes are allowed: file:// and friends would
 	// turn a read tool into a local-file disclosure vector.
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return agent.ErrorResult("only http and https URLs can be fetched, got scheme %q", parsed.Scheme)
+		return argumentError("only http and https URLs can be fetched, got scheme %q", parsed.Scheme)
 	}
 	if parsed.Host == "" {
-		return agent.ErrorResult("url %q has no host", rawURL)
+		return argumentError("url %q has no host", rawURL)
 	}
 
 	client := t.Client
@@ -101,19 +101,24 @@ func (t *WebFetchTool) Execute(ctx agent.Context, args map[string]any) agent.Res
 
 	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
-		return agent.ErrorResult("build request: %v", err)
+		return argumentError("build request: %v", err)
 	}
 	req.Header.Set("User-Agent", "ohgo/0.1 (+https://ohgo.pizenlabs.dev/)")
 	req.Header.Set("Accept", "text/html,application/xhtml+xml,text/plain,*/*")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return agent.ErrorResult("fetch %q: %v", rawURL, err)
+		return agent.Result{
+			Text:             fmt.Sprintf("fetch %q: %v", rawURL, err),
+			IsError:          true,
+			FailureClass:     agent.ToolFailureTransport,
+			FailureRetryable: true,
+		}
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return agent.ErrorResult("fetch returned HTTP %d for %s", resp.StatusCode, rawURL)
+		return targetError("fetch returned HTTP %d for %s", resp.StatusCode, rawURL)
 	}
 
 	ctype := strings.ToLower(resp.Header.Get("Content-Type"))
@@ -121,7 +126,12 @@ func (t *WebFetchTool) Execute(ctx agent.Context, args map[string]any) agent.Res
 	if readErr != nil {
 		// A body larger than the cap still yields a usable prefix.
 		if len(body) == 0 {
-			return agent.ErrorResult("read response: %v", readErr)
+			return agent.Result{
+				Text:             fmt.Sprintf("read response: %v", readErr),
+				IsError:          true,
+				FailureClass:     agent.ToolFailureTransport,
+				FailureRetryable: true,
+			}
 		}
 	}
 

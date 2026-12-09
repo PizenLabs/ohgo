@@ -166,6 +166,7 @@ func TestDiscoverGatewayInfersFreeModels(t *testing.T) {
 // tags list carries no windows, so /api/show supplies them best-effort.
 func TestDiscoverOllamaEnrichesViaShow(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("OHGO_LOCAL_NUM_CTX", "16384")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -215,8 +216,10 @@ func TestDiscoverOllamaEnrichesViaShow(t *testing.T) {
 	if llama.API != ai.APIOllamaChat {
 		t.Errorf("api = %q, want the native protocol", llama.API)
 	}
-	if qwen.ContextWindow != 128000 || qwen.MaxOutputTokens != 8192 {
-		t.Errorf("qwen = %+v, want the documented fallbacks on show failure", qwen)
+	// A show failure falls back to the documented 128k ceiling, allocated at
+	// the machine's bound rather than the model's trained maximum.
+	if qwen.ContextWindow != 16384 || qwen.ContextCeiling != 16384 || qwen.MaxOutputTokens != 8192 {
+		t.Errorf("qwen = %+v, want the documented fallback ceiling and a bounded allocation", qwen)
 	}
 	if qwen.MaxOutputTokens > qwen.ContextWindow {
 		t.Errorf("qwen output %d exceeds context %d: validation would refuse it", qwen.MaxOutputTokens, qwen.ContextWindow)

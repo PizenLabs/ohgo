@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,8 +30,10 @@ const dynamicCacheTTL = 24 * time.Hour
 // refetched rather than trusted. Version 2 records explicit-disable and
 // mandatory reasoning facts; version 3 records the native protocol a gateway
 // model speaks, because a version-2 cache would keep routing responses models
-// through the Chat Completions bridge that loses their tool results.
-const discoverCacheSchema = 3
+// through the Chat Completions bridge that loses their tool results; version 4
+// records the local allocation facts, because a version-3 row has no ceiling
+// and would keep a local model starved at the pre-allocation window.
+const discoverCacheSchema = 4
 
 // openRouterDiscoveryNote: OpenRouter's /models answers the OpenAI-compatible
 // list shape with rich extensions (context_length, pricing per token,
@@ -604,11 +607,14 @@ func discoverOllama(ctx context.Context, client *http.Client, provider, nativeBa
 		if name == "" {
 			name = id
 		}
-		meta := showOllamaModel(ctx, client, nativeBase, apiKey, id)
+		local := provider == localOllamaProvider
+		meta := showOllamaModel(ctx, client, nativeBase, apiKey, id, local)
 		rec := record{
 			ID: id, Name: name, Provider: provider,
 			API: "ollama-chat", Route: "ollama-chat",
-			Context: meta.context, MaxTokens: meta.maxTokens,
+			Context: meta.context, ContextCeiling: meta.ceiling,
+			Local: local, Parameters: meta.parameters,
+			MaxTokens: meta.maxTokens,
 			Reasoning: meta.reasoning, Input: meta.input,
 		}
 		if provider == "ollama-cloud" && ollamaOutputCapped(id) {
@@ -640,18 +646,29 @@ func ollamaOutputCapped(id string) bool {
 
 // ollamaMeta is one model's resolved capabilities.
 type ollamaMeta struct {
-	context   int
-	maxTokens int
-	reasoning bool
-	input     []string
+	context    int
+	ceiling    int
+	parameters float64
+	maxTokens  int
+	reasoning  bool
+	input      []string
 }
+
+// localOllamaProvider names the Ollama provider whose runtime allocates its
+// context window per request on this machine. ollama-cloud's window is the
+// deployment's, not the caller's, so it is never bounded or expanded here.
+const localOllamaProvider = "ollama"
 
 // showOllamaModel resolves one model's caps via /api/show, falling back to
 // the documented defaults (128k window, 8192 output) when the endpoint is
 // unavailable or omits them. A nil client means the default one, matching
 // getJSON: every production caller passes nil, and a reachable /api/tags
 // followed by a nil dereference here is a startup panic, not a fallback.
-func showOllamaModel(ctx context.Context, client *http.Client, nativeBase, apiKey, id string) ollamaMeta {
+//
+// local selects the allocation policy: the runtime then reports the window it
+// will actually ask the server for, bounded by the machine, and keeps the
+// model's trained window as the ceiling a request may still expand into.
+func showOllamaModel(ctx context.Context, client *http.Client, nativeBase, apiKey, id string, local bool) ollamaMeta {
 	if client == nil {
 		client = &http.Client{}
 	}
@@ -659,7 +676,7 @@ func showOllamaModel(ctx context.Context, client *http.Client, nativeBase, apiKe
 	body, _ := json.Marshal(map[string]string{"model": id})
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, nativeBase+"/api/show", bytes.NewReader(body))
 	if err != nil {
-		return fallback
+		return localOllamaMeta(fallback, local)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "application/json")
@@ -671,21 +688,25 @@ func showOllamaModel(ctx context.Context, client *http.Client, nativeBase, apiKe
 		if resp != nil {
 			_ = resp.Body.Close()
 		}
-		return fallback
+		return localOllamaMeta(fallback, local)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var payload struct {
 		Capabilities []string       `json:"capabilities"`
 		ModelInfo    map[string]any `json:"model_info"`
+		Details      struct {
+			ParameterSize string `json:"parameter_size"`
+		} `json:"details"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return fallback
+		return localOllamaMeta(fallback, local)
 	}
 	meta := fallback
 	if window := ollamaContextWindow(payload.ModelInfo); window > 0 {
 		meta.context = window
 		meta.maxTokens = min(window, 8192)
 	}
+	meta.parameters = parameterBillions(payload.Details.ParameterSize)
 	for _, cap := range payload.Capabilities {
 		switch cap {
 		case "thinking":
@@ -694,7 +715,41 @@ func showOllamaModel(ctx context.Context, client *http.Client, nativeBase, apiKe
 			meta.input = []string{"text", "image"}
 		}
 	}
+	return localOllamaMeta(meta, local)
+}
+
+// localOllamaMeta applies the local allocation policy to one resolved model.
+//
+// The policy runs after every path, including the fallback: a server that
+// cannot answer /api/show still gets the same memory bound, so the client
+// budget and the allocation it requests never depend on discovery succeeding.
+func localOllamaMeta(meta ollamaMeta, local bool) ollamaMeta {
+	if !local {
+		return meta
+	}
+	meta.context, meta.ceiling = localContextAllocation(meta.context,
+		localContextCeiling(os.Getenv(localCeilingEnv), availableMemory()))
+	meta.maxTokens = min(meta.context, 8192)
 	return meta
+}
+
+// parameterBillions parses a runtime's parameter-size label ("1.5B", "480b")
+// into billions. A label with no number, or a mixture ("8x7B"), stays unknown
+// rather than becoming a guess the advisory would report as measured.
+func parameterBillions(label string) float64 {
+	value := strings.TrimSpace(label)
+	digits, ok := strings.CutSuffix(value, "B")
+	if !ok {
+		digits, ok = strings.CutSuffix(value, "b")
+	}
+	if !ok {
+		return 0
+	}
+	billions, err := strconv.ParseFloat(strings.TrimSpace(digits), 64)
+	if err != nil || billions <= 0 {
+		return 0
+	}
+	return billions
 }
 
 // ollamaContextWindow scans model_info for a positive context-length field,
@@ -1278,8 +1333,13 @@ func authoritativeRoster(provider string) ([]record, bool) {
 // first and refreshing from the network. doc is the loaded static catalog,
 // used for gateway reference merges and provider metadata.
 func DiscoverModels(ctx context.Context, client *http.Client, provider, baseURL, apiKey string) ([]ai.Model, error) {
-	if cached := readCache(provider); cached != nil {
-		return toModels(provider, cached)
+	// A local runtime is asked about its own models, on this machine, and its
+	// allocation depends on this machine's memory and the current override. A
+	// day-old roster would report a window the server is no longer asked for.
+	if provider != localOllamaProvider {
+		if cached := readCache(provider); cached != nil {
+			return toModels(provider, cached)
+		}
 	}
 	models, _, _, err := discoverAndReplace(ctx, client, provider, baseURL, apiKey)
 	if err != nil {

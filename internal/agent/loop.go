@@ -221,6 +221,27 @@ type Config struct {
 	Model ai.Model
 	// ModelFn resolves the model per request. When set it overrides Model.
 	ModelFn func() ai.Model
+	// AdaptWindow may raise the context window of the model it is given when a
+	// request cannot fit, and reports whether a larger window is available.
+	// requiredTokens includes the working headroom the conversation needs
+	// beyond the request that triggered the measurement.
+	//
+	// It exists because a local runtime's allocation is the caller's decision:
+	// the catalog can raise num_ctx when the static prompt plus tool schemas
+	// would otherwise not fit, instead of failing a turn that has no history to
+	// compact. The loop applies the returned model before the next request. A
+	// host whose window is the provider's own (a hosted API) returns false.
+	AdaptWindow func(model ai.Model, requiredTokens int) (ai.Model, bool)
+	// ActiveTools reports the tools the live authority offers, or nil when the
+	// full set applies. It is a measurement seam, not an execution one: the
+	// loop still intersects each request's projection with its full constructed
+	// set, and the security gate still decides every call.
+	//
+	// It exists because the fixed cost of tool schemas drives the preflight.
+	// Counting schemas the active workspace withholds (write and edit under
+	// ASK) overstated a request that would never carry them and failed turns
+	// for a budget the provider never saw.
+	ActiveTools func() []Tool
 	// Stream opens a completion. Required.
 	Stream ai.StreamFn
 	// Retry bounds transparent retries when the transport is temporarily
@@ -4245,6 +4266,20 @@ func (l *Loop) execute(
 	}
 
 	result := tool.Execute(toolCtx, args)
+	// A capability that ran and answered with an error has rejected this
+	// invocation; it has not reported itself broken. Classify that default at
+	// the execution seam so no tool can accidentally turn a bad argument or
+	// target into a capability outage: the failure ledger refuses the
+	// identical bytes, while corrected arguments and other targets stay
+	// eligible and completion does not treat the rejection as unrecovered
+	// evidence. A tool that knows the failure is transport, authentication,
+	// timeout, or execution sets FailureClass itself; a tool that returns no
+	// class is asserting nothing more than "this request was refused".
+	if result.IsError && result.FailureClass == "" && result.Exhausted == nil &&
+		!result.NegativeObservation() && !result.Refused &&
+		!result.CandidateRejected && !result.AnswerRequired {
+		result.FailureClass = ToolFailureInvocationRejected
+	}
 	if correctionCharged && invalidInvocationAcquiredNoEvidence(result) {
 		// A request rejected before execution acquired no evidence and ran no
 		// action. Charging it let a malformed verify plan spend the repair
@@ -4584,6 +4619,43 @@ func (l *Loop) compactIfNeeded(ctx context.Context, live *[]Message) (bool, erro
 	if !NeedsCompaction(measure) {
 		return false, nil
 	}
+	// The provider may allocate a larger window than it initially published
+	// (a local runtime's num_ctx). Ask before concluding the request cannot
+	// fit: a turn whose history is already minimal has nothing a rewrite could
+	// remove, and widening is the only truthful recovery.
+	if measure.Projected >= window {
+		if widened, nextWindow, ok := l.widenWindow(*live, measure); ok {
+			measure, window = widened, nextWindow
+			if !NeedsCompaction(measure) {
+				return false, nil
+			}
+		}
+	}
+	compactable := selectCut(*live, c.KeepRecent) > 0
+	// System prompt, tool schemas, and durable task state are sent on every
+	// request, so they are not history. When they plus the output reserve no
+	// longer fit — or nothing is compactable and the request still does not
+	// fit — compaction cannot remove what is keeping it over: report the
+	// constraint that binds instead of a failed rewrite.
+	fixed := measure.SystemTokens + measure.ToolTokens + measure.TaskStateTokens
+	if (!compactable && measure.Projected >= window) ||
+		(fixed > 0 && fixed+measure.ExpectedOutputTokens+measure.SafetyMarginTokens >= window) {
+		return false, &StaticOverheadError{
+			SystemTokens:    measure.SystemTokens,
+			ToolTokens:      measure.ToolTokens,
+			TaskStateTokens: measure.TaskStateTokens,
+			ContextTokens:   measure.ContextTokens,
+			Window:          window,
+		}
+	}
+	// A trigger can fire before the conversation has a valid cut point: the
+	// fixed prefix plus the new user turn crosses the predictive line, but no
+	// earlier turn exists to summarise. The request still fits, so sending it
+	// unchanged is correct — and running compaction anyway produced the
+	// misleading "compaction did not reduce the context" failure.
+	if !compactable {
+		return false, nil
+	}
 	if l.compactionAttempts >= c.maxAttempts() {
 		// Another compaction would repeat the same rewrite. Report the truth
 		// rather than sending a request that cannot fit.
@@ -4609,7 +4681,16 @@ func (l *Loop) compactIfNeeded(ctx context.Context, live *[]Message) (bool, erro
 		// summarize. The request still fits the model window, so proceeding is
 		// truthful; a later turn with tool results can compact. Only an actual
 		// window overflow is fatal here.
-		if errors.Is(err, ErrNothingToCompact) && measure.Projected <= window {
+		//
+		// An ineffective rewrite has the same shape and the same answer: the
+		// rebuild was no smaller than the history it replaced, but if the
+		// request still fits, the pressure is the fixed per-request prefix
+		// (system prompt, tool schemas, task state) that no rewrite can
+		// remove. Reporting that as an overflow ended a live FUZZ run whose
+		// context was 262 estimated tokens against a 16384-token window.
+		if (errors.Is(err, ErrNothingToCompact) || errors.Is(err, ErrCompactionIneffective)) &&
+			measure.Projected <= window {
+			l.compactionCooldown = 1
 			return false, nil
 		}
 		// A failed compaction must not abort the run while the context still
@@ -4686,6 +4767,43 @@ func (l *Loop) compactIfNeeded(ctx context.Context, live *[]Message) (bool, erro
 	return true, nil
 }
 
+// minConversationHeadroomTokens is the smallest room a widened window must
+// leave beyond the request that triggered the measurement. A window sized to
+// exactly one request would fit that request and fail the first tool result.
+const minConversationHeadroomTokens = 2048
+
+// widenWindow asks the host whether the provider can allocate a larger context
+// window, and re-measures against it when it can.
+//
+// It returns the new measurement, the window it was measured against, and
+// whether the window actually grew. A configured ModelFn wins over the static
+// model, so it is left alone: the loop cannot replace a model the host resolves
+// per request without disagreeing with that host.
+func (l *Loop) widenWindow(messages []Message, measure RequestMeasurement) (RequestMeasurement, int, bool) {
+	if l.cfg.AdaptWindow == nil || l.cfg.ModelFn != nil {
+		return measure, measure.Window, false
+	}
+	required := measure.Projected + workingHeadroom(measure.Projected)
+	next, ok := l.cfg.AdaptWindow(l.model(), required)
+	if !ok || next.ContextWindow <= measure.Window {
+		return measure, measure.Window, false
+	}
+	// Every later request in this run must carry the allocation the provider
+	// was asked for; the local transport sends ContextWindow as num_ctx.
+	l.cfg.Model = next
+	return l.measureContext(messages, next.ContextWindow, l.cfg.Compaction), next.ContextWindow, true
+}
+
+// workingHeadroom is the room a widened window leaves for the conversation
+// that follows the measured request.
+func workingHeadroom(projected int) int {
+	headroom := projected / 4
+	if headroom < minConversationHeadroomTokens {
+		headroom = minConversationHeadroomTokens
+	}
+	return headroom
+}
+
 // expectedOutput is the completion budget used for prediction. The per-request
 // MaxTokens is a ceiling, not a promise: predicting it in full would report a
 // large window as overflowing before any conversation accumulated.
@@ -4715,11 +4833,17 @@ func (l *Loop) measureMessages(messages []Message, window int, c Compaction, pro
 	if hasProjection {
 		taskTokens = tokens.Count(projection.Render(), tokens.ModeEstimate)
 	}
+	measureTools := l.cfg.Tools
+	if l.cfg.ActiveTools != nil {
+		if active := l.cfg.ActiveTools(); active != nil {
+			measureTools = active
+		}
+	}
 	return MeasureRequest(MeasureInput{
 		ContextTokens:        EstimateMessages(messages),
 		ProviderTokens:       l.lastProviderTokens,
 		SystemTokens:         EstimateSystemTokens(system),
-		ToolTokens:           EstimateToolTokens(l.cfg.Tools),
+		ToolTokens:           EstimateToolTokens(measureTools),
 		TaskStateTokens:      taskTokens,
 		ExpectedOutputTokens: l.expectedOutput(window, c),
 		Window:               window,

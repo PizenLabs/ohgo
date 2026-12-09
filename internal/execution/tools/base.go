@@ -12,6 +12,7 @@ package tools
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -235,6 +236,27 @@ func pathArg(args map[string]any) (string, error) {
 	return path, nil
 }
 
+// argumentError reports an invocation whose arguments do not satisfy the
+// tool's contract. It is request-level: the capability remains available, an
+// identical repeat is refused by the failure ledger, and corrected arguments
+// are eligible. Tool errors without this label would default to a capability
+// fault and could lock the whole tool after one malformed call.
+func argumentError(format string, args ...any) agent.Result {
+	result := agent.ErrorResult(format, args...)
+	result.FailureClass = agent.ToolFailureInvalidArgument
+	return result
+}
+
+// targetError reports a well-formed invocation naming a coordinate this
+// capability cannot use: a directory where a file is required, a binary read
+// as text, a path the process may not read. The capability is healthy and
+// other targets remain eligible.
+func targetError(format string, args ...any) agent.Result {
+	result := agent.ErrorResult(format, args...)
+	result.FailureClass = agent.ToolFailureInvalidTarget
+	return result
+}
+
 // strArg extracts a string argument with a default.
 func strArg(args map[string]any, key, fallback string) (string, error) {
 	raw, ok := args[key]
@@ -257,12 +279,34 @@ func intArg(args map[string]any, key string, fallback int) (int, error) {
 	if !ok {
 		return fallback, nil
 	}
-	value, ok := raw.(float64)
-	if !ok {
+	// Provider JSON decodes every number as float64, but a call may also be
+	// constructed in-process (a host, a test, a subagent) with a Go integer.
+	// Both spell the same JSON number; accepting only one turns a valid
+	// argument into a contract error.
+	var value float64
+	switch number := raw.(type) {
+	case float64:
+		value = number
+	case float32:
+		value = float64(number)
+	case int:
+		value = float64(number)
+	case int64:
+		value = float64(number)
+	default:
 		return 0, fmt.Errorf("argument %q must be a number", key)
 	}
-	if value != float64(int(value)) {
+	if math.IsNaN(value) || math.IsInf(value, 0) || value != math.Trunc(value) {
 		return 0, fmt.Errorf("argument %q must be an integer", key)
+	}
+	// Beyond the range float64 represents exactly, int conversion is
+	// implementation-defined. Refuse there. A merely absurd number (a
+	// timestamp used as an offset) stays a number here: the tool that owns the
+	// target can name the real bound, which is better than a range error that
+	// does not say what to correct.
+	const exactFloat = 1 << 53
+	if value < -exactFloat || value > exactFloat {
+		return 0, fmt.Errorf("argument %q is out of range: %g", key, value)
 	}
 	return int(value), nil
 }

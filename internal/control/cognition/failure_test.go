@@ -250,6 +250,53 @@ func TestRequiredExternalFailureBudgetClosesDistinctGuesses(t *testing.T) {
 	}
 }
 
+// An error a capability did not classify is a rejected invocation, not a
+// remote outage. The identical bytes are refused, but the capability stays
+// available and the task is never blocked on it, so one bad argument cannot
+// close every later read.
+func TestUnclassifiedErrorIsARequestLevelRejection(t *testing.T) {
+	state := NewEvidenceState()
+	shape := githubShape()
+	args := map[string]any{"path": "index.html", "offset": 1935031.0}
+	state.ObserveOutcome(agent.ToolOutcome{
+		CallID: "r1", ToolName: "read", Args: args,
+		Result: agent.Result{
+			Text:    `offset 1935031 is past the end of "index.html" (22662 bytes)`,
+			IsError: true,
+			Refused: false,
+			Details: map[string]any{"path": "index.html"},
+		},
+	})
+	if len(state.Failures) != 1 {
+		t.Fatalf("failures = %+v, want the rejected invocation recorded", state.Failures)
+	}
+	record := state.Failures[0]
+	if record.Class != knowledge.FailureInvalidRequest {
+		t.Fatalf("class = %q, want request-level invalid_request", record.Class)
+	}
+	if record.Blocks() {
+		t.Fatal("an unclassified invocation error blocked the task")
+	}
+	state.ObserveOutcome(agent.ToolOutcome{
+		CallID: "r2", ToolName: "read", Args: args,
+		Result: agent.Result{Text: "refused", IsError: true, FailureRejected: true},
+	})
+	reason := state.FailureState().Refusals[agent.CallSignature("read", args)]
+	if reason == "" {
+		t.Fatal("the identical repeat was not refused")
+	}
+	if strings.Contains(reason, `Capability "read" already failed`) ||
+		strings.Contains(reason, "remote_tool_error") {
+		t.Fatalf("refusal reported a capability outage: %q", reason)
+	}
+	if !strings.Contains(reason, "remains available") {
+		t.Fatalf("refusal did not say the capability remains available: %q", reason)
+	}
+	if blockedBy(state, shape) {
+		t.Fatal("a request-level rejection blocked the task")
+	}
+}
+
 // A workspace change invalidates a non-fatal failure: the same command is a
 // different proposal once the code it checks has changed.
 func TestMutationInvalidatesNonFatalFailure(t *testing.T) {

@@ -24,6 +24,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/intelligence/structural"
 	"github.com/PizenLabs/ohgo/internal/prompt"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
+	"github.com/PizenLabs/ohgo/internal/provider/catalog"
 	"github.com/PizenLabs/ohgo/internal/state"
 )
 
@@ -370,6 +371,30 @@ func readOnlyToolSet(tools []agent.Tool) []agent.Tool {
 	return out
 }
 
+// offeredToolSet keeps the tools whose declared capability the authority
+// admits.
+//
+// It is the measurement counterpart of the projection's narrowing: the fixed
+// cost of a schema the workspace withholds must not be charged to a request
+// that never carries it. Argument-dependent capabilities still pass through the
+// live gate, so this filters what is measured, never what is authorized.
+func offeredToolSet(tools []agent.Tool, ws workspace.Workspace) []agent.Tool {
+	out := make([]agent.Tool, 0, len(tools))
+	for _, tool := range tools {
+		if err := workspace.Admit(ws, workspace.OperationForTier(tool.Approval().Tier)); err != nil {
+			continue
+		}
+		out = append(out, tool)
+	}
+	if len(out) == 0 {
+		// An unknown authority admits nothing; measure the full set rather
+		// than report a request with no tools. The gate still refuses every
+		// call, so this understates cost at worst, never authority.
+		return nil
+	}
+	return out
+}
+
 // childToolSet builds the tools a subagent at depth receives.
 //
 // It is a pure function so the depth bound is testable directly, without having
@@ -493,7 +518,15 @@ func buildLoop(opts options, registry *ai.Registry, out io.Writer, store *sessio
 	}
 
 	loop, err := agent.New(agent.Config{
-		Model:                           opts.model,
+		Model:       opts.model,
+		AdaptWindow: catalog.ExpandLocalContext,
+		ActiveTools: func() []agent.Tool {
+			// The preflight measures what this authority can send. ASK never
+			// carries a mutation schema and FUZZ carries no write schema, so
+			// counting one would report a request the provider does not
+			// receive.
+			return offeredToolSet(toolSet, opts.authority())
+		},
 		Stream:                          registry.StreamFn(),
 		SystemFn:                        systemPrompt,
 		ChatSystem:                      prompt.ChatBlocks(),

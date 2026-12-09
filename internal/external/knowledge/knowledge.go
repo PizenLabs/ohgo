@@ -210,6 +210,11 @@ const (
 	// not accept the supplied path, package, or symbol. It is request-level for
 	// the same reason as FailureInvalidArgument.
 	FailureInvalidSelector FailureClass = "invalid_selector"
+	// FailureInvalidTarget means the invocation named a coordinate the
+	// capability cannot use (a directory where a file is required, a binary
+	// read as text, an unreadable path). It is request-level: the capability
+	// is healthy and another target remains eligible.
+	FailureInvalidTarget FailureClass = "invalid_target"
 	// FailureUnknownTool means the model named a tool that is not registered.
 	// It is a request-level discovery failure, never evidence that every
 	// authorized acquisition path is unavailable.
@@ -267,8 +272,8 @@ const (
 func (c FailureClass) RequestLevel() bool {
 	switch c {
 	case FailureInvalidRequest, FailureInvalidArgument, FailureInvalidSelector,
-		FailureUnknownTool, FailureUnsupported, FailureAuthorityDenied,
-		FailureBudgetExhausted, FailureStaleEvidence:
+		FailureInvalidTarget, FailureUnknownTool, FailureUnsupported,
+		FailureAuthorityDenied, FailureBudgetExhausted, FailureStaleEvidence:
 		return true
 	}
 	return false

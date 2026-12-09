@@ -155,6 +155,12 @@ func ClassifyRunOutcome(err error, input CompletionInput, deadlineExpired bool) 
 			reason = "a required capability is unavailable in this runtime"
 		}
 		return RunClassification{Verdict: RunBlocked, Reason: reason}
+	case errors.Is(err, ErrStaticOverhead):
+		// Nothing was compacted because nothing could be: the window is
+		// smaller than the fixed per-request cost. The task stays resumable
+		// on a model that can hold it.
+		reason := strings.TrimSpace(strings.TrimPrefix(err.Error(), "agent: "))
+		return RunClassification{Verdict: RunNeedsReview, Reason: reason}
 	case errors.Is(err, ErrContextOverflow):
 		// The task state is intact; the runtime could not construct a request
 		// that fits this model window. Report review rather than completion or

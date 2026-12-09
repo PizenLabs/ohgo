@@ -118,9 +118,11 @@ func TestRepeatedIdenticalCallsAreBounded(t *testing.T) {
 	}
 }
 
-// Repeated tool failures are bounded by the same turn budget. The failures are
-// not retried forever by the runtime; the model decides whether to retry, and
-// the cap bounds that decision.
+// Repeated identical failures stop at the refusal boundary, not by executing
+// the same failing call until the turn cap. The failure is request-level
+// (unclassified means the capability rejected the invocation), so the
+// identical bytes are refused after the failed execution and a run that never
+// corrects closes with a truthful terminal error.
 func TestRepeatedToolFailureIsBounded(t *testing.T) {
 	tool := newScriptedTool("read", "failed")
 	tool.result.IsError = true
@@ -134,11 +136,15 @@ func TestRepeatedToolFailureIsBounded(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "go"}})
-	if !errors.Is(err, ErrTurnLimit) {
-		t.Fatalf("err = %v, want ErrTurnLimit", err)
+	if !errors.Is(err, ErrTaskBlocked) {
+		t.Fatalf("err = %v, want ErrTaskBlocked at the refusal boundary", err)
 	}
-	if len(turns) != 5 {
-		t.Fatalf("turns = %d, want 5", len(turns))
+	if len(turns) >= 5 {
+		t.Fatalf("turns = %d, want the run stopped before the turn cap", len(turns))
+	}
+	first := turns[0].Results[0].Result
+	if !first.IsError || first.FailureClass != ToolFailureInvocationRejected {
+		t.Fatalf("first failure class = %q, want the request-level invocation rejection", first.FailureClass)
 	}
 	if EvaluateCompletion(turns, false).Complete() {
 		t.Fatal("a run of failed tool calls was reported complete")
