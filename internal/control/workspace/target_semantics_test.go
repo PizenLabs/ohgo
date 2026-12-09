@@ -120,3 +120,38 @@ func TestInformationalMigrationKeepsSemanticTargetOnly(t *testing.T) {
 		}
 	}
 }
+
+// An all-caps document name is a path, not a declaration. "CAPABILITIES" is the
+// stem of "CAPABILITIES.md"; treating it as a Go symbol creates a coordinate
+// requirement no repository can satisfy.
+func TestAllCapsDocumentNameIsNotASymbolTarget(t *testing.T) {
+	intent := BuildIntentContract("Read CAPABILITIES.md and BENCHMARKS.md for deeper coverage.")
+	paths := map[string]bool{}
+	for _, target := range intent.Targets {
+		switch target.Kind {
+		case TargetSymbol, TargetPackage:
+			t.Fatalf("document stem became a declaration target: %+v", intent.Targets)
+		case TargetPath:
+			paths[target.Value] = true
+		}
+	}
+	for _, want := range []string{"CAPABILITIES.md", "BENCHMARKS.md"} {
+		if !paths[want] {
+			t.Fatalf("path target %q missing from %+v", want, intent.Targets)
+		}
+	}
+}
+
+// The all-caps rejection must not discard an identifier-shaped constant, and a
+// CamelCase document stem must be skipped by the path rule even though it looks
+// like a Go exported name.
+func TestSymbolExtractionKeepsConstantsAndSkipsDocumentStems(t *testing.T) {
+	if got := extractSymbolTargets("Fix MAX_RETRIES"); len(got) != 1 || got[0] != "MAX_RETRIES" {
+		t.Fatalf("constant extraction = %v, want MAX_RETRIES", got)
+	}
+	for _, text := range []string{"Read CAPABILITIES.md", "Read GrepTool.md"} {
+		if got := extractSymbolTargets(text); len(got) != 0 {
+			t.Fatalf("%q produced symbol targets %v, want none", text, got)
+		}
+	}
+}

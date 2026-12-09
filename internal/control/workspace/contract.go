@@ -2056,9 +2056,38 @@ func extractSymbolTargets(text string) []string {
 		if symbolStopWords[strings.ToLower(value)] || !camelLike(value) {
 			continue
 		}
+		if pathStemAt(text, match[1]) {
+			// "CAPABILITIES.md" names the file, not a declaration named
+			// CAPABILITIES. The path target already carries the coordinate;
+			// adding a symbol target creates an obligation no repository can
+			// satisfy.
+			continue
+		}
 		out = appendUnique(out, value)
 	}
 	return out
+}
+
+// pathStemAt reports whether the token ending at end is the stem of a
+// recognised file name ("CAPABILITIES" in "CAPABILITIES.md"). The extension is
+// the discriminator: a qualified symbol such as "Store.Save" has an unknown
+// suffix and is not a path stem.
+func pathStemAt(text string, end int) bool {
+	if end < 0 || end >= len(text) || text[end] != '.' {
+		return false
+	}
+	extEnd := end + 1
+	for extEnd < len(text) {
+		c := text[extEnd]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
+			break
+		}
+		extEnd++
+	}
+	if extEnd == end+1 {
+		return false
+	}
+	return knownFileExtensions[strings.ToLower(text[end+1:extEnd])]
 }
 
 // contextSymbolConnectors introduce a symbol as a location, result, means, or
@@ -2148,17 +2177,27 @@ func camelLike(value string) bool {
 		return false
 	}
 	uppers := 0
+	letters := 0
 	transition := false
 	for i, r := range value {
-		if r >= 'A' && r <= 'Z' {
+		switch {
+		case r >= 'A' && r <= 'Z':
 			uppers++
+			letters++
 			if i > 0 && value[i-1] >= 'a' && value[i-1] <= 'z' {
 				transition = true
 			}
+		case r >= 'a' && r <= 'z':
+			letters++
 		}
 	}
-	if uppers == len(value) && len(value) <= 5 {
-		// JSON, HTTP, API: acronyms, not navigation coordinates.
+	if letters > 0 && uppers == letters && !strings.ContainsAny(value, "_0123456789") {
+		// JSON, HTTP, API, CAPABILITIES: an acronym or an all-caps word, not a
+		// navigation coordinate. Length does not change the shape; treating a
+		// long all-caps word as a symbol made a document name an unsatisfiable
+		// coordinate requirement. An underscore or digit marks an
+		// identifier-shaped constant (MAX_RETRIES, HTTP2), which stays a
+		// candidate.
 		return false
 	}
 	return transition || uppers >= 2
