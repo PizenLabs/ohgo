@@ -127,6 +127,22 @@ func auditAnswerClaims(intent contract.IntentContract, turns []Turn, answer stri
 	issues := append([]contract.GroundingIssue(nil), AssessGroundingWithLimits(intent, turns, answer, limits).Issues...)
 	if intent.Kind == contract.ObjectiveInformational {
 		issues = append(issues, AssessAnswerProvenance(intent, answer, provenance).Issues...)
+		// A broad repository account can make a complete-inventory claim.
+		// The answer plan preflight and the final prose both use this audit,
+		// so an unqualified count over a pruned or hidden-filtered listing is
+		// refused before it is published, not only at completion.
+		if provenance.RequireAttribution {
+			if claim, detail := inventoryScopeIssue(answer, turns); detail != "" {
+				issues = append(issues, contract.GroundingIssue{
+					Code:        "inventory_incomplete",
+					Detail:      detail,
+					Claim:       claim,
+					Category:    "absence",
+					Requirement: "a complete inventory of the claimed scope, or a qualified count",
+					Action:      "list the scope with hidden entries and without ignore pruning, or qualify the count as visible and non-ignored files",
+				})
+			}
+		}
 	}
 	issues = append(issues, AssessVerificationClaims(intent, turns, answer).Issues...)
 	return issues

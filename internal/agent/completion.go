@@ -1049,6 +1049,11 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 		if issue := inventoryClaimIssue(root, answer, input.Turns); issue != "" {
 			return needsReview("%s", issue)
 		}
+		// The finalizer already runs this audit; completion is the backstop
+		// for a host that published without it.
+		if _, detail := inventoryScopeIssue(answer, input.Turns); detail != "" {
+			return needsReview("%s", detail)
+		}
 	}
 	if review := strings.TrimSpace(input.EvidenceReview); review != "" {
 		// The cognitive layer is authoritative about what evidence it has.
