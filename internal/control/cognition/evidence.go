@@ -1951,14 +1951,26 @@ func (s *EvidenceState) addRead(outcome agent.ToolOutcome, path string, details 
 		// contradiction. Keep both: the opening window carries a document's
 		// identity definition, and a later page used to overwrite it, so the
 		// project's own name became "documentation-only" and vetoed an answer
-		// that merely repeated it. The value stays bounded and is not
-		// completeness evidence.
+		// that merely repeated it.
+		//
+		// A whole-file observation stays complete when a later page is a subset
+		// of it. The merged value is then exactly the earlier complete read, so
+		// the file's contents are still known; clearing completeness made a
+		// later page downgrade a full read and left target_state/target_content
+		// unsatisfiable forever. A merge that had to concatenate different
+		// content is not a complete observation of either version.
 		if !sameReadWindow(previous, item) && previous.Value != "" && item.Value != "" {
 			merged := mergeReadWindows(previous, item)
 			if merged != item.Value {
 				item.Value = merged
-				item.Complete = false
 				item.Digest = digest(merged)
+				if previous.Complete && merged == previous.Value {
+					item.Complete = true
+					item.Summary = previous.Summary
+					item.Source = previous.Source
+				} else {
+					item.Complete = false
+				}
 			}
 		}
 	}

@@ -378,6 +378,32 @@ func TestEvidenceDifferentReadWindowsAreNotAConflict(t *testing.T) {
 	}
 }
 
+// A later page of a file must not downgrade an earlier whole-file read. The
+// merged value is still the complete observation, and target_state/target_content
+// depend on that completeness; clearing it made a file the model had read
+// completely unsatisfiable forever.
+func TestEvidencePartialWindowKeepsCompleteObservation(t *testing.T) {
+	state := NewEvidenceState()
+	state.ObserveOutcome(agent.ToolOutcome{
+		CallID: "read-1", ToolName: "read", Args: map[string]any{"path": "docs/CAPABILITIES.md"},
+		Result: agent.Result{Text: "1\t# Capabilities\n2\tbody", Details: map[string]any{"path": "docs/CAPABILITIES.md", "totalLines": 2, "offset": 1, "limit": 2000}},
+	})
+	state.ObserveOutcome(agent.ToolOutcome{
+		CallID: "read-2", ToolName: "read", Args: map[string]any{"path": "docs/CAPABILITIES.md"},
+		Result: agent.Result{Text: "2\tbody", Details: map[string]any{"path": "docs/CAPABILITIES.md", "totalLines": 2, "offset": 2, "limit": 1}},
+	})
+	item, ok := state.Find("file:docs/CAPABILITIES.md")
+	if !ok || !item.Complete {
+		t.Fatalf("a later page downgraded the complete observation: %#v", item)
+	}
+	if !state.Satisfied("target_state:CAPABILITIES.md", ExecutionState{}) {
+		t.Fatal("target_state was not satisfied by the complete observation")
+	}
+	if !state.Satisfied("target_content:CAPABILITIES.md", ExecutionState{}) {
+		t.Fatal("target_content was not satisfied by the complete observation")
+	}
+}
+
 func TestEvidenceAcceptsDifferentReadAfterRecordedMutation(t *testing.T) {
 	state := NewEvidenceState()
 	state.ObserveOutcome(agent.ToolOutcome{

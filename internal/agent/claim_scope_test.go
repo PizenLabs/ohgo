@@ -955,6 +955,22 @@ func TestDocumentationAttributedAbsenceIsNotAWorldClaim(t *testing.T) {
 	}
 }
 
+// The singular "document" form is the same attribution as "README": it reports
+// the document's statement, not a world absence. Missing it audited a truthful
+// documentary sentence as an unsupported negative conclusion.
+func TestDocumentAttributionIsNotAWorldClaim(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{
+		claimRead("docs/CAPABILITIES.md", "There is no external LSP runtime.", 10),
+	}}}
+	answer := "The document states there is no external LSP runtime (LANG-06, LANG-10, Known limits)."
+	if claims := negativeClaims(answer); len(claims) != 0 {
+		t.Fatalf("document attribution produced world claims: %+v", claims)
+	}
+	if codes := evidenceCodes(t, turns, answer); codes["unsupported_negative_conclusion"] {
+		t.Fatalf("document attribution was reviewed as a world absence: %v", codes)
+	}
+}
+
 // A contrast after the attribution turns the sentence back into a world
 // conclusion; the documentation cannot lend its evidence to the second clause.
 func TestAttributedAbsenceContrastRemainsAWorldClaim(t *testing.T) {

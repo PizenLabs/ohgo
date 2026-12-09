@@ -804,8 +804,35 @@ func (l *Loop) SetInformationalReviews(intent contract.IntentContract, provenanc
 		// evidence, not by a prose claim preflight. Installing the plan audit
 		// there would spend a turn on a control tool with nothing to decide.
 		l.cfg.AnswerPlanReview = func(turns []Turn, plan AnswerPlan) []contract.GroundingIssue {
-			return ReviewAnswerPlan(intent, turns, plan, summary())
+			issues := ReviewAnswerPlan(intent, turns, plan, summary())
+			// The plan preflight audits claims; the completion gate audits the
+			// evidence frontier. An accepted plan tells the model to stop
+			// calling tools, so accepting it while the frontier is still open
+			// guarantees the answer is withdrawn immediately afterwards. Refuse
+			// the plan and reopen the evidence surface instead.
+			if gap := l.evidenceGap(); gap != "" {
+				// Put the frontier first: the repair list is capped, and a
+				// claim issue must not hide the reason the plan cannot be
+				// accepted at all.
+				issues = append([]contract.GroundingIssue{evidenceFrontierIssue(gap)}, issues...)
+			}
+			return dedupeGroundingIssues(issues)
 		}
+	}
+}
+
+// evidenceFrontierIssue turns the projection's evidence gap into a plan
+// refusal. It is not a claim issue: the plan's claims may all be supported
+// while the objective still lacks a required observation. Naming the frontier
+// keeps the preflight and completion from disagreeing about whether the
+// evidence phase is complete.
+func evidenceFrontierIssue(gap string) contract.GroundingIssue {
+	return contract.GroundingIssue{
+		Code:        "unsupported_evidence_frontier",
+		Detail:      "the runtime still lacks required evidence: " + gap,
+		Category:    "evidence",
+		Requirement: "the evidence frontier the objective names",
+		Action:      "gather the missing observation named above before writing the answer",
 	}
 }
 

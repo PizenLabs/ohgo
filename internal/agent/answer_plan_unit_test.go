@@ -1,10 +1,12 @@
 package agent
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/control/contract"
+	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
 
 func planIssueCodes(issues []contract.GroundingIssue) map[string]bool {
@@ -295,5 +297,40 @@ func TestConformanceTracksOnlyDocumentationOnlyTerms(t *testing.T) {
 	}}
 	if issues := ReviewAnswerPlanConformanceDocumented(nil, "The project uses telemetry.", docOnly, []string{"telemetry"}); len(issues) == 0 {
 		t.Fatal("a documentation-only term lost its attribution rule")
+	}
+}
+
+// The plan preflight must not accept a plan while the completion gate still
+// reports an evidence gap. An accepted plan tells the model to stop calling
+// tools; the completion gate then withdraws the answer. The two verdicts must
+// agree.
+func TestInformationalPlanReviewRefusesWhileEvidenceFrontierIsOpen(t *testing.T) {
+	loop, err := New(Config{
+		Model: ai.Model{ID: "m", Provider: "p"},
+		Stream: func(context.Context, ai.Request) (*ai.Stream, error) {
+			return ai.NewCompletedStream(ai.AssistantMessage{}), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	loop.SetInformationalReviews(
+		contract.IntentContract{Kind: contract.ObjectiveInformational, Objective: "Read CAPABILITIES.md"},
+		func() EvidenceProvenance { return EvidenceProvenance{} },
+		func() GroundingLimits { return GroundingLimits{} },
+	)
+	loop.SetEvidenceGap(func() string {
+		return "runtime evidence was not sufficient for the objective (INSUFFICIENT) at stage explore; missing: target_state:CAPABILITIES.md"
+	})
+	issues := loop.cfg.AnswerPlanReview(nil, AnswerPlan{Claims: []string{"The document exists."}})
+	found := false
+	for _, issue := range issues {
+		if issue.Code == "unsupported_evidence_frontier" &&
+			strings.Contains(issue.Detail, "target_state:CAPABILITIES.md") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("plan issues = %+v, want the evidence-frontier refusal", issues)
 	}
 }
