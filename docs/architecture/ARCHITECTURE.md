@@ -1290,11 +1290,10 @@ the model said. Two properties keep the loop honest and small:
   `CorrectionToolCalls` (default `DefaultCorrectionToolCalls`, 4) bounds
   actions before tool execution and survives concurrent batches; calls beyond
   it fail closed with `ToolFailureCorrectionBudget` and the model must answer
-  with the evidence it has. With no explicit host bound, the default scales to
-  two actions per open plan item plus two, so a three-item continuation can
-  edit each item and re-verify instead of spending its window on observations.
-  The scaled value is frozen when the window opens: completing a plan item
-  inside the window does not shrink an allowance the model has already spent.
+  with the evidence it has. The default is independent of the model-authored
+  todo list: plan size is guidance, not evidence, and must not enlarge or
+  shrink an evidence-repair allowance. The value is frozen when the window
+  opens.
   Reads and request-level rejections do not consume the bound. The pre-answer
   review includes the documentation-only provenance audit when the host
   supplies the last projection summary, so a documented claim is repaired
