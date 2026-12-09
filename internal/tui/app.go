@@ -6624,7 +6624,15 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 		}
 		return agent.EvidenceProvenance{}
 	}
-	p.loop.SetInformationalReviews(intent, provenanceOf)
+	limitsOf := func() agent.GroundingLimits {
+		if p.task.LastProjection != nil {
+			if report, ok := p.task.LastProjection(); ok {
+				return agent.LimitsFromReport(report)
+			}
+		}
+		return agent.GroundingLimits{}
+	}
+	p.loop.SetInformationalReviews(intent, provenanceOf, limitsOf)
 	p.loop.SetEvidenceGap(func() string {
 		if p.task.ProjectionReview != nil {
 			return p.task.ProjectionReview()
@@ -6632,7 +6640,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 		return ""
 	})
 	p.loop.SetAnswerFinalizer(func(turns []agent.Turn, answer, gap string) agent.FinalizedAnswer {
-		return agent.FinalizeAnswer(intent, turns, answer, provenanceOf(), gap)
+		return agent.FinalizeAnswerWithLimits(intent, turns, answer, provenanceOf(), gap, limitsOf())
 	})
 	defer p.loop.ClearInformationalReviews()
 	defer p.loop.SetEvidenceGap(nil)
@@ -6985,6 +6993,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 	if p.task.LastProjection != nil {
 		if report, ok := p.task.LastProjection(); ok {
 			limit.Unresolved = report.Unresolved
+			limit.Facets = report.UnresolvedFacets
 			limit.Verification = report.VerificationLimited
 			if report.Terminal && report.Conclusion != nil {
 				cloned := *report.Conclusion

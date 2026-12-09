@@ -497,9 +497,9 @@ func (t Task) ActiveTodo() (Todo, bool) {
 	return Todo{}, false
 }
 
-// HasOpenTodos reports whether any todo is not DONE. It is the precondition for
-// treating a successfully finished turn as a completed task: an objective with
-// outstanding work is not done merely because the model stopped calling tools.
+// HasOpenTodos reports whether any todo is not DONE. It is display and resume
+// context, never a completion precondition: a todo is a model proposal, so a
+// stale item cannot keep an evidence-supported objective open.
 func (t Task) HasOpenTodos() bool {
 	for _, todo := range t.Todos {
 		if todo.Status != TodoDone {

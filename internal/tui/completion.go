@@ -81,6 +81,8 @@ type projectionLimit struct {
 	// Unresolved names symbol or package targets the repository does not
 	// contain.
 	Unresolved []string
+	// Facets names evidence facets the runtime established are unobtainable.
+	Facets []string
 	// Verification is non-empty when no supported check command exists.
 	Verification string
 }
@@ -121,6 +123,7 @@ func classifyTaskOutcomeForAuthority(err error, turns []agent.Turn, intent contr
 					Provenance:             provenance,
 					Mutations:              mutations,
 					UnresolvedTargets:      limit.Unresolved,
+					UnresolvedFacets:       limit.Facets,
 					VerificationLimitation: limit.Verification,
 				}, false)
 				return projectTaskVerdict(classified, true)
@@ -137,6 +140,7 @@ func classifyTaskOutcomeForAuthority(err error, turns []agent.Turn, intent contr
 		Provenance:             provenance,
 		Mutations:              mutations,
 		UnresolvedTargets:      limit.Unresolved,
+		UnresolvedFacets:       limit.Facets,
 		VerificationLimitation: limit.Verification,
 	}, false)
 	out := projectTaskVerdict(classified, false)

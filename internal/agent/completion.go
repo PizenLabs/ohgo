@@ -615,6 +615,11 @@ type CompletionInput struct {
 	// evaluator must agree, or the same heuristic target becomes a review
 	// boundary after it stopped being an obligation.
 	UnresolvedTargets []string
+	// UnresolvedFacets names the evidence facets the runtime established are
+	// unobtainable from the offered capabilities. The projection records them
+	// at request time; the evaluator reads that state so an answer that names
+	// the facet as UNKNOWN is the completed limitation, not a review.
+	UnresolvedFacets []string
 	// VerificationLimitation is non-empty when the run established that the
 	// workspace has no supported verification command. It is the control
 	// plane's observation, never model text: completion reports the change
@@ -993,7 +998,8 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	// deterministic answer check can veto completion even when every
 	// structural target and verification passed: an unsupported global
 	// negative conclusion is not a completed objective.
-	grounding := AssessGrounding(effective, input.Turns, answer)
+	grounding := AssessGroundingWithLimits(effective, input.Turns, answer,
+		GroundingLimits{UnresolvedFacets: input.UnresolvedFacets})
 	if !grounding.Pass() {
 		review := needsReviewIssues(grounding.Issues, "intent grounding: %s", grounding.Reason())
 		review.Proof = proof

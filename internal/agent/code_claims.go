@@ -86,6 +86,12 @@ func codeClaimIssues(sentence string, turns []Turn) []claimIssue {
 			codeClaimAdjectives[strings.ToLower(identifier)] {
 			continue
 		}
+		// A method called on a field is not a member declared by the subject.
+		// "Handler's svc field calls Commit" asserts the call through the
+		// field's type; the Handler declaration contains svc, not Commit.
+		if identifierIsCallTarget(sentence, identifier) {
+			continue
+		}
 		all := joinObservationText(observations)
 		present := strings.Contains(all, identifier)
 		if subject != "" {
@@ -119,6 +125,42 @@ func codeClaimIssues(sentence string, turns []Turn) []claimIssue {
 		}
 	}
 	return issues
+}
+
+// identifierIsCallTarget reports an identifier introduced by a call verb. The
+// member check is for declarations ("has", "exposes", "accepts"); a method the
+// subject calls through another object belongs to that object's type.
+func identifierIsCallTarget(sentence, identifier string) bool {
+	start := strings.Index(sentence, identifier)
+	if start < 0 {
+		return false
+	}
+	prefix := sentence[:start]
+	end := len(prefix)
+	for end > 0 {
+		r := rune(prefix[end-1])
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '_' {
+			break
+		}
+		end--
+	}
+	begin := end
+	for begin > 0 {
+		r := rune(prefix[begin-1])
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '_' {
+			begin--
+			continue
+		}
+		break
+	}
+	switch strings.ToLower(prefix[begin:end]) {
+	case "call", "calls", "called", "calling", "invoke", "invokes", "invoked",
+		"invoking", "delegate", "delegates", "delegated", "delegating",
+		"return", "returns", "returned", "returning", "use", "uses", "used",
+		"using":
+		return true
+	}
+	return false
 }
 
 // adjacentIdentifierClaims extracts identifiers from the explicit

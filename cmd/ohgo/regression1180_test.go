@@ -227,7 +227,7 @@ func TestRegression1180TerminatesAtTheCompletionBarrier(t *testing.T) {
 	}
 
 	outcome := projectRun(nil, turns, intent, nil, nil, false, lastReport.EvidenceReview(),
-		lastReport.Provenance, loop.LastMutation(), lastReport.Unresolved, lastReport.VerificationLimited)
+		lastReport.Provenance, loop.LastMutation(), lastReport.Unresolved, lastReport.UnresolvedFacets, lastReport.VerificationLimited)
 	if outcome.State != runCompleted {
 		t.Fatalf("outcome = %s (%s), want completed", outcome.State, outcome.Reason)
 	}

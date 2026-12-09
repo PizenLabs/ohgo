@@ -44,7 +44,7 @@ func TestMutationAnswerReviewRequiresCorrectionForAnUnmeasuredLoop(t *testing.T)
 		}},
 	}
 	loop := &Loop{}
-	loop.SetInformationalReviews(intent, nil)
+	loop.SetInformationalReviews(intent, nil, nil)
 	reason := loop.cfg.AnswerReview(turns, turns[len(turns)-1].Assistant.Text())
 	if !strings.Contains(strings.ToLower(reason), "loop") {
 		t.Fatalf("review reason = %q, want the unmeasured loop named", reason)
@@ -88,7 +88,7 @@ func TestMutationAnswerReviewAcceptsAnHonestLoopLimitation(t *testing.T) {
 		}},
 	}
 	loop := &Loop{}
-	loop.SetInformationalReviews(intent, nil)
+	loop.SetInformationalReviews(intent, nil, nil)
 	if reason := loop.cfg.AnswerReview(turns, turns[len(turns)-1].Assistant.Text()); reason != "" {
 		t.Fatalf("an honest limitation was rejected: %q", reason)
 	}

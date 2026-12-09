@@ -145,6 +145,9 @@ func renderState(shape TaskShape, evidence *EvidenceState, execution ExecutionSt
 		if missing := missingFacetLabels(suff.Facets); len(missing) > 0 {
 			fmt.Fprintf(&verdictLine, " (missing: %s)", bound(strings.Join(missing, ", "), 160))
 		}
+		if unresolved := unresolvedFacetLabels(suff.Facets); len(unresolved) > 0 {
+			fmt.Fprintf(&verdictLine, " (unresolved: %s)", bound(strings.Join(unresolved, ", "), 160))
+		}
 		verdictLine.WriteString("\n")
 	}
 	if len(suff.Missing) > 0 {
@@ -168,14 +171,13 @@ func renderState(shape TaskShape, evidence *EvidenceState, execution ExecutionSt
 	// drop — a briefing that hides which actions exist and why one is useless is
 	// worse than one that omits a frontier coordinate.
 	fmt.Fprintf(&suffLine, "Available actions: %s\n", candidates.CandidateSummary(420))
-	// The plan is the model's own guidance, so the runtime states its open
-	// items next to the actions that can close them. A plan item is not
-	// evidence and never changes the verdict; leaving it out let a model answer
-	// from a plan it had forgotten, which the durable task then refused to
-	// complete.
+	// The plan is the model's own guidance. Showing it keeps the model oriented,
+	// but it is not evidence, cannot change the verdict, and cannot gate the
+	// answer or completion: a stale todo must not turn a supported result into
+	// a paused run.
 	openPlan := agent.OpenPlanItems(candidates.Tools)
 	if len(openPlan) > 0 {
-		fmt.Fprintf(&suffLine, "Plan: %d open item(s) — %s. Mark each done, or remove it if you will not do it, before the final answer.\n",
+		fmt.Fprintf(&suffLine, "Plan: %d open item(s) — %s. This is guidance, not a completion gate; update it when it no longer matches the work.\n",
 			len(openPlan), bound(strings.Join(openPlan, "; "), 260))
 	}
 	if len(candidates.Tools) == 0 &&
@@ -200,16 +202,6 @@ func renderState(shape TaskShape, evidence *EvidenceState, execution ExecutionSt
 			suffLine.WriteString("Next action: final visible report: completed, verification missing, next step. no tool is available.\n")
 		default:
 			suffLine.WriteString("Next action: final visible answer: completed, limitation, next step. No tool is available.\n")
-		}
-	} else if (suff.Stage == StageAnswer || suff.Stage == StageComplete) && onlyPlanTools(candidates.Tools) {
-		// The answer boundary closed every evidence tool but kept the plan
-		// tool. The model must reconcile an open plan before it answers, or the
-		// durable task and the transcript will disagree about completion. A
-		// reconciled plan is not a reason to keep working.
-		if len(openPlan) > 0 {
-			suffLine.WriteString("Next action: reconcile the plan, then answer from the evidence above.\n")
-		} else {
-			suffLine.WriteString("Next action: answer from the evidence above. The plan is reconciled and no evidence tool is available.\n")
 		}
 	} else if suff.Stage == StageAct && shape.Kind == contract.ObjectiveMutation {
 		// The pre-change evidence is sufficient. The remaining deliverable is
@@ -663,6 +655,9 @@ func RenderAudit(report agent.ProjectionReport) string {
 	if report.Terminal {
 		fmt.Fprintf(&sb, "terminal: %s\n", report.StopReason)
 	}
+	if len(report.Missing) > 0 {
+		fmt.Fprintf(&sb, "missing: %s\n", strings.Join(report.Missing, ", "))
+	}
 	if len(report.Unresolved) > 0 {
 		fmt.Fprintf(&sb, "unresolved (not applicable): %s\n", strings.Join(report.Unresolved, "; "))
 	}
@@ -726,23 +721,6 @@ func boundSections(sections []string, limit int) string {
 		}
 	}
 	return strings.TrimRight(sb.String(), "\n")
-}
-
-// onlyPlanTools reports whether every offered tool is plan bookkeeping.
-//
-// The answer boundary keeps plan tools so an open plan can be reconciled; when
-// no evidence tool remains, reconciliation is the only action before the
-// answer.
-func onlyPlanTools(tools []agent.Tool) bool {
-	if len(tools) == 0 {
-		return false
-	}
-	for _, tool := range tools {
-		if !agent.HasActionClass(tool, agent.ActionPlan) {
-			return false
-		}
-	}
-	return true
 }
 
 func uniqueStrings(values []string) []string {

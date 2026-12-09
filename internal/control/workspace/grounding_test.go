@@ -249,3 +249,16 @@ func TestGroundingDoesNotRequireDirectiveClauses(t *testing.T) {
 		}
 	}
 }
+
+// A symbol target is a repository coordinate, not a named external scope. If
+// it becomes ScopeNamed, an honest "only this repository was inspected"
+// limitation is reviewed as narrowing the request's scope.
+func TestSymbolImpactIsNotANamedScope(t *testing.T) {
+	intent := BuildIntentContract("What breaks if I change Store.Save? Report the affected callers and tests.")
+	if intent.Grounding == nil {
+		t.Fatal("no grounding was built")
+	}
+	if intent.Grounding.Scope.Kind == contract.ScopeNamed {
+		t.Fatalf("symbol target became a named scope: %+v", intent.Grounding.Scope)
+	}
+}

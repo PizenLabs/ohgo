@@ -376,6 +376,10 @@ func TestAssessGroundingSeparatesChangeReportsFromAbsenceClaims(t *testing.T) {
 			review: true,
 		},
 		{
+			name:   "scoped test coverage claim",
+			answer: "No test covers Store.Save.",
+		},
+		{
 			name:   "test category absence",
 			answer: "No test files exist in this repository.",
 			review: true,

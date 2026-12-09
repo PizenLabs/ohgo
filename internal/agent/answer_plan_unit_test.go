@@ -274,3 +274,26 @@ func TestReviewAnswerPlanRequiresDetectedDocumentationConflict(t *testing.T) {
 		t.Fatalf("a plan naming both versions was refused: %+v", issues)
 	}
 }
+
+// A sentence-level attribution records the documentation source, not every
+// identifier in the sentence. Source identifiers and code tokens must not
+// become attribution rules for the final answer.
+func TestConformanceTracksOnlyDocumentationOnlyTerms(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{
+		claimRead("crates/gry-parse/src/extract.rs", "use tree_sitter::{Node, Parser, Tree};", 1200),
+	}}}
+	plan := AnswerPlan{Claims: []string{
+		"According to the README, gry is local-first code intelligence for AI agents and uses tree_sitter.",
+	}}
+	answer := "As observed in source, gry-parse imports tree_sitter::{Node, Parser, Tree}."
+	if issues := ReviewAnswerPlanConformanceDocumented(turns, answer, plan, []string{"agentic harness"}); len(issues) != 0 {
+		t.Fatalf("a source identifier became a documentation rule: %+v", issues)
+	}
+	// A genuinely documentation-only term still enforces attribution.
+	docOnly := AnswerPlan{Claims: []string{
+		"According to the README, the project sends telemetry.",
+	}}
+	if issues := ReviewAnswerPlanConformanceDocumented(nil, "The project uses telemetry.", docOnly, []string{"telemetry"}); len(issues) == 0 {
+		t.Fatal("a documentation-only term lost its attribution rule")
+	}
+}

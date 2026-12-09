@@ -34,24 +34,42 @@ func NewPrepareAnswerTool() *PrepareAnswerTool {
 			"additionalProperties": false,
 			"properties": map[string]any{
 				"claims": map[string]any{
-					"type":        "array",
-					"description": "Complete declarative sentences the final answer will assert, one claim per entry.",
-					"minItems":    1,
-					"maxItems":    agent.MaxAnswerPlanClaims,
-					"items": map[string]any{
-						"type":      "string",
-						"minLength": 1,
-						"maxLength": 600,
+					"description": "Complete declarative sentences the final answer will assert, one claim per entry. A JSON-encoded array string is accepted and decoded.",
+					"anyOf": []any{
+						map[string]any{
+							"type":     "array",
+							"minItems": 1,
+							"maxItems": agent.MaxAnswerPlanClaims,
+							"items": map[string]any{
+								"type":      "string",
+								"minLength": 1,
+								"maxLength": 600,
+							},
+						},
+						map[string]any{
+							"type":      "string",
+							"minLength": 1,
+							"maxLength": 8000,
+						},
 					},
 				},
 				"limitations": map[string]any{
-					"type":        "array",
-					"description": "Honest scope limits the answer will state, such as a source the run could not inspect. A limitation is not a claim.",
-					"maxItems":    agent.MaxAnswerPlanLimitations,
-					"items": map[string]any{
-						"type":      "string",
-						"minLength": 1,
-						"maxLength": 600,
+					"description": "Honest scope limits the answer will state, such as a source the run could not inspect. A limitation is not a claim. A JSON-encoded array string is accepted and decoded.",
+					"anyOf": []any{
+						map[string]any{
+							"type":     "array",
+							"maxItems": agent.MaxAnswerPlanLimitations,
+							"items": map[string]any{
+								"type":      "string",
+								"minLength": 1,
+								"maxLength": 600,
+							},
+						},
+						map[string]any{
+							"type":      "string",
+							"minLength": 1,
+							"maxLength": 8000,
+						},
 					},
 				},
 			},

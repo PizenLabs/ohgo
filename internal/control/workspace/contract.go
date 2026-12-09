@@ -96,6 +96,7 @@ const (
 	FacetCallers      = contract.FacetCallers
 	FacetReferences   = contract.FacetReferences
 	FacetCallSites    = contract.FacetCallSites
+	FacetFlow         = contract.FacetFlow
 	FacetImporters    = contract.FacetImporters
 	FacetDependencies = contract.FacetDependencies
 	FacetTests        = contract.FacetTests
@@ -244,7 +245,18 @@ func BuildIntentContract(text string) IntentContract {
 		add(Target{Kind: TargetPath, Value: path.value, Directory: path.directory})
 	}
 	for _, value := range symbols {
-		add(Target{Kind: TargetSymbol, Value: value})
+		target := Target{Kind: TargetSymbol, Value: value}
+		// A symbol introduced after a location or value connector is context for
+		// the change, not the declaration being changed. "Change Save to reject
+		// empty values with ErrEmpty" names ErrEmpty as the result the edit must
+		// produce; requiring ErrEmpty's own declaration to change makes a correct
+		// edit unsatisfiable. A direct mutation verb still wins: "Fix the issue
+		// with Store.Save" derives ChangeModify and keeps Store.Save.
+		if changeForAt(objective, target, targetStart(objective, value)) == ChangeAny &&
+			contextSymbolConnectors[previousWord(objective[:targetStart(objective, value)])] {
+			continue
+		}
+		add(target)
 	}
 	for _, value := range packages {
 		add(Target{Kind: TargetPackage, Value: value})
@@ -2049,6 +2061,41 @@ func extractSymbolTargets(text string) []string {
 	return out
 }
 
+// contextSymbolConnectors introduce a symbol as a location, result, means, or
+// replacement rather than as the declaration the request asks to change. The
+// filter applies only when changeForAt could not derive a direct operation, so
+// an explicit "fix/update/change <symbol>" is never discarded.
+var contextSymbolConnectors = map[string]bool{
+	"with": true, "using": true, "use": true, "uses": true, "via": true,
+	"by": true, "to": true, "into": true, "from": true, "for": true,
+	"as": true, "in": true, "inside": true, "within": true, "under": true,
+	"on": true, "at": true, "of": true, "return": true, "returns": true,
+	"returning": true,
+}
+
+// previousWord returns the last word before a symbol occurrence, skipping
+// whitespace, backticks, and punctuation so "with `ErrEmpty`" yields "with".
+func previousWord(prefix string) string {
+	end := len(prefix)
+	for end > 0 {
+		r := rune(prefix[end-1])
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' {
+			break
+		}
+		end--
+	}
+	start := end
+	for start > 0 {
+		r := rune(prefix[start-1])
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' {
+			start--
+			continue
+		}
+		break
+	}
+	return strings.ToLower(prefix[start:end])
+}
+
 // extractPackageTargets returns explicitly named Go packages.
 //
 // The surrounding words are natural language, not coordinates: "what package
@@ -2169,6 +2216,7 @@ func requiredFacets(text string, kind ObjectiveKind) []RequiredFacet {
 		{FacetTestTooling, regexp.MustCompile(`\b(?:test\s+(?:script|command|tooling|runner|framework)|how\s+(?:are|is)\s+.{0,40}tested|how\s+to\s+run\s+(?:the\s+)?tests?)\b`), false},
 		{FacetEntrypoints, regexp.MustCompile(`\b(?:entry[ -]?points?|main\s+(?:function|package)|bootstrap)\b`), false},
 		{FacetImpact, regexp.MustCompile(`\b(?:impact|affected|downstream|ripple|what\s+else\s+(?:breaks|changes))\b`), false},
+		{FacetFlow, regexp.MustCompile(`\b(?:call\s+(?:flow|path|chain)|request\s+flow|data\s+flow|control\s+flow|execution\s+flow|trace\s+(?:the\s+)?flow|flow\s+from|each\s+hop|hop\s+by\s+hop|hops?)\b`), false},
 		{FacetTests, regexp.MustCompile(`\b(?:tests?|test\s+files?|test\s+suite|test\s+cases?|test\s+functions?)\b`), true},
 	}
 	requestVerb := regexp.MustCompile(`\b(?:report|list|identify|find|show|trace|explain|describe|analy[sz]e|which|what|where|give|include|count|how\s+many|map|determine|establish|verify|inspect|tell)\b`)

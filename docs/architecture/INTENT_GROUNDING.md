@@ -571,6 +571,19 @@ structural impact depth.
 | implementation | observed source content or a concrete IMPLEMENTS/OVERRIDES edge | a manifest, README, or declaration |
 | flow | an observed call/reference chain from the target | a documentation statement about flow |
 
+`call flow`, `control flow`, `execution flow`, and `call path` carry the same
+flow requirement as `request flow` and `call chain`. "Trace the call flow from
+A to B" therefore asks for an observed chain; an answer that names both
+endpoints but leaves the intermediate hops unverified is a review, not a
+completed trace.
+
+A symbol, path, package, command, or technology is a repository coordinate,
+not a named external scope. It must not make an answer that says "only this
+repository was inspected" a scope-narrowing review. A negative test statement
+followed by a coverage verb ("no test covers Store.Save") is a scoped
+coverage claim, not the repository-wide conclusion "there are no tests"; the
+inventory proves a test file exists but not what it exercises.
+
 Facet requirements are added to `TaskShape.RequiredKnowledge` before supporting
 repository requirements. That ordering is the repair policy: mandatory intent
 facets first, then direct claims, then supporting/enrichment claims. An
@@ -578,6 +591,57 @@ observation is tagged with the facets it actually establishes from structured
 result fields; `EvidenceState` derives the status from those tags, with bounded
 fallbacks for older checkpoints. Every facet status carries the observation ids
 and snapshot provenance that satisfy it.
+
+A facet is `MISSING` until an observation establishes it, `SATISFIED` when one
+does, and `UNRESOLVED` when every offered structural mechanism has reported a
+definitive negative: the target was found, no edge was bound, and the result
+named unresolved or ambiguous call/reference sites. `refs` and a
+relations/impact/analysis `structure` view are distinct mechanisms; one
+negative does not resolve the facet, because one can bind sites the other
+cannot. `UNRESOLVED` is a reported limitation, not an obligation: sufficiency
+may reach the answer boundary, the projection discloses
+`(unresolved: relationship)`, and the answer must state the relationship as
+`UNKNOWN`. The claim audit still refuses an asserted edge, so this opens the
+answer boundary; it never manufactures evidence. Without it, a capability that
+can report its own blind spot kept the requirement `MISSING` forever and the run
+spent its whole turn budget repeating a lookup that could not change the answer.
+
+A method selector on an interface (`Saver.Save`) is a second, stronger case.
+The Go adapter does not index an interface method as a separate symbol because
+there is no concrete receiver to resolve, so a lookup reports `not_found` even
+though the selector is real. The structural tool reports the base type, its
+kind, and its declaration coordinate with that negative. When the base is an
+interface, the coordinate satisfies `facet:target` (the declaring interface is
+the resolvable target) and `facet:relationship`/`facet:flow` become
+`UNRESOLVED`: the limitation names the interface coordinate, the model is asked
+to observe that type or state the concrete dispatch as `UNKNOWN`, and a later
+observation of the interface type clears the limitation. A `not_found` with no base type stays an
+absent-symbol lookup and does not open the answer boundary.
+
+The answer-side facet audit has two exceptions, in order of strength.
+
+**A projection-time relationship or flow limitation is authoritative.** The
+projector records `facet:relationship` or `facet:flow` in
+`ProjectionReport.UnresolvedFacets` once the structural capabilities have
+established that the remaining edges cannot be bound: both a reference lookup
+and a structural inventory reported the target with unresolved or ambiguous
+call sites, or the target is an interface method selector. An answer that
+mentions the requested facet and marks the unbound remainder `UNKNOWN` is then
+the completed result, even when it names some positive items. The observed items
+are the bound part; the limit is the runtime's statement that the rest is
+unobtainable by the offered capabilities. The claim audit still refuses an
+asserted edge, so this accepts a partial list only when its limitation is
+explicit. Completion does not re-derive the limit from tool turns, so a
+compacted or elided result cannot turn the same honest answer back into a
+review.
+
+**A turn-derived interface negative is the fallback.** A host that does not
+project falls back to scanning the turns. That path is narrower because it is
+inferred from history rather than recorded runtime state: the facet must depend
+on a structural edge, the run's own lookup must report an interface base, the
+run must observe no positive item for that facet, and the sentence naming the
+facet must state the limitation. Silence, an unrelated subject, a non-interface
+miss, or a run that did observe the edge still leaves the facet a review.
 
 Sufficiency is therefore:
 

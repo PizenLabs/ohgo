@@ -127,7 +127,7 @@ func debugSwitch(name string) bool {
 // reimplements completion or the stop classification: agent.ClassifyRun owns
 // the decision, and this function only projects the verdict into the exit-code
 // vocabulary a script can branch on.
-func projectRun(err error, turns []agent.Turn, intent contract.IntentContract, snapshot *agent.TargetSnapshot, resolver agent.StructuralResolver, deadlineExpired bool, evidenceReview string, provenance agent.EvidenceProvenance, mutations agent.MutationProvenance, unresolved []string, verificationLimited string) runOutcome {
+func projectRun(err error, turns []agent.Turn, intent contract.IntentContract, snapshot *agent.TargetSnapshot, resolver agent.StructuralResolver, deadlineExpired bool, evidenceReview string, provenance agent.EvidenceProvenance, mutations agent.MutationProvenance, unresolved []string, unresolvedFacets []string, verificationLimited string) runOutcome {
 	input := agent.CompletionInput{
 		Turns:                  turns,
 		Contract:               intent,
@@ -137,6 +137,7 @@ func projectRun(err error, turns []agent.Turn, intent contract.IntentContract, s
 		Provenance:             provenance,
 		Mutations:              mutations,
 		UnresolvedTargets:      unresolved,
+		UnresolvedFacets:       unresolvedFacets,
 		VerificationLimitation: verificationLimited,
 	}
 
@@ -222,7 +223,13 @@ func runHeadlessTurnAs(ctx context.Context, loop *agent.Loop, root string, out i
 		}
 		return agent.EvidenceProvenance{}
 	}
-	loop.SetInformationalReviews(intent, provenanceOf)
+	limitsOf := func() agent.GroundingLimits {
+		if haveReport {
+			return agent.LimitsFromReport(lastReport)
+		}
+		return agent.GroundingLimits{}
+	}
+	loop.SetInformationalReviews(intent, provenanceOf, limitsOf)
 	loop.SetEvidenceGap(func() string {
 		if haveReport {
 			return lastReport.EvidenceReview()
@@ -230,7 +237,7 @@ func runHeadlessTurnAs(ctx context.Context, loop *agent.Loop, root string, out i
 		return ""
 	})
 	loop.SetAnswerFinalizer(func(turns []agent.Turn, answer, gap string) agent.FinalizedAnswer {
-		return agent.FinalizeAnswer(intent, turns, answer, provenanceOf(), gap)
+		return agent.FinalizeAnswerWithLimits(intent, turns, answer, provenanceOf(), gap, limitsOf())
 	})
 	defer loop.ClearInformationalReviews()
 	defer loop.SetEvidenceGap(nil)
@@ -320,11 +327,13 @@ func runHeadlessTurnAs(ctx context.Context, loop *agent.Loop, root string, out i
 	review := ""
 	var provenance agent.EvidenceProvenance
 	var unresolved []string
+	var unresolvedFacets []string
 	verificationLimited := ""
 	if haveReport {
 		review = lastReport.EvidenceReview()
 		provenance = lastReport.Provenance
 		unresolved = lastReport.Unresolved
+		unresolvedFacets = lastReport.UnresolvedFacets
 		verificationLimited = lastReport.VerificationLimited
 	}
 	// The journal is the host's own evidence for a shell mutation the command
@@ -340,7 +349,7 @@ func runHeadlessTurnAs(ctx context.Context, loop *agent.Loop, root string, out i
 		}
 		projector.Evidence.ObserveJournal(mutations, position)
 	}
-	outcome := projectRun(err, turns, intent, snapshot, resolver, deadlineExpired, review, provenance, mutations, unresolved, verificationLimited)
+	outcome := projectRun(err, turns, intent, snapshot, resolver, deadlineExpired, review, provenance, mutations, unresolved, unresolvedFacets, verificationLimited)
 	if responseAuditEnabled() {
 		audit := struct {
 			Response       agent.ResponseAudit `json:"response"`

@@ -194,6 +194,13 @@ type ProjectionReport struct {
 	// cannot be satisfied by this repository. They are reported limitations,
 	// not reasons for another search.
 	Unresolved []string `json:"unresolved,omitempty"`
+	// UnresolvedFacets names the evidence facets the runtime established are
+	// unobtainable from the offered capabilities (for example an interface
+	// method selector whose concrete dispatch cannot be bound). Completion
+	// reads this projection-time fact so an answer that states the facet as
+	// UNKNOWN is the completed limitation rather than a review. It is runtime
+	// state, never model text.
+	UnresolvedFacets []string `json:"unresolved_facets,omitempty"`
 	// VerificationLimited is non-empty when the objective requires a check and
 	// the workspace has no supported command. The observed change is complete;
 	// its verification is unavailable, so completion is limited rather than

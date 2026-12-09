@@ -307,12 +307,6 @@ type Config struct {
 	// AnswerRepairs returns a repairable claim, it replaces the prose
 	// CompletionReviewRequest. Empty falls back to the prose directive.
 	RepairRequest string
-	// PlanContinuationRequest is the directive carried when a final answer is
-	// withheld because the model's own plan still has open items. It may
-	// contain {{reason}} and must ask for the remaining work, not for a
-	// rewritten answer. Empty falls back to CompletionReviewRequest, so a host
-	// that installed only the answer-repair seam still gets a continuation.
-	PlanContinuationRequest string
 	// VerificationContinuationRequest is the one bounded continuation carried
 	// when an otherwise publishable answer follows a repository change that
 	// the last successful check did not cover. It may contain {{reason}}. The
@@ -657,6 +651,18 @@ type Loop struct {
 	// Run after the batch joins.
 	admissionMu  sync.Mutex
 	admissionErr error
+	// toolChoiceAutoOnly latches a provider rejection of the request's
+	// tool_choice. Some models expose only "auto"; continuing to pin a tool or
+	// forbid calls would spend every later turn on the same HTTP 400. The
+	// latch is per run and per model, and it downgrades the transport hint to
+	// omission while keeping the repaired tool surface (a pinned capability
+	// stays the only offered tool, a prose window stays empty).
+	toolChoiceAutoOnly atomic.Bool
+	// reasoningAutoOnly latches a provider rejection of reasoning_effort.
+	// The catalog can carry a disable token the upstream model does not
+	// accept; retrying with reasoning omitted is valid for every
+	// OpenAI-compatible endpoint and avoids blocking the answer turn.
+	reasoningAutoOnly atomic.Bool
 	// lastProviderTokens is the context size the provider reported for the
 	// previous request. It floors the local estimate so on-wire compression
 	// cannot hide real growth.
@@ -697,6 +703,10 @@ type Loop struct {
 	// context is the smallest truthful one available; re-running compaction
 	// before the provider sees it would summarise the summary.
 	compactionCooldown int
+	// answerProvenance is the host's last projection summary, evaluated at
+	// audit time. Plan conformance uses it to keep documentation-only terms
+	// from imposing an attribution rule on source-observed identifiers.
+	answerProvenance func() EvidenceProvenance
 	// frozen and prefix carry the previous request's message list and shape.
 	// They enforce the append-only conversation and make cache locality
 	// observable; both survive across Run calls, because the provider cache
@@ -1301,11 +1311,18 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// the model's answer instead of a hard block; completion still decides
 	// whether that answer is sufficient.
 	forceAnswer := false
+	// timeAnswerWindow marks the grant's closing turns, distinct from a
+	// projector that closed the surface earlier after sufficiency.
+	timeAnswerWindow := false
 	// answerRetried records that the bounded answer-only recovery has been
 	// spent, either because a forced answer came back without visible text or
 	// because the runtime just spent it after repeated refusals. The action
 	// surface is closed, so one further request is the whole recovery.
 	answerRetried := false
+	// answerGrace counts prose retries spent when the closing answer window
+	// receives a tool call instead of text. The call is discarded, so a retry
+	// does not consume a turn and cannot execute anything.
+	answerGrace := 0
 	// reasoningRetried bounds the recovery for a mid-run turn that produced
 	// only hidden reasoning. The turn cannot act or answer, so one directive
 	// asks for a concrete next output; a second reasoning-only turn is a
@@ -1330,11 +1347,6 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// cannot turn the correction into a retry loop.
 	answerCorrections := 0
 	lastRepairKey := ""
-	// planContinuations bounds the continuation turns an open plan may earn.
-	// It is separate from answerCorrections because the plan is unfinished
-	// work, not a rejected claim set: the same open plan must not be dismissed
-	// as a repeated correction while the model can still act on it.
-	planContinuations := 0
 	correctionPending := false
 	// planPassed records that the pre-prose claim audit accepted a plan for
 	// this run. planAttempts bounds refused plans so a model that cannot
@@ -1344,6 +1356,10 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// claims. The evidence request withholds the plan tool.
 	planPassed := false
 	planAttempts := 0
+	// planInvalidAttempts bounds schema-invalid prepare_answer calls. They are
+	// control-wire failures, not evidence refusals, but repeating one must not
+	// hold the answer boundary open forever.
+	planInvalidAttempts := 0
 	l.acceptedPlan = AnswerPlan{}
 	l.planAccepted = false
 	var planGaps []contract.GroundingIssue
@@ -1555,7 +1571,6 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			return false
 		}
 
-		planReason := l.planReviewReason()
 		reason := l.answerReviewReason(turns)
 		repairs := l.answerRepairs(turns)
 		if strings.Contains(reason, withheldDraftReviewReason) {
@@ -1580,39 +1595,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 
 		if reason != "" {
 			key := answerRepairKey(repairs, reason)
-			// An open plan is unfinished work, not a rejected claim set. A
-			// final answer before it closes gets a continuation turn that
-			// names the remaining items, with its own bound: admitting it
-			// through the claim-repair key would refuse the second identical
-			// answer while the model can still act. The action allowance starts
-			// over because the continuation is expected to spend calls on work
-			// the runtime has not seen yet, not on re-reading the evidence.
-			if planReason != "" {
-				if planContinuations < MaxPlanContinuations && len(turns) < l.cfg.MaxTurns {
-					if directive := l.planContinuationDirective(reason); directive != "" {
-						if haveDraft {
-							draft.State = AnswerDraftSuperseded
-							ledger.supersede(draft.Version)
-							last.Draft = &draft
-						}
-						supersede()
-						l.noteRejected()
-						l.correctionCalls.Store(0)
-						l.correctionLimit.Store(int64(l.correctionToolBudget()))
-						planContinuations++
-						correctionPending = true
-						correctionDirective = directive
-						l.correctionActive.Store(true)
-						finish()
-						return false
-					}
-				}
-				// The continuation allowance is spent or the host authorized
-				// no continuation. Prose cannot close an open plan, and the
-				// claim-repair key would name the same unresolved plan, so the
-				// answer is refused rather than handed another correction that
-				// cannot change the plan state.
-			} else if conformanceOnly(repairs, l.hostAnswerReviewReason(turns)) {
+			if conformanceOnly(repairs, l.hostAnswerReviewReason(turns)) {
 				// The plan already fixed the claim's evidence class. Nothing
 				// is missing to observe, so this is a wording contract: the
 				// model must rephrase with the accepted attribution, not spend
@@ -1821,6 +1804,19 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			return turns, ErrTurnLimit
 		}
 
+		// The last two admitted turns are the answer window. A tool result on
+		// the final turn has no successor, and a model that keeps surveying
+		// through the grant ends with no visible answer. The publication
+		// review still decides what that answer may claim.
+		answerWindow := 1
+		if l.cfg.MaxTurns >= 4 {
+			answerWindow = 2
+		}
+		if l.cfg.MaxTurns > 0 && len(turns) >= l.cfg.MaxTurns-answerWindow {
+			forceAnswer = true
+			timeAnswerWindow = true
+		}
+
 		// The deadline bounds wall-clock time, not a turn count.
 		//
 		// Each iteration makes a provider call, so time is what actually costs
@@ -1979,18 +1975,12 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// return an empty slice. Otherwise a model could execute a call on
 			// a surface the runtime already declared closed.
 			//
-			// A plan tool is the exception at an answer boundary: it records
-			// the model's own guidance rather than evidence, and withdrawing it
-			// left an open plan frozen after the answer. Keeping only a plan
-			// tool with open items lets the model reconcile it; once the plan
-			// is closed, the surface is empty again. A terminal closure still
-			// withdraws everything: the task cannot progress.
+			// The answer boundary closes every tool, including a mutable plan.
+			// A model-authored todo list is guidance, not evidence and not a
+			// publication precondition; leaving it offered after the evidence
+			// closed encouraged bookkeeping turns with no possible effect.
 			if answerEligible || terminal {
-				if terminal {
-					activeTools = []Tool{}
-				} else {
-					activeTools = OpenPlanTools(activeTools)
-				}
+				activeTools = []Tool{}
 			}
 			closed = terminal || len(activeTools) == 0
 			// The previous answer failed the answer-level review. Reopen the
@@ -2257,6 +2247,13 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// would ask the provider to call an unavailable capability.
 			toolChoice = ai.ToolChoice{}
 		}
+		if forceAnswer || closed {
+			// The surface is answer-only. Say so in the provider's own
+			// vocabulary: an omitted tool block is a hint some models still
+			// answer with a call, spending the last turn on a refusal instead
+			// of prose.
+			toolChoice = ai.ToolChoiceNone
+		}
 
 		if err := ctx.Err(); err != nil {
 			return turns, err
@@ -2313,6 +2310,12 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		if err != nil {
 			requestCancel()
 			return turns, fmt.Errorf("%w: %w", ErrProviderRequest, err)
+		}
+		// A reasoning-effort fallback means the transport omitted the level;
+		// the trace must report what actually reached the provider, not the
+		// rejected setting.
+		if l.reasoningAutoOnly.Load() {
+			reasoningEnabled, reasoningEffort = false, ""
 		}
 		// The trace records only a request that actually reached the provider,
 		// so diagnostics cannot claim a configuration from a refused budget or
@@ -2376,6 +2379,41 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		origins = append(origins, ai.ProvenanceAssistant)
 
 		calls := assistant.ToolCalls()
+		// The answer surface is closed, so a tool call here is not an action.
+		// If the model also wrote prose, that prose is the candidate answer;
+		// the call is stripped and nothing executes. If it wrote only a call,
+		// one retry at the same turn asks for prose from the evidence already
+		// observed instead of ending the grant with a refusal trace and no
+		// answer. The retry is bounded once and cannot reopen the surface.
+		if timeAnswerWindow && l.cfg.Project != nil && len(calls) > 0 {
+			if strings.TrimSpace(assistant.Text()) != "" {
+				calls = nil
+				assistant = assistantWithToolCalls(assistant, nil)
+				assistant.StopReason = ai.StopEndTurn
+				turn.Assistant = assistant
+				live[len(live)-1] = AssistantMessage{Message: assistant}
+			} else if answerGrace < 2 {
+				answerGrace++
+				live = live[:len(live)-1]
+				origins = origins[:len(origins)-1]
+				if strings.TrimSpace(l.cfg.AnswerRequest) != "" {
+					nudges = append(nudges, l.cfg.AnswerRequest)
+				}
+				continue
+			}
+		}
+		// A control action is terminal for the batch. Calls the model emitted
+		// after an accepted answer plan or a recorded conclusion are
+		// continuation, not evidence: executing them spends the turn the
+		// answer needs and leaves the next request without a result for every
+		// call. Keep the prefix through the control and drop the suffix from
+		// both the live conversation and the stored turn.
+		if kept := keepThroughFirstControl(calls); len(kept) != len(calls) {
+			calls = kept
+			assistant = assistantWithToolCalls(assistant, calls)
+			turn.Assistant = assistant
+			live[len(live)-1] = AssistantMessage{Message: assistant}
+		}
 		if len(calls) > 0 || strings.TrimSpace(assistant.Text()) != "" {
 			activityObserved = true
 		}
@@ -2682,13 +2720,27 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			}
 		}
 
-		outcomes, admissionErr := l.dispatch(ctx, activeByName, surface, refusals, assistant, calls, turn, len(turns), turns, edit)
+		forcedConclusion := projectedToolChoice.Type == "tool" &&
+			projectedToolChoice.ToolName == "conclude"
+		outcomes, admissionErr := l.dispatch(ctx, activeByName, surface, refusals, assistant, calls, turn, len(turns), turns, edit, forcedConclusion)
 		for _, outcome := range outcomes {
 			if outcome.ToolName != AnswerPlanToolName {
 				continue
 			}
 			result, ok := outcome.Result.Details.(AnswerPlanResult)
 			if !ok || !result.Reviewed {
+				if outcome.Result.FailureClass == ToolFailureInvalidArgument {
+					planInvalidAttempts++
+					if planInvalidAttempts >= MaxAnswerPlanArgumentAttempts {
+						// The wire contract cannot be satisfied by repetition. Close
+						// the preflight so the ordinary publication review owns the
+						// answer; the final prose is still claim-audited.
+						planAttempts = MaxAnswerPlanAttempts
+						planPassed = false
+						l.acceptedPlan = AnswerPlan{}
+						l.planAccepted = false
+					}
+				}
 				continue
 			}
 			if planAttempts >= MaxAnswerPlanAttempts {
@@ -2710,6 +2762,12 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			planGaps = result.Issues
 			l.acceptedPlan = AnswerPlan{}
 			l.planAccepted = false
+		}
+		if finalConclusionRecorded(outcomes) {
+			// The terminal verdict is recorded; answer synthesis is the only
+			// remaining step. Without this, a model that concludes at the last
+			// affordable turn ends the run with a record and no answer.
+			forceAnswer = true
 		}
 		if len(planGaps) > 0 {
 			for _, outcome := range outcomes {
@@ -2906,6 +2964,19 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			}
 		}
 		reportTurn()
+		// A model that ignored the final answer window did not prove a task
+		// block; it exhausted the turn grant. Keep the frozen limit sentinel
+		// so callers still classify the stop as a budget outcome.
+		if forceAnswer && l.cfg.MaxTurns > 0 && len(turns) >= l.cfg.MaxTurns {
+			if l.explicitBudget {
+				return turns, turnBudgetError(&budget.ExhaustedError{
+					Dimension: budget.DimensionTurns,
+					Limit:     l.cfg.MaxTurns,
+					Used:      len(turns),
+				})
+			}
+			return turns, ErrTurnLimit
+		}
 		return turns, fmt.Errorf("%w: %s", ErrTaskBlocked, reason)
 	}
 }
@@ -3038,6 +3109,22 @@ func turnBudgetError(err error) error {
 		return fmt.Errorf("%w: %w", ErrTurnLimit, err)
 	}
 	return err
+}
+
+// finalConclusionRecorded reports a successful terminal investigation
+// conclusion. The verdict is a control observation, not the deliverable: the
+// model still owes the answer synthesis, and that turn must be protected from
+// another survey.
+func finalConclusionRecorded(outcomes []ToolOutcome) bool {
+	for _, outcome := range outcomes {
+		if outcome.ToolName != "conclude" || outcome.Result.IsError {
+			continue
+		}
+		if strings.EqualFold(detailString(outcome.Result.Details, "status"), "FINAL") {
+			return true
+		}
+	}
+	return false
 }
 
 // Model returns the model that will serve the next request. A configured
@@ -3315,6 +3402,7 @@ func (l *Loop) dispatch(
 	turnIndex int,
 	history []Turn,
 	edit *runEdit,
+	forcedConclusion bool,
 ) ([]ToolOutcome, error) {
 	// The recovery point is captured before the first batch that can change the
 	// workspace, and before any call in it is authorized. A journal failure
@@ -3378,7 +3466,7 @@ func (l *Loop) dispatch(
 	// concurrency.
 	serial := l.correctionActive.Load()
 	run := func(position int, call ai.ToolCall) {
-		outcome := l.execute(ctx, byName, surface, refusals, assistant, call, turn, turnIndex, history)
+		outcome := l.execute(ctx, byName, surface, refusals, assistant, call, turn, turnIndex, history, forcedConclusion)
 		l.noteEvidence(outcome.Result)
 		l.noteObservation(call, outcome.Result, turnIndex)
 		record(position, outcome)
@@ -3645,6 +3733,39 @@ func answerWithoutToolCalls(message ai.AssistantMessage) ai.AssistantMessage {
 	return message
 }
 
+// keepThroughFirstControl returns calls through the first control action
+// (the answer plan or the terminal conclusion). A suffix after a control
+// action is continuation: the control result decides the next step, and a
+// same-batch probe cannot change the accepted plan or the recorded verdict.
+func keepThroughFirstControl(calls []ai.ToolCall) []ai.ToolCall {
+	for index, call := range calls {
+		if call.Name == AnswerPlanToolName || call.Name == "conclude" {
+			return calls[:index+1]
+		}
+	}
+	return calls
+}
+
+// assistantWithToolCalls returns msg with only the kept tool-call blocks.
+// Text and reasoning blocks are preserved; the dropped calls never existed in
+// the live conversation, so the next request has a result for every call it
+// shows.
+func assistantWithToolCalls(msg ai.AssistantMessage, calls []ai.ToolCall) ai.AssistantMessage {
+	keep := make(map[string]bool, len(calls))
+	for _, call := range calls {
+		keep[call.ID] = true
+	}
+	out := msg
+	out.Content = make([]ai.ContentBlock, 0, len(msg.Content))
+	for _, block := range msg.Content {
+		if call, ok := block.(ai.ToolCall); ok && !keep[call.ID] {
+			continue
+		}
+		out.Content = append(out.Content, block)
+	}
+	return out
+}
+
 // noEvidenceInBatch reports whether every call is a non-policy capability that
 // cannot add evidence: the task projection withheld it, or it repeats an
 // observation already current in this run.
@@ -3710,6 +3831,7 @@ func (l *Loop) execute(
 	turn Turn,
 	turnIndex int,
 	history []Turn,
+	forcedConclusion bool,
 ) (out ToolOutcome) {
 	fail := func(text string) ToolOutcome {
 		return ToolOutcome{CallID: call.ID, ToolName: call.Name, Result: Result{Text: text, IsError: true}}
@@ -4081,14 +4203,15 @@ func (l *Loop) execute(
 
 	started = time.Now()
 	toolCtx := Context{
-		Ctx:            ctx,
-		CallID:         call.ID,
-		ToolName:       call.Name,
-		SessionID:      l.cfg.SessionID,
-		ReadOnly:       decision != nil && decision.ReadOnly,
-		ConclusionMode: l.cfg.ConclusionMode,
-		Budget:         l.budget,
-		Deadline:       l.deadline(),
+		Ctx:             ctx,
+		CallID:          call.ID,
+		ToolName:        call.Name,
+		SessionID:       l.cfg.SessionID,
+		ReadOnly:        decision != nil && decision.ReadOnly,
+		ConclusionMode:  l.cfg.ConclusionMode,
+		ConclusionFinal: forcedConclusion,
+		Budget:          l.budget,
+		Deadline:        l.deadline(),
 	}
 	if call.Name == AnswerPlanToolName && l.cfg.AnswerPlanReview != nil {
 		// The plan is a control observation: the audit sees the evidence from

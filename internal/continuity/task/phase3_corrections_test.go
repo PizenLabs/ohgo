@@ -425,8 +425,10 @@ func TestLegacyCompletedCheckpointReportsUnproven(t *testing.T) {
 	}
 }
 
-// Open todo work refuses completion and leaves the task active.
-func TestOpenTodosRefuseCompletion(t *testing.T) {
+// A model-authored todo is guidance, not proof and not a completion
+// precondition. The mutation contract's observed change and verification still
+// decide the transition.
+func TestOpenTodosDoNotRefuseEvidenceCompletion(t *testing.T) {
 	controller := NewController(NewStore(t.TempDir()), nil)
 	controller.SetRoleSource(func() workspace.Workspace { return workspace.Build })
 	if _, err := controller.Begin(mutationIntent("fix the parser"), nil); err != nil {
@@ -440,12 +442,15 @@ func TestOpenTodosRefuseCompletion(t *testing.T) {
 		t.Fatalf("SetTodoStatus: %v", err)
 	}
 	recordChangeAndVerification(t, controller, time.Unix(4000, 0).UTC())
-	if _, err := controller.CompleteWithEvidence(CompletionEvidence{Complete: true}); err == nil {
-		t.Fatal("completion ignored outstanding work")
+	done, err := controller.CompleteWithEvidence(CompletionEvidence{Complete: true})
+	if err != nil {
+		t.Fatalf("completion refused by model plan bookkeeping: %v", err)
 	}
-	current, _ := controller.Current()
-	if current.Status != StatusRunning {
-		t.Fatalf("status = %s, want RUNNING", current.Status)
+	if done.Status != StatusCompleted {
+		t.Fatalf("status = %s, want COMPLETED", done.Status)
+	}
+	if !done.HasOpenTodos() {
+		t.Fatal("the open todo should remain visible as context")
 	}
 }
 

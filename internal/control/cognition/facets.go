@@ -40,6 +40,11 @@ const (
 	FacetSatisfied = "SATISFIED"
 	// FacetMissing means the observation the facet requires has not been made.
 	FacetMissing = "MISSING"
+	// FacetUnresolved means the structural capability was asked and reported
+	// that the sites exist but cannot be bound. It is a reported limitation,
+	// not missing work: another identical lookup cannot establish the facet,
+	// and the answer must name the relationship as UNKNOWN.
+	FacetUnresolved = "UNRESOLVED"
 )
 
 // FacetRequirement is one required evidence facet.
@@ -81,7 +86,9 @@ func deriveRequiredFacets(shape TaskShape, intent contract.IntentContract) []Fac
 		return nil
 	}
 	normalized := " " + normalizeWords(shape.Objective) + " "
-	if !explicitRelationshipIntent(normalized) {
+	behavior := behaviorRequest(normalized) && namedSymbolTarget(intent.Targets) && !shape.BroadRepositoryAnalysis
+	relationship := explicitRelationshipIntent(normalized)
+	if !behavior && !relationship {
 		return nil
 	}
 	// A definition question such as "what is an interface?" is general
@@ -99,6 +106,13 @@ func deriveRequiredFacets(shape TaskShape, intent contract.IntentContract) []Fac
 		}
 		out = append(out, FacetRequirement{Facet: facet, Key: FacetKey(facet), Reason: reason})
 	}
+	if behavior {
+		add(FacetTarget, "an explanation of a symbol must identify the symbol whose behavior is being explained")
+		add(FacetImplementation, "an explanation of what a symbol does needs its implementation source, not only a declaration")
+	}
+	if !relationship {
+		return out
+	}
 	add(FacetTarget, "a relationship question must identify the entity or module whose edges are being traced")
 	add(FacetRelationship, "a dependency, call, import, reference, or implementation claim needs an observed structural edge; lexical co-occurrence is not a relationship")
 	if containsAnyPhrase(normalized, []string{
@@ -109,12 +123,36 @@ func deriveRequiredFacets(shape TaskShape, intent contract.IntentContract) []Fac
 		add(FacetImplementation, "an interface or implementation claim needs observed implementation source or a concrete IMPLEMENTS/OVERRIDES edge")
 	}
 	if containsAnyPhrase(normalized, []string{
-		" request flow ", " data flow ", " data flows ", " call chain ", " call graph ",
+		" request flow ", " data flow ", " data flows ", " call flow ", " control flow ",
+		" execution flow ", " call path ", " call chain ", " call graph ",
+		" trace the flow ", " trace flow ", " flow from ", " each hop ", " hop by hop ",
 		" reaches ", " reach ", " end-to-end ", " end to end ",
 	}) {
 		add(FacetFlow, "a flow claim needs an observed call/reference chain, not only a file name or documentation statement")
 	}
 	return out
+}
+
+// namedSymbolTarget reports whether the request names a code symbol rather
+// than only a document or directory. A broad repository account that mentions
+// "behavior" is not a request to explain one symbol's implementation.
+func namedSymbolTarget(targets []contract.Target) bool {
+	for _, target := range targets {
+		if target.Kind == contract.TargetSymbol {
+			return true
+		}
+	}
+	return false
+}
+
+// behaviorRequest reports a request for what a named symbol does, rather than
+// merely where it is declared. A declaration coordinate is not an explanation
+// of behavior; the implementation body is the producing observation.
+func behaviorRequest(normalized string) bool {
+	return containsAnyPhrase(normalized, []string{
+		" explain ", " describe ", " what does ", " what do ", " how does ", " how do ",
+		" behavior ", " behaviour ", " responsible for ",
+	})
 }
 
 // definitionQuestion reports a general-knowledge definition shape. It is used
@@ -142,7 +180,10 @@ func explicitRelationshipIntent(normalized string) bool {
 		" implements ", " implemented by ", " implementation of ",
 		" interface ", " interfaces ", " adapter ", " adapters ",
 		" impact ", " affected ",
-		" request flow ", " data flow ", " end-to-end ", " end to end ",
+		" request flow ", " data flow ", " call flow ", " control flow ",
+		" execution flow ", " call path ", " call chain ", " call graph ",
+		" trace the flow ", " trace flow ", " flow from ", " each hop ", " hop by hop ",
+		" end-to-end ", " end to end ",
 		" reaches ", " reach ",
 	})
 }
@@ -195,9 +236,16 @@ func facetStatuses(shape TaskShape, evidence *EvidenceState) []FacetStatus {
 			status.Evidence = evidence.facetEvidence(requirement.Facet)
 			if len(status.Evidence) > 0 {
 				status.State = FacetSatisfied
+			} else if unresolved := evidence.requirementUnresolved(requirement.Key); unresolved != "" {
+				// A complete structural lookup established that the sites exist
+				// but the capability cannot bind them. Keeping the facet MISSING
+				// would demand an observation no offered lookup can produce and
+				// leave a correct, honestly limited answer blocked.
+				status.State = FacetUnresolved
+				status.Detail = unresolved
 			}
 		}
-		if status.State != FacetSatisfied {
+		if status.State == FacetMissing {
 			status.Detail = facetMissingDetail(requirement.Facet)
 		}
 		out = append(out, status)
@@ -561,11 +609,25 @@ func facetCoverage(statuses []FacetStatus) (satisfied int, total int) {
 	return satisfied, total
 }
 
-// missingFacetLabels names the unsatisfied facets in requirement order.
+// missingFacetLabels names the facets that still need an observation, in
+// requirement order. An unresolved facet is not missing: the runtime already
+// asked the structural capability and it reported why it cannot bind the edge.
 func missingFacetLabels(statuses []FacetStatus) []string {
 	var out []string
 	for _, status := range statuses {
-		if status.State != FacetSatisfied {
+		if status.State == FacetMissing {
+			out = append(out, string(status.Facet))
+		}
+	}
+	return out
+}
+
+// unresolvedFacetLabels names the facets the structural capability reported as
+// unbindable, so the projection does not silently drop the limitation.
+func unresolvedFacetLabels(statuses []FacetStatus) []string {
+	var out []string
+	for _, status := range statuses {
+		if status.State == FacetUnresolved {
 			out = append(out, string(status.Facet))
 		}
 	}

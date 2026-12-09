@@ -20,6 +20,12 @@ import (
 // reviewed here because its correction is a real change plus a check, not a
 // rewritten sentence.
 func ReviewInformationalAnswer(intent contract.IntentContract, turns []Turn, answer string) string {
+	return ReviewInformationalAnswerWithLimits(intent, turns, answer, GroundingLimits{})
+}
+
+// ReviewInformationalAnswerWithLimits is ReviewInformationalAnswer with the
+// runtime's projection-time limitations.
+func ReviewInformationalAnswerWithLimits(intent contract.IntentContract, turns []Turn, answer string, limits GroundingLimits) string {
 	if intent.Kind != contract.ObjectiveInformational {
 		return ""
 	}
@@ -35,7 +41,7 @@ func ReviewInformationalAnswer(intent contract.IntentContract, turns []Turn, ans
 	if reason := answerReferencesWithheldDraft(turns, answer); reason != "" {
 		return reason
 	}
-	assessment := AssessGrounding(intent, turns, answer)
+	assessment := AssessGroundingWithLimits(intent, turns, answer, limits)
 	if assessment.Pass() {
 		return ""
 	}
@@ -106,13 +112,19 @@ func answerReferencesWithheldDraft(turns []Turn, answer string) string {
 // it next to AnswerReview so the correction request can name the claims instead
 // of asking for a full rewrite.
 func ReviewInformationalRepairs(intent contract.IntentContract, turns []Turn, answer string) []contract.GroundingIssue {
+	return ReviewInformationalRepairsWithLimits(intent, turns, answer, GroundingLimits{})
+}
+
+// ReviewInformationalRepairsWithLimits is ReviewInformationalRepairs with the
+// runtime's projection-time limitations.
+func ReviewInformationalRepairsWithLimits(intent contract.IntentContract, turns []Turn, answer string, limits GroundingLimits) []contract.GroundingIssue {
 	if intent.Kind != contract.ObjectiveInformational || strings.TrimSpace(answer) == "" {
 		return nil
 	}
 	// AssessGrounding already includes the required-facet audit at its end;
 	// appending it again would name the same claim twice and spend two repair
 	// instructions on one gap.
-	return AssessGrounding(intent, turns, answer).Repairs()
+	return AssessGroundingWithLimits(intent, turns, answer, limits).Repairs()
 }
 
 // SetInformationalRepairs installs the claim-level planner for one
@@ -151,12 +163,6 @@ func (l *Loop) answerReviewReason(turns []Turn) string {
 		answer := turns[len(turns)-1].Assistant.Text()
 		reason = strings.TrimSpace(l.cfg.AnswerReview(turns, answer))
 	}
-	if plan := l.planReviewReason(); plan != "" {
-		if reason == "" {
-			return plan
-		}
-		return plan + "; " + reason
-	}
 	if issues := l.answerPlanConformance(turns); len(issues) > 0 {
 		conformance := "the final answer left the accepted plan's claim strength: " +
 			boundRepair(issues[0].Detail, 120) + "; " + boundRepair(issues[0].Action, 120)
@@ -166,40 +172,6 @@ func (l *Loop) answerReviewReason(turns []Turn) string {
 		return reason + "; " + conformance
 	}
 	return reason
-}
-
-// planReviewReason reports an open plan as an answer-boundary correction.
-//
-// The report is a union of the plan owners' own state. It never judges whether
-// the plan was good, complete, or relevant; it only requires each item to reach
-// a terminal disposition before the answer. The wording asks for the work, not
-// for bookkeeping: removing an item the model will not do is the escape hatch,
-// but it must not be presented as the default way to publish an answer.
-func (l *Loop) planReviewReason() string {
-	if l == nil {
-		return ""
-	}
-	items := OpenPlanItems(l.cfg.Tools)
-	if len(items) == 0 {
-		return ""
-	}
-	return fmt.Sprintf(
-		"the task plan still has %d open item(s) (%s); continue that work before the final answer and mark each item done only when it is complete. Remove an item only when it is no longer required; a blocked item keeps the task open",
-		len(items), boundRepair(strings.Join(items, "; "), 240))
-}
-
-// planContinuationDirective renders the request that follows a final answer
-// withheld by its own open plan. It falls back to the ordinary prose correction
-// so a host that installed only CompletionReviewRequest still gets a
-// continuation turn.
-func (l *Loop) planContinuationDirective(reason string) string {
-	if l == nil {
-		return ""
-	}
-	if directive := completionReviewDirective(l.cfg.PlanContinuationRequest, reason); directive != "" {
-		return directive
-	}
-	return completionReviewDirective(l.cfg.CompletionReviewRequest, reason)
 }
 
 // verificationOutstandingReason reports a repository change the last successful
@@ -340,7 +312,12 @@ func (l *Loop) answerPlanConformance(turns []Turn) []contract.GroundingIssue {
 	if l == nil || !l.planAccepted || len(turns) == 0 {
 		return nil
 	}
-	return ReviewAnswerPlanConformance(turns, turns[len(turns)-1].Assistant.Text(), l.acceptedPlan)
+	answer := turns[len(turns)-1].Assistant.Text()
+	if l.answerProvenance != nil {
+		provenance := l.answerProvenance()
+		return ReviewAnswerPlanConformanceDocumented(turns, answer, l.acceptedPlan, provenance.DocumentationTerms)
+	}
+	return ReviewAnswerPlanConformance(turns, answer, l.acceptedPlan)
 }
 
 // answerPassesReview evaluates a candidate text without mutating the run's
@@ -432,13 +409,9 @@ func (l *Loop) correctionActionLimit() int {
 
 // correctionToolBudget returns the action allowance for one correction.
 //
-// An explicit CorrectionToolCalls is the host's bound and wins. Otherwise the
-// default scales with the open plan: a continuation with N open items needs
-// enough actions to apply each item and check the result, and a fixed
-// four-action window closed a three-item UI task before its verification.
-// Reads do not consume this allowance, so the scaling covers edits and checks
-// only. The plan-continuation count and the model-turn budget still bound the
-// total work.
+// An explicit CorrectionToolCalls is the host's bound and wins. The default is
+// deliberately independent of model-authored plan state: a stale todo list
+// must not enlarge or shrink an evidence-repair allowance.
 func (l *Loop) correctionToolBudget() int {
 	if l == nil {
 		return DefaultCorrectionToolCalls
@@ -446,13 +419,7 @@ func (l *Loop) correctionToolBudget() int {
 	if l.cfg.CorrectionToolCalls > 0 {
 		return l.cfg.CorrectionToolCalls
 	}
-	budget := DefaultCorrectionToolCalls
-	if open := len(OpenPlanItems(l.cfg.Tools)); open > 0 {
-		if wanted := 2*open + 2; wanted > budget {
-			budget = wanted
-		}
-	}
-	return budget
+	return DefaultCorrectionToolCalls
 }
 
 // completionReviewDirective renders the one correction instruction. An empty
@@ -497,13 +464,6 @@ const MaxAnswerRevisions = 1
 // review names a different claim set (answerRepairKey), so this cannot become a
 // retry loop.
 const MaxAnswerCorrections = 2
-
-// MaxPlanContinuations bounds how many continuation turns an open plan may
-// earn. The plan is the model's own work queue, so a final answer before it is
-// closed is unfinished work the runtime should push back onto the model — but a
-// model that only repeats the answer must not turn that push into a retry loop.
-// Past this bound the answer is refused by the ordinary publication review.
-const MaxPlanContinuations = 2
 
 // blocksPublication reports whether a review's issues are factual claims that
 // must not be published. A review with no claim list is a prose rejection (a
@@ -747,7 +707,13 @@ func RepairInstructions(repairs []contract.GroundingIssue) string {
 // source before the answer is published instead of learning the boundary only
 // from the completion veto.
 func ReviewInformationalAnswerWithProvenance(intent contract.IntentContract, turns []Turn, answer string, provenance EvidenceProvenance) string {
-	if reason := ReviewInformationalAnswer(intent, turns, answer); reason != "" {
+	return ReviewInformationalAnswerWithProvenanceAndLimits(intent, turns, answer, provenance, GroundingLimits{})
+}
+
+// ReviewInformationalAnswerWithProvenanceAndLimits is the provenance review
+// with the runtime's projection-time limitations.
+func ReviewInformationalAnswerWithProvenanceAndLimits(intent contract.IntentContract, turns []Turn, answer string, provenance EvidenceProvenance, limits GroundingLimits) string {
+	if reason := ReviewInformationalAnswerWithLimits(intent, turns, answer, limits); reason != "" {
 		return reason
 	}
 	if intent.Kind != contract.ObjectiveInformational || strings.TrimSpace(answer) == "" {
@@ -765,7 +731,13 @@ func ReviewInformationalAnswerWithProvenance(intent contract.IntentContract, tur
 // ReviewInformationalRepairsWithProvenance is the claim-level projection of the
 // combined review. It uses the same audits and adds no new rule.
 func ReviewInformationalRepairsWithProvenance(intent contract.IntentContract, turns []Turn, answer string, provenance EvidenceProvenance) []contract.GroundingIssue {
-	repairs := ReviewInformationalRepairs(intent, turns, answer)
+	return ReviewInformationalRepairsWithProvenanceAndLimits(intent, turns, answer, provenance, GroundingLimits{})
+}
+
+// ReviewInformationalRepairsWithProvenanceAndLimits is the provenance repair
+// review with the runtime's projection-time limitations.
+func ReviewInformationalRepairsWithProvenanceAndLimits(intent contract.IntentContract, turns []Turn, answer string, provenance EvidenceProvenance, limits GroundingLimits) []contract.GroundingIssue {
+	repairs := ReviewInformationalRepairsWithLimits(intent, turns, answer, limits)
 	if intent.Kind != contract.ObjectiveInformational || strings.TrimSpace(answer) == "" {
 		return repairs
 	}
@@ -776,7 +748,7 @@ func ReviewInformationalRepairsWithProvenance(intent contract.IntentContract, tu
 // SetInformationalReviews installs the combined answer review and its
 // claim-level planner for one informational contract. provenance is evaluated
 // at review time; it is the host's last projection summary, never model text.
-func (l *Loop) SetInformationalReviews(intent contract.IntentContract, provenance func() EvidenceProvenance) {
+func (l *Loop) SetInformationalReviews(intent contract.IntentContract, provenance func() EvidenceProvenance, limits func() GroundingLimits) {
 	if l == nil {
 		return
 	}
@@ -786,19 +758,26 @@ func (l *Loop) SetInformationalReviews(intent contract.IntentContract, provenanc
 		}
 		return provenance()
 	}
+	limitSet := func() GroundingLimits {
+		if limits == nil {
+			return GroundingLimits{}
+		}
+		return limits()
+	}
+	l.answerProvenance = summary
 	if intent.Kind != contract.ObjectiveInformational {
 		// A mutation answer is judged by the same deterministic gate the host
 		// runs after the turn. Installing it here gives the model one bounded
 		// correction before an unsupported claim becomes NEEDS_REVIEW.
 		l.cfg.AnswerReview = func(turns []Turn, answer string) string {
-			audit := FinalizeAnswer(intent, turns, answer, summary(), "").Audit
+			audit := FinalizeAnswerWithLimits(intent, turns, answer, summary(), "", limitSet()).Audit
 			if audit.Approved() {
 				return ""
 			}
 			return AnswerAuditReview(audit.Issues)
 		}
 		l.cfg.AnswerRepairs = func(turns []Turn, answer string) []contract.GroundingIssue {
-			return FinalizeAnswer(intent, turns, answer, summary(), "").Audit.Issues
+			return FinalizeAnswerWithLimits(intent, turns, answer, summary(), "", limitSet()).Audit.Issues
 		}
 		l.cfg.AnswerPlanReview = nil
 		return
@@ -814,10 +793,10 @@ func (l *Loop) SetInformationalReviews(intent contract.IntentContract, provenanc
 				return "the runtime still lacks required evidence: " + gap
 			}
 		}
-		return ReviewInformationalAnswerWithProvenance(intent, turns, answer, summary())
+		return ReviewInformationalAnswerWithProvenanceAndLimits(intent, turns, answer, summary(), limitSet())
 	}
 	l.cfg.AnswerRepairs = func(turns []Turn, answer string) []contract.GroundingIssue {
-		return ReviewInformationalRepairsWithProvenance(intent, turns, answer, summary())
+		return ReviewInformationalRepairsWithProvenanceAndLimits(intent, turns, answer, summary(), limitSet())
 	}
 	l.cfg.AnswerPlanReview = nil
 	if intent.Kind == contract.ObjectiveInformational {

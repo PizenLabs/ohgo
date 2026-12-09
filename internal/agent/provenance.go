@@ -224,6 +224,11 @@ func hasAttribution(sentence string) bool {
 	lower := strings.ToLower(sentence)
 	for _, marker := range []string{
 		"readme", "documentation", "documented",
+		"help text", "help output", "usage text", "cli help", "command help",
+		"documents", "documented as", "documents that", "documents the",
+		"module doc", "module comment", "doc comment", "source comment",
+		"comment states", "comment says", "comment describes",
+		"file states", "file says", "file describes",
 		"according to", "described in", "stated in", "reported in",
 		"project description", "repository description",
 		"project says", "project states", "project claims", "project describes", "project reports",
@@ -275,6 +280,10 @@ var genericClaimTerms = map[string]bool{
 	"uses": true, "use": true, "using": true, "includes": true, "include": true,
 	"framework": true, "frameworks": true, "database": true, "databases": true,
 	"config": true, "configs": true, "configuration": true, "architecture": true,
+	// Indexing is a generic repository process, not a product name or a
+	// concrete metric. Documentation that mentions it does not turn every use
+	// of the word into a documentation-only implementation claim.
+	"indexing": true, "indexes": true, "indexed": true, "indices": true, "reindexing": true,
 	"structure": true, "feature": true, "features": true, "stack": true,
 	"technology": true, "technologies": true, "library": true, "libraries": true,
 	"dependency": true, "dependencies": true, "tool": true, "tools": true,

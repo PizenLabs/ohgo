@@ -698,3 +698,90 @@ func TestRefusedAnswerPlanWithheldWithoutProjector(t *testing.T) {
 		t.Fatalf("withheld plan refusal does not name the debt: %q", second.Text)
 	}
 }
+
+// A provider can serialize the claims array as a JSON string. The parser is
+// the one wire-shape authority and must decode that form rather than turn a
+// formatting difference into a stalled preflight.
+func TestAnswerPlanAcceptsJSONEncodedClaimArray(t *testing.T) {
+	plan, err := agent.ParseAnswerPlan(map[string]any{
+		"claims":      `["The project has a binary.","The project stores a graph."]`,
+		"limitations": `["Runtime behavior was not observed."]`,
+	})
+	if err != nil {
+		t.Fatalf("ParseAnswerPlan: %v", err)
+	}
+	if len(plan.Claims) != 2 || plan.Claims[1] != "The project stores a graph." {
+		t.Fatalf("claims = %v, want the decoded entries", plan.Claims)
+	}
+	if len(plan.Limitations) != 1 {
+		t.Fatalf("limitations = %v, want the decoded entry", plan.Limitations)
+	}
+}
+
+// A plain string is one claim, not a malformed array. A bracketed string that
+// is not valid JSON is refused: silently treating it as one huge claim would
+// hide the model's encoding error.
+func TestAnswerPlanStringClaimsAreOneEntryUnlessEncoded(t *testing.T) {
+	plan, err := agent.ParseAnswerPlan(map[string]any{"claims": "The project has a binary."})
+	if err != nil || len(plan.Claims) != 1 {
+		t.Fatalf("plain string plan = %+v, %v", plan, err)
+	}
+	if _, err := agent.ParseAnswerPlan(map[string]any{"claims": `["unterminated`}); err == nil {
+		t.Fatal("a malformed JSON array string was accepted")
+	}
+}
+
+// A schema-invalid plan call is a control-wire failure, not an evidence
+// refusal. After a bounded number of malformed calls the preflight must close
+// so the claim-audited answer can proceed instead of pausing on no progress.
+func TestMalformedAnswerPlanArgumentsDoNotStallTheAnswer(t *testing.T) {
+	planCall := func(id string) ai.AssistantMessage {
+		return ai.AssistantMessage{Content: []ai.ContentBlock{ai.ToolCall{
+			ID: id, Name: agent.AnswerPlanToolName,
+			Arguments: map[string]any{"claims": 42},
+		}}, StopReason: ai.StopToolUse}
+	}
+	answer := ai.AssistantMessage{
+		Content:    []ai.ContentBlock{ai.TextContent{Text: "The project is a Go coding agent."}},
+		StopReason: ai.StopEndTurn,
+	}
+	script := []ai.AssistantMessage{planCall("bad-1"), planCall("bad-2"), answer}
+	var requests atomic.Int64
+	stream := func(_ context.Context, _ ai.Request) (*ai.Stream, error) {
+		index := int(requests.Add(1)) - 1
+		if index >= len(script) {
+			t.Fatalf("provider request %d exceeded the script", index+1)
+		}
+		return ai.NewCompletedStream(script[index]), nil
+	}
+	loop, err := agent.New(agent.Config{
+		Model:             ai.Model{ID: "m", Provider: "p"},
+		Stream:            stream,
+		Tools:             []agent.Tool{exectools.NewPrepareAnswerTool()},
+		Grounding:         &contract.IntentGrounding{},
+		MaxTurns:          6,
+		AnswerPlanRequest: "Call prepare_answer before writing the answer.",
+		AnswerReview:      func([]agent.Turn, string) string { return "" },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	loop.SetAnswerPlanReview(func([]agent.Turn, agent.AnswerPlan) []contract.GroundingIssue {
+		return nil
+	})
+	turns, err := loop.Run(context.Background(), []agent.Message{
+		agent.UserMessage{Text: "what is this project?"},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(turns) != 3 {
+		t.Fatalf("turns = %d, want two rejected calls and the answer", len(turns))
+	}
+	if turns[len(turns)-1].Answer != agent.AnswerCommitted {
+		t.Fatalf("answer = %s, want committed after the bounded preflight", turns[len(turns)-1].Answer)
+	}
+	if count := int(requests.Load()); count != 3 {
+		t.Fatalf("requests = %d, want two invalid plans and one answer", count)
+	}
+}

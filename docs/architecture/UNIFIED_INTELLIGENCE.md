@@ -597,6 +597,22 @@ symbols stays closed, because there is no test behavior to read. This is a
 requirement on the evidence phase, not a veto on an answer: it is satisfied by
 one real observation and disappears when the inventory has nothing to name.
 
+Trace wording is a flow obligation, not an overview. "Trace the flow from X to
+Y" and "list each hop" require an observed call/reference chain (or a runtime
+chain), so a declaration coordinate or a refusal to inspect the repository
+cannot open the answer boundary. A behavior explanation ("explain what X
+does") similarly requires implementation source, not only a symbol declaration;
+the declaration locates X, it does not describe its behavior. Both are
+satisfied by any producing observation of the right class, including a
+source-content grep, so a narrow answer is not forced onto one tool.
+
+The answer audit keeps three distinctions that are easy to collapse:
+execution limitations ("no tests were executed") are not inventory absences
+("no tests exist"); a source-level query read ("reads from the request") is not
+a runtime queue/IO claim; and a method called on a field (`svc.Commit`) is not
+a member declared by the containing type. Each distinction is enforced from
+observed tool details, never from model confidence.
+
 The same evidence classes survive into the answer. A source read is
 implementation evidence even when no live runtime was observed; only
 README/docs prose is documentation. CamelCase source identifiers corroborate a
@@ -691,7 +707,14 @@ text.
 Once the conclusion is the only missing requirement, a bounded ten-turn
 conclusion window still allows concrete closing reads, but further surveying
 does not reset the requirement; after the window the run reports instead of
-consuming the model-turn grant. A deferred mutation phase keeps its executable
+consuming the model-turn grant. The window is also bounded by the remaining
+grant and leaves three turns for the forced verdict, one correction, and the
+answer; a verdict is not the deliverable. At the closed window an
+`IN_PROGRESS` observation is refused, because it cannot satisfy the requirement
+and spends a turn the answer needs. A control call ends its batch: sibling
+calls emitted after `prepare_answer` or `conclude` are continuation, not
+evidence, and are dropped before dispatch so the next request owns the answer.
+A deferred mutation phase keeps its executable
 surface for the later probe; an ordinary investigation closes at its required
 evidence.
 A targetless mutation gets a separate eight-turn act window: it may read the

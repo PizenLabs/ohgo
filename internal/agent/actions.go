@@ -165,27 +165,6 @@ func planEvidenceOutcome(tool Tool, outcome ToolOutcome) bool {
 	return false
 }
 
-// OpenPlanTools returns the plan-owning tools that still have open items.
-//
-// The answer boundary keeps these tools and withdraws the rest: a reconciled
-// plan has nothing left to record, so its tool closes like any evidence tool.
-func OpenPlanTools(tools []Tool) []Tool {
-	var out []Tool
-	for _, tool := range tools {
-		reporter, ok := tool.(PlanReporter)
-		if !ok {
-			continue
-		}
-		for _, item := range reporter.OpenPlanItems() {
-			if strings.TrimSpace(item) != "" {
-				out = append(out, tool)
-				break
-			}
-		}
-	}
-	return out
-}
-
 // OpenPlanItems returns the open items every plan-owning tool reports.
 //
 // It is a union with no inference: a tool that reports no plan contributes

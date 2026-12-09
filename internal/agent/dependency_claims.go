@@ -66,7 +66,7 @@ var dependencyVocabulary = []dependencySpec{
 	{name: "postgresql", aliases: []string{"postgresql", "postgres", "pgx", "lib/pq"}},
 	{name: "mysql", aliases: []string{"mysql", "go-sql-driver/mysql"}},
 	{name: "mongodb", aliases: []string{"mongodb", "mongo-driver", "mongoose"}},
-	{name: "sqlite", aliases: []string{"sqlite", "sqlite3"}},
+	{name: "sqlite", aliases: []string{"sqlite", "sqlite3", "rusqlite"}},
 	{name: "jwt", aliases: []string{"jwt", "jsonwebtoken", "jose", "golang-jwt"}},
 	{name: "oauth", aliases: []string{"oauth", "oauth2"}},
 	{name: "grpc", aliases: []string{"grpc"}},
@@ -403,6 +403,12 @@ func dependencyOperationObserved(text string) bool {
 		".query(", ".queryrow(", ".exec(", ".insert(", ".update(",
 		".delete(", ".find(", ".sign(", ".signedstring(", ".verify(",
 		".parse(", ".open(", ".dial(", ".do(", ".post(", ".put(",
+		// Database/source operations: the execute/execute_batch family plus
+		// the SQL statement itself. A read window that shows the statement is
+		// a concrete operation even when the dependency alias appeared in a
+		// different window of the same file.
+		".execute(", ".execute_batch(", "execute_batch(", "query_row(", ".prepare(",
+		"create table", "insert into", "delete from", "select ",
 		// ORM/transaction APIs: a source read that shows the call is a
 		// concrete operation even when the type came from the package.
 		".transaction(", ".create(", ".save(", ".first(", ".where(", ".model(",

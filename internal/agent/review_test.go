@@ -741,26 +741,25 @@ func TestReviewInformationalAnswerRejectsAPlanOnlyMessage(t *testing.T) {
 	}
 }
 
-// A plan continuation is unfinished work: the default action allowance must
-// cover an edit and a check for each open item. The explicit host bound still
-// wins, so a caller that wants a tighter window keeps it.
-func TestCorrectionActionBudgetScalesWithOpenPlan(t *testing.T) {
+// The correction allowance is evidence repair, not plan bookkeeping. Its
+// default is fixed and independent of the model-authored todo list; the
+// explicit host bound still wins.
+func TestCorrectionActionBudgetIgnoresOpenPlan(t *testing.T) {
 	plan := &scriptedPlanTool{items: []string{"recolour the palette", "add motion", "re-verify"}}
 	loop := &Loop{cfg: Config{Tools: []Tool{plan}}}
-	if got := loop.correctionToolBudget(); got != 2*3+2 {
-		t.Fatalf("default plan budget = %d, want one edit and one check per open item plus headroom", got)
+	if got := loop.correctionToolBudget(); got != DefaultCorrectionToolCalls {
+		t.Fatalf("default budget = %d, want %d independent of plan size", got, DefaultCorrectionToolCalls)
 	}
 	loop.cfg.CorrectionToolCalls = 3
 	if got := loop.correctionToolBudget(); got != 3 {
 		t.Fatalf("explicit budget = %d, want the host's bound", got)
 	}
 
-	// The limit belongs to the window, not to the current checklist. Completing
-	// items inside the window must not shrink the allowance already spent.
+	// The limit belongs to the window, not to the current checklist.
 	free := &Loop{cfg: Config{Tools: []Tool{plan}}}
 	free.correctionLimit.Store(int64(free.correctionToolBudget()))
 	free.correctionActive.Store(true)
-	free.correctionCalls.Store(6)
+	free.correctionCalls.Store(2)
 	plan.items = []string{"recolour the palette"}
 	if got := free.remainingCorrectionCalls(); got != 2 {
 		t.Fatalf("remaining after the plan shrank = %d, want the frozen window's 2", got)

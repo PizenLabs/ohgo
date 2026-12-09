@@ -592,7 +592,7 @@ func exprString(expr ast.Expr) string {
 
 func goSpecMatch(fset *token.FileSet, path string, kind Kind, spec *ast.TypeSpec, gen *ast.GenDecl) Match {
 	pos := fset.Position(spec.Pos())
-	return Match{
+	match := Match{
 		Kind:      kind,
 		Name:      spec.Name.Name,
 		Path:      path,
@@ -602,6 +602,15 @@ func goSpecMatch(fset *token.FileSet, path string, kind Kind, spec *ast.TypeSpec
 		Doc:       firstNonEmpty(trimDoc(spec.Doc), trimDoc(gen.Doc)),
 		Signature: spec.Name.Name,
 	}
+	// An interface type is still a type declaration, but its methods are not
+	// separate indexed symbols (there is no concrete receiver to resolve).
+	// The native kind lets a query tell "this selector names an interface
+	// method" apart from "this symbol does not exist", which is the difference
+	// between a truthful limitation and a guessed absence.
+	if _, ok := spec.Type.(*ast.InterfaceType); ok {
+		match.NativeKind = string(SymbolInterface)
+	}
+	return match
 }
 
 func goNamedMatch(fset *token.FileSet, path string, kind Kind, name string, spec *ast.ValueSpec, gen *ast.GenDecl) Match {

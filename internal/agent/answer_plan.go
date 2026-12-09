@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -33,6 +34,11 @@ const (
 	// proposal. A plan that cannot converge must not become an infinite
 	// preflight.
 	MaxAnswerPlanAttempts = 3
+	// MaxAnswerPlanArgumentAttempts bounds schema-invalid plan calls. They
+	// never reach the claim audit, so the ordinary attempt counter cannot see
+	// them; without this bound a model can repeat the same malformed control
+	// call until the no-progress guard pauses an otherwise answerable task.
+	MaxAnswerPlanArgumentAttempts = 2
 )
 
 // AnswerPlan is the model's declaration of what its final answer will assert
@@ -108,6 +114,22 @@ func planStringList(value any, name string, limit int, maxBytes int) ([]string, 
 			}
 			raw = append(raw, text)
 		}
+	case string:
+		text := strings.TrimSpace(typed)
+		if text == "" {
+			return nil, fmt.Errorf("%s must contain at least one entry", name)
+		}
+		// Some providers serialize a JSON array as a string instead of a
+		// native array. Decode that wire shape rather than rejecting it: the
+		// entries are still the model's claims, and the per-entry bounds
+		// below remain the authority. A non-array string is one claim.
+		if strings.HasPrefix(text, "[") {
+			if err := json.Unmarshal([]byte(text), &raw); err != nil {
+				return nil, fmt.Errorf("%s must be an array of strings: %v", name, err)
+			}
+		} else {
+			raw = []string{text}
+		}
 	default:
 		return nil, fmt.Errorf("%s must be an array of strings", name)
 	}
@@ -150,7 +172,7 @@ func ReviewAnswerPlan(intent contract.IntentContract, turns []Turn, plan AnswerP
 		return nil
 	}
 	candidate := strings.Join(plan.Claims, "\n\n")
-	issues := dedupeGroundingIssues(auditAnswerClaims(intent, turns, candidate, provenance))
+	issues := dedupeGroundingIssues(auditAnswerClaims(intent, turns, candidate, provenance, GroundingLimits{}))
 	claims := issues[:0]
 	for _, issue := range issues {
 		if isFacetIssue(issue) {
@@ -214,6 +236,28 @@ func RenderAnswerPlanLedger(template string, plan AnswerPlan) string {
 // documentation-attributed, the final answer may keep that attribution; it may
 // not strengthen the same subject into an unattributed world fact.
 func ReviewAnswerPlanConformance(turns []Turn, answer string, plan AnswerPlan) []contract.GroundingIssue {
+	return reviewAnswerPlanConformance(turns, answer, plan, nil)
+}
+
+// ReviewAnswerPlanConformanceDocumented scopes the plan contract to the terms
+// that are documentation-only in the run's provenance. A plan claim may be
+// attributed at the sentence level and still contain source identifiers,
+// filenames, and generic words; treating those as documented subjects made a
+// source-observed `tree_sitter::{Node, Parser, Tree}` require README
+// attribution. When the provenance set is empty, the run has no
+// documentation-only subject and the plan imposes no attribution rule.
+func ReviewAnswerPlanConformanceDocumented(turns []Turn, answer string, plan AnswerPlan, documentedTerms []string) []contract.GroundingIssue {
+	docOnly := make(map[string]bool, len(documentedTerms))
+	for _, term := range documentedTerms {
+		term = strings.ToLower(strings.TrimSpace(term))
+		if term != "" {
+			docOnly[term] = true
+		}
+	}
+	return reviewAnswerPlanConformance(turns, answer, plan, docOnly)
+}
+
+func reviewAnswerPlanConformance(turns []Turn, answer string, plan AnswerPlan, docOnly map[string]bool) []contract.GroundingIssue {
 	if strings.TrimSpace(answer) == "" || len(plan.Claims) == 0 {
 		return nil
 	}
@@ -247,6 +291,16 @@ func ReviewAnswerPlanConformance(turns []Turn, answer string, plan AnswerPlan) [
 	}
 	if len(documented) == 0 {
 		return nil
+	}
+	if docOnly != nil {
+		for term := range documented {
+			if !docOnly[term] {
+				delete(documented, term)
+			}
+		}
+		if len(documented) == 0 {
+			return nil
+		}
 	}
 	var issues []contract.GroundingIssue
 	seen := map[string]bool{}
@@ -442,6 +496,12 @@ func (l *Loop) answerPlanGate(in answerPlanGateInput) answerPlanGateDecision {
 	if l == nil || l.cfg.AnswerPlanReview == nil || in.Correcting || in.Terminal {
 		return out
 	}
+	// A forced answer is a loop-owned recovery or the answer turn after a
+	// terminal control observation. Re-arming the preflight would spend that
+	// turn on a plan and leave the run with no prose answer.
+	if in.ForceAnswer {
+		return out
+	}
 	planTool := toolNamed(in.Built, AnswerPlanToolName)
 	switch {
 	case in.HasGaps && planTool != nil:
@@ -462,14 +522,14 @@ func (l *Loop) answerPlanGate(in answerPlanGateInput) answerPlanGateDecision {
 		out.Directive = strings.TrimSpace(l.cfg.AnswerPlanEvidenceRequest)
 	case in.RequireAtBoundary && planTool != nil && !in.PlanPassed &&
 		in.PlanAttempts < MaxAnswerPlanAttempts:
-		// A reconciled task plan stays available beside the preflight: forcing
-		// the plan tool while a todo is open would make the answer review
-		// refuse an open item the model was not allowed to close.
-		openPlans := OpenPlanTools(in.Built)
-		out.Active = append([]Tool{planTool}, openPlans...)
+		// The pre-prose claim declaration is the only action at this boundary.
+		// Task-plan bookkeeping is guidance, not evidence, and offering it here
+		// let a model spend its answer turn on a todo call that could not
+		// change whether publication was allowed.
+		out.Active = []Tool{planTool}
 		out.Closed = false
 		out.ForceAnswer = false
-		out.ForcePlanChoice = len(openPlans) == 0
+		out.ForcePlanChoice = true
 		out.Applied = true
 		out.Reason = "answer plan required before publication"
 		out.Directive = strings.TrimSpace(l.cfg.AnswerPlanRequest)

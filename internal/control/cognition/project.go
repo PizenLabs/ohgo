@@ -754,7 +754,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// rather than advisory. A provider may ignore tool_choice; narrowing the
 	// surface means a continued read is refused by the loop instead of
 	// consuming the last turn on another survey.
-	if p.conclusionTurns >= MaxConclusionObservationTurns &&
+	if p.conclusionTurns >= ConclusionObservationAllowance(shape) &&
 		suff.State == Insufficient && len(suff.Missing) == 1 &&
 		suff.Missing[0] == "investigation_conclusion" {
 		if forced := toolNamed(req.Tools, "conclude"); forced != nil {
@@ -835,26 +835,17 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		}
 	}
 	if correctionSpent && len(candidates.Tools) > 0 {
-		// The allowance buys evidence, not bookkeeping. Keeping the plan tool
-		// lets the model reconcile an open item before it answers; withdrawing
-		// it here left the durable task refusing a completion the model could
-		// no longer reach.
-		kept := agent.OpenPlanTools(candidates.Tools)
-		keptNames := make(map[string]bool, len(kept))
-		for _, tool := range kept {
-			keptNames[tool.Name()] = true
-		}
+		// The allowance buys evidence, not bookkeeping. When it is spent, the
+		// answer is the only possible progress; a model-authored plan cannot
+		// keep the surface open or gate publication.
 		for _, tool := range candidates.Tools {
-			if keptNames[tool.Name()] {
-				continue
-			}
 			candidates.Excluded = append(candidates.Excluded, agent.CandidateExclusion{
 				Tool:   tool.Name(),
 				Reason: "the correction tool allowance is spent; answer from the evidence already observed",
 			})
 		}
-		candidates.Tools = kept
-		candidates.AnswerOnly = len(kept) == 0
+		candidates.Tools = nil
+		candidates.AnswerOnly = true
 		suff.Next = nil
 	}
 
@@ -929,11 +920,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		// The allowance is enforced before execution. State the consequence,
 		// not the control-plane counter: a model told how many calls remain
 		// spends reasoning on the budget instead of the evidence.
-		if len(agent.OpenPlanItems(candidates.Tools)) > 0 {
-			state += "The repair window is closed. Reconcile the plan, then answer from the evidence already observed; qualify or remove any claim that remains unsupported.\n"
-		} else {
-			state += "The repair window is closed. Answer from the evidence already observed; qualify or remove any claim that remains unsupported.\n"
-		}
+		state += "The repair window is closed. Answer from the evidence already observed; qualify or remove any claim that remains unsupported.\n"
 	}
 	if len(advice.Hints) > 0 {
 		state = appendExperienceHints(state, advice.Hints, options.StateBlockBytes)
@@ -999,6 +986,11 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		report.Conclusion = &conclusion
 	}
 	report.Facets = facetReportRows(suff.Facets)
+	for _, status := range suff.Facets {
+		if status.State == FacetUnresolved {
+			report.UnresolvedFacets = append(report.UnresolvedFacets, status.Key)
+		}
+	}
 	if suff.RequiredFacets > 0 {
 		report.FacetCoverage = fmt.Sprintf("%d/%d", suff.SatisfiedFacets, suff.RequiredFacets)
 	}
@@ -1036,7 +1028,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		Refusals: failures.Refusals,
 		Report:   report,
 	}
-	if p.conclusionTurns >= MaxConclusionObservationTurns &&
+	if p.conclusionTurns >= ConclusionObservationAllowance(shape) &&
 		len(suff.Missing) == 1 && suff.Missing[0] == "investigation_conclusion" {
 		// Force the terminal action after the bounded evidence window. The
 		// tool is in the offered set; choosing it is a control-plane

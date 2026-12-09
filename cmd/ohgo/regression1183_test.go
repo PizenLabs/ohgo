@@ -163,7 +163,7 @@ func TestRegression1183FirstPassIsNotBlockedBeforeTheChange(t *testing.T) {
 			lastReport.Stage, lastReport.Missing, lastReport)
 	}
 	outcome := projectRun(nil, turns, intent, nil, nil, false, lastReport.EvidenceReview(),
-		lastReport.Provenance, loop.LastMutation(), lastReport.Unresolved, lastReport.VerificationLimited)
+		lastReport.Provenance, loop.LastMutation(), lastReport.Unresolved, lastReport.UnresolvedFacets, lastReport.VerificationLimited)
 	if outcome.State != runNeedsReview {
 		t.Fatalf("outcome = %s (%s), want review for the missing pre-change observation", outcome.State, outcome.Reason)
 	}

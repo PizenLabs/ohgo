@@ -156,3 +156,37 @@ func TestConcludePlaceholderEvidenceRemainsProgress(t *testing.T) {
 		t.Fatalf("details = %+v, want a progress observation", result.Details)
 	}
 }
+
+// The control plane's conclusion window is closed: a progress observation
+// cannot satisfy the requirement and must not spend the turn the answer needs.
+func TestConcludeRejectsProgressAtTheClosedWindow(t *testing.T) {
+	result := NewConcludeTool().Execute(agent.Context{
+		Ctx:             context.Background(),
+		ConclusionFinal: true,
+	}, map[string]any{
+		"verdict":  "UNRESOLVED",
+		"status":   "IN_PROGRESS",
+		"evidence": "the failing test points at store.Save",
+	})
+	if !result.IsError || !strings.Contains(result.Text, "status FINAL is required") {
+		t.Fatalf("result = %+v, want the closed-window refusal", result)
+	}
+}
+
+// A FINAL call whose own uncertainty says the investigation is still open is
+// downgraded to progress. At the closed window that downgrade is refused, so
+// the model must record UNRESOLVED with the remaining gap instead.
+func TestConcludeRejectsProvisionalFinalAtTheClosedWindow(t *testing.T) {
+	result := NewConcludeTool().Execute(agent.Context{
+		Ctx:             context.Background(),
+		ConclusionFinal: true,
+	}, map[string]any{
+		"verdict":     "UNRESOLVED",
+		"status":      "FINAL",
+		"evidence":    "store.Save is the likely defect",
+		"uncertainty": "the investigation is still in progress",
+	})
+	if !result.IsError || !strings.Contains(result.Text, "status FINAL is required") {
+		t.Fatalf("result = %+v, want the closed-window refusal", result)
+	}
+}

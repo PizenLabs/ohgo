@@ -858,3 +858,58 @@ func TestReconcileObservationRepairsTheRecordedLayoutSession(t *testing.T) {
 		t.Fatalf("reconciled = ambiguous:%v behavioral:%v changed:%v", reconciled.Ambiguous, reconciled.BehavioralObjective, changed)
 	}
 }
+
+// A symbol named as the result or replacement of a change is context, not a
+// second declaration that must change. Otherwise "change Save to return
+// ErrEmpty" is unsatisfiable: the fix is correct, but ErrEmpty is unchanged.
+func TestBuildIntentContractDoesNotRequireContextSymbolsToChange(t *testing.T) {
+	contract := BuildIntentContract("Change Store.Save to reject empty values with ErrEmpty and verify the change with the project test suite.")
+	var symbols []string
+	operations := map[string]ChangeOp{}
+	for _, change := range contract.ExpectedChanges {
+		if change.Target.Kind == TargetSymbol {
+			symbols = append(symbols, change.Target.Value)
+			operations[change.Target.Value] = change.Operation
+		}
+	}
+	if !reflect.DeepEqual(symbols, []string{"Store.Save"}) {
+		t.Fatalf("symbol targets = %v, want only Store.Save", symbols)
+	}
+	if operations["Store.Save"] != ChangeModify {
+		t.Fatalf("Store.Save operation = %s, want modify", operations["Store.Save"])
+	}
+}
+
+// A direct mutation verb keeps a symbol even when the following clause uses a
+// connector; the connector filter must not erase the requested target.
+func TestBuildIntentContractKeepsDirectSymbolBeforeConnector(t *testing.T) {
+	contract := BuildIntentContract("Fix the issue with Store.Save.")
+	found := false
+	for _, target := range contract.Targets {
+		if target.Kind == TargetSymbol && target.Value == "Store.Save" {
+			found = true
+			if got := contract.OperationFor(target); got != ChangeModify {
+				t.Fatalf("Store.Save operation = %s, want modify", got)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("a direct symbol target after a connector was discarded")
+	}
+}
+
+// "Trace the flow ... each hop" is a request for an observed chain, not a
+// generic overview. The answer contract must carry the flow facet so a refusal
+// or a source-only guess cannot complete it.
+func TestBuildIntentContractRequiresFlowForTraceHops(t *testing.T) {
+	intent := BuildIntentContract("Trace the flow from Handler.ServeHTTP to Store.Save. List each hop with file and line.")
+	found := false
+	for _, facet := range intent.RequiredFacets {
+		if facet.Facet == FacetFlow {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("required facets = %+v, want the flow facet", intent.RequiredFacets)
+	}
+}

@@ -131,6 +131,12 @@ func (t *ConcludeTool) Execute(ctx agent.Context, args map[string]any) agent.Res
 	if status == "FINAL" && contract.IsProvisionalConclusion(evidence, uncertainty) {
 		status = "IN_PROGRESS"
 	}
+	if ctx.ConclusionFinal && status != "FINAL" {
+		return requestError(agent.ToolFailureInvalidArgument,
+			"the investigation conclusion window is closed; status FINAL is required. "+
+				"Record the verdict and the evidence already observed; use UNRESOLVED with the "+
+				"remaining material gap if the verdict cannot be established.")
+	}
 	// ANSWERED is a verdict about the evidence, not the user's answer. The
 	// result must not be labelled "answer": a model that reads its own
 	// conclusion as the deliverable then produces a one-line acknowledgement
