@@ -107,3 +107,16 @@ func TestCodeClaimIgnoresProseAdjectiveBeforeProp(t *testing.T) {
 		t.Fatalf("prose quantifier was treated as an identifier: %+v", issues)
 	}
 }
+
+// A method called on a field is not a member of the containing type. The
+// Handler declaration has svc; Commit is declared on service.Service.
+func TestCodeClaimDoesNotAttributeCalledMethodToContainer(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{
+		readOutcome("api/http.go",
+			"package api\ntype Handler struct{ svc *service.Service }\nfunc (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.svc.Commit(r.URL.Query().Get(\"value\")) }\n"),
+	}}}
+	answer := "The `Handler` has an `svc` field of type `*service.Service`; it calls `Commit` on that field."
+	if issues := claimScopeIssues(answer, turns); len(issues) != 0 {
+		t.Fatalf("a method called on a field was attributed to the container: %+v", issues)
+	}
+}

@@ -561,3 +561,21 @@ func TestMixedClaimSentenceRetainsEveryCode(t *testing.T) {
 		t.Fatal("a mixed answer with an unsupported half completed")
 	}
 }
+
+// A source-level query read is not a runtime queue/IO claim. The behavior audit
+// must not reject "reads from the request query" when the source names that
+// exact read, while a queue read still needs its own observation.
+func TestRequestQueryReadIsNotAnUnsupportedRuntimeBehavior(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{
+		claimRead("api/http.go",
+			"func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.svc.Commit(r.URL.Query().Get(\"value\")) }", 20),
+	}}}
+	answer := "Handler.ServeHTTP reads from the request query at api/http.go:17."
+	if codes := evidenceCodes(t, turns, answer); codes["unsupported_implementation_claim"] {
+		t.Fatalf("a source-level request read was audited as unsupported runtime behavior: %+v", codes)
+	}
+	queue := "The worker reads from the queue."
+	if codes := evidenceCodes(t, nil, queue); !codes["unsupported_implementation_claim"] {
+		t.Fatalf("a queue read without observation was accepted: %+v", codes)
+	}
+}

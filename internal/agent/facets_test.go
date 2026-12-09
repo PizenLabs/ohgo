@@ -314,3 +314,42 @@ func TestProjectedLimitationAcceptsPartialCallerList(t *testing.T) {
 		t.Fatalf("a partial caller list with a projected limitation was reviewed: %s", assessment.Reason())
 	}
 }
+
+// A refusal that asks the user to paste source is not a traced flow. The flow
+// deliverable must be reported from observations, not deferred back to the user.
+func TestRequiredFlowFacetRejectsAccessRefusal(t *testing.T) {
+	intent := facetIntent(contract.FacetFlow)
+	answer := "I can't trace that call path in this turn: no repository tools are available here. If you paste the relevant files, I can walk the path hop by hop."
+	assessment := AssessRequiredFacets(intent, facetTurns(answer), answer)
+	if assessment.Pass() || !strings.Contains(assessment.Reason(), "unverified") {
+		t.Fatalf("access refusal = %+v, want an unverified-flow review", assessment)
+	}
+}
+
+// A traced chain with source coordinates satisfies the flow deliverable.
+func TestRequiredFlowFacetAcceptsObservedChain(t *testing.T) {
+	intent := facetIntent(contract.FacetFlow)
+	answer := "Flow: Handler.ServeHTTP at api/http.go:17 calls Service.Commit at service/service.go:12, which calls Store.Save at store/store.go:12."
+	if assessment := AssessRequiredFacets(intent, facetTurns(answer), answer); !assessment.Pass() {
+		t.Fatalf("observed flow was reviewed: %s", assessment.Reason())
+	}
+}
+
+// "No tests were executed" is a statement about execution, not a claim that the
+// repository contains no tests. A run that observed test declarations must not
+// turn that limitation into a contradiction.
+func TestNoTestsExecutedIsNotATestInventoryAbsence(t *testing.T) {
+	intent := facetIntent(contract.FacetTests)
+	turns := facetTurns("", ToolOutcome{
+		CallID: "structure-1", ToolName: "structure",
+		Result: Result{Text: "tests: 12\n", Details: map[string]any{"tests": 12}},
+	})
+	answer := "No tests were executed (ASK is read-only), so pass/fail is reasoned from source."
+	if assessment := AssessRequiredFacets(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("an execution limitation was treated as a test-inventory absence: %s", assessment.Reason())
+	}
+	absence := "No tests exist in this repository."
+	if assessment := AssessRequiredFacets(intent, turns, absence); assessment.Pass() {
+		t.Fatal("a false test-inventory absence was accepted")
+	}
+}

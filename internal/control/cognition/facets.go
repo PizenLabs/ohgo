@@ -86,7 +86,9 @@ func deriveRequiredFacets(shape TaskShape, intent contract.IntentContract) []Fac
 		return nil
 	}
 	normalized := " " + normalizeWords(shape.Objective) + " "
-	if !explicitRelationshipIntent(normalized) {
+	behavior := behaviorRequest(normalized) && namedSymbolTarget(intent.Targets) && !shape.BroadRepositoryAnalysis
+	relationship := explicitRelationshipIntent(normalized)
+	if !behavior && !relationship {
 		return nil
 	}
 	// A definition question such as "what is an interface?" is general
@@ -104,6 +106,13 @@ func deriveRequiredFacets(shape TaskShape, intent contract.IntentContract) []Fac
 		}
 		out = append(out, FacetRequirement{Facet: facet, Key: FacetKey(facet), Reason: reason})
 	}
+	if behavior {
+		add(FacetTarget, "an explanation of a symbol must identify the symbol whose behavior is being explained")
+		add(FacetImplementation, "an explanation of what a symbol does needs its implementation source, not only a declaration")
+	}
+	if !relationship {
+		return out
+	}
 	add(FacetTarget, "a relationship question must identify the entity or module whose edges are being traced")
 	add(FacetRelationship, "a dependency, call, import, reference, or implementation claim needs an observed structural edge; lexical co-occurrence is not a relationship")
 	if containsAnyPhrase(normalized, []string{
@@ -116,11 +125,34 @@ func deriveRequiredFacets(shape TaskShape, intent contract.IntentContract) []Fac
 	if containsAnyPhrase(normalized, []string{
 		" request flow ", " data flow ", " data flows ", " call flow ", " control flow ",
 		" execution flow ", " call path ", " call chain ", " call graph ",
+		" trace the flow ", " trace flow ", " flow from ", " each hop ", " hop by hop ",
 		" reaches ", " reach ", " end-to-end ", " end to end ",
 	}) {
 		add(FacetFlow, "a flow claim needs an observed call/reference chain, not only a file name or documentation statement")
 	}
 	return out
+}
+
+// namedSymbolTarget reports whether the request names a code symbol rather
+// than only a document or directory. A broad repository account that mentions
+// "behavior" is not a request to explain one symbol's implementation.
+func namedSymbolTarget(targets []contract.Target) bool {
+	for _, target := range targets {
+		if target.Kind == contract.TargetSymbol {
+			return true
+		}
+	}
+	return false
+}
+
+// behaviorRequest reports a request for what a named symbol does, rather than
+// merely where it is declared. A declaration coordinate is not an explanation
+// of behavior; the implementation body is the producing observation.
+func behaviorRequest(normalized string) bool {
+	return containsAnyPhrase(normalized, []string{
+		" explain ", " describe ", " what does ", " what do ", " how does ", " how do ",
+		" behavior ", " behaviour ", " responsible for ",
+	})
 }
 
 // definitionQuestion reports a general-knowledge definition shape. It is used
@@ -149,7 +181,9 @@ func explicitRelationshipIntent(normalized string) bool {
 		" interface ", " interfaces ", " adapter ", " adapters ",
 		" impact ", " affected ",
 		" request flow ", " data flow ", " call flow ", " control flow ",
-		" execution flow ", " call path ", " end-to-end ", " end to end ",
+		" execution flow ", " call path ", " call chain ", " call graph ",
+		" trace the flow ", " trace flow ", " flow from ", " each hop ", " hop by hop ",
+		" end-to-end ", " end to end ",
 		" reaches ", " reach ",
 	})
 }

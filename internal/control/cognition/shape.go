@@ -958,7 +958,8 @@ func needsRelationshipNavigation(objective string) bool {
 		"interface", "interfaces", "implementation", "implements", "adapter", "adapters",
 		"model context protocol", "request flow", "data flow",
 		"call flow", "control flow", "execution flow", "call path",
-		"call chain", "reaches", "end-to-end", "end to end",
+		"call chain", "trace the flow", "flow from", "each hop", "hop by hop",
+		"reaches", "end-to-end", "end to end",
 	} {
 		if strings.Contains(normalized, " "+phrase+" ") {
 			return true

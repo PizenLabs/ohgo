@@ -372,3 +372,54 @@ func TestCallFlowPhraseRequiresFlowFacet(t *testing.T) {
 	shape := relationshipFacetShape(t, "Trace the call flow from Handler.ServeHTTP to Store.Save.")
 	requireNeed(t, shape, FacetKey(FacetFlow), true)
 }
+
+// The exact trace wording names a flow even though it does not contain the
+// literal phrase "request flow". A source-only answer must not close it.
+func TestTraceFlowFromToRequiresFlowFacet(t *testing.T) {
+	shape := relationshipFacetShape(t,
+		"Trace the flow from Handler.ServeHTTP to Store.Save. List each hop with file and line.")
+	for _, facet := range []EvidenceFacet{FacetTarget, FacetRelationship, FacetFlow} {
+		requireNeed(t, shape, FacetKey(facet), true)
+	}
+	empty := EvaluateSufficiency(shape, NewEvidenceState(), ExecutionState{}, false)
+	if empty.State != Insufficient {
+		t.Fatalf("empty verdict = %+v, want INSUFFICIENT", empty)
+	}
+	withCall := claimState(t, shape, structuralRelationsOutcome("structure-1",
+		map[string]any{"from": "Handler.ServeHTTP", "to": "Service.Commit", "kind": "CALLS"},
+	))
+	suff := EvaluateSufficiency(shape, withCall, ExecutionState{}, false)
+	if status, _ := facetStatusFor(suff, FacetFlow); status.State != FacetSatisfied {
+		t.Fatalf("flow facet = %+v, want SATISFIED with a call edge", status)
+	}
+}
+
+// "Explain what Service.Commit does" asks for behavior, not a declaration.
+// A symbol lookup that only reports the declaration coordinate must not open
+// the answer boundary; the implementation body must be observed.
+func TestExplainSymbolRequiresImplementationSource(t *testing.T) {
+	_, shape := regressionShape("Explain what Service.Commit does.", RepositoryFacts{Go: true})
+	requireNeed(t, shape, FacetKey(FacetTarget), true)
+	requireNeed(t, shape, FacetKey(FacetImplementation), true)
+
+	empty := EvaluateSufficiency(shape, NewEvidenceState(), ExecutionState{}, false)
+	if empty.State != Insufficient {
+		t.Fatalf("empty verdict = %+v, want INSUFFICIENT", empty)
+	}
+	declaration := symbolEvidence("symbols-1", "Service.Commit", "service/service.go")
+	declared := claimState(t, shape, declaration)
+	suff := EvaluateSufficiency(shape, declared, ExecutionState{}, false)
+	if suff.State == Sufficient {
+		t.Fatalf("a declaration-only observation closed a behavior explanation: %+v", suff)
+	}
+	if status, _ := facetStatusFor(suff, FacetImplementation); status.State != FacetMissing {
+		t.Fatalf("implementation facet = %+v, want MISSING without source", status)
+	}
+	withSource := claimState(t, shape, declaration,
+		readEvidenceForTest("read-1", "service/service.go",
+			"package service\nfunc (s *Service) Commit(v string) error { return s.store.Save(v) }\n"))
+	suff = EvaluateSufficiency(shape, withSource, ExecutionState{}, false)
+	if suff.State != Sufficient || suff.Stage != StageAnswer {
+		t.Fatalf("declaration plus source = %+v, want SUFFICIENT/answer", suff)
+	}
+}

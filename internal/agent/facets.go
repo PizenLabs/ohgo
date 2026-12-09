@@ -86,6 +86,8 @@ var facetTermPatterns = map[contract.Facet]*regexp.Regexp{
 		`(?i)\b(?:architecture|major\s+components?|components?|structure)\b`),
 	contract.FacetImpact: regexp.MustCompile(
 		`(?i)\b(?:impact|affected|downstream|ripple|what\s+else\s+(?:breaks|changes))\b`),
+	contract.FacetFlow: regexp.MustCompile(
+		`(?i)\b(?:flow|hops?|call\s+path|call\s+chain|steps?)\b`),
 }
 
 // facetUnresolvableByRun reports whether the run established that the requested
@@ -136,7 +138,8 @@ func facetUnresolvableByRun(facet contract.RequiredFacet, turns []Turn) bool {
 func facetDependsOnStructuralEdge(facet contract.Facet) bool {
 	switch facet {
 	case contract.FacetCallSites, contract.FacetCallers, contract.FacetReferences,
-		contract.FacetImporters, contract.FacetDependencies, contract.FacetImpact:
+		contract.FacetImporters, contract.FacetDependencies, contract.FacetImpact,
+		contract.FacetFlow:
 		return true
 	default:
 		return false
@@ -169,6 +172,9 @@ var facetUncertaintyPattern = regexp.MustCompile(
 		`not\s+establish(?:ed|es)?|did\s+not\s+establish|does\s+not\s+establish|` +
 		`not\s+confirmed|not\s+determined|undetermined|unknown|unclear|no\s+data|` +
 		`not\s+inspected|not\s+checked|not\s+probed|not\s+queried|not\s+evaluated|` +
+		`(?:can't|cannot|could\s+not|couldn't|unable\s+to)\s+(?:trace|access|read|inspect)|` +
+		`\b(?:paste|provide|share)\s+(?:the\s+)?(?:relevant\s+)?(?:files?|code|source)\b|` +
+		`\bno\s+(?:repository\s+)?(?:tools?|access|codebase)\b|` +
 		`insufficient\s+evidence|unable\s+to\s+(?:verify|determine|establish|inspect)|` +
 		`remain(?:s|ed)?\s+(?:unverified|unknown|unclear|open)|` +
 		`only\s+\d+\s+of\s+\d+|not\s+individually|not\s+fully\s+(?:expanded|listed|reported|identified|verified)|` +
@@ -181,6 +187,13 @@ var facetUncertaintyPattern = regexp.MustCompile(
 var facetAbsencePattern = regexp.MustCompile(
 	`(?i)\b(?:no|zero|0)\s+(?:direct\s+|indirect\s+|static\s+)?(?:callers?|references?|call\s+sites?|importers?|tests?|dependencies)\b|` +
 		`\b(?:callers?|references?|call\s+sites?|importers?|tests?|dependencies)\s*[:=]\s*0\b`)
+
+// facetExecutionOnlyAbsencePattern separates "no tests were executed" from
+// "no tests exist". The first is a statement about the run's actions, not about
+// the repository inventory, so a positive test count does not contradict it.
+var facetExecutionOnlyAbsencePattern = regexp.MustCompile(
+	`(?i)\b(?:no|zero|0)\s+(?:direct\s+|indirect\s+|static\s+)?(?:tests?|call\s+sites?|references?)\s+` +
+		`(?:were|was|are|is|have|has|had)?\s*(?:executed|run|performed|invoked)\b`)
 
 // facetCountPattern extracts a positive relationship count from tool output.
 var facetCountPattern = regexp.MustCompile(
@@ -453,6 +466,9 @@ func facetContradiction(facet contract.RequiredFacet, answer string, turns []Tur
 	}
 	claimedAbsent := false
 	for _, sentence := range facetSentences(pattern, answer) {
+		if facetExecutionOnlyAbsencePattern.MatchString(sentence) {
+			continue
+		}
 		if facetAbsencePattern.MatchString(sentence) && !facetUncertaintyPattern.MatchString(sentence) {
 			claimedAbsent = true
 			break

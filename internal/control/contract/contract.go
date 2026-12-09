@@ -443,6 +443,8 @@ const (
 	FacetArchitecture Facet = "architecture"
 	// FacetImpact is the direct and indirect effect of a change.
 	FacetImpact Facet = "impact"
+	// FacetFlow is an observed call or reference chain between named hops.
+	FacetFlow Facet = "flow"
 )
 
 // RequiredFacet is one facet with the subject the request named, when any.
@@ -465,6 +467,8 @@ func (f Facet) Label() string {
 		return "entry points"
 	case FacetDependencies:
 		return "dependencies"
+	case FacetFlow:
+		return "flow"
 	default:
 		return string(f)
 	}

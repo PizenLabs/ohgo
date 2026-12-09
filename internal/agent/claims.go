@@ -130,7 +130,7 @@ var (
 		`fulfil(?:l(?:s|ing)?)?\b|` +
 		`call(?:s|ing)?\s+(?:the\s+)?[a-z0-9_-]+\s+(?:service|api|endpoint)\b|` +
 		`send(?:s|ing)?\s+(?:an?\s+)?(?:request|event|message)\s+to\b|` +
-		`read(?:s|ing)?\s+from\b|` +
+		`read(?:s|ing)?\s+from\s+(?:the\s+)?(?:queue|topic|stream|message|broker|kafka|database|db|cache|api|service|endpoint|socket|file)s?\b|` +
 		`writ(?:e|es|ing)?\s+to\b|` +
 		`auto[- ]?appl(?:y|ies|ied|ying)\b|` +
 		`execut(?:e|es|ing)?\s+(?:the\s+)?(?:job|task|command|process|query|migration|workflow|pipeline|handler|request)\b|` +
