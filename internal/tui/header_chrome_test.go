@@ -270,13 +270,13 @@ func TestHeaderWithVersionFitsAcrossWidths(t *testing.T) {
 func TestGreetingAddressRendersBold(t *testing.T) {
 	fp := forcedPalette()
 	chrome := ChromeFor(ThemeDark)
-	bare := "OHGO   Good evening, Jack."
+	bare := "ohgo   Good evening, Jack."
 	if styled := styleIdentityLine(bare, fp, chrome); !strings.Contains(styled, fp.Title.Render("   Good evening, Jack.")) {
 		t.Errorf("bare title = %q, want the address in the title role", ansi.Strip(styled))
 	}
-	boxed := "│ OHGO   Good evening, Jack. │"
+	boxed := "│ ohgo   Good evening, Jack. │"
 	styled := styleIdentityLine(boxed, fp, chrome)
-	if !strings.Contains(styled, fp.Title.Render("OHGO")) {
+	if !strings.Contains(styled, fp.Title.Render("ohgo")) {
 		t.Errorf("boxed title = %q, want the brand in the title role", ansi.Strip(styled))
 	}
 	if !strings.Contains(styled, fp.Title.Render("   Good evening, Jack. ")) {
@@ -298,13 +298,13 @@ func TestGreetingTitleIgnoresMidRowBrand(t *testing.T) {
 	fp := forcedPalette()
 	chrome := ChromeFor(ThemeDark)
 	for _, line := range []string{
-		"│ workspace  ~/OHGOlabs │",
-		"│ model      OHGOx      │",
+		"│ workspace  ~/ohgolabs │",
+		"│ model      ohgox      │",
 	} {
 		if greetingBrandIndex(line) >= 0 {
 			t.Errorf("brand index matched mid-row content: %q", line)
 		}
-		if styled := styleIdentityLine(line, fp, chrome); strings.Contains(styled, fp.Title.Render("OHGO")) {
+		if styled := styleIdentityLine(line, fp, chrome); strings.Contains(styled, fp.Title.Render("ohgo")) {
 			t.Errorf("row = %q, want no title styling on brand-like content", ansi.Strip(styled))
 		}
 	}
