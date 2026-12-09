@@ -26,7 +26,7 @@ func TestIdentitySurfaceKeepsSemanticsAcrossWidths(t *testing.T) {
 	facts := identityTestFacts()
 	for _, width := range []int{120, 85, 50, 30} {
 		out := RenderIdentitySurface(facts, width)
-		for _, want := range []string{"OHGO", "Good evening,", "Jack.", "ASK", "BUILD", "FUZZ", "$sup"} {
+		for _, want := range []string{"ohgo", "Good evening,", "Jack.", "ASK", "BUILD", "FUZZ", "$sup"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("width %d: surface lacks %q:\n%s", width, want, out)
 			}
@@ -116,7 +116,7 @@ func TestIdentitySurfaceSpansTheFullWidth(t *testing.T) {
 	const width = 120
 	out := RenderIdentitySurface(identityTestFacts(), width)
 	lines := strings.Split(out, "\n")
-	for _, want := range []string{"┌", "└", "quickstart", "OHGO"} {
+	for _, want := range []string{"┌", "└", "quickstart", "ohgo"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("panel lacks %q:\n%s", want, out)
 		}
@@ -159,7 +159,7 @@ func TestIdentitySurfaceWidthNeverOverflows(t *testing.T) {
 // is the top bar's fact, so the welcome box never brands a version.
 func TestIdentitySurfaceFrameTitlesTheQuickstart(t *testing.T) {
 	out := RenderIdentitySurface(identityTestFacts(), 120)
-	for _, want := range []string{"OHGO", identityFrameLegend} {
+	for _, want := range []string{"ohgo", identityFrameLegend} {
 		if !strings.Contains(out, want) {
 			t.Errorf("wide surface lacks %q in its frame:\n%s", want, out)
 		}

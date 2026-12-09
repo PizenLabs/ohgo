@@ -46,7 +46,7 @@ const identityFrameLegend = "quickstart"
 
 // identityBrandText is the single-line product mark. The header carries it in
 // the High Focus title role.
-const identityBrandText = "OHGO"
+const identityBrandText = "ohgo"
 
 // The composer's placeholder rotation. Each pool groups hints by the
 // interaction they belong to, so the hint a user sees is relevant to the
