@@ -257,6 +257,11 @@ type RepositoryFacts struct {
 	Make       bool     `json:"make,omitempty"`
 	Markers    []string `json:"markers,omitempty"`
 	RootFiles  int      `json:"rootFiles,omitempty"`
+	// SourceFiles names the text sources the bounded probe found, root first.
+	// It is projection hint data, never evidence: a model-facing "read this
+	// next" line can name a real file instead of asking a weak model to plan a
+	// survey, while the evidence gate still requires the actual read.
+	SourceFiles []string `json:"sourceFiles,omitempty"`
 	// RootError is the root enumeration failure, when the process may stat the
 	// workspace but not list it (a macOS TCC denial reports "operation not
 	// permitted" for readdir while stat succeeds). It is not a hint about the
@@ -377,6 +382,15 @@ func ProbeFacts(root string) RepositoryFacts {
 		facts.RootError = bound(err.Error(), 200)
 	}
 	sort.Strings(facts.Markers)
+	if len(facts.SourceFiles) > 0 {
+		sort.SliceStable(facts.SourceFiles, func(i, j int) bool {
+			left, right := strings.Count(facts.SourceFiles[i], "/"), strings.Count(facts.SourceFiles[j], "/")
+			if left != right {
+				return left < right
+			}
+			return facts.SourceFiles[i] < facts.SourceFiles[j]
+		})
+	}
 	return facts
 }
 
@@ -414,8 +428,16 @@ func probeSourceEntries(root, rel string, depth int, facts *RepositoryFacts, see
 		}
 		seen[childRel] = true
 		probeFileName(name, facts)
+		if len(facts.SourceFiles) < maxProbeSourceFiles && agent.IsTextFilePath(name) {
+			facts.SourceFiles = append(facts.SourceFiles, childRel)
+		}
 	}
 }
+
+// maxProbeSourceFiles bounds the hint the probe carries. The list is ordered
+// root-first by the walk, so the truncation keeps the files a project entry
+// point is most likely to live beside.
+const maxProbeSourceFiles = 24
 
 func probeFileName(name string, facts *RepositoryFacts) {
 	lower := strings.ToLower(name)

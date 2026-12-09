@@ -858,3 +858,35 @@ func TestBashRefusesWorktreeDiscard(t *testing.T) {
 		t.Fatalf("error = %q, want the discard reason", result.Text)
 	}
 }
+
+// A past-the-end offset must name the correction and a real alternative. The
+// live small-model failure repeated the same out-of-range offset on the same
+// file; "396 lines" alone gave it nothing to change.
+func TestReadToolPastEndNamesCorrectionAndSibling(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "index.html"), []byte("<html></html>\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "styles.css"), []byte("body{margin:0}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "logo.png"), []byte("not really a png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	result := NewReadTool(root).Execute(testContext(), map[string]any{
+		"path":   "index.html",
+		"offset": 6.0, // past the single line, inside the byte size
+	})
+	if !result.IsError {
+		t.Fatal("expected an error for an offset past the end of the file")
+	}
+	for _, want := range []string{"past the end", "1 lines", "offset=1", "other files here", "styles.css"} {
+		if !strings.Contains(result.Text, want) {
+			t.Errorf("error = %q, want it to contain %q", result.Text, want)
+		}
+	}
+	if strings.Contains(result.Text, "logo.png") {
+		t.Errorf("error = %q, want only text siblings named", result.Text)
+	}
+}

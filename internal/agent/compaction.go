@@ -448,10 +448,18 @@ func NeedsCompaction(m RequestMeasurement) bool {
 // estimate never sees. A large MCP surface can consume a meaningful fraction
 // of a small window, so the predictive trigger counts it explicitly.
 func EstimateToolTokens(tools []Tool) int {
+	return EstimateToolTokensFor(tools, false)
+}
+
+// EstimateToolTokensFor measures the tool surface in the same form the request
+// will send it. A local model receives compact descriptions, so measuring the
+// full prose would overstate the fixed overhead and spend the window
+// adaptation on tokens the provider never sees.
+func EstimateToolTokensFor(tools []Tool, compact bool) int {
 	if len(tools) == 0 {
 		return 0
 	}
-	data, err := json.Marshal(Specs(tools))
+	data, err := json.Marshal(SpecsFor(tools, compact))
 	if err != nil {
 		// A tool spec that cannot be serialized is a construction bug, not a
 		// measurement failure. Fall back to names so the estimate errs low but

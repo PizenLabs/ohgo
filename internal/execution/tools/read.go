@@ -142,7 +142,8 @@ func (t *ReadTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	// An empty file has no line to page to and keeps its own "is empty"
 	// result below; a non-regular file's size says nothing about its content.
 	if info.Mode().IsRegular() && info.Size() > 0 && int64(offset) > info.Size() {
-		return argumentError("offset %d is past the end of %q (%d bytes); pass offset=1 to start at the first line", offset, raw, info.Size())
+		return argumentError("offset %d is past the end of %q (%d bytes); pass offset=1 to read from the start%s",
+			offset, raw, info.Size(), siblingHint(path, raw))
 	}
 
 	data, err := os.ReadFile(path)
@@ -175,7 +176,8 @@ func (t *ReadTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	total := len(lines)
 	start := offset - 1
 	if start >= total {
-		return argumentError("offset %d is past the end of %q (%d lines)", offset, raw, total)
+		return argumentError("offset %d is past the end of %q (%d lines); pass offset=1 to read from the start%s",
+			offset, raw, total, siblingHint(path, raw))
 	}
 	end := min(start+limit, total)
 
@@ -208,6 +210,33 @@ func (t *ReadTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			"totalLines": total,
 		},
 	}
+}
+
+// siblingHint names other text files beside a failed target. The read tool
+// already knows the directory; one bounded listing turns a dead end into a
+// concrete alternative without the model planning a survey. It is guidance,
+// never evidence: the sibling still has to be read.
+func siblingHint(resolved, raw string) string {
+	entries, err := os.ReadDir(filepath.Dir(resolved))
+	if err != nil {
+		return ""
+	}
+	base := filepath.Base(resolved)
+	names := make([]string, 0, 3)
+	for _, entry := range entries {
+		if len(names) == 3 {
+			break
+		}
+		name := entry.Name()
+		if name == base || entry.IsDir() || strings.HasPrefix(name, ".") || !agent.IsTextFilePath(name) {
+			continue
+		}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "; other files here: " + joinChoices(names)
 }
 
 // WriteTool writes a file, replacing its contents.
@@ -306,5 +335,17 @@ func (t *WriteTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 			"status":            "success",
 			"mutation_evidence": ev,
 		},
+	}
+}
+
+// joinChoices renders a bounded target list as prose.
+func joinChoices(values []string) string {
+	switch len(values) {
+	case 1:
+		return values[0]
+	case 2:
+		return values[0] + " or " + values[1]
+	default:
+		return strings.Join(values[:len(values)-1], ", ") + ", or " + values[len(values)-1]
 	}
 }

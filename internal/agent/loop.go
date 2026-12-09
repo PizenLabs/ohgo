@@ -1332,6 +1332,12 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// the model's answer instead of a hard block; completion still decides
 	// whether that answer is sufficient.
 	forceAnswer := false
+	// conclusionDeferred records that a terminal conclusion was recorded while
+	// the evidence contract was still open. One corrective turn is allowed so
+	// the runtime can name the missing observation; a second terminal
+	// conclusion answers under the ordinary publication review instead of
+	// deferring forever.
+	conclusionDeferred := false
 	// timeAnswerWindow marks the grant's closing turns, distinct from a
 	// projector that closed the surface earlier after sufficiency.
 	timeAnswerWindow := false
@@ -2216,7 +2222,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		for _, tool := range activeTools {
 			activeByName[tool.Name()] = tool
 		}
-		specs := Specs(activeTools)
+		specs := SpecsFor(activeTools, l.model().Local)
 
 		converted, requestOrigins, err := l.convert(requestMessages, origins)
 		if err != nil {
@@ -2785,10 +2791,20 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			l.planAccepted = false
 		}
 		if finalConclusionRecorded(outcomes) {
-			// The terminal verdict is recorded; answer synthesis is the only
-			// remaining step. Without this, a model that concludes at the last
-			// affordable turn ends the run with a record and no answer.
-			forceAnswer = true
+			// A terminal verdict is a model observation, not proof. When the
+			// control plane still reports an unmet evidence requirement, the
+			// verdict cannot open the answer boundary: forcing prose here only
+			// produces a completion veto after the model has been told the
+			// work is done. One corrective turn lets the projection name the
+			// missing observation; the conclude result names the same gap.
+			// Without the gap hook (an embedder, a bench) the historical
+			// behavior is unchanged.
+			gap := l.evidenceGap()
+			if gap != "" && !conclusionDeferred {
+				conclusionDeferred = true
+			} else {
+				forceAnswer = true
+			}
 		}
 		if len(planGaps) > 0 {
 			for _, outcome := range outcomes {
@@ -4231,6 +4247,7 @@ func (l *Loop) execute(
 		ReadOnly:        decision != nil && decision.ReadOnly,
 		ConclusionMode:  l.cfg.ConclusionMode,
 		ConclusionFinal: forcedConclusion,
+		EvidenceGap:     l.evidenceGap(),
 		Budget:          l.budget,
 		Deadline:        l.deadline(),
 	}
@@ -4843,7 +4860,7 @@ func (l *Loop) measureMessages(messages []Message, window int, c Compaction, pro
 		ContextTokens:        EstimateMessages(messages),
 		ProviderTokens:       l.lastProviderTokens,
 		SystemTokens:         EstimateSystemTokens(system),
-		ToolTokens:           EstimateToolTokens(measureTools),
+		ToolTokens:           EstimateToolTokensFor(measureTools, l.model().Local),
 		TaskStateTokens:      taskTokens,
 		ExpectedOutputTokens: l.expectedOutput(window, c),
 		Window:               window,

@@ -3,6 +3,7 @@ package tools
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
@@ -75,6 +76,19 @@ func NewConcludeTool() *ConcludeTool {
 	return tool
 }
 
+// truncateForTool bounds a control-plane string so one tool result cannot
+// dominate the next request. It is a display bound, not a policy.
+func truncateForTool(text string, limit int) string {
+	if limit <= 0 || len(text) <= limit {
+		return text
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + "…"
+}
+
 // Execute implements agent.Tool.
 func (t *ConcludeTool) Execute(ctx agent.Context, args map[string]any) agent.Result {
 	if err := checkCancelled(ctx.Ctx); err != nil {
@@ -144,6 +158,13 @@ func (t *ConcludeTool) Execute(ctx agent.Context, args map[string]any) agent.Res
 	text := fmt.Sprintf("conclusion: %s\nstatus: %s\n%s", verdict, status, evidence)
 	if status == "IN_PROGRESS" {
 		text = "progress: investigation remains open; this observation alone does not close the action surface or satisfy the conclusion"
+	} else if gap := strings.TrimSpace(ctx.EvidenceGap); gap != "" {
+		// Recording a verdict is not proof, and the control plane may still
+		// hold the answer boundary closed. Saying "produce the final answer"
+		// here told a model the work was done, so it answered prose the
+		// evidence evaluator then withheld. The gap is the actual next step.
+		text += "\n\nThe terminal observation is recorded, but the answer boundary is still closed: " +
+			truncateForTool(gap, 400) + "\nTake the next evidence action it names; do not restate this conclusion or produce the final answer yet."
 	} else {
 		text += "\n\nThe terminal observation is recorded. Answer synthesis is a separate step: " +
 			"produce the final answer from the evidence unless the runtime reports an unresolved investigation target."
