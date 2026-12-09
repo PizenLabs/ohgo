@@ -1025,10 +1025,30 @@ the model said. Two properties keep the loop honest and small:
   dozens of shell transcripts.
 - **Known workspace facts are surfaced before they are re-queried.** The cheap,
   model-free root probe already knows the project's markers, detected
-  languages, and root entry count; the runtime state block carries that bounded
-  line so the model does not spend a tool call rediscovering its own
-  environment. The probe is orientation, never evidence: completion still
-  requires an observation.
+  languages, root entry count, and a bounded list of text sources (root first);
+  the runtime state block carries that bounded line so the model does not spend
+  a tool call rediscovering its own environment. When the evidence holds no
+  source content yet, the block's first guidance line names up to three unread
+  probe files (`UNVERIFIED: no source content observed yet — read X, Y, or Z
+  next`) before the status vocabulary, so a weak model acts on a concrete target
+  instead of narrating `INSUFFICIENT`. The directive is an offer, never
+  evidence: it appears only while a read tool is offered, names no file the
+  evidence already holds, and the read still has to happen. The probe is
+  orientation; completion still requires an observation.
+- **A local model receives the same contract in less prose.** Tool descriptions
+  are cut at the first sentence for a local model (bounded at 220 bytes); the
+  parameter schema is byte-identical to the cloud surface, so no argument
+  meaning changes. The budget measures the compact form the provider actually
+  receives, keeping the window allocation and the request in sync. Measured
+  static cost falls from 9.2k to 7.2k tokens for BUILD, 8.7k to 6.6k for FUZZ,
+  and 5.6k to 4.0k for ASK.
+- **A model's terminal verdict does not outrank an open contract.** A FINAL
+  `conclude`, like any control observation, is a proposal. If the control
+  plane's evidence gap is non-empty, the loop keeps the evidence surface open
+  for one corrective turn instead of forcing prose the completion review will
+  withhold; the `conclude` result names the same gap and the next projection
+  repeats the concrete next observation. A second terminal conclusion answers
+  under the ordinary publication review, so this cannot loop.
 - **A coordinate and a concept are different claims.** A slash compound is not
   a filesystem path by itself. A token with a file extension, a following path
   noun ("directory", "file"), a direct path verb/preposition, or backticks is a
