@@ -2,7 +2,6 @@ package agent
 
 import (
 	"fmt"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -164,12 +163,6 @@ func (l *Loop) answerReviewReason(turns []Turn) string {
 		answer := turns[len(turns)-1].Assistant.Text()
 		reason = strings.TrimSpace(l.cfg.AnswerReview(turns, answer))
 	}
-	if plan := l.planReviewReason(); plan != "" {
-		if reason == "" {
-			return plan
-		}
-		return plan + "; " + reason
-	}
 	if issues := l.answerPlanConformance(turns); len(issues) > 0 {
 		conformance := "the final answer left the accepted plan's claim strength: " +
 			boundRepair(issues[0].Detail, 120) + "; " + boundRepair(issues[0].Action, 120)
@@ -179,80 +172,6 @@ func (l *Loop) answerReviewReason(turns []Turn) string {
 		return reason + "; " + conformance
 	}
 	return reason
-}
-
-// planReviewReason reports an open plan as an answer-boundary correction.
-//
-// The report is a union of the plan owners' own state. It never judges whether
-// the plan was good, complete, or relevant; it only requires each item to reach
-// a terminal disposition before the answer. The wording asks for the work, not
-// for bookkeeping: removing an item the model will not do is the escape hatch,
-// but it must not be presented as the default way to publish an answer.
-func (l *Loop) planReviewReason() string {
-	if l == nil {
-		return ""
-	}
-	items := OpenPlanItems(l.cfg.Tools)
-	if len(items) == 0 {
-		return ""
-	}
-	open := make([]string, 0, len(items))
-	for _, item := range items {
-		// A synthesis item is fulfilled by the answer that is being reviewed.
-		// Requiring the model to mark "conclude the analysis" done before it
-		// may write the conclusion is a chicken-and-egg bound: the model can
-		// only complete the item by answering. Items that still name work
-		// (read, survey, test, verify) remain open and block the answer.
-		if planItemSatisfiedByAnswer(item) {
-			continue
-		}
-		open = append(open, item)
-	}
-	if len(open) == 0 {
-		return ""
-	}
-	return fmt.Sprintf(
-		"the task plan still has %d open item(s) (%s); continue that work before the final answer and mark each item done only when it is complete. Remove an item only when it is no longer required; a blocked item keeps the task open",
-		len(open), boundRepair(strings.Join(open, "; "), 240))
-}
-
-// planSynthesisItemPattern names a plan item whose deliverable is the answer.
-var planSynthesisItemPattern = regexp.MustCompile(`(?i)\b(?:` +
-	`conclude|conclusion|synthesis|synthesi[sz]e|summari[sz]e|summary|` +
-	`final answer|write the answer|report findings|report the findings|explain|` +
-	`present (?:the )?(?:findings|analysis)|deliver (?:the )?(?:answer|analysis)` +
-	`)\b`)
-
-// planWorkItemPattern names an item that still requires an observation or a
-// mutation. Its presence keeps an otherwise synthesis-shaped item open: "read
-// the store and conclude" is still work.
-var planWorkItemPattern = regexp.MustCompile(`(?i)\b(?:` +
-	`read|inspect|survey|search|examine|explore|map|trace|test|verify|run|` +
-	`check|edit|fix|implement|review|investigate|analy[sz]e|collect|gather|` +
-	`compare|validate|benchmark|measure|reproduce|wire|register|update` +
-	`)\b`)
-
-// planItemSatisfiedByAnswer reports whether a plan item can only be completed
-// by publishing the answer.
-func planItemSatisfiedByAnswer(item string) bool {
-	if !planSynthesisItemPattern.MatchString(item) {
-		return false
-	}
-	return !planWorkItemPattern.MatchString(item)
-}
-
-// planContinuationDirective renders the request that follows a final answer
-// withheld by its own open plan. It falls back to the ordinary prose correction
-// so a host that installed only CompletionReviewRequest still gets a
-// continuation turn.
-func (l *Loop) planContinuationDirective(reason string) string {
-	if l == nil {
-		return ""
-	}
-	if directive := completionReviewDirective(l.cfg.PlanContinuationRequest, reason); directive != "" {
-		return directive
-	}
-	return completionReviewDirective(l.cfg.CompletionReviewRequest, reason)
 }
 
 // verificationOutstandingReason reports a repository change the last successful
@@ -490,13 +409,9 @@ func (l *Loop) correctionActionLimit() int {
 
 // correctionToolBudget returns the action allowance for one correction.
 //
-// An explicit CorrectionToolCalls is the host's bound and wins. Otherwise the
-// default scales with the open plan: a continuation with N open items needs
-// enough actions to apply each item and check the result, and a fixed
-// four-action window closed a three-item UI task before its verification.
-// Reads do not consume this allowance, so the scaling covers edits and checks
-// only. The plan-continuation count and the model-turn budget still bound the
-// total work.
+// An explicit CorrectionToolCalls is the host's bound and wins. The default is
+// deliberately independent of model-authored plan state: a stale todo list
+// must not enlarge or shrink an evidence-repair allowance.
 func (l *Loop) correctionToolBudget() int {
 	if l == nil {
 		return DefaultCorrectionToolCalls
@@ -504,13 +419,7 @@ func (l *Loop) correctionToolBudget() int {
 	if l.cfg.CorrectionToolCalls > 0 {
 		return l.cfg.CorrectionToolCalls
 	}
-	budget := DefaultCorrectionToolCalls
-	if open := len(OpenPlanItems(l.cfg.Tools)); open > 0 {
-		if wanted := 2*open + 2; wanted > budget {
-			budget = wanted
-		}
-	}
-	return budget
+	return DefaultCorrectionToolCalls
 }
 
 // completionReviewDirective renders the one correction instruction. An empty
@@ -555,13 +464,6 @@ const MaxAnswerRevisions = 1
 // review names a different claim set (answerRepairKey), so this cannot become a
 // retry loop.
 const MaxAnswerCorrections = 2
-
-// MaxPlanContinuations bounds how many continuation turns an open plan may
-// earn. The plan is the model's own work queue, so a final answer before it is
-// closed is unfinished work the runtime should push back onto the model — but a
-// model that only repeats the answer must not turn that push into a retry loop.
-// Past this bound the answer is refused by the ordinary publication review.
-const MaxPlanContinuations = 2
 
 // blocksPublication reports whether a review's issues are factual claims that
 // must not be published. A review with no claim list is a prose rejection (a

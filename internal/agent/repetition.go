@@ -25,9 +25,9 @@ const MaxRepeatedStatusLines = 4
 const MaxRepeatedProseTurns = 3
 
 // MaxConsecutiveProseTurns is the backstop for distinct filler across turns.
-// It is deliberately larger than MaxRepeatedProseTurns: answer corrections and
-// plan continuations can legitimately produce two or three text-only turns, so
-// only a fourth consecutive tool-free turn is treated as a loop on text alone.
+// It is deliberately larger than MaxRepeatedProseTurns: answer corrections
+// can legitimately produce two or three text-only turns, so only a fourth
+// consecutive tool-free turn is treated as a loop on text alone.
 const MaxConsecutiveProseTurns = 4
 
 // repetitionGuard watches a streamed assistant message for verbatim status
@@ -151,7 +151,7 @@ func statusTextFingerprint(text string) string {
 // result. Combined with the absence of a result cue, it identifies the short
 // "applying …, then re-verifying …" filler a stuck model emits. A substantive
 // answer such as "The project indexes a repository into a graph" has no such
-// marker, so repeating it is bounded by the plan-continuation rules instead of
+// marker, so repeating it is bounded by the answer-correction rules instead of
 // being misread as a status loop.
 var statusProgressPattern = regexp.MustCompile(
 	`(?i)\b(?:now|then|next|continuing|proceeding|working\s+on|` +

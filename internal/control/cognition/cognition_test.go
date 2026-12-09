@@ -741,10 +741,10 @@ func TestRepositoryOverviewAtStageAnswerWithholdsAllTools(t *testing.T) {
 	}
 }
 
-// The answer boundary closes observation, not plan bookkeeping. Withdrawing the
-// plan tool left an open plan frozen after the model had answered, and the
-// durable task then refused completion for work the model could no longer mark.
-func TestAnswerBoundaryKeepsThePlanTool(t *testing.T) {
+// The answer boundary closes observation and bookkeeping. An open plan is
+// guidance, not evidence, so it cannot keep its tool offered after the evidence
+// contract is satisfied and it cannot gate completion.
+func TestAnswerBoundaryWithdrawsThePlanTool(t *testing.T) {
 	shape := BuildShape(contract.IntentContract{
 		Kind:      contract.ObjectiveInformational,
 		Objective: "check this project and analyze what this project is about?",
@@ -773,15 +773,14 @@ func TestAnswerBoundaryKeepsThePlanTool(t *testing.T) {
 		t.Fatalf("sufficiency stage = %s, want answer", suff.Stage)
 	}
 	set := Candidates(shape, evidence, ExecutionState{}, tools, RepositoryFacts{}, suff)
-	if len(set.Tools) != 1 || set.Tools[0].Name() != "todo" {
-		t.Fatalf("offered tools = %+v, want only the plan tool", set.Tools)
+	if len(set.Tools) != 0 {
+		t.Fatalf("offered tools = %+v, want the answer boundary closed", set.Tools)
 	}
 }
 
-// The runtime state names the open plan and the one action left at the answer
-// boundary. A model that only reads "answer from the evidence above" cannot
-// know the durable task will refuse completion for the plan it left open.
-func TestAnswerStateReportsOpenPlanAndReconciliation(t *testing.T) {
+// The runtime state may show an open plan as context, but it must say the plan
+// is guidance and must not instruct the model to reconcile it before answering.
+func TestAnswerStateShowsOpenPlanAsAdvisory(t *testing.T) {
 	shape := BuildShape(contract.IntentContract{
 		Kind:      contract.ObjectiveInformational,
 		Objective: "check this project and analyze what this project is about?",
@@ -803,20 +802,12 @@ func TestAnswerStateReportsOpenPlanAndReconciliation(t *testing.T) {
 	rendered := RenderState(shape, evidence, ExecutionState{}, suff,
 		CandidateSet{Tools: []agent.Tool{plan}}, 0, 0)
 	if !strings.Contains(rendered, "Plan: 2 open item(s)") ||
-		!strings.Contains(rendered, "trace the pipeline") ||
-		!strings.Contains(rendered, "Mark each done, or remove it if you will not do it") {
-		t.Fatalf("state = %q, want the open plan and the reconciliation rule", rendered)
+		!strings.Contains(rendered, "guidance, not a completion gate") {
+		t.Fatalf("state = %q, want the advisory open plan", rendered)
 	}
-	if !strings.Contains(rendered, "Next action: reconcile the plan, then answer") {
-		t.Fatalf("state = %q, want reconciliation named as the next action", rendered)
-	}
-
-	reconciled := plan
-	reconciled.open = nil
-	rendered = RenderState(shape, evidence, ExecutionState{}, suff,
-		CandidateSet{Tools: []agent.Tool{reconciled}}, 0, 0)
-	if !strings.Contains(rendered, "The plan is reconciled and no evidence tool is available") {
-		t.Fatalf("state = %q, want the answer boundary after a reconciled plan", rendered)
+	if strings.Contains(rendered, "reconcile the plan") ||
+		strings.Contains(rendered, "before the final answer") {
+		t.Fatalf("state = %q, still gates the answer on plan bookkeeping", rendered)
 	}
 }
 

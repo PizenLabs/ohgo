@@ -307,12 +307,6 @@ type Config struct {
 	// AnswerRepairs returns a repairable claim, it replaces the prose
 	// CompletionReviewRequest. Empty falls back to the prose directive.
 	RepairRequest string
-	// PlanContinuationRequest is the directive carried when a final answer is
-	// withheld because the model's own plan still has open items. It may
-	// contain {{reason}} and must ask for the remaining work, not for a
-	// rewritten answer. Empty falls back to CompletionReviewRequest, so a host
-	// that installed only the answer-repair seam still gets a continuation.
-	PlanContinuationRequest string
 	// VerificationContinuationRequest is the one bounded continuation carried
 	// when an otherwise publishable answer follows a repository change that
 	// the last successful check did not cover. It may contain {{reason}}. The
@@ -1353,11 +1347,6 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// cannot turn the correction into a retry loop.
 	answerCorrections := 0
 	lastRepairKey := ""
-	// planContinuations bounds the continuation turns an open plan may earn.
-	// It is separate from answerCorrections because the plan is unfinished
-	// work, not a rejected claim set: the same open plan must not be dismissed
-	// as a repeated correction while the model can still act on it.
-	planContinuations := 0
 	correctionPending := false
 	// planPassed records that the pre-prose claim audit accepted a plan for
 	// this run. planAttempts bounds refused plans so a model that cannot
@@ -1367,6 +1356,10 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// claims. The evidence request withholds the plan tool.
 	planPassed := false
 	planAttempts := 0
+	// planInvalidAttempts bounds schema-invalid prepare_answer calls. They are
+	// control-wire failures, not evidence refusals, but repeating one must not
+	// hold the answer boundary open forever.
+	planInvalidAttempts := 0
 	l.acceptedPlan = AnswerPlan{}
 	l.planAccepted = false
 	var planGaps []contract.GroundingIssue
@@ -1578,7 +1571,6 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			return false
 		}
 
-		planReason := l.planReviewReason()
 		reason := l.answerReviewReason(turns)
 		repairs := l.answerRepairs(turns)
 		if strings.Contains(reason, withheldDraftReviewReason) {
@@ -1603,39 +1595,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 
 		if reason != "" {
 			key := answerRepairKey(repairs, reason)
-			// An open plan is unfinished work, not a rejected claim set. A
-			// final answer before it closes gets a continuation turn that
-			// names the remaining items, with its own bound: admitting it
-			// through the claim-repair key would refuse the second identical
-			// answer while the model can still act. The action allowance starts
-			// over because the continuation is expected to spend calls on work
-			// the runtime has not seen yet, not on re-reading the evidence.
-			if planReason != "" {
-				if planContinuations < MaxPlanContinuations && len(turns) < l.cfg.MaxTurns {
-					if directive := l.planContinuationDirective(reason); directive != "" {
-						if haveDraft {
-							draft.State = AnswerDraftSuperseded
-							ledger.supersede(draft.Version)
-							last.Draft = &draft
-						}
-						supersede()
-						l.noteRejected()
-						l.correctionCalls.Store(0)
-						l.correctionLimit.Store(int64(l.correctionToolBudget()))
-						planContinuations++
-						correctionPending = true
-						correctionDirective = directive
-						l.correctionActive.Store(true)
-						finish()
-						return false
-					}
-				}
-				// The continuation allowance is spent or the host authorized
-				// no continuation. Prose cannot close an open plan, and the
-				// claim-repair key would name the same unresolved plan, so the
-				// answer is refused rather than handed another correction that
-				// cannot change the plan state.
-			} else if conformanceOnly(repairs, l.hostAnswerReviewReason(turns)) {
+			if conformanceOnly(repairs, l.hostAnswerReviewReason(turns)) {
 				// The plan already fixed the claim's evidence class. Nothing
 				// is missing to observe, so this is a wording contract: the
 				// model must rephrase with the accepted attribution, not spend
@@ -2015,18 +1975,12 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// return an empty slice. Otherwise a model could execute a call on
 			// a surface the runtime already declared closed.
 			//
-			// A plan tool is the exception at an answer boundary: it records
-			// the model's own guidance rather than evidence, and withdrawing it
-			// left an open plan frozen after the answer. Keeping only a plan
-			// tool with open items lets the model reconcile it; once the plan
-			// is closed, the surface is empty again. A terminal closure still
-			// withdraws everything: the task cannot progress.
+			// The answer boundary closes every tool, including a mutable plan.
+			// A model-authored todo list is guidance, not evidence and not a
+			// publication precondition; leaving it offered after the evidence
+			// closed encouraged bookkeeping turns with no possible effect.
 			if answerEligible || terminal {
-				if terminal {
-					activeTools = []Tool{}
-				} else {
-					activeTools = OpenPlanTools(activeTools)
-				}
+				activeTools = []Tool{}
 			}
 			closed = terminal || len(activeTools) == 0
 			// The previous answer failed the answer-level review. Reopen the
@@ -2775,6 +2729,18 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			}
 			result, ok := outcome.Result.Details.(AnswerPlanResult)
 			if !ok || !result.Reviewed {
+				if outcome.Result.FailureClass == ToolFailureInvalidArgument {
+					planInvalidAttempts++
+					if planInvalidAttempts >= MaxAnswerPlanArgumentAttempts {
+						// The wire contract cannot be satisfied by repetition. Close
+						// the preflight so the ordinary publication review owns the
+						// answer; the final prose is still claim-audited.
+						planAttempts = MaxAnswerPlanAttempts
+						planPassed = false
+						l.acceptedPlan = AnswerPlan{}
+						l.planAccepted = false
+					}
+				}
 				continue
 			}
 			if planAttempts >= MaxAnswerPlanAttempts {

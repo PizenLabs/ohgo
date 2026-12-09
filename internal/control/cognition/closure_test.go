@@ -244,10 +244,10 @@ func TestSpentCorrectionClosesTheSurface(t *testing.T) {
 	}
 }
 
-// A spent correction still offers an open plan's tool. The allowance buys
-// evidence, not the bookkeeping whose absence leaves the durable task refusing
-// a completion the model can no longer reach.
-func TestSpentCorrectionKeepsAnOpenPlanTool(t *testing.T) {
+// A spent correction closes the whole surface. The allowance buys evidence;
+// when it is spent, the answer is the only progress and plan bookkeeping cannot
+// keep a tool open or gate completion.
+func TestSpentCorrectionWithdrawsThePlanTool(t *testing.T) {
 	shape := broadShape(RepositoryFacts{Go: true})
 	state := NewEvidenceState()
 	observeReads(state, shape,
@@ -264,15 +264,15 @@ func TestSpentCorrectionKeepsAnOpenPlanTool(t *testing.T) {
 	projected := NewProjector(shape, state, RepositoryFacts{Go: true}).Project(agent.ProjectionRequest{
 		Tools: tools, Correcting: true, CorrectionBudget: 0,
 	})
-	if len(projected.Tools) != 1 || projected.Tools[0].Name() != "todo" {
-		t.Fatalf("spent correction offered %+v, want only the open plan tool", projected.Report.ToolNames)
+	if len(projected.Tools) != 0 {
+		t.Fatalf("spent correction offered %+v, want no tool", projected.Report.ToolNames)
 	}
 	if !projected.Report.AnswerEligible {
 		t.Fatal("spent correction did not keep the answer boundary")
 	}
 	runtime := strings.Join(projected.Runtime, "\n")
-	if !strings.Contains(runtime, "Reconcile the plan") || !strings.Contains(runtime, "trace the pipeline") {
-		t.Fatalf("spent correction did not name the open plan:\n%s", runtime)
+	if strings.Contains(runtime, "Reconcile the plan") {
+		t.Fatalf("spent correction still gated the answer on plan bookkeeping:\n%s", runtime)
 	}
 }
 

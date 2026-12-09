@@ -455,15 +455,6 @@ func (c *Controller) CompleteWithEvidence(in CompletionEvidence) (Task, error) {
 	if c.task.Contract == nil {
 		return c.task.Clone(), fmt.Errorf("%w: the task has no completion contract", ErrUnprovenCompletion)
 	}
-	if c.task.HasOpenTodos() {
-		now := c.now().UTC()
-		c.task.UpdatedAt = now
-		c.lastAction = "turn finished with work remaining"
-		c.noteRoleProgress(c.lastAction)
-		_ = c.persist()
-		return c.task.Clone(), fmt.Errorf("%w: work remains in the todo list", ErrUnprovenCompletion)
-	}
-
 	role := in.Role
 	if !role.Valid() {
 		role = c.currentRole()

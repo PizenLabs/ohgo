@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -33,6 +34,11 @@ const (
 	// proposal. A plan that cannot converge must not become an infinite
 	// preflight.
 	MaxAnswerPlanAttempts = 3
+	// MaxAnswerPlanArgumentAttempts bounds schema-invalid plan calls. They
+	// never reach the claim audit, so the ordinary attempt counter cannot see
+	// them; without this bound a model can repeat the same malformed control
+	// call until the no-progress guard pauses an otherwise answerable task.
+	MaxAnswerPlanArgumentAttempts = 2
 )
 
 // AnswerPlan is the model's declaration of what its final answer will assert
@@ -107,6 +113,22 @@ func planStringList(value any, name string, limit int, maxBytes int) ([]string, 
 				return nil, fmt.Errorf("%s[%d] must be a string", name, index)
 			}
 			raw = append(raw, text)
+		}
+	case string:
+		text := strings.TrimSpace(typed)
+		if text == "" {
+			return nil, fmt.Errorf("%s must contain at least one entry", name)
+		}
+		// Some providers serialize a JSON array as a string instead of a
+		// native array. Decode that wire shape rather than rejecting it: the
+		// entries are still the model's claims, and the per-entry bounds
+		// below remain the authority. A non-array string is one claim.
+		if strings.HasPrefix(text, "[") {
+			if err := json.Unmarshal([]byte(text), &raw); err != nil {
+				return nil, fmt.Errorf("%s must be an array of strings: %v", name, err)
+			}
+		} else {
+			raw = []string{text}
 		}
 	default:
 		return nil, fmt.Errorf("%s must be an array of strings", name)
@@ -500,14 +522,14 @@ func (l *Loop) answerPlanGate(in answerPlanGateInput) answerPlanGateDecision {
 		out.Directive = strings.TrimSpace(l.cfg.AnswerPlanEvidenceRequest)
 	case in.RequireAtBoundary && planTool != nil && !in.PlanPassed &&
 		in.PlanAttempts < MaxAnswerPlanAttempts:
-		// A reconciled task plan stays available beside the preflight: forcing
-		// the plan tool while a todo is open would make the answer review
-		// refuse an open item the model was not allowed to close.
-		openPlans := OpenPlanTools(in.Built)
-		out.Active = append([]Tool{planTool}, openPlans...)
+		// The pre-prose claim declaration is the only action at this boundary.
+		// Task-plan bookkeeping is guidance, not evidence, and offering it here
+		// let a model spend its answer turn on a todo call that could not
+		// change whether publication was allowed.
+		out.Active = []Tool{planTool}
 		out.Closed = false
 		out.ForceAnswer = false
-		out.ForcePlanChoice = len(openPlans) == 0
+		out.ForcePlanChoice = true
 		out.Applied = true
 		out.Reason = "answer plan required before publication"
 		out.Directive = strings.TrimSpace(l.cfg.AnswerPlanRequest)

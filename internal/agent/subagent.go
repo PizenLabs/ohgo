@@ -249,7 +249,6 @@ func RunSubagent(ctx context.Context, parent Config, spec SubagentSpec) (Subagen
 		OutputRecoveryRequest:       parent.OutputRecoveryRequest,
 		AnswerPlanLedgerRequest:     parent.AnswerPlanLedgerRequest,
 		RepairRequest:               parent.RepairRequest,
-		PlanContinuationRequest:     parent.PlanContinuationRequest,
 		CorrectionToolCalls:         parent.CorrectionToolCalls,
 		StreamIdleTimeout:           parent.StreamIdleTimeout,
 		Reasoning:                   spec.Reasoning || parent.Reasoning,

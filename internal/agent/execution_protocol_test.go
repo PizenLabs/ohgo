@@ -319,11 +319,10 @@ func TestSerializedSyntaxRecoveryAtAnswerBoundaryIsBounded(t *testing.T) {
 	}
 }
 
-// A decorated plan call at the answer boundary is the exact shape a free
-// gateway emitted for the final todo reconciliation. Decoding it lets the plan
-// close and the run commit the answer instead of ending in
-// TOOL_NORMALIZATION_FAILED with an open plan.
-func TestDecoratedPlanCallReconcilesAtAnswerBoundary(t *testing.T) {
+// A decorated plan call at the answer boundary is decoded, but the boundary
+// closed the plan tool: model-authored bookkeeping cannot reopen it or gate the
+// answer. The decoded call is refused and the following prose commits.
+func TestDecoratedPlanCallCannotReopenTheAnswerBoundary(t *testing.T) {
 	const item = "Summarize what the project is and conclude the investigation"
 	plan := &scriptedPlanTool{items: []string{item}}
 	envelope := "<tool_call_24b82c79>\n<function=todo>\n<parameter=op>\ndone\n</parameter>\n" +
@@ -345,11 +344,11 @@ func TestDecoratedPlanCallReconcilesAtAnswerBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if plan.calls != 1 {
-		t.Fatalf("plan executions = %d, want the decoded reconciliation call", plan.calls)
+	if plan.calls != 0 {
+		t.Fatalf("plan executions = %d, want the closed boundary to refuse bookkeeping", plan.calls)
 	}
 	if len(turns) != 2 {
-		t.Fatalf("turns = %d, want the plan call and the committed answer", len(turns))
+		t.Fatalf("turns = %d, want the decoded call and the committed answer", len(turns))
 	}
 	if turns[len(turns)-1].Answer != AnswerCommitted ||
 		turns[len(turns)-1].Assistant.Text() != answer {
@@ -357,6 +356,6 @@ func TestDecoratedPlanCallReconcilesAtAnswerBoundary(t *testing.T) {
 			turns[len(turns)-1].Assistant.Text(), turns[len(turns)-1].Answer)
 	}
 	if got := requests(); len(got) != 2 {
-		t.Fatalf("requests = %d, want plan reconciliation + answer", len(got))
+		t.Fatalf("requests = %d, want refused bookkeeping + answer", len(got))
 	}
 }

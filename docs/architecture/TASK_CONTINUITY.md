@@ -1111,21 +1111,16 @@ Specific rules:
   contract; a read-only resume or an unrelated check still cannot complete;
 - the proof's `Verified` list contains only checks that followed the last
   change, not every current check;
-- open todo work refuses completion and leaves the task active; a fully
-  completed todo list is not evidence for a mutation or execution objective,
-  because the todo tool records a model plan and not an observed result. The
-  answer boundary keeps an open plan's tool offered after it closes every
-  evidence tool, and an answer with open items is sent back for a bounded
-  continuation that asks for the remaining work, not a rewritten answer. A
-  repeated final answer cannot consume the claim-repair key and end the run:
-  the plan continuation has its own small bound, and only after that bound does
-  publication refuse the answer. The plan tool is bookkeeping, not evidence, so
-  neither allowance consumes it. An item whose only deliverable is the final
-  synthesis ("conclude the analysis", "synthesize findings") is completed by
-  the answer itself and does not block publication; an item that still names
-  evidence or mutation work keeps the task open. An unreconciled
-  plan leaves the task `RUNNING` and renders a review footer, never a clean
-  verification;
+- a model-authored todo list never gates publication or completion. The todo
+  tool records a proposal, not an observed result, so neither an open item nor
+  a fully completed list proves a mutation, execution, or investigation. The
+  answer boundary closes every tool, including the plan tool; the answer and
+  the durable task are decided by the objective, required evidence, authority,
+  and verification. A stale item remains visible as context and may be
+  reconciled later, but it cannot turn a supported result into `RUNNING` or a
+  review footer. A completion that lacks the evidence its contract requires is
+  still refused by that contract, independent of the plan; only the plan
+  precondition was removed;
 - a non-complete evaluation is refused;
 - a task must be `RUNNING`: `PAUSED` and `NEEDS_REVIEW` resume through `Begin`
   first, so the boundary that reconciles the live workspace is not skipped.

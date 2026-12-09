@@ -7,6 +7,21 @@ immutable.
 
 ### Fixed
 
+- A model-authored todo list no longer gates publication or completion. The
+  answer boundary closes every tool, including the plan tool, and the durable
+  task completes from its objective, observed evidence, and verification. A
+  stale or unreconciled todo stays visible as context but cannot turn an
+  evidence-supported result into `RUNNING` or `UNRESOLVED · progress_stalled`.
+  This removes the rare run where creating a plan and answering in one turn
+  made the task wait for bookkeeping the model never performed.
+- `prepare_answer` now accepts the common provider wire shape where `claims`
+  and `limitations` arrive as a JSON-encoded array string, decoding it with the
+  same per-entry bounds. Schema-invalid plan calls are bounded separately from
+  claim refusals; after that bound the preflight closes and the ordinary
+  claim-audited answer proceeds instead of pausing on repeated invalid calls.
+- The correction action allowance is a fixed evidence-repair window and no
+  longer scales with the model-authored todo list, so plan size cannot change
+  how much evidence repair a run may perform.
 - The interface-selector limitation is now projection state. The projector
   records unresolved evidence facets in `ProjectionReport.UnresolvedFacets`,
   and the correction review, publication gate, and completion evaluator read

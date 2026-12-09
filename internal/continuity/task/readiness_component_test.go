@@ -1293,7 +1293,7 @@ func TestReadinessF01CompletionProofMatrix(t *testing.T) {
 			t.Fatal("RF-F01: an unsupported contract kind was completed")
 		}
 	})
-	t.Run("open-todo-refuses-completion", func(t *testing.T) {
+	t.Run("open-todo-does-not-refuse-evidence-completion", func(t *testing.T) {
 		root := t.TempDir()
 		clock := time.Unix(14500, 0).UTC()
 		role := workspace.Build
@@ -1308,8 +1308,12 @@ func TestReadinessF01CompletionProofMatrix(t *testing.T) {
 		if !current.HasOpenTodos() {
 			t.Fatalf("RF-F01: fixture did not record an open todo: %+v", current.Todos)
 		}
-		if _, err := c.CompleteWithEvidence(CompletionEvidence{Complete: true, Answered: true}); err == nil {
-			t.Fatal("RF-F01: completion succeeded while todo work remained open")
+		done, err := c.CompleteWithEvidence(CompletionEvidence{Complete: true, Answered: true})
+		if err != nil {
+			t.Fatalf("an open model-authored todo blocked an evidence-supported objective: %v", err)
+		}
+		if !done.Status.IsTerminal() {
+			t.Fatalf("status = %s, want a completed task", done.Status)
 		}
 	})
 }

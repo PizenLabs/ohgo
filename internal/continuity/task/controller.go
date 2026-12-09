@@ -757,10 +757,11 @@ func (c *Controller) Pause(reason string) (Task, error) {
 
 // Complete records a successful end when the work is actually finished.
 //
-// A turn can end cleanly while outstanding todos remain. That is progress, not
-// completion: the task stays RUNNING and a checkpoint records the progress,
-// because marking it COMPLETED on a model's clean stop alone would assert more
-// than the runtime observed.
+// Completion is decided by the objective, observed evidence, and verification,
+// not by a model-authored todo list. The todo list is guidance: leaving an
+// item open in stale bookkeeping must not turn a supported result into a
+// RUNNING task. Complete() is the legacy transition without a proof, so its
+// objective projection still reports COMPLETED_UNPROVEN.
 func (c *Controller) Complete() (Task, error) {
 	if err := c.ensureLoaded(); err != nil {
 		return Task{}, err
@@ -771,12 +772,6 @@ func (c *Controller) Complete() (Task, error) {
 	before, beforeAction := c.task.Clone(), c.lastAction
 	c.syncTodos()
 	now := c.now().UTC()
-	if c.task.HasOpenTodos() {
-		c.task.UpdatedAt = now
-		c.lastAction = "turn finished with work remaining"
-		c.noteRoleProgress(c.lastAction)
-		return c.commit(before, beforeAction)
-	}
 	if err := c.task.Complete(now); err != nil {
 		return c.task.Clone(), err
 	}

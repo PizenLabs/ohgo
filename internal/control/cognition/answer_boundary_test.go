@@ -72,13 +72,14 @@ func TestUnmeasurableActionRequirementIsAnAnswerBoundary(t *testing.T) {
 			t.Fatalf("a read tool stayed offered at the answer boundary: %v", toolNames(report.Tools))
 		}
 	}
-	// The open plan is model guidance and must stay reconcilable before the
-	// answer, exactly as at StageComplete.
+	// The answer boundary closes the whole surface. A model-authored plan is
+	// guidance, not evidence, and cannot keep a bookkeeping tool open after the
+	// evidence contract is satisfied.
 	set := Candidates(shape, evidence, execution, tools, RepositoryFacts{}, suff)
-	if len(set.Tools) != 1 || set.Tools[0].Name() != "todo" {
+	if len(set.Tools) != 0 {
 		t.Fatalf("candidate tools = %v, excluded = %+v, conversational = %v", toolNames(set.Tools), set.Excluded, shape.Conversational())
 	}
-	if len(report.Tools) != 1 || report.Tools[0].Name() != "todo" {
+	if len(report.Tools) != 0 {
 		t.Fatalf("offered tools = %v, excluded = %+v", toolNames(report.Tools), report.Report.Excluded)
 	}
 	if !strings.Contains(strings.Join(report.Runtime, "\n"), "timing or performance") {

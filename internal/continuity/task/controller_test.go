@@ -149,9 +149,10 @@ func TestControllerPauseThenResumeContinuesSameTask(t *testing.T) {
 	}
 }
 
-// A clean turn end while todos remain is progress, not completion. Marking it
-// COMPLETED would assert more than the runtime observed.
-func TestControllerCompletionRequiresAllWorkDone(t *testing.T) {
+// A model-authored todo list is guidance, not objective proof or a completion
+// precondition. Completing the task must not depend on bookkeeping the model
+// may never reconcile; evidence remains the authority.
+func TestControllerCompletionIgnoresOpenTodos(t *testing.T) {
 	todos := []Todo{
 		{Label: "write code", Status: TodoTodo},
 		{Label: "validate", Status: TodoTodo},
@@ -161,24 +162,15 @@ func TestControllerCompletionRequiresAllWorkDone(t *testing.T) {
 		t.Fatalf("Begin: %v", err)
 	}
 
-	partial, err := controller.Complete()
+	done, err := controller.Complete()
 	if err != nil {
 		t.Fatalf("Complete with open todos: %v", err)
 	}
-	if partial.Status != StatusRunning {
-		t.Fatalf("status = %s, want RUNNING while work remains", partial.Status)
-	}
-
-	for i := range todos {
-		todos[i].Status = TodoDone
-		todos[i].Evidence = "observed"
-	}
-	done, err := controller.Complete()
-	if err != nil {
-		t.Fatalf("Complete: %v", err)
-	}
 	if done.Status != StatusCompleted {
-		t.Fatalf("status = %s, want COMPLETED", done.Status)
+		t.Fatalf("status = %s, want COMPLETED independent of the model plan", done.Status)
+	}
+	if !done.HasOpenTodos() {
+		t.Fatal("the open plan should remain visible as context, not be rewritten by completion")
 	}
 }
 
