@@ -1050,6 +1050,9 @@ func NewProgram(loop *agent.Loop, model string, window int, opts ...ProgramOptio
 		opt(p)
 	}
 	p.state.Status.Model = model
+	if loop != nil {
+		p.state.Status.Advisory = localStatusAdvisory(loop.Model())
+	}
 	p.state.Status.ContextWindow = window
 	p.detectAppearance = DetectSystemAppearance
 	// OSC 52 is the only clipboard transport. A dumb terminal or an explicit
@@ -3110,6 +3113,9 @@ func (p *Program) applyModelSwitch(id string) {
 	// set: a bare id switch carries no level, so the existing badge (or a
 	// variant suffix in the new id) stands.
 	p.state.Status.Model = p.currentModel()
+	if p.loop != nil {
+		p.state.Status.Advisory = localStatusAdvisory(p.loop.Model())
+	}
 	// A small local model still runs; the note names the measured reliability
 	// limit once per switch so the user can supervise rather than discover it
 	// through a failed evidence contract.
@@ -3126,6 +3132,32 @@ func (p *Program) applyModelSwitch(id string) {
 // smallLocalModelBillions is the parameter count below which multi-step tool
 // use on a local model is worth naming as a reliability limit.
 const smallLocalModelBillions = 7
+
+// localStatusAdvisory is the one-segment status-bar form of the local-model
+// limit. It names the consequence, not the parameter count, so a narrow
+// terminal keeps the useful half.
+//
+// The gate reads ParameterBillions, which a local runtime reports as the
+// model's *total* size. An MoE's active parameter count is not published in a
+// provider-agnostic field, so no note is inferred from expert ratios: a
+// fabricated number would be worse than silence. The review footer's narrowing
+// hint covers every local model regardless of size.
+func localStatusAdvisory(model ai.Model) string {
+	if !model.Local || model.ParameterBillions <= 0 || model.ParameterBillions >= smallLocalModelBillions {
+		return ""
+	}
+	return fmt.Sprintf("local %.0fB: exploration may stall", model.ParameterBillions)
+}
+
+// localNarrowHint suggests the cheapest way to make an open-ended request
+// tractable for a local model: name the files instead of asking it to plan a
+// survey. It is advice for the human, appended to the review footer.
+func localNarrowHint(model ai.Model) string {
+	if !model.Local {
+		return ""
+	}
+	return `Local model: name the files to read, e.g. "read index.html and styles.css, then summarize the project".`
+}
 
 // localCapabilityNote is the non-blocking advisory for a small local model.
 //
@@ -4320,6 +4352,9 @@ func (p *Program) assignPlane(update RoleAssignment) {
 		}
 		if p.modelControl.EffectiveWindow != nil {
 			p.state.Status.ContextWindow = p.modelControl.EffectiveWindow()
+		}
+		if p.loop != nil {
+			p.state.Status.Advisory = localStatusAdvisory(p.loop.Model())
 		}
 		p.publishSessionUsage()
 	}
@@ -7446,6 +7481,11 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 	// derived from the runtime's own action, never from the model's closing
 	// sentence; a cancelled turn is closed by TurnCancelled in the same slot.
 	footer := turnFooterForOutcomeWithTask(action, reason, reviewNotice, loopErr, turns, activeAuthority, proof, taskID)
+	if footer != nil && footer.Kind == FooterReview && p.loop != nil {
+		if hint := localNarrowHint(p.loop.Model()); hint != "" {
+			footer.Next = strings.TrimSpace(footer.Next + "\n" + hint)
+		}
+	}
 	p.publishCritical(AssistantDone{
 		Seq:    seq,
 		At:     time.Now(),
