@@ -20,7 +20,7 @@ const (
 	// OpenRouterReferer is the canonical application URL.
 	OpenRouterReferer = "https://ohgo.pizenlabs.dev/"
 	// OpenRouterTitle is the application display name.
-	OpenRouterTitle = "OHGO"
+	OpenRouterTitle = "ohgo"
 	// OpenRouterCategories is the recognized marketplace category, lowercase
 	// and hyphen-separated as OpenRouter requires.
 	OpenRouterCategories = "cli-agent"

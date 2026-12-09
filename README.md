@@ -579,7 +579,7 @@ silently following a changed configuration.
 | Custom endpoint | `apiKeyEnv` or none | Chat Completions | user-declared |
 
 OpenRouter requests carry OHGO's application identity (`HTTP-Referer`,
-`X-OpenRouter-Title: OHGO`, `X-OpenRouter-Categories: cli-agent`). Attribution
+`X-OpenRouter-Title: ohgo`, `X-OpenRouter-Categories: cli-agent`). Attribution
 is not agentic-harness eligibility: a gated free endpoint can still return 403.
 The diagnostic, the eligibility states, and the model-switching boundary are in
 [`docs/architecture/OPENROUTER.md`](docs/architecture/OPENROUTER.md).

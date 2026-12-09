@@ -354,7 +354,7 @@ func (w *InitWizardModel) confirmText() (*InitWizardModel, tea.Cmd) {
 	}
 	if strings.TrimSpace(input.Value()) == "" {
 		if w.step == WizardStepIdentity {
-			w.errMsg = "Enter a name so OHGO knows what to call you."
+			w.errMsg = "Enter a name so ohgo knows what to call you."
 		} else {
 			w.errMsg = "Enter a project name — it labels this project."
 		}
@@ -517,7 +517,7 @@ func (w *InitWizardModel) View(width int) string {
 		if w.askGit || w.askIgnore {
 			backHint = "esc back"
 		}
-		body = w.textBody("What should OHGO call you for this project?", "Name", w.identity, cardW,
+		body = w.textBody("What should ohgo call you for this project?", "Name", w.identity, cardW,
 			"enter confirm · "+backHint)
 	default:
 		body = w.textBody("What is this project called?", "Project", w.project, cardW,

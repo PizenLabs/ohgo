@@ -27,7 +27,7 @@ func TestQuickstartUsesFocusTiers(t *testing.T) {
 	}
 
 	title := styleIdentityLine(lines[0], pal, chrome)
-	if !strings.Contains(title, pal.Title.Render("OHGO")) {
+	if !strings.Contains(title, pal.Title.Render("ohgo")) {
 		t.Errorf("title row = %q, want the brand in the High Focus title role", title)
 	}
 	if !strings.Contains(title, pal.Faint.Render("·")) {
@@ -207,7 +207,7 @@ func TestQuickstartBrandIsSingleLineTitle(t *testing.T) {
 	chrome := ChromeFor(ThemeDark)
 	line := identityGreetingLine(identityTestFacts())
 	styled := styleIdentityLine(line, pal, chrome)
-	if !strings.Contains(styled, pal.Title.Render("OHGO")) {
+	if !strings.Contains(styled, pal.Title.Render("ohgo")) {
 		t.Fatalf("brand did not take the title role: %q", styled)
 	}
 	if got := ansi.Strip(styled); got != line {

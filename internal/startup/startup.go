@@ -505,7 +505,7 @@ func Ensure(dir string, deps Deps) (Result, error) {
 	// (recovery) wins, then the machine-global default, then the OS account
 	// name; none becomes authoritative without the human confirming it here.
 	worker, err := promptValue(reader, out,
-		"What should OHGO call you for this project?",
+		"What should ohgo call you for this project?",
 		"Name", workerDefault(d, settings))
 	if err != nil {
 		return Result{State: Uninitialized, Root: d.Root}, err

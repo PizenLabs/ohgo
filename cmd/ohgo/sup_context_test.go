@@ -183,7 +183,7 @@ func TestSupInsideARealRepositoryAddsNoContext(t *testing.T) {
 		t.Fatalf("ask: %v", err)
 	}
 	body := server.last()
-	for _, marker := range []string{"# Environment", "# Project instructions", "# OHGO project instructions", "Working directory:"} {
+	for _, marker := range []string{"# Environment", "# Project instructions", "# ohgo project instructions", "Working directory:"} {
 		if strings.Contains(body, marker) {
 			t.Errorf("$sup inside a repository carried context marker %q:\n%s", marker, body)
 		}
