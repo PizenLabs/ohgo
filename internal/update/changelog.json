@@ -2667,6 +2667,83 @@
           "description": "assignment. A model switch or tool-boundary handoff selects from the new model's own ladder, an explicit level the current model does not publish is omitted instead of forwarded, and `/status` reports the requested demand, supported ladder, resolved value, and the value the provider actually received. The model control plane now offers Auto as an effort choice and preserves an Auto role when only its model changes."
         }
       ]
+    },
+    "v0.1.8": {
+      "title": "What's new in v0.1.8",
+      "changes": [
+        {
+          "id": "a-model-authored-todo-list-no-longer-gates-publi",
+          "type": "fixed",
+          "title": "A model-authored todo list no longer gates publication or completion",
+          "description": "The answer boundary closes every tool, including the plan tool, and the durable task completes from its objective, observed evidence, and verification. A stale or unreconciled todo stays visible as context but cannot turn an evidence-supported result into `RUNNING` or `UNRESOLVED · progress_stalled`. This removes the rare run where creating a plan and answering in one turn made the task wait for bookkeeping the model never performed."
+        },
+        {
+          "id": "prepare-answer-now-accepts-the-common-provider-w",
+          "type": "fixed",
+          "title": "`prepare_answer` now accepts the common provider wire shape where `claims` and `limitations` arrive",
+          "description": "as a JSON-encoded array string, decoding it with the same per-entry bounds. Schema-invalid plan calls are bounded separately from claim refusals; after that bound the preflight closes and the ordinary claim-audited answer proceeds instead of pausing on repeated invalid calls."
+        },
+        {
+          "id": "the-correction-action-allowance-is-a-fixed-evide",
+          "type": "fixed",
+          "title": "The correction action allowance is a fixed evidence-repair window and no longer scales with the",
+          "description": "model-authored todo list, so plan size cannot change how much evidence repair a run may perform."
+        },
+        {
+          "id": "the-interface-selector-limitation-is-now-project",
+          "type": "fixed",
+          "title": "The interface-selector limitation is now projection state",
+          "description": "The projector records unresolved evidence facets in `ProjectionReport.UnresolvedFacets`, and the correction review, publication gate, and completion evaluator read that set instead of re-deriving the negative from individual tool turns. An honest `UNKNOWN` answer therefore stays complete after evidence elision, compaction, or a bounded projection. A host that does not project keeps the turn-derived fallback."
+        },
+        {
+          "id": "an-answer-that-explicitly-reports-a-requested-ca",
+          "type": "fixed",
+          "title": "An answer that explicitly reports a requested call-site, caller, reference, import, dependency, or",
+          "description": "impact facet as `UNKNOWN` now completes when the run established the interface-selector limitation and observed no positive item for that facet. The allowance is narrow: the sentence that names the facet must state the limitation, the structural negative must name an interface base for that subject, and a run that observed a real edge still requires it. Silence, a different subject, a non-interface miss, and an asserted edge keep the existing review boundary."
+        },
+        {
+          "id": "an-interface-method-selector-no-longer-dead-ends",
+          "type": "fixed",
+          "title": "An interface method selector no longer dead-ends as an absent symbol",
+          "description": "The Go adapter did not index interface methods (no concrete receiver), so `refs symbol=Saver.Save` returned `not_found` even though the selector is real. `refs`, `symbols`, and the `structure` relations/impact views now report the base selector, its symbol, its kind, `base_found`, and its declaration coordinate. The coordinate satisfies the target facet, so the model is routed to the interface type instead of repeating the selector lookup. When the base is an interface, the target and relationship/flow facets become `UNRESOLVED` with the interface coordinate as the next observation, and a later observation of the interface type clears the limitation. A `not_found` with no base type keeps the old absent-symbol behavior."
+        },
+        {
+          "id": "a-relationship-facet-is-no-longer-blocked-foreve",
+          "type": "fixed",
+          "title": "A relationship facet is no longer blocked forever when the structural capability reports its own",
+          "description": "blind spot. When `refs` and a relations/impact/analysis `structure` view both find the target, bind no edge, and report unresolved or ambiguous call sites, the facet becomes `UNRESOLVED` instead of `MISSING`: the projection says `(unresolved: relationship)`, the answer may state the relationship as `UNKNOWN`, and the claim audit still refuses an asserted edge. One mechanism's negative is not enough, because a structural view can bind sites the reference query cannot."
+        },
+        {
+          "id": "a-batch-of-tool-calls-that-contains-a-mutation-d",
+          "type": "fixed",
+          "title": "A batch of tool calls that contains a mutation diff now opens by default, so the diff is visible",
+          "description": "without a keystroke; ordinary output stays compact and every call keeps its execution order. Expanding, collapsing, or reopening a batch no longer strips the diff's add/delete tints and syntax colours: the nested tree now budgets each diff row against its own gutter instead of re-prefixing and clamping already-styled rows."
+        },
+        {
+          "id": "a-refused-prepare-answer-plan-no-longer-pauses-t",
+          "type": "fixed",
+          "title": "A refused `prepare_answer` plan no longer pauses the task as `UNRESOLVED · progress_stalled`",
+          "description": "The generic no-progress breaker now counts the refusal as the explicit blocker it is, and once the plan's bounded attempts are spent the plan tool is withdrawn so the ordinary publication review can correct or remove the unsupported claim. A follow-up task in the same session no longer needs `/new` or `/task resume` merely because the claim preflight refused a plan."
+        },
+        {
+          "id": "a-line-count-claim-that-names-no-file-no-longer",
+          "type": "fixed",
+          "title": "A line-count claim that names no file no longer borrows the next file in the same sentence",
+          "description": "The plan refusal now names the one observed file with that total, or says the count is unscoped, so a small model can correct the claim in one retry instead of being told to fix a count that was already correct."
+        },
+        {
+          "id": "line-count-and-path-scoped-audits-now-recognize",
+          "type": "fixed",
+          "title": "Line-count and path-scoped audits now recognize `html`, `css`, `scss`, `sass`, `less`, `svg`, and",
+          "description": "`xml` coordinates. A static-site claim such as `index.html is 368 lines` binds to its own file instead of the next `script.js` path in the sentence."
+        },
+        {
+          "id": "opencode-go-models-whose-native-api-is-openai-re",
+          "type": "fixed",
+          "title": "OpenCode Go models whose native API is OpenAI Responses now stream through the native Responses",
+          "description": "endpoint. The gateway's Chat Completions translation accepted a tool message but delivered an empty function output, so every read, grep, and shell result reached the model as nothing; a run could then stall as \"no repository change was observed\" while the transcript showed the results. A Responses-declared model keeps its own transport, while the chat route now sends the standard `content` field instead of the non-standard `output` field."
+        }
+      ]
     }
   }
 }
