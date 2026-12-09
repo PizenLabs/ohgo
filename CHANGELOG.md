@@ -5,6 +5,20 @@ immutable.
 
 ## [Unreleased]
 
+### Fixed
+
+- The answer plan is offered only at the answer boundary. `prepare_answer`
+  previously stayed in the exploration tool block, so a model could declare an
+  answer while the required evidence was still open; the accepted ledger then
+  competed with the evidence frontier and the model replanned instead of
+  observing. The plan tool now enters the surface on the boundary request and
+  is withdrawn once accepted, including on hosts without a projector.
+- An accepted plan is the preflight's terminal state and no longer consumes
+  the refusal window. Only refused plans count toward its bound, and an
+  accepted plan takes effect even when earlier refusals spent the window, so a
+  run cannot hold an accepted ledger while repeatedly re-auditing the same
+  claims until the no-progress breaker parks it.
+
 ## [v0.1.8] - 2026-12-10
 
 ### Fixed

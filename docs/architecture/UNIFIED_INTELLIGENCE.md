@@ -561,19 +561,23 @@ An informational answer boundary also has a pre-prose claim gate. When the
 control plane reports that the required evidence is present, the next request
 offers the `prepare_answer` control tool instead of free prose. The model
 declares the claims the final answer will make and, separately, the scope
-limitations it will state. The runtime runs the same deterministic claim audit
-used before publication. A refused plan names the missing observation and
-reopens the evidence surface without the plan tool; the tool returns only after
-the model records an observation. A refused plan is control feedback, not a
+limitations it will state. The plan tool is not part of the exploration
+surface: it appears only on a boundary request, so a model cannot declare an
+answer the control plane has not authorized. The runtime runs the same
+deterministic claim audit used before publication. A refused plan names the
+missing observation and reopens the evidence surface without the plan tool; the
+tool returns only after the model records an observation. A refused plan is control feedback, not a
 failed capability: after a new observation the same plan signature is
 re-audited against the updated evidence instead of being suppressed by the
 failure ledger. An accepted plan unlocks the answer request. The accepted
 claims and limitations are carried into every later request as the composition
 ledger: the final answer must use those claims at the strength and attribution
-the audit accepted. The final prose is checked against the ledger again, so a documented
-claim cannot be strengthened into an unattributed world claim after the plan
-passes. The gate is bounded: after its attempts are spent, the ordinary
-publication review still decides. A refusal is an explicit blocker, not a
+the audit accepted. Acceptance is terminal for the preflight: the plan tool is
+withdrawn, so a later tool call cannot resubmit an accepted ledger while the
+answer is still owed. The final prose is checked against the ledger again, so a
+documented claim cannot be strengthened into an unattributed world claim after
+the plan passes. The refusal window is bounded and counts only refusals: after
+it is spent, the ordinary publication review still decides. A refusal is an explicit blocker, not a
 stalled survey, so the generic no-progress breaker must not close the run
 before the bounded attempts and the publication review have run. The plan is a
 control observation, never evidence, so its own claims cannot corroborate the
