@@ -5,6 +5,8 @@ immutable.
 
 ## [Unreleased]
 
+## [v0.1.8] - 2026-12-10
+
 ### Fixed
 
 - A model-authored todo list no longer gates publication or completion. The
