@@ -1022,6 +1022,12 @@ func liveStatusLine(s State, pal *Palette, layout Layout) string {
 	if s.Status.Model != "" {
 		parts = append(parts, s.Status.Model)
 	}
+	// The advisory sits beside the model it describes: a model switch changes
+	// both, and the note is useless once scrolled away from the header. It is
+	// worded as a limit, never a refusal.
+	if advisory := sanitizeInline(strings.TrimSpace(s.Status.Advisory)); advisory != "" {
+		parts = append(parts, advisory)
+	}
 	// Token telemetry stays visible while streaming: the provider only
 	// reports measured usage at turn completion, so the footer would sit
 	// stale for the whole Responding phase without the in-flight estimate.
