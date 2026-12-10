@@ -1298,6 +1298,26 @@ the model said. Two properties keep the loop honest and small:
   spent and completion reports the outstanding verification as `NEEDS_REVIEW`.
   The continuation is installed by the host (`VerificationContinuationRequest`);
   an absent directive leaves completion's existing boundary in force.
+- **A passing verification plan is not replayed against the same tree.** The
+  verify capability reports a stable plan identity. When an identical plan
+  already passed and no definite change followed, the runtime answers from the
+  recorded result instead of paying the service lifecycle again; the replay is
+  a reused observation, never fresh verification evidence, and the completion
+  evaluator still reads the pass at its original position. Any later change
+  retires the record, so the check must run again.
+- **Prose before a mutation is a plan, not a result.** Under a mutation intent,
+  a tool-free turn that produced prose while no change was observed and a
+  workspace-change capability is still offered is withheld as narration. One
+  bounded continuation (`MutationContinuationRequest`) asks for the concrete
+  edit or a specific technical blocker; after that bound the ordinary completion
+  review owns the missing change. A read-only surface never spends the
+  continuation, because no offered call could perform it.
+- **An explicit scope caveat is not a success claim.** The answer audit skips a
+  sentence the model labels as a limitation, caveat, or next step, and treats a
+  negated behavior phrase ("no repeated unit was declared") as a limitation
+  rather than an observation. The evidence class is unchanged: a positive
+  claim outside such a label still needs the matching verification, and a false
+  "tests passed" with no test run remains a review.
 - **A claim-strength mismatch is a revision, not a new investigation.** When
   the accepted plan's conformance audit is the only finding, the plan already
   fixed the claim's evidence class and no observation is missing. The loop
