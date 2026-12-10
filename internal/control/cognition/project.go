@@ -737,16 +737,15 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// The pre-prose plan is a control observation, not evidence. Remove it
 	// from the set handed to the evidence-complete closure and add it back
 	// after, so the withheld notice counts only the tools that stay withheld.
-	answerPlanTool := agent.Tool(nil)
-	if req.PlanGateArmed && !req.Correcting &&
-		(req.ForceAnswer || actionAnswerBoundary(shape, suff) || informationalEvidenceBoundary(shape, suff) ||
-			suff.Stage == StageComplete ||
-			(shape.Kind == contract.ObjectiveInformational && suff.Kind == BlockCapabilityFailure)) &&
-		suff.Kind != BlockCapabilityFailure && suff.Kind != BlockProgressStalled && suff.Kind != BlockActionRefused && suff.Kind != BlockVerificationStalled {
-		answerPlanTool = toolNamed(req.Tools, agent.AnswerPlanToolName)
-	}
+	answerPlanTool := toolNamed(req.Tools, agent.AnswerPlanToolName)
 	toolSet := req.Tools
 	if answerPlanTool != nil {
+		// The plan is a control observation offered only at the answer
+		// boundary. Leaving it in the ordinary candidate set let a model
+		// declare an answer while the evidence contract was still open; the
+		// accepted ledger then competed with the evidence frontier, so the
+		// model replanned instead of observing. Keep it out of the ordinary
+		// surface and add it back below only for the boundary request.
 		toolSet = withoutTool(req.Tools, answerPlanTool.Name())
 	}
 	candidates := Candidates(shape, p.Evidence, execution, toolSet, p.Facts, suff)
@@ -823,7 +822,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 			// Remove only the answer-boundary closure: authority, scope, language,
 			// and budget exclusions still apply, so the reopened surface is the
 			// same one the task shape permits, not the full constructed set.
-			offered, excluded := correctionCandidates(shape, execution, req.Tools, p.Facts, suff)
+			offered, excluded := correctionCandidates(shape, execution, toolSet, p.Facts, suff)
 			if len(offered) > 0 {
 				candidates.Tools = offered
 				candidates.Excluded = excluded
@@ -904,7 +903,10 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// The pre-prose plan is a control observation, not evidence, so the
 	// evidence-complete closure would hide it and leave the runtime block
 	// saying no tool is available while the loop offers prepare_answer.
-	if req.PlanGateArmed && answerEligible && !terminalNow && answerPlanTool != nil {
+	if req.PlanGateArmed && !req.Correcting && answerEligible && !terminalNow &&
+		answerPlanTool != nil &&
+		suff.Kind != BlockCapabilityFailure && suff.Kind != BlockProgressStalled &&
+		suff.Kind != BlockActionRefused && suff.Kind != BlockVerificationStalled {
 		candidates.Tools = prependTool(candidates.Tools, answerPlanTool)
 		candidates.AnswerOnly = false
 	}

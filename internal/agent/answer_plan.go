@@ -456,6 +456,11 @@ type answerPlanGateInput struct {
 	Active []Tool
 	// Evidence is the pre-closure surface a refused plan reopens.
 	Evidence []Tool
+	// BoundaryKnown states that the host can report whether this request is
+	// the answer boundary. A host with a projector can; a host without one
+	// cannot, and keeps the plan tool offered because the prose-withholding
+	// path is its only way to ask for the preflight.
+	BoundaryKnown bool
 	// RequireAtBoundary states that the request may force the plan. A host
 	// without a projector cannot state the boundary, so it never forces the
 	// plan; the prose-withholding path asks for it instead.
@@ -477,8 +482,13 @@ type answerPlanGateDecision struct {
 	ForcePlanChoice     bool
 	ForceEvidenceChoice bool
 	Applied             bool
-	Reason              string
-	Directive           string
+	// Withheld is the reason the plan tool is not on this request's surface.
+	// It is read back as the refusal text when a model names a capability the
+	// gate withdrew, so the model reads why the plan is unavailable instead of
+	// a generic "not offered in this stage".
+	Withheld  string
+	Reason    string
+	Directive string
 }
 
 // answerPlanGate applies the pre-prose plan to one request's surface.
@@ -493,7 +503,34 @@ func (l *Loop) answerPlanGate(in answerPlanGateInput) answerPlanGateDecision {
 		Closed:      in.Closed,
 		ForceAnswer: in.ForceAnswer,
 	}
-	if l == nil || l.cfg.AnswerPlanReview == nil || in.Correcting || in.Terminal {
+	if l == nil || l.cfg.AnswerPlanReview == nil {
+		return out
+	}
+	planTool := toolNamed(in.Built, AnswerPlanToolName)
+	withdraw := func(reason string) {
+		active := withoutToolNamed(out.Active, AnswerPlanToolName)
+		if len(active) == len(out.Active) {
+			return
+		}
+		out.Active = active
+		out.Closed = out.Closed || len(out.Active) == 0
+		out.Applied = true
+		out.Withheld = reason
+		if out.Reason != "" {
+			out.Reason += "; "
+		}
+		out.Reason += reason
+	}
+	// An accepted plan is the preflight's terminal success, not another
+	// attempt. The remaining step is prose, so the tool must not return on a
+	// later surface: a model that can resubmit an accepted ledger spends the
+	// run replanning, and each accepted copy used to consume the window meant
+	// to bound refusals.
+	if in.PlanPassed {
+		withdraw("the answer plan was accepted; the next output is the final answer")
+		return out
+	}
+	if in.Terminal {
 		return out
 	}
 	// A forced answer is a loop-owned recovery or the answer turn after a
@@ -502,7 +539,6 @@ func (l *Loop) answerPlanGate(in answerPlanGateInput) answerPlanGateDecision {
 	if in.ForceAnswer {
 		return out
 	}
-	planTool := toolNamed(in.Built, AnswerPlanToolName)
 	switch {
 	case in.HasGaps && planTool != nil:
 		// A refused plan owes an observation. Offering the plan tool again
@@ -520,7 +556,17 @@ func (l *Loop) answerPlanGate(in answerPlanGateInput) answerPlanGateDecision {
 		out.Applied = true
 		out.Reason = "answer plan refused; evidence surface reopened for the missing observations"
 		out.Directive = strings.TrimSpace(l.cfg.AnswerPlanEvidenceRequest)
-	case in.RequireAtBoundary && planTool != nil && !in.PlanPassed &&
+		return out
+	case in.BoundaryKnown && !in.RequireAtBoundary && planTool != nil:
+		// The plan is a preflight of the final claims, not an exploration
+		// capability. Offering it while the evidence contract is still open
+		// lets a model declare an answer the control plane has not authorized;
+		// an accepted ledger then competes with the evidence frontier and the
+		// model replans instead of observing. A host that cannot report its
+		// boundary keeps the historical surface.
+		withdraw("the evidence phase is not complete; the answer plan is offered only at the answer boundary")
+		return out
+	case in.RequireAtBoundary && planTool != nil &&
 		in.PlanAttempts < MaxAnswerPlanAttempts:
 		// The pre-prose claim declaration is the only action at this boundary.
 		// Task-plan bookkeeping is guidance, not evidence, and offering it here
@@ -533,22 +579,14 @@ func (l *Loop) answerPlanGate(in answerPlanGateInput) answerPlanGateDecision {
 		out.Applied = true
 		out.Reason = "answer plan required before publication"
 		out.Directive = strings.TrimSpace(l.cfg.AnswerPlanRequest)
+		return out
 	}
 	if in.PlanAttempts >= MaxAnswerPlanAttempts && planTool != nil {
 		// The preflight is spent. Leaving the plan tool on the surface let a
 		// host without a projector resubmit the same refused plan for the rest
 		// of the turn grant; the ordinary publication review owns the answer
 		// from here.
-		active := withoutToolNamed(out.Active, AnswerPlanToolName)
-		if len(active) != len(out.Active) {
-			out.Active = active
-			out.Closed = out.Closed || len(out.Active) == 0
-			out.Applied = true
-			if out.Reason != "" {
-				out.Reason += "; "
-			}
-			out.Reason += "answer plan attempt window is spent; publication review owns the answer"
-		}
+		withdraw("answer plan attempt window is spent; publication review owns the answer")
 	}
 	return out
 }

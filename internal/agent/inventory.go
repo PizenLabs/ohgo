@@ -21,6 +21,30 @@ var onlyFileClaimPattern = regexp.MustCompile(
 var onlyFileScopePattern = regexp.MustCompile(
 	`(?i)\b(?:in|under|inside|within)\s+([a-z0-9_./-]+)`)
 
+// inventorySizeClaimPattern matches an unqualified count of a directory's
+// contents: "the project root contains four files", "there are five entries",
+// "the repository has 4 files". A kind-qualified count ("four Go files") is
+// deliberately excluded: a complete kind-scoped scan can support it, and the
+// exclusive-count check owns the contradiction.
+var inventorySizeClaimPattern = regexp.MustCompile(
+	`(?i)\b(?:contains?|includes?|consists?\s+of|there\s+(?:are|is)|has|have)\s+(?:(?:a\s+total\s+of|only|just|exactly)\s+)?(one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(files?|entries?)\b`)
+
+// inventoryOwnerPattern requires the count claim to name the repository root.
+// It keeps a sentence about an unrelated collection ("the archive contains
+// four files") or a subdirectory ("a package has four files") out of a check
+// that reads root listings. A claim with an explicit path scope is handled by
+// that scope instead.
+var inventoryOwnerPattern = regexp.MustCompile(
+	`(?i)\b(?:(?:project|repository|repo|workspace)\s+root|root)\b`)
+
+// inventoryRootWords maps prose scope words to the repository root. "In the
+// project root" names the root, not a directory literally called "the".
+var inventoryRootWords = map[string]bool{
+	"the": true, "this": true, "that": true, "root": true,
+	"project": true, "repository": true, "repo": true,
+	"workspace": true, "directory": true, "folder": true, "tree": true,
+}
+
 // inventorySentenceBoundary splits on sentence punctuation only when it is
 // followed by whitespace or the end. A period inside "main.go" or "v1.2" is
 // part of the name, not a sentence boundary.
@@ -73,6 +97,282 @@ func inventoryClaimIssue(root, answer string, turns []Turn) string {
 			strings.Join(examples, ", "))
 	}
 	return ""
+}
+
+// inventoryScopeIssue reports an unqualified inventory count the run's own
+// listing cannot establish. It is distinct from inventoryClaimIssue: that
+// check rejects a count contradicted by more observed files, while this one
+// rejects a file or entry count whose observation was pruned by ignore rules,
+// omitted hidden entries, or stopped before the scope was read.
+//
+// The contract is about truthfulness, not vocabulary. "The project root
+// contains four files" is a complete-inventory claim; a listing that excluded
+// a path cannot prove it, and an answer that says "four visible, non-ignored
+// files" is the honest bounded form.
+func inventoryScopeIssue(answer string, turns []Turn) (claim, detail string) {
+	for _, sentence := range inventorySentences(answer) {
+		match := inventorySizeClaimPattern.FindStringSubmatch(sentence)
+		if match == nil {
+			continue
+		}
+		claimed := claimedFileCount(match[1])
+		if claimed <= 0 {
+			continue
+		}
+		noun := strings.ToLower(match[2])
+		if inventorySizeClaimQualified(sentence) {
+			continue
+		}
+		scope := ""
+		if scopeMatch := onlyFileScopePattern.FindStringSubmatch(sentence); scopeMatch != nil {
+			scope = normalizeInventoryScope(scopeMatch[1])
+			if inventoryRootWords[strings.ToLower(scope)] {
+				scope = ""
+			}
+		}
+		if scope == "" && !inventoryOwnerPattern.MatchString(sentence) {
+			// A count of an unrelated collection is not a repository
+			// inventory claim.
+			continue
+		}
+		complete, gap, observed := inventoryListingEvidence(turns, scope)
+		if !observed {
+			continue
+		}
+		if gap != "" {
+			return strings.TrimSpace(sentence), fmt.Sprintf(
+				"the answer claims %s contains %d %s, but the run's listing is incomplete: %s",
+				inventoryScopeName(scope), claimed, inventoryCountLabel(noun, claimed), gap)
+		}
+		if complete.ToolName != "ls" {
+			// A glob is a match set, not a directory inventory: its paths may
+			// include directories and may omit entries outside the pattern.
+			// The model can list the directory itself or bound the count.
+			return strings.TrimSpace(sentence), fmt.Sprintf(
+				"the answer claims %s contains %d %s, but the run has a glob match set, not a directory listing; list the directory itself or qualify the count (%s)",
+				inventoryScopeName(scope), claimed, inventoryCountLabel(noun, claimed), inventoryScopeQualifierHint(scope, noun))
+		}
+		files, entries, ok := inventoryListingCounts(complete, scope)
+		if !ok {
+			continue
+		}
+		direct := files
+		if noun == "entry" || noun == "entries" {
+			direct = entries
+		}
+		if len(direct) == claimed {
+			continue
+		}
+		examples := direct
+		if len(examples) > 3 {
+			examples = examples[:3]
+		}
+		return strings.TrimSpace(sentence), fmt.Sprintf(
+			"the answer claims %s contains %d %s, but the run's complete listing observed %d%s: %s",
+			inventoryScopeName(scope), claimed, inventoryCountLabel(noun, claimed), len(direct),
+			scopeSuffix(scope), strings.Join(examples, ", "))
+	}
+	return "", ""
+}
+
+// inventorySizeClaimQualified reports a count the sentence itself bounds to an
+// observable subset. A qualifier turns "four files" into a claim a pruned
+// listing can still support.
+func inventorySizeClaimQualified(sentence string) bool {
+	// The count's own clause ends at the enumeration colon. A qualifier in
+	// the listed examples ("none are source files") does not bound the count.
+	clause := sentence
+	if index := strings.Index(clause, ":"); index >= 0 {
+		clause = clause[:index]
+	}
+	lower := strings.ToLower(clause)
+	for _, qualifier := range []string{
+		"visible", "non-hidden", "nonhidden", "non-ignored", "nonignored",
+		"unignored", "tracked", "source file", "source files", "listed",
+		"returned", "shown", "excluding", "except", "hidden", "ignored",
+		"dotfile", "untracked",
+	} {
+		if strings.Contains(lower, qualifier) {
+			return true
+		}
+	}
+	return false
+}
+
+// inventoryListingEvidence finds the best listing for the claimed scope. A
+// complete observation settles the claim even when an earlier one was pruned;
+// the last complete listing is the most recent state. With no observation at
+// all the claim is left to the evidence gates.
+func inventoryListingEvidence(turns []Turn, scope string) (complete ToolOutcome, gap string, observed bool) {
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			if outcome.Result.IsError {
+				continue
+			}
+			switch outcome.ToolName {
+			case "ls", "glob":
+			default:
+				continue
+			}
+			if !inventoryObservationCovers(outcome, scope) {
+				continue
+			}
+			observed = true
+			if reason := inventoryObservationGap(outcome); reason == "" {
+				// A directory listing is the stronger inventory; a later
+				// complete glob does not replace it.
+				if outcome.ToolName == "ls" || complete.ToolName != "ls" {
+					complete = outcome
+				}
+				continue
+			} else if gap == "" {
+				gap = reason
+			}
+		}
+	}
+	if complete.ToolName != "" {
+		return complete, "", true
+	}
+	return ToolOutcome{}, gap, observed
+}
+
+// inventoryListingCounts reports the direct files and direct entries a
+// complete directory listing observed in the claimed scope. Only ls is a
+// directory inventory: a glob pattern can be kind- or name-scoped, so its
+// match count is not a directory total.
+func inventoryListingCounts(outcome ToolOutcome, scope string) (files, entries []string, ok bool) {
+	if outcome.ToolName != "ls" {
+		return nil, nil, false
+	}
+	details, ok := outcome.Result.Details.(map[string]any)
+	if !ok {
+		return nil, nil, false
+	}
+	paths := detailStringList(details, "paths")
+	if paths == nil {
+		// A producer that published no inventory cannot establish a count; an
+		// empty list is a valid observed count of zero.
+		return nil, nil, false
+	}
+	header := normalizeInventoryScope(detailValueString(details, "path"))
+	for _, raw := range paths {
+		// The directory marker is the tool's trailing slash. Preserve it
+		// across normalization so a directory is not counted as a file.
+		raw = filepath.ToSlash(strings.TrimSpace(raw))
+		isDir := strings.HasSuffix(raw, "/")
+		observed := normalizeInventoryScope(raw)
+		if header != "" && header != "." {
+			if observed == header {
+				continue
+			}
+			prefix := header + "/"
+			if !strings.HasPrefix(observed, prefix) {
+				continue
+			}
+			observed = strings.TrimPrefix(observed, prefix)
+		}
+		if isDir {
+			// A direct directory is an entry, not a file.
+			entries = append(entries, observed)
+			continue
+		}
+		if strings.Contains(observed, "/") {
+			// A nested file is not a direct child.
+			continue
+		}
+		entries = append(entries, observed)
+		files = append(files, observed)
+	}
+	sort.Strings(files)
+	sort.Strings(entries)
+	return files, entries, true
+}
+
+// inventoryObservationCovers reports whether a listing observed the claimed
+// directory. The tool's own relative header is authoritative; an absolute
+// argument path cannot be compared without the workspace root.
+func inventoryObservationCovers(outcome ToolOutcome, scope string) bool {
+	observed := normalizeInventoryScope(argumentPath(outcome.Args))
+	if details, ok := outcome.Result.Details.(map[string]any); ok {
+		if header := detailValueString(details, "path"); strings.TrimSpace(header) != "" {
+			observed = normalizeInventoryScope(header)
+		}
+	}
+	if observed == "." {
+		observed = ""
+	}
+	if scope == "" {
+		return observed == ""
+	}
+	return observed == scope
+}
+
+// inventoryObservationGap names why one listing cannot establish a complete
+// inventory. An empty string means the observation covered its whole scope.
+func inventoryObservationGap(outcome ToolOutcome) string {
+	details, _ := outcome.Result.Details.(map[string]any)
+	if detailValueBool(details, "truncated") || detailValueBool(details, "timedOut") {
+		return "the listing stopped before the whole scope was read"
+	}
+	if ignored := detailValueInt(details, "ignored"); ignored > 0 {
+		if paths := detailStringList(details, "ignored_paths"); len(paths) > 0 {
+			return fmt.Sprintf("%d path(s) were excluded by ignore rules (for example %s)", ignored, paths[0])
+		}
+		return fmt.Sprintf("%d path(s) were excluded by ignore rules", ignored)
+	}
+	if excluded := detailValueInt(details, "excluded"); excluded > 0 {
+		return fmt.Sprintf("%d path(s) were pruned as dependency or build output", excluded)
+	}
+	text := strings.ToLower(outcome.Result.Text)
+	if strings.Contains(text, "excluded by .gitignore") {
+		return "at least one path was excluded by .gitignore"
+	}
+	for _, marker := range []string{"limit reached", "showing ", "more results", "timed out"} {
+		if strings.Contains(text, marker) {
+			return "the listing stopped before the whole scope was read"
+		}
+	}
+	if outcome.ToolName == "ls" {
+		hidden, ok := outcome.Args["hidden"].(bool)
+		if !ok || !hidden {
+			return "hidden entries were not listed"
+		}
+	}
+	if outcome.ToolName == "glob" {
+		if hidden, ok := outcome.Args["hidden"].(bool); ok && !hidden {
+			return "hidden entries were not listed"
+		}
+	}
+	return ""
+}
+
+func inventoryScopeName(scope string) string {
+	if scope == "" {
+		return "the repository root"
+	}
+	return "the " + scope + " directory"
+}
+
+func inventoryScopeQualifierHint(scope, noun string) string {
+	hint := "for example: four visible, non-ignored " + inventoryCountLabel(noun, 4)
+	if scope == "" {
+		return hint
+	}
+	return hint + " in " + scope
+}
+
+func inventoryCountLabel(noun string, count int) string {
+	entry := noun == "entry" || noun == "entries"
+	if count == 1 {
+		if entry {
+			return "entry"
+		}
+		return "file"
+	}
+	if entry {
+		return "entries"
+	}
+	return "files"
 }
 
 // inventorySentences splits an answer into sentence-sized units without

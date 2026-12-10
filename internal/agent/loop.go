@@ -1908,6 +1908,9 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// surface back into prose.
 		forcePlanChoice := false
 		forceEvidenceChoice := false
+		// planWithheld is the gate's reason when it removed the plan tool.
+		// The refusal text and the audit block read the same reason.
+		planWithheld := ""
 		// redundant names offered capabilities the control plane judged unable
 		// to close the current gap. They stay offered so the request's tool
 		// block, and therefore its cached prefix, survives; the loop still
@@ -2055,6 +2058,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				Built:             tools,
 				Active:            activeTools,
 				Evidence:          planEvidenceSurface,
+				BoundaryKnown:     true,
 				RequireAtBoundary: answerEligible,
 				Closed:            closed,
 				ForceAnswer:       forceAnswer,
@@ -2070,6 +2074,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				forceAnswer = gate.ForceAnswer
 				forcePlanChoice = gate.ForcePlanChoice
 				forceEvidenceChoice = gate.ForceEvidenceChoice
+				planWithheld = gate.Withheld
 				// planGaps stays set until a successful observation. A
 				// prose-only turn or a repeated plan must not turn this back
 				// into the plan-only surface with the same claims.
@@ -2134,16 +2139,17 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			}
 			correcting := correctionPending || l.correctionActive.Load()
 			gate := l.answerPlanGate(answerPlanGateInput{
-				Built:        tools,
-				Active:       activeTools,
-				Evidence:     evidenceSurface,
-				Closed:       closed,
-				ForceAnswer:  forceAnswer,
-				Correcting:   correcting,
-				Terminal:     terminal,
-				PlanPassed:   planPassed,
-				PlanAttempts: planAttempts,
-				HasGaps:      len(planGaps) > 0,
+				Built:         tools,
+				Active:        activeTools,
+				Evidence:      evidenceSurface,
+				BoundaryKnown: false,
+				Closed:        closed,
+				ForceAnswer:   forceAnswer,
+				Correcting:    correcting,
+				Terminal:      terminal,
+				PlanPassed:    planPassed,
+				PlanAttempts:  planAttempts,
+				HasGaps:       len(planGaps) > 0,
 			})
 			if gate.Applied {
 				activeTools = gate.Active
@@ -2151,6 +2157,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				forceAnswer = gate.ForceAnswer
 				forcePlanChoice = gate.ForcePlanChoice
 				forceEvidenceChoice = gate.ForceEvidenceChoice
+				planWithheld = gate.Withheld
 				if gate.Directive != "" {
 					runtimeBlocks = append(runtimeBlocks, gate.Directive)
 				}
@@ -2168,7 +2175,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// plan tool. The ledger is carried on every request after an accepted
 		// plan, with or without a projector.
 		planOffered = toolNamed(activeTools, AnswerPlanToolName) != nil
-		if !planOffered && len(planGaps) > 0 && l.cfg.AnswerPlanReview != nil {
+		if !planOffered && l.cfg.AnswerPlanReview != nil {
 			// The refusal path reads this map to explain why the plan tool is
 			// missing. Without the reason the model is told only that the tool
 			// is unavailable, then repeats the same plan.
@@ -2176,7 +2183,21 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				surface.withheld = make(map[string]string, 1)
 			}
 			if surface.withheld[AnswerPlanToolName] == "" {
-				surface.withheld[AnswerPlanToolName] = "the previous answer plan was refused; observe the evidence its refusal named before the plan can be re-audited"
+				reason := planWithheld
+				switch {
+				case reason != "":
+				case len(planGaps) > 0:
+					reason = "the previous answer plan was refused; observe the evidence its refusal named before the plan can be re-audited"
+				case planPassed:
+					reason = "the answer plan was accepted; the remaining step is the final answer"
+				case planAttempts >= MaxAnswerPlanAttempts:
+					reason = "the answer plan attempt window is spent; the publication review owns the answer"
+				case l.cfg.Project != nil:
+					reason = "the evidence phase is not complete; the answer plan is offered only at the answer boundary"
+				}
+				if reason != "" {
+					surface.withheld[AnswerPlanToolName] = reason
+				}
 			}
 		}
 		if ledger := l.answerPlanLedgerReason(); ledger != "" {
@@ -2770,21 +2791,31 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				}
 				continue
 			}
-			if planAttempts >= MaxAnswerPlanAttempts {
-				// The preflight is bounded. A later plan call is still a
-				// control observation for the model, but it cannot reopen the
-				// evidence surface again; the ordinary publication review owns
-				// the answer.
-				continue
-			}
-			planAttempts++
 			if result.Accepted {
+				// Acceptance is the preflight's terminal success, not another
+				// attempt. It must take effect even when earlier refusals spent
+				// the window: otherwise the run holds an accepted ledger but no
+				// answer boundary, and the model keeps resubmitting it until
+				// the no-progress breaker parks a task whose claims were
+				// already audited.
 				planPassed = true
 				planGaps = nil
 				l.acceptedPlan = result.Plan
 				l.planAccepted = true
 				continue
 			}
+			if planAttempts >= MaxAnswerPlanAttempts {
+				// The preflight is bounded. A later refusal is still a control
+				// observation for the model, but it cannot reopen the evidence
+				// surface again; the ordinary publication review owns the
+				// answer.
+				continue
+			}
+			// Only refusals consume the window. An accepted plan is the
+			// outcome the window exists to reach; counting it as an attempt
+			// let a run exhaust the budget on successes and then ignore the
+			// plan that mattered.
+			planAttempts++
 			planPassed = false
 			planGaps = result.Issues
 			l.acceptedPlan = AnswerPlan{}

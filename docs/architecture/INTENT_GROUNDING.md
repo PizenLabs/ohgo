@@ -381,6 +381,14 @@ inventory; a README, metadata overview, partial query, or stale snapshot cannot
 establish the count. Zero is a valid observed count only under the same
 completeness gate that supports test absence.
 
+A concrete directory file or entry count (“the project root contains four
+files”, “the workspace root contains five entries”) is the same inventory class.
+It needs a complete listing of that scope: hidden entries included and no path
+pruned by ignore rules or the entry limit. A pruned or hidden-filtered listing
+cannot establish the total, and a complete listing that observed more files or
+entries contradicts it. The answer may instead bound the claim (“four visible,
+non-ignored files”), which the observation supports.
+
 A structural relationship claim (“Order Checkout calls payment.Authorize”)
 needs an observation that binds both endpoints: a structural graph/reference
 result, or a source call site containing both names and the call syntax.
