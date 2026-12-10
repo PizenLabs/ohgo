@@ -1134,6 +1134,10 @@ func claimIsBounded(sentence string) bool {
 		"makes no claim", "make no claim", "not claiming",
 		"no assertion is made", "does not assert", "doesn't assert",
 		"nothing is asserted", "no statement is made",
+		"not exercised", "were not exercised", "was not exercised",
+		"not separately exercised", "not sampled", "not motion-sampled",
+		"not declared", "not run", "not executed", "not tested",
+		"not attempted", "not covered by this check", "not covered in this check",
 	} {
 		if strings.Contains(lower, marker) {
 			return true
@@ -1170,6 +1174,29 @@ func claimIsNonAssertive(sentence string) bool {
 		"would be worth", "is worth considering", "if you want",
 	} {
 		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// claimIsScopeCaveat reports a sentence the author explicitly labels as a
+// limitation or an optional follow-up. The content is transparent scope, not a
+// success claim: a completed change must be allowed to state what it did not
+// exercise without turning its own honesty into a review boundary. A false
+// success claim belongs outside such a label and is still audited.
+func claimIsScopeCaveat(sentence string) bool {
+	lower := strings.ToLower(strings.TrimSpace(sentence))
+	for _, bullet := range []string{"- ", "* ", "• ", "> "} {
+		lower = strings.TrimSpace(strings.TrimPrefix(lower, bullet))
+	}
+	for _, prefix := range []string{
+		"limitation:", "limitations:", "known limitation:", "known limitations:",
+		"caveat:", "caveats:", "out of scope:", "not exercised:",
+		"not verified:", "unverified:", "remaining:", "remaining gap:",
+		"next step:", "next steps:", "follow-up:", "follow up:",
+	} {
+		if strings.HasPrefix(lower, prefix) {
 			return true
 		}
 	}

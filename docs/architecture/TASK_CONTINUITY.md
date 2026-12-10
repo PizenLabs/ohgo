@@ -72,8 +72,12 @@ refinement, a repeated execution) attaches to it before any archived task is
 considered. The parked identity is session-local; after a restart, an exact
 repeat or continuation still requires `/task resume`. A continuation word with
 no live and no parked task attaches only when exactly one resumable task
-matches; otherwise it is an ordinary request and `/task resume` is the explicit
-choice.
+matches. With several matching candidates the turn is refused with the explicit
+`/task resume <id>` choices instead of starting a stub task from wording that
+names no target. A trailing urgency or courtesy word (`fix it now`, `continue
+please`) is not part of the continuation vocabulary: it is trimmed before the
+match, so the same request cannot become a new task merely because the user
+added "now".
 `/retry` is explicit and resumes the review or pause task parked by the
 preceding turn. `/new` marks a hard boundary for the first prompt in its new
 session, so even an exact repeat starts a new task without deleting older work.
@@ -104,7 +108,7 @@ them.
 | the same objective submitted again after the task finished | a new invocation: the terminal task is archived with its proof and a new task identity starts |
 | exact same normalized objective and contract with no live task, task not in review | the matching resumable task attaches because of the submitted intent; an ambiguous or merely related prompt does not |
 | exact same objective with no live task and a `NEEDS_REVIEW` archive | a new task starts and the notice names the reviewed task; retrying it is `/task resume` or `/retry` |
-| continuation wording with no live task, no parked task, and exactly one resumable task | the one resumable task attaches; with several candidates it is an ordinary request, never a guess |
+| continuation wording with no live task, no parked task, and exactly one resumable task | the one resumable task attaches; with several candidates the turn is refused with the explicit `/task resume <id>` choices, never a guess and never a targetless stub task |
 | a turn ending `NEEDS_REVIEW` or `PAUSED` | the task is parked: no active task owns the next prompt, but the durable task remains resumable and listed |
 
 The session's workspace is the authority for the session. It is never evidence

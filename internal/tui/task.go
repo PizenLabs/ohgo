@@ -384,7 +384,8 @@ type TaskCleared struct{}
 func (TaskCleared) eventKind() string { return "task_cleared" }
 
 // ClearTask drops the live task projection without claiming the task ended.
-func (p *Program) ClearTask() { p.publish(TaskCleared{}) }
+// It is a state correction, so it must land even under event backpressure.
+func (p *Program) ClearTask() { p.publishCritical(TaskCleared{}) }
 
 // restoreResumedAuthority applies the resumed task's persisted authority to
 // the live workspace.
@@ -1712,6 +1713,55 @@ func activeTaskProjection(s *State) *TaskProjection {
 		return nil
 	}
 	return task
+}
+
+// ambiguousResumeNotice reports a bare continuation that several resumable
+// tasks could own. Starting a new task from "fix it" or "continue" would
+// guarantee a target-validation review, so the turn is refused with the
+// explicit resume choices instead. A single candidate is selected by the
+// ordinary weak-match rule and never reaches this notice.
+func (p *Program) ambiguousResumeNotice(text, active string) string {
+	if p.newTaskBoundaryActive() || p.task.ListResumable == nil {
+		return ""
+	}
+	if !workspace.IsContinuation(text) && !workspace.IsTaskFollowUp(text) &&
+		!workspace.IsVerificationContinuation(text) && !workspace.IsExecutionFollowUp(text) {
+		return ""
+	}
+	next := workspace.BuildIntentContract(text)
+	candidates := p.task.ListResumable()
+	var matches []TaskResume
+	for _, candidate := range candidates {
+		if candidate.ID == "" || taskStatusTerminal(candidate.Status) {
+			continue
+		}
+		decision, owned := taskTurnDecision(candidate, text, active, next)
+		if !owned || decision == "OBJECTIVE_CONTINUATION" || decision == "ROLE_CONTINUATION" {
+			continue
+		}
+		matches = append(matches, candidate)
+	}
+	if len(matches) <= 1 {
+		return ""
+	}
+	limit := len(matches)
+	if limit > 3 {
+		limit = 3
+	}
+	var choices []string
+	for _, match := range matches[:limit] {
+		objective := strings.TrimSpace(sanitizeInline(match.Objective))
+		if objective == "" {
+			objective = "untitled task"
+		}
+		choices = append(choices, "/task resume "+shortTaskID(match.ID)+" ("+objective+")")
+	}
+	notice := fmt.Sprintf("this prompt matches %d resumable tasks; choose %s, or /new starts a fresh task",
+		len(matches), strings.Join(choices, ", "))
+	if len(matches) > limit {
+		notice += fmt.Sprintf(" · +%d more in /task list", len(matches)-limit)
+	}
+	return notice
 }
 
 // taskGlyph maps a projection state to its single status marker. One glyph

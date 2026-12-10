@@ -6211,6 +6211,16 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 	freshBoundary := p.newTaskBoundaryActive()
 	taskCurrent, _, taskOwned := p.taskContinuationFor(text, activeAuthority)
 	if !taskOwned && !freshBoundary {
+		if notice := p.ambiguousResumeNotice(text, activeAuthority); notice != "" {
+			// A bare continuation that several paused tasks could own has no
+			// objective of its own. Starting a task from it produces a review
+			// for a request that never named a target; the explicit choice is
+			// the only truthful next step.
+			abortTurn(notice)
+			return
+		}
+	}
+	if !taskOwned && !freshBoundary {
 		// Repeating a reviewed task's objective does not silently resume its
 		// ledger. Name the decision so the new task is not mistaken for a
 		// continuation of the reviewed one.
@@ -6513,6 +6523,12 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 	taskID := ""
 	taskObjectiveState := ""
 	if p.task.Begin != nil && !conversationalTurn {
+		if !taskOwned {
+			// The previous task is history. Until its replacement lands, the
+			// sticky rail and the header's review badge must not keep claiming
+			// an objective this session no longer owns.
+			p.ClearTask()
+		}
 		projection := p.task.Begin(intent, targetSnapshot)
 		taskID = projection.ID
 		taskObjectiveState = projection.ObjectiveState

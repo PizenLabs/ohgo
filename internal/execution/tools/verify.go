@@ -78,7 +78,11 @@ func NewVerifyTool(root string) *VerifyTool {
 			"unsupported without a headless browser and can measure geometry, "+
 			"motion over one cycle, and resolved appearance. measure reports box "+
 			"values without asserting; browser checks emulate the default motion "+
-			"preference.",
+			"preference. Derive the service command from the project's own run "+
+			"configuration (manifest scripts, Makefile, README run instructions) "+
+			"or from a build artifact the run observed; never guess a framework "+
+			"default. An identical plan that already passed at the current "+
+			"workspace state is not re-run: answer from that result.",
 		map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -221,6 +225,18 @@ func (t *VerifyTool) Capability(args map[string]any) agent.Tier {
 // shell rewrite performed by a check invisible to completion.
 func (t *VerifyTool) ReadOnlyExecution(args map[string]any) bool {
 	return len(verifyCheckCommands(args)) == 0
+}
+
+// VerificationSignature identifies one plan by its canonical arguments. Two
+// calls with byte-identical plans observe the same targets and assertions, so
+// repaying the lifecycle after a pass at the same workspace state adds no
+// evidence. The runtime owns the state guard; this identity only says the
+// invocation is the same.
+func (t *VerifyTool) VerificationSignature(args map[string]any) (string, bool) {
+	if t == nil {
+		return "", false
+	}
+	return agent.CallSignature(t.Name(), args), true
 }
 
 // verifyCheckCommands returns the command checks in a verify plan. Service

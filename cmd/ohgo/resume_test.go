@@ -84,8 +84,10 @@ func TestReplAccumulatesHistoryAcrossTurns(t *testing.T) {
 		t.Fatalf("repl: %v", err)
 	}
 
-	if got := server.requests; got != 3 {
-		t.Fatalf("requests = %d, want 3", got)
+	// Each mutation prompt earns one bounded continuation for its
+	// plan-only reply before the answer is accepted.
+	if got := server.requests; got != 6 {
+		t.Fatalf("requests = %d, want 6", got)
 	}
 	server.mu.Lock()
 	last := server.lastCount

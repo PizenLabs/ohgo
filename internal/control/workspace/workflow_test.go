@@ -87,6 +87,7 @@ func TestIsTaskFollowUpIsAboutTheOpenResult(t *testing.T) {
 		"fix it", "implement the fix", "implement the fix and verify it",
 		"reproduce it", "verify the fix", "apply the fix",
 		"redesign it", "rework it", "revamp it", "restyle it",
+		"fix it now", "do it please", "apply it right now",
 	}
 	for _, text := range yes {
 		if !IsTaskFollowUp(text) {

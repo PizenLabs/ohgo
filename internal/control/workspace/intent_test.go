@@ -647,7 +647,7 @@ func TestContinuationIsExplicitNotSimilarity(t *testing.T) {
 	for _, text := range []string{
 		"continue", "resume", "continue the previous task",
 		"resume the README task", "continue where we left off",
-		"verify the fix", "retry",
+		"verify the fix", "retry", "try again", "continue now", "continue please",
 	} {
 		if !IsContinuation(text) {
 			t.Errorf("IsContinuation(%q) = false, want true", text)
