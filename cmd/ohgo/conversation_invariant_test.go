@@ -143,9 +143,10 @@ func TestReplContinuesAfterAReasoningOnlyTurn(t *testing.T) {
 	}
 	t.Logf("repl output:\n%s", out.String())
 
-	// One request per user turn plus the bounded reasoning recovery.
-	if server.requests != 3 {
-		t.Fatalf("provider requests = %d, want 3", server.requests)
+	// One request per user turn, the bounded reasoning recovery, and the
+	// mutation continuation that asks for the concrete change instead of a plan.
+	if server.requests != 4 {
+		t.Fatalf("provider requests = %d, want 4", server.requests)
 	}
 	if len(server.invalid) > 0 {
 		t.Fatalf("provider received malformed content: %v", server.invalid)
