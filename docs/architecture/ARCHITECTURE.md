@@ -93,7 +93,13 @@ directory, and evaluates the nested repository's own ignore files for its
 contents; otherwise the common root rule `backend/` makes a whole nested Go
 project disappear from every overview, package, test, and impact answer. An
 included nested repository contributes to the one shared snapshot and is not a
-second index; its boundary names the parent scope rule it overrides. Ordinary excluded directories remain out of scope, but are
+second index; its boundary names the parent scope rule it overrides. Ignore
+rules apply only to untracked paths, as Git applies them: a committed file
+below a directory a bare rule names (`.gitignore` `lea` matching
+`cmd/lea/main.go`) stays in the snapshot, the walk descends through that
+directory, and untracked siblings below it remain excluded. The matcher reads
+the tracked set once per load; a tree that is not a Git work tree keeps the
+rule-only decision. Ordinary excluded directories remain out of scope, but are
 published as `excluded_roots` with the decisive rule and shallow build markers,
 and the `scope` view explains them without recursively walking or parsing their
 contents.
