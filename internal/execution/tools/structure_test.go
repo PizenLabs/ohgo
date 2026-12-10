@@ -578,3 +578,35 @@ func TestStructureToolOverviewSummarisesTopLevelLayout(t *testing.T) {
 		t.Errorf("directory row = %+v", rows[2])
 	}
 }
+
+// A target query discloses unresolved call sites. They are repository-wide by
+// construction (any dynamic dispatch could target any symbol), so the result
+// must say so: printing one repository total as "dynamic_calls" made every
+// target look like it had the same per-symbol blind spot.
+func TestRelationsNamesTheScopeOfDynamicCalls(t *testing.T) {
+	root := structureFixture(t, map[string]string{
+		"p/p.go": "package p\n\nfunc F() {}\n\nfunc H() {\n\tf := func() {}\n\tf()\n}\n",
+	})
+	tool := NewStructureTool(NewStructuralSource(root))
+	result := tool.Execute(testContext(), map[string]any{"view": "relations", "symbol": "p.F"})
+	if result.IsError {
+		t.Fatalf("relations: %s", result.Text)
+	}
+	if !strings.Contains(result.Text, "repository_dynamic_calls: 1") {
+		t.Fatalf("relations text does not scope the dynamic-call disclosure:\n%s", result.Text)
+	}
+	if strings.Contains(result.Text, "\ndynamic_calls: ") {
+		t.Fatalf("repository-wide count rendered as a target count:\n%s", result.Text)
+	}
+	details := structureDetails(t, result)
+	unknown, ok := details["unknown"].(map[string]any)
+	if !ok {
+		t.Fatalf("details unknown = %T", details["unknown"])
+	}
+	if unknown["dynamic_calls"] != 1 {
+		t.Errorf("unknown.dynamic_calls = %v, want 1", unknown["dynamic_calls"])
+	}
+	if unknown["dynamic_calls_scope"] != "repository" {
+		t.Errorf("unknown.dynamic_calls_scope = %v, want repository", unknown["dynamic_calls_scope"])
+	}
+}

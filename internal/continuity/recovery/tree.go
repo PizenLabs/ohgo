@@ -302,7 +302,7 @@ func (s *Scanner) Scan(ctx context.Context, sink BlobSink) (*Tree, error) {
 			if name == ".git" || name == ".ohgo" {
 				return filepath.SkipDir
 			}
-			if matcher.Ignored(rel, true) {
+			if matcher.Prunable(rel) {
 				return filepath.SkipDir
 			}
 			info, infoErr := d.Info()

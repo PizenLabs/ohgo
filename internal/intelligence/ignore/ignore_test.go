@@ -1,6 +1,11 @@
 package ignore
 
-import "testing"
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
 
 // A nested repository's own rules govern its contents; the enclosing
 // repository's rules stop at the boundary. Without this, a root "vendor/" or
@@ -77,5 +82,72 @@ func TestMatchExcludedNamesTheAncestorRule(t *testing.T) {
 	}
 	if excluded, reason := matcher.MatchExcluded("src/assets.go", false); excluded || reason != "" {
 		t.Errorf("MatchExcluded(src/assets.go) = %v %q, want included with no reason", excluded, reason)
+	}
+}
+
+// Git applies ignore rules only to untracked paths. A bare rule for a binary
+// (the usual "lea" line) matches a same-named source directory, so without the
+// tracked exemption a committed cmd/lea/main.go disappears from repository
+// scope and the project's entrypoint reads as excluded.
+func TestTrackedFileStaysInScopeUnderADirectoryRule(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not available")
+	}
+	root := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
+			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	write := func(rel, content string) {
+		t.Helper()
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGit("init", "-q")
+	write(".gitignore", "lea\n")
+	write("cmd/lea/main.go", "package main\n\nfunc main() {}\n")
+	runGit("add", ".gitignore")
+	// The rule ignores the directory, so only a forced add tracks the file.
+	runGit("add", "-f", "cmd/lea/main.go")
+
+	matcher := New(root, true)
+	if !matcher.Ignored("cmd/lea", true) {
+		t.Error("the directory rule no longer matches the directory name itself")
+	}
+	if matcher.Prunable("cmd/lea") {
+		t.Error("a directory holding tracked content was pruned from the walk")
+	}
+	if excluded, reason := matcher.Match("cmd/lea/main.go", false); excluded {
+		t.Errorf("tracked entrypoint excluded by %q", reason)
+	}
+	if matcher.Excluded("cmd/lea/main.go", false) {
+		t.Error("tracked entrypoint excluded through its ignored ancestor")
+	}
+	// The exemption is per tracked path: an untracked sibling stays ignored.
+	if !matcher.Ignored("cmd/lea/extra.go", false) {
+		t.Error("untracked sibling under the ignored directory was included")
+	}
+}
+
+// A tree without git metadata keeps the historical rule-only answer.
+func TestMatcherWithoutGitMetadataUsesRulesOnly(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("build/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	matcher := New(root, true)
+	if !matcher.Prunable("build") {
+		t.Error("a plain ignored directory was not prunable")
 	}
 }

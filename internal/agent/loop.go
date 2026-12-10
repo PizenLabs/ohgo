@@ -2836,6 +2836,14 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			} else {
 				forceAnswer = true
 			}
+		} else if conclusionDeferred {
+			// The one corrective turn the deferred conclusion granted has been
+			// spent. Waiting for a second terminal conclusion is not a bound:
+			// a model that keeps surveying after FINAL runs to the turn budget
+			// while the verdict it already recorded sits unused. Close the
+			// action surface and ask for the synthesis; completion still judges
+			// whether the answer is sufficient.
+			forceAnswer = true
 		}
 		if len(planGaps) > 0 {
 			for _, outcome := range outcomes {

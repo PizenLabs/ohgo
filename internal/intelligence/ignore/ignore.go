@@ -16,6 +16,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -37,6 +38,15 @@ type Matcher struct {
 	// a structural index can fingerprint repository scope without re-reading
 	// or re-implementing .gitignore semantics.
 	contents strings.Builder
+	// tracked holds git-tracked paths, root-relative. Git applies ignore rules
+	// only to untracked paths, so a committed entry below a path a rule names
+	// (the usual bare line for a binary that shares a directory name) is still
+	// repository content. Nil when the tree is not a git work tree.
+	tracked map[string]bool
+	// trackedDirs holds every directory with a tracked path beneath it. An
+	// ignored directory is still traversable when it contains tracked content;
+	// untracked siblings below it stay excluded by the per-path rule.
+	trackedDirs map[string]bool
 }
 
 // rule is one parsed pattern from one .gitignore.
@@ -69,6 +79,7 @@ func New(root string, enabled bool) *Matcher {
 	if m.disabled {
 		return m
 	}
+	m.loadTracked()
 
 	// Load outermost-first so a deeper file's rules are appended later and
 	// therefore evaluated last.
@@ -109,6 +120,41 @@ func New(root string, enabled bool) *Matcher {
 // NewRules returns a disabled matcher with an empty rule set, for a caller that
 // parses rule text directly rather than loading files.
 func NewRules() *Matcher { return &Matcher{disabled: false} }
+
+// loadTracked reads the tracked paths when root is inside a git work tree.
+//
+// It is best-effort: a missing git binary, a non-repository root, or an
+// unreadable index leaves the matcher purely rule-based, which is the
+// historical behavior. The lookup happens once per matcher load, not per path.
+func (m *Matcher) loadTracked() {
+	if m == nil || m.disabled || m.root == "" {
+		return
+	}
+	out, err := exec.Command("git", "-C", m.root, "ls-files", "-z", "--cached").Output()
+	if err != nil {
+		return
+	}
+	m.tracked = make(map[string]bool)
+	m.trackedDirs = make(map[string]bool)
+	for _, rel := range strings.Split(string(out), "\x00") {
+		if rel == "" {
+			continue
+		}
+		rel = filepath.ToSlash(rel)
+		m.tracked[rel] = true
+		for dir := rel; ; {
+			index := strings.LastIndexByte(dir, '/')
+			if index < 0 {
+				break
+			}
+			dir = dir[:index]
+			if m.trackedDirs[dir] {
+				break
+			}
+			m.trackedDirs[dir] = true
+		}
+	}
+}
 
 // Append parses one .gitignore's contents, relative to base.
 func (m *Matcher) Append(base, contents string) {
@@ -208,23 +254,69 @@ func (m *Matcher) Excluded(rel string, isDir bool) bool {
 	return excluded
 }
 
-// MatchExcluded is Excluded with the rule that decided the exclusion.
+// Prunable reports whether a directory walk may skip rel entirely: the
+// directory matches a rule and no git-tracked path lives beneath it.
 //
+// A tracked entry below an ignored directory keeps the directory traversable.
+// The walk then asks the per-path rule, which still excludes untracked
+// siblings; pruning the directory instead would hide committed source under a
+// rule aimed at a build artifact.
+func (m *Matcher) Prunable(rel string) bool {
+	return m.prunable("", rel)
+}
+
+// PrunableFrom is Prunable limited to the rules rooted at or below base, the
+// nested-repository boundary IgnoredFrom applies.
+func (m *Matcher) PrunableFrom(base, rel string) bool {
+	return m.prunable(base, rel)
+}
+
+func (m *Matcher) prunable(base, rel string) bool {
+	if m == nil || m.disabled {
+		return false
+	}
+	ignored, _ := m.MatchFrom(base, rel, true)
+	if !ignored {
+		return false
+	}
+	rel = filepath.ToSlash(rel)
+	return !m.tracked[rel] && !m.trackedDirs[rel]
+}
+
+// MatchExcluded is Excluded with the rule that decided the exclusion.
 // A caller that reports an ignored target must name the rule; a bare boolean
 // leaves the reader unable to distinguish a file rule from an ignored
 // enclosing directory. The ancestor lookup walks from the path upward, so the
 // returned rule names the path that a walk would have pruned.
 func (m *Matcher) MatchExcluded(rel string, isDir bool) (bool, string) {
-	if excluded, reason := m.Match(rel, isDir); excluded {
+	return m.ExcludedFrom("", rel, isDir)
+}
+
+// ExcludedFrom is MatchExcluded restricted to the rules rooted at or below
+// base, the nested-repository boundary MatchFrom applies.
+func (m *Matcher) ExcludedFrom(base, rel string, isDir bool) (bool, string) {
+	if m != nil && !isDir && m.tracked[filepath.ToSlash(rel)] {
+		// A tracked file is repository content even when a rule matches an
+		// ancestor directory; the ancestor walk below would otherwise undo the
+		// file-level exemption.
+		return false, ""
+	}
+	if excluded, reason := m.MatchFrom(base, rel, isDir); excluded {
 		return true, reason
 	}
+	rel = filepath.ToSlash(rel)
 	for {
 		index := strings.LastIndexByte(rel, '/')
 		if index < 0 {
 			return false, ""
 		}
 		rel = rel[:index]
-		if excluded, reason := m.Match(rel, true); excluded {
+		// The nested boundary itself is included; only its own rules and
+		// paths beneath it may exclude a descendant.
+		if base != "" && len(rel) < len(base) {
+			return false, ""
+		}
+		if excluded, reason := m.MatchFrom(base, rel, true); excluded {
 			return true, reason
 		}
 	}
@@ -277,6 +369,13 @@ func (m *Matcher) matchWhere(rel string, isDir bool, keep func(rule) bool) (bool
 	if !ignored {
 		// A negation may have rescued the path after an exclusion. The reason
 		// only describes an actual exclusion.
+		return false, ""
+	}
+	// Git applies ignore rules only to untracked paths. A committed file stays
+	// repository content even when a rule matches its name or an ancestor
+	// directory, which is what keeps an entrypoint such as cmd/tool/main.go
+	// visible under a bare binary rule.
+	if !isDir && m.tracked[rel] {
 		return false, ""
 	}
 	return true, reason

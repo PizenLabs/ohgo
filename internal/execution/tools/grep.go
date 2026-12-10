@@ -457,7 +457,7 @@ func collectFiles(root, scope string, ignorer *ignorer) ([]grepCandidate, *scanE
 				return filepath.SkipDir
 			}
 			relPath := rel(root, path)
-			if ignorer.ignored(relPath, true) {
+			if ignorer.prunable(relPath) {
 				exclusions.addIgnored(relPath, ignorer.explain(relPath, true))
 				return filepath.SkipDir
 			}
