@@ -148,7 +148,7 @@ func TestOverlongSubjectDetectionIsPrecise(t *testing.T) {
 	}{
 		{"overlong", long + "\n\n- body", true},
 		{"at limit", "fix(scope): " + strings.Repeat("a", 22), false},
-		{"missing scope", "fix: " + strings.Repeat("a", 30), false},
+		{"scope optional", "fix: " + strings.Repeat("a", 40), true},
 		{"invalid scope", "fix(Bad Scope): " + strings.Repeat("a", 30), false},
 		{"invalid body", long + "\n\n- " + strings.Repeat("a", 60), false},
 	} {

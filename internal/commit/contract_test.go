@@ -15,10 +15,9 @@ import (
 	"github.com/PizenLabs/ohgo/internal/vcs"
 )
 
-func TestProposalSubjectRequiresEveryField(t *testing.T) {
+func TestProposalSubjectRequiresTypeAndSummary(t *testing.T) {
 	for _, proposal := range []Proposal{
 		{Scope: "s", Summary: "x"},
-		{Type: "fix", Summary: "x"},
 		{Type: "fix", Scope: "s"},
 	} {
 		if got := proposal.Subject(); got != "" {
@@ -27,6 +26,14 @@ func TestProposalSubjectRequiresEveryField(t *testing.T) {
 		if got := proposal.Message(); got != "" {
 			t.Errorf("Message(%+v) = %q, want empty for an incomplete proposal", proposal, got)
 		}
+	}
+	// The scope is optional: a scope-less proposal is complete.
+	proposal := Proposal{Type: "fix", Summary: "x"}
+	if got := proposal.Subject(); got != "fix: x" {
+		t.Errorf("Subject(%+v) = %q, want the scope-less subject", proposal, got)
+	}
+	if got := proposal.Message(); got != "fix: x" {
+		t.Errorf("Message(%+v) = %q, want the scope-less message", proposal, got)
 	}
 }
 

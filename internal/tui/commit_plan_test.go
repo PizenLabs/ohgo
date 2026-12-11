@@ -60,7 +60,7 @@ func planHooksFixture(remaining *atomic.Int32, executes *atomic.Int32, propose f
 	return CommitHooks{
 		PreparePlan: func() (CommitPlanHooks, error) {
 			return CommitPlanHooks{
-				Plan: func(context.Context) (*commit.Plan, error) {
+				Plan: func(context.Context, bool) (*commit.Plan, error) {
 					return planFixture(int(remaining.Load())), nil
 				},
 				ProposeGroup: func(_ context.Context, plan *commit.Plan, key string) (*commit.Request, error) {
@@ -177,7 +177,7 @@ func TestCommitAllEmptyTreeExitsCleanly(t *testing.T) {
 	p.SetCommitHooks(CommitHooks{
 		PreparePlan: func() (CommitPlanHooks, error) {
 			return CommitPlanHooks{
-				Plan: func(context.Context) (*commit.Plan, error) {
+				Plan: func(context.Context, bool) (*commit.Plan, error) {
 					return nil, commit.ErrNoChanges
 				},
 				ProposeGroup: func(context.Context, *commit.Plan, string) (*commit.Request, error) {
@@ -340,5 +340,59 @@ func TestCommitAllFailureStopsLaterProposals(t *testing.T) {
 	}
 	if p.state.Pending != nil {
 		t.Error("a proposal dialog remained open after the failure")
+	}
+}
+
+// TestCompactFlagReachesThePlanAndImpliesAll proves the CLI contract: -c rides
+// the same prepared plan as -a, a bare -a keeps atomic splitting, and -c alone
+// still asks for a plan instead of becoming a silent no-op.
+func TestCompactFlagReachesThePlanAndImpliesAll(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		want    bool
+		planned bool
+	}{
+		{name: "atomic all", args: []string{"-a"}, want: false, planned: true},
+		{name: "long compact with all", args: []string{"-a", "--compact"}, want: true, planned: true},
+		{name: "short compact with all", args: []string{"--all", "-c"}, want: true, planned: true},
+		{name: "compact alone", args: []string{"-c"}, want: true, planned: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewProgram(nil, "test", 0)
+			var got bool
+			var calls atomic.Int32
+			p.SetCommitHooks(CommitHooks{
+				PreparePlan: func() (CommitPlanHooks, error) {
+					return CommitPlanHooks{
+						Plan: func(_ context.Context, compact bool) (*commit.Plan, error) {
+							calls.Add(1)
+							got = compact
+							return planFixture(1), nil
+						},
+						ProposeGroup: func(_ context.Context, plan *commit.Plan, key string) (*commit.Request, error) {
+							return plannedRequestFixture(plan, key), nil
+						},
+					}, nil
+				},
+				Execute: func(context.Context, *commit.Request) (commit.Result, error) {
+					return commit.Result{}, nil
+				},
+			})
+			cmd := p.runCommand(Command{Name: "commit", Args: tc.args})
+			if cmd == nil {
+				t.Fatalf("%v produced no plan command", tc.args)
+			}
+			p.Update(cmd())
+			if calls.Load() != 1 {
+				t.Fatalf("plan calls = %d, want 1", calls.Load())
+			}
+			if got != tc.want {
+				t.Errorf("compact = %v, want %v", got, tc.want)
+			}
+			if !p.commitAuto {
+				t.Error("the command did not enter the automatic plan")
+			}
+		})
 	}
 }

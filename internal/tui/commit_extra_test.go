@@ -45,7 +45,13 @@ func TestParseCommitArgsRejectsConflictingFlags(t *testing.T) {
 	if options, message := parseCommitOptions([]string{"-a"}); !options.all || message != "" {
 		t.Errorf("all args = %+v/%q", options, message)
 	}
-	if _, message := parseCommitOptions([]string{"-a", "--edit"}); !strings.Contains(message, "--all cannot") {
+	if options, message := parseCommitOptions([]string{"-a", "--compact"}); !options.all || !options.compact || message != "" {
+		t.Errorf("all+compact args = %+v/%q", options, message)
+	}
+	if options, message := parseCommitOptions([]string{"-c"}); options.all || !options.compact || message != "" {
+		t.Errorf("compact args = %+v/%q", options, message)
+	}
+	if _, message := parseCommitOptions([]string{"-a", "--edit"}); !strings.Contains(message, "--all/--compact cannot") {
 		t.Errorf("all+edit = %q, want the explicit refusal", message)
 	}
 }
@@ -377,6 +383,7 @@ func TestCommitPaletteShowsFlagSuggestions(t *testing.T) {
 	for _, want := range []string{
 		"/commit",
 		"/commit -a",
+		"/commit -c",
 		"/commit --retry",
 		"/commit --edit",
 		"every logical commit",
@@ -396,5 +403,51 @@ func TestCommitPaletteSubcommandCompletesTheFlag(t *testing.T) {
 	_, _ = p.acceptPalette()
 	if p.state.Input != "/commit -a " {
 		t.Fatalf("input = %q, want the -a form completed", p.state.Input)
+	}
+}
+
+// TestCommitEditEnterValidatesTheCurrentBufferAndRebuildsThePreview proves the
+// editor owns Enter: the subject is parsed from the live composer buffer (not
+// the pre-edit proposal), and the reopened modal shows the new preview. Both
+// adding and removing a scope must succeed because Conventional Commits makes
+// the scope optional.
+func TestCommitEditEnterValidatesTheCurrentBufferAndRebuildsThePreview(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		typed string
+		want  string
+	}{
+		{"add scope", "fix(commit): edited wording", "fix(commit): edited wording"},
+		{"remove scope", "fix: edited wording", "fix: edited wording"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := NewProgram(nil, "test", 0)
+			openCommitProposal(t, p)
+			p.beginCommitEdit()
+			p.state.Apply(ComposerChanged{Text: tc.typed, Cursor: len([]rune(tc.typed))})
+
+			_, cmd := p.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if cmd != nil {
+				t.Error("validating an edit produced a command")
+			}
+			if p.commitEditing {
+				t.Fatal("Enter left the editor open")
+			}
+			if p.state.CommitPhase() != CommitReview {
+				t.Fatalf("phase = %q, want review", p.state.CommitPhase())
+			}
+			if p.state.Pending == nil || p.state.Pending.Commit == nil {
+				t.Fatal("Enter did not return focus to the commit modal")
+			}
+			if got := p.state.Pending.Commit.Subject; got != tc.want {
+				t.Errorf("preview subject = %q, want %q", got, tc.want)
+			}
+			if got := p.commitRequest.Proposal.Message(); got != tc.want {
+				t.Errorf("stored message = %q, want the edited buffer %q", got, tc.want)
+			}
+			if p.state.Input != "" {
+				t.Errorf("composer = %q, want it cleared after validation", p.state.Input)
+			}
+		})
 	}
 }

@@ -92,12 +92,30 @@ func TestBulletLimitIsExactlyFiftyRunesIncludingPrefix(t *testing.T) {
 	}
 }
 
+func TestParseAcceptsOptionalScope(t *testing.T) {
+	for subject, want := range map[string]string{
+		"fix: repair the parser":         "fix: repair the parser",
+		"fix(parser): repair the parser": "fix(parser): repair the parser",
+		"fix(Commit.Parser): repair it":  "fix(Commit.Parser): repair it",
+	} {
+		proposal, err := Parse(subject, nil)
+		if err != nil {
+			t.Errorf("%q rejected: %v", subject, err)
+			continue
+		}
+		if got := proposal.Subject(); got != want {
+			t.Errorf("Subject() = %q, want %q", got, want)
+		}
+		if got := proposal.Message(); got != want {
+			t.Errorf("Message() = %q, want %q", got, want)
+		}
+	}
+}
+
 func TestParseRejectsMalformedSubjects(t *testing.T) {
 	for _, text := range []string{
-		"feat: missing scope",
 		"Feat(scope): uppercase type",
 		"feat(scope):missing space",
-		"feat(Scope): uppercase scope",
 		"feat(): empty scope",
 		"feat(scope): ",
 		"hello world",
@@ -165,7 +183,6 @@ func TestRepairReplacesAMalformedScope(t *testing.T) {
 		"feat(.ohgo): add hello file",
 		"feat(): add hello file",
 		"feat(ohgo repo): add hello file",
-		"feat(Ohgo): add hello file",
 	} {
 		proposal, ok := repairProposal(subject, nil, "hana")
 		if !ok {

@@ -286,6 +286,10 @@ type Service struct {
 	// Objective is the authoritative task objective, when one is available.
 	// It is grouping evidence only; the working tree remains authoritative.
 	Objective string
+	// Compact coalesces fragmented logical groups after the deterministic
+	// grouping pass. It is presentation of the same change universe, never a
+	// widening: every path still belongs to exactly one group.
+	Compact bool
 	// Structural supplies grouping relationships. Nil uses the bounded
 	// import provider; a future AST/graph runtime can replace it without
 	// changing /commit or /commit -a semantics.
@@ -675,7 +679,7 @@ func splitSubjectBody(text string) (subject, body string) {
 func overlongSubject(text string, refs map[string]bool) (subject, body string, ok bool) {
 	subject, body = splitSubjectBody(normalize(text))
 	match := subjectPattern.FindStringSubmatch(subject)
-	if match == nil || !scopePattern.MatchString(match[2]) {
+	if match == nil || (match[2] != "" && !scopePattern.MatchString(match[2])) {
 		return "", "", false
 	}
 	if utf8.RuneCountInString(subject) <= MaxSubjectRunes {

@@ -229,6 +229,8 @@ type snapshotRequest struct {
 	ExpectedPaths   []string
 	PlanFingerprint string
 	Structural      StructuralEvidenceProvider
+	// Compact reproduces the plan's coalescing pass for a group proposal.
+	Compact bool
 }
 
 // BuildSnapshotWithObjective is BuildSnapshot plus the authoritative task
@@ -394,6 +396,7 @@ func buildSnapshot(ctx context.Context, repo *vcs.RepoInfo, req snapshotRequest)
 		Diff:       diff,
 		Structural: req.Structural,
 		Objective:  objective,
+		Compact:    req.Compact,
 	})
 	switch req.Selection {
 	case SelectionDominant:

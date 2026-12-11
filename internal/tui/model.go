@@ -5639,8 +5639,9 @@ var Commands = []CommandSpec{
 		{Usage: "disable <server>", Description: "disable one MCP server"},
 	}},
 	{Name: "diff", Usage: "diff [target]", Description: "inspect the working-tree diff", Category: CommandGroupControl},
-	{Name: "commit", Usage: "commit [--all|-a] [--retry|--edit]", Description: "propose one commit, or plan and approve all logical commits", Category: CommandGroupControl, Subcommands: []CommandSubcommand{
+	{Name: "commit", Usage: "commit [--all|-a] [--compact|-c] [--retry|--edit]", Description: "propose one commit, or plan and approve all logical commits", Category: CommandGroupControl, Subcommands: []CommandSubcommand{
 		{Usage: "-a", Description: "plan and approve every logical commit (alias --all)"},
+		{Usage: "-c", Description: "coalesce fragmented changes into fewer logical commits (alias --compact; implies -a)"},
 		{Usage: "--retry", Description: "discard the current proposal and prepare it again"},
 		{Usage: "--edit", Description: "edit the commit message before committing"},
 	}},
