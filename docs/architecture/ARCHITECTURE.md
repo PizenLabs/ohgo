@@ -1568,6 +1568,20 @@ than staged; cancellation stops future proposals and leaves the remaining
 changes untouched. Partial completion is a valid state, and a failure stops the
 walk without hidden recovery. The plan is a proposal: Git remains authoritative.
 
+### Coalesced plan (`/commit -c`, `/commit -a --compact`)
+
+`--compact` runs one extra deterministic pass over the evidence-based groups;
+it never calls the model and never changes which paths are committable. Two
+fragments are joined: single-file groups with the same inferred type in one
+directory (for example many posts under `src/data/posts/`), and support-only
+groups whose change is one uniform cross-cutting operation such as a
+repository-wide rename or deletion with the same extension. A merged group
+lists every member file, gets one bounded model message for the combined
+scope, and renumbers the plan (`Commit 1 / M`, `M <= N`). The default plan
+keeps the atomic split; `--compact` is presentation of the same change
+universe, and `.ohgo/`, protected, blocked, ambiguous, and unrelated paths stay
+outside it.
+
 A staged index is still special because committing it commits the whole index.
 `/commit -a` refuses a partially staged path, or staged changes that span more
 than one logical change, and asks the human to commit the index with `/commit`
@@ -1577,8 +1591,10 @@ the existing explicit literal path list and rollback.
 The model receives bounded evidence: selected scope, diffstat, the selected
 diff (never excluded content), exclusions with reasons, group plan, branch and
 upstream, bounded recent subjects, the canonical type vocabulary, and the
-message limits. It returns only `type(scope): summary` plus an optional body.
-`Parse` owns syntax and length; `Snapshot.ValidateProposal` owns meaning: the
+message limits. It returns only `type(scope): summary` or `type: summary` plus
+an optional body; Conventional Commits makes the scope optional, and a
+human edit may add or remove it. `Parse` owns syntax and length;
+`Snapshot.ValidateProposal` owns meaning: the
 type must belong to the repository vocabulary and match the shape of the whole
 change set (docs-only, tests-only, build-only, implementation), removals and
 additions must be supported by churn, file claims must name approved paths, and
