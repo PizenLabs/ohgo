@@ -24,6 +24,9 @@ type Plan struct {
 	Fingerprint string
 	// Objective is the task objective used as grouping evidence only.
 	Objective string
+	// Compact reports that the deterministic coalescing pass produced the
+	// groups in this plan. A later group proposal must reproduce it.
+	Compact bool
 	// Groups are the committable logical changes in deterministic order.
 	Groups []ChangeGroup
 	// Protected, Blocked, Unrelated, Ambiguous, and Insufficient account for
@@ -79,6 +82,7 @@ func (s *Service) Plan(ctx context.Context) (*Plan, error) {
 		Objective:  s.Objective,
 		Selection:  SelectionPlan,
 		Structural: s.Structural,
+		Compact:    s.Compact,
 	})
 	if err != nil {
 		return nil, &PhaseError{Phase: phaseForSnapshotError(err), Cause: err}
@@ -95,6 +99,7 @@ func (s *Service) Plan(ctx context.Context) (*Plan, error) {
 		Upstream:           context.Repository.Upstream,
 		Fingerprint:        snapshot.Fingerprint,
 		Objective:          context.Objective,
+		Compact:            s.Compact,
 		Protected:          append([]FileChange(nil), context.Protected...),
 		Blocked:            append([]FileChange(nil), context.Blocked...),
 		Unrelated:          unrelatedChanges(context.Excluded),
@@ -238,6 +243,7 @@ func (s *Service) ProposeGroup(ctx context.Context, plan *Plan, key string) (*Re
 		ExpectedPaths:   groupPaths(group),
 		PlanFingerprint: plan.Fingerprint,
 		Structural:      s.Structural,
+		Compact:         plan.Compact,
 	}, progress)
 }
 

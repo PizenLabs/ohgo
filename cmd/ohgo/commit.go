@@ -140,11 +140,12 @@ func commitHooks(root string, settings *config.Settings, registry *ai.Registry, 
 				return svc, nil
 			}
 			return tui.CommitPlanHooks{
-				Plan: func(ctx context.Context) (*commit.Plan, error) {
+				Plan: func(ctx context.Context, compact bool) (*commit.Plan, error) {
 					svc, err := serviceFor(ctx)
 					if err != nil {
 						return nil, err
 					}
+					svc.Compact = compact
 					return svc.Plan(ctx)
 				},
 				ProposeGroup: func(ctx context.Context, plan *commit.Plan, key string) (*commit.Request, error) {
@@ -181,11 +182,15 @@ func cloneCommitSettings(settings config.Settings) config.Settings {
 // REPL, where there is no modal surface. The approval is an explicit stdin
 // answer and the resting answer is no.
 func (h *harness) commitREPL(out io.Writer, reader *bufio.Reader, args ...string) error {
-	all := false
+	all, compact := false, false
 	for _, raw := range args {
 		switch strings.ToLower(strings.TrimSpace(raw)) {
 		case "-a", "--all":
 			all = true
+		case "-c", "--compact":
+			// Coalescing is a property of the plan; asking for it implies the
+			// automatic multi-commit walk.
+			all, compact = true, true
 		default:
 			return fmt.Errorf("commit: unknown REPL argument %q", raw)
 		}
@@ -199,6 +204,7 @@ func (h *harness) commitREPL(out io.Writer, reader *bufio.Reader, args ...string
 	if err != nil {
 		return err
 	}
+	service.Compact = compact
 
 	if all {
 		return commitPlanREPL(out, reader, service)

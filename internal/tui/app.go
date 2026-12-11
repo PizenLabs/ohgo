@@ -324,6 +324,7 @@ type Program struct {
 	// commits; commitAutoTotal is the last published plan size.
 	commitPlan         *commit.Plan
 	commitAuto         bool
+	commitCompact      bool
 	commitAutoDone     int
 	commitAutoTotal    int
 	commitStaleRetries int

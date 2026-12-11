@@ -36,23 +36,26 @@ const (
 // never execute a proposal that carries this error.
 var ErrInvalidProposal = errors.New("commit: invalid proposal")
 
-// subjectPattern is the conventional-commit shape. The scope and summary are
-// validated separately so the error can name the failed rule. The type is any
-// lowercase conventional token; the prompt recommends a small vocabulary, but
-// validation does not force a repository to use only those words.
+// subjectPattern is the conventional-commit shape. The scope is optional:
+// Conventional Commits permits both `type: description` and
+// `type(scope): description`. The fields are validated separately so the error
+// can name the failed rule. The type is any lowercase conventional token; the
+// prompt recommends a small vocabulary, but validation does not force a
+// repository to use only those words.
 var (
-	subjectPattern = regexp.MustCompile(`^([a-z][a-z0-9-]*)\(([^()\s]+)\): (.+)$`)
+	subjectPattern = regexp.MustCompile(`^([a-z][a-z0-9-]*)(?:\(([^()\s]+)\))?: (.+)$`)
 	// repairSubjectPattern is deliberately more permissive than the validation
 	// pattern: repair needs the type and summary even when the scope is empty,
 	// spaced, uppercase, or otherwise unusable. The scope is then replaced by
 	// the deterministic value derived from the approved paths.
 	repairSubjectPattern = regexp.MustCompile(`^([a-z][a-z0-9-]*)\s*\(([^()]*)\)\s*:\s*(.+)$`)
-	// noScopeSubjectPattern is the conventional form without a scope. The
-	// proposal contract requires a scope, but a model can omit it; repair
-	// fills one from the approved paths instead of failing the whole commit.
+	// noScopeSubjectPattern is the scope-less conventional form. Repair uses
+	// it to fill a deterministic scope from the approved paths.
 	noScopeSubjectPattern = regexp.MustCompile(`^([a-z][a-z0-9-]*)\s*:\s*(.+)$`)
-	// scopePattern keeps a scope to one lowercase token.
-	scopePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]*$`)
+	// scopePattern keeps a scope to one token. Conventional Commits does not
+	// require lowercase, so an explicit human edit may use the casing the
+	// subsystem actually has; generated scopes remain lowercase by convention.
+	scopePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/-]*$`)
 	// referencePattern finds the issue/PR forms that must never be invented.
 	referencePattern = regexp.MustCompile(`#\d+|https?://[^\s]+`)
 )
@@ -72,8 +75,11 @@ type Proposal struct {
 
 // Subject returns the complete first line.
 func (p Proposal) Subject() string {
-	if p.Type == "" || p.Scope == "" || p.Summary == "" {
+	if p.Type == "" || p.Summary == "" {
 		return ""
+	}
+	if p.Scope == "" {
+		return fmt.Sprintf("%s: %s", p.Type, p.Summary)
 	}
 	return fmt.Sprintf("%s(%s): %s", p.Type, p.Scope, p.Summary)
 }
@@ -147,10 +153,10 @@ func (p Proposal) Validate(refs map[string]bool) error {
 	}
 	matches := subjectPattern.FindStringSubmatch(subject)
 	if matches == nil || matches[1] != p.Type || matches[2] != p.Scope || matches[3] != p.Summary {
-		return invalid("subject %q is not `type(scope): message`", subject)
+		return invalid("subject %q is not `type: message` or `type(scope): message`", subject)
 	}
-	if !scopePattern.MatchString(p.Scope) {
-		return invalid("scope %q is not one lowercase token", p.Scope)
+	if p.Scope != "" && !scopePattern.MatchString(p.Scope) {
+		return invalid("scope %q is not one token", p.Scope)
 	}
 	if strings.TrimSpace(p.Summary) != p.Summary {
 		return invalid("the subject message has leading or trailing whitespace")

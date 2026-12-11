@@ -104,8 +104,9 @@ type CommitHooks struct {
 	// PreparePlan snapshots host configuration for an automatic plan, like
 	// Prepare does for a single proposal. Preferred over Plan/ProposeGroup.
 	PreparePlan func() (CommitPlanHooks, error)
-	// Plan builds the complete logical commit plan. It is read-only.
-	Plan func(ctx context.Context) (*commit.Plan, error)
+	// Plan builds the complete logical commit plan. It is read-only. compact
+	// enables the deterministic coalescing pass; it never widens the scope.
+	Plan func(ctx context.Context, compact bool) (*commit.Plan, error)
 	// ProposeGroup asks the COMMIT model for a message for one planned group.
 	// The host revalidates the plan against current Git state.
 	ProposeGroup func(ctx context.Context, plan *commit.Plan, key string) (*commit.Request, error)
@@ -118,7 +119,7 @@ type CommitHooks struct {
 // Both functions must use the same snapshot so a /model reassignment cannot
 // split the plan builder's scope from the proposer's model.
 type CommitPlanHooks struct {
-	Plan         func(ctx context.Context) (*commit.Plan, error)
+	Plan         func(ctx context.Context, compact bool) (*commit.Plan, error)
 	ProposeGroup func(ctx context.Context, plan *commit.Plan, key string) (*commit.Request, error)
 }
 
@@ -173,7 +174,7 @@ type commitFinishedMsg struct {
 }
 
 // commitUsage is the one-line argument contract for the specialized command.
-const commitUsage = "usage: /commit [--all|-a] [--retry|--edit]"
+const commitUsage = "usage: /commit [--all|-a] [--compact|-c] [--retry|--edit]"
 
 // startCommit dispatches the /commit workflow from the composer.
 //
@@ -190,7 +191,10 @@ func (p *Program) startCommit(args []string) tea.Cmd {
 		p.beginCommitEdit()
 		return nil
 	}
-	if options.all {
+	if options.all || options.compact {
+		// Coalescing only has a meaning for a multi-commit plan, so a compact
+		// command implies the automatic plan rather than being a silent no-op.
+		p.commitCompact = options.compact
 		return p.startCommitPlan(options.retry)
 	}
 	return p.startCommitProposal(options.retry)
@@ -198,9 +202,10 @@ func (p *Program) startCommit(args []string) tea.Cmd {
 
 // commitOptions is the parsed /commit argument contract.
 type commitOptions struct {
-	retry bool
-	edit  bool
-	all   bool
+	retry   bool
+	edit    bool
+	all     bool
+	compact bool
 }
 
 // parseCommitOptions accepts the documented flags only. A free-text argument
@@ -216,6 +221,8 @@ func parseCommitOptions(args []string) (commitOptions, string) {
 			options.edit = true
 		case "--all", "-a":
 			options.all = true
+		case "--compact", "-c":
+			options.compact = true
 		default:
 			return commitOptions{}, fmt.Sprintf("commit: unknown argument %q; %s", raw, commitUsage)
 		}
@@ -223,8 +230,8 @@ func parseCommitOptions(args []string) (commitOptions, string) {
 	if options.retry && options.edit {
 		return commitOptions{}, "commit: choose either --retry or --edit"
 	}
-	if options.all && (options.retry || options.edit) {
-		return commitOptions{}, "commit: --all cannot be combined with --retry or --edit"
+	if (options.all || options.compact) && (options.retry || options.edit) {
+		return commitOptions{}, "commit: --all/--compact cannot be combined with --retry or --edit"
 	}
 	return options, ""
 }
@@ -427,8 +434,9 @@ func (p *Program) beginPlanRequest(seq int, after bool) tea.Cmd {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	p.commitCancel = cancel
 	p.state.Apply(CommitChanged{Phase: CommitProposing, At: time.Now()})
+	compact := p.commitCompact
 	return func() tea.Msg {
-		plan, err := planFn(ctx)
+		plan, err := planFn(ctx, compact)
 		return commitPlannedMsg{seq: seq, plan: plan, err: err, after: after}
 	}
 }
@@ -545,6 +553,7 @@ func (p *Program) commitPartialNotice() string {
 func (p *Program) clearCommitPlan() {
 	p.commitPlan = nil
 	p.commitAuto = false
+	p.commitCompact = false
 	p.commitAutoDone = 0
 	p.commitAutoTotal = 0
 	p.commitStaleRetries = 0

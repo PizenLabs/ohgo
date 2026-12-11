@@ -29,6 +29,9 @@ type groupingInput struct {
 	Diff       string
 	Structural StructuralEvidenceProvider
 	Objective  string
+	// Compact runs the deterministic coalescing pass after the evidence-based
+	// grouping. It chooses presentation, not inclusion.
+	Compact bool
 }
 
 // buildGroups derives logical change groups from repository evidence.
@@ -126,6 +129,16 @@ func buildGroups(ctx context.Context, input groupingInput) ([]ChangeGroup, strin
 		return groupPrimaryPath(groups[i]) < groupPrimaryPath(groups[j])
 	})
 	disambiguateGroupKeys(groups)
+	if input.Compact {
+		groups = coalesceGroups(input.Changes, facts, groups, input.Root)
+		sort.Slice(groups, func(i, j int) bool {
+			if groups[i].Key != groups[j].Key {
+				return groups[i].Key < groups[j].Key
+			}
+			return groupPrimaryPath(groups[i]) < groupPrimaryPath(groups[j])
+		})
+		disambiguateGroupKeys(groups)
+	}
 
 	assignGroupEvidence(groups, input.Changes, proven)
 	assignGroupOrder(groups, proven)
@@ -628,6 +641,232 @@ func makeGroup(changes []FileChange, facts map[string]*changeFacts, indexes []in
 		Scope: scope,
 		Files: files,
 	}
+}
+
+// coalesceGroups is the deterministic /commit --compact pass.
+//
+// It runs after the evidence-based grouping and before evidence/order
+// assignment, so a merged group is rebuilt from the same facts as every other
+// group. It only ever joins existing committable groups: no path enters or
+// leaves the plan, and protected, blocked, ambiguous, or internal paths are
+// untouched because they were never in a group.
+//
+// Two fragments are joined:
+//
+//   - single-file groups with the same deterministic type in one directory;
+//   - support-only groups (docs, build/CI, config, static assets) whose change
+//     is one uniform cross-cutting operation (a rename or deletion with the
+//     same extension), even when the files live in different directories.
+//
+// The directory rule is what turns twenty fragmented posts under one folder
+// into one review step; the intent rule is what turns a global static-asset
+// rename into one review step instead of one commit per directory.
+func coalesceGroups(changes []FileChange, facts map[string]*changeFacts, groups []ChangeGroup, root string) []ChangeGroup {
+	if len(groups) < 2 {
+		return groups
+	}
+	indexByPath := make(map[string]int, len(changes))
+	for i, change := range changes {
+		indexByPath[change.Path] = i
+	}
+	union := newUnionFind(len(groups))
+	joinBucket := func(bucket map[string][]int) {
+		keys := make([]string, 0, len(bucket))
+		for key := range bucket {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			members := bucket[key]
+			for _, other := range members[1:] {
+				union.join(members[0], other)
+			}
+		}
+	}
+
+	directories := make(map[string][]int)
+	intents := make(map[string][]int)
+	for i, group := range groups {
+		typ := compactType(group.Files)
+		if typ == "" {
+			continue
+		}
+		if len(group.Files) == 1 {
+			dir := path.Dir(group.Files[0].Path)
+			directories["dir:"+typ+":"+dir] = append(directories["dir:"+typ+":"+dir], i)
+		}
+		if intent, ok := compactIntent(group.Files); ok {
+			intents["intent:"+typ+":"+intent] = append(intents["intent:"+typ+":"+intent], i)
+		}
+	}
+	joinBucket(directories)
+	joinBucket(intents)
+
+	components := make(map[int][]int, len(groups))
+	for i := range groups {
+		components[union.find(i)] = append(components[union.find(i)], i)
+	}
+	if len(components) == len(groups) {
+		return groups
+	}
+	merged := make([]ChangeGroup, 0, len(components))
+	for _, members := range components {
+		sort.Ints(members)
+		if len(members) == 1 {
+			merged = append(merged, groups[members[0]])
+			continue
+		}
+		paths := make([]string, 0)
+		seen := make(map[string]bool)
+		var evidence []string
+		for _, member := range members {
+			for _, file := range groups[member].Files {
+				if seen[file.Path] {
+					continue
+				}
+				seen[file.Path] = true
+				paths = append(paths, file.Path)
+			}
+			evidence = append(evidence, groups[member].Evidence...)
+		}
+		sort.Strings(paths)
+		indexes := make([]int, 0, len(paths))
+		for _, filePath := range paths {
+			if index, ok := indexByPath[filePath]; ok {
+				indexes = append(indexes, index)
+			}
+		}
+		group := makeGroup(changes, facts, indexes, root)
+		// The first member's key is already unique in this plan. Keeping it
+		// means a plan and its later group proposal name the same group.
+		group.Key = groups[members[0]].Key
+		group.Evidence = uniqueStrings(sortedStrings(evidence))
+		group.Confidence = GroupStrong
+		merged = append(merged, group)
+	}
+	sort.Slice(merged, func(i, j int) bool { return merged[i].Key < merged[j].Key })
+	return merged
+}
+
+// compactType infers the deterministic commit type a group would take. It is a
+// merge key, not a message: the model still writes the approved wording, and
+// semantic validation still checks it against the merged scope.
+func compactType(files []FileChange) string {
+	if len(files) == 0 {
+		return ""
+	}
+	allDocs, allTests, allBuild, allConfig, allSource, allSupport := true, true, true, true, true, true
+	for _, file := range files {
+		switch changeRole(file) {
+		case roleDocs:
+			allTests, allBuild, allConfig, allSource = false, false, false, false
+		case roleTest:
+			allDocs, allBuild, allConfig, allSource = false, false, false, false
+		case roleBuild, roleCI:
+			allDocs, allTests, allConfig, allSource = false, false, false, false
+		case roleConfig:
+			allDocs, allTests, allBuild, allSource = false, false, false, false
+		case roleSource:
+			allDocs, allTests, allBuild, allConfig = false, false, false, false
+			allSupport = false
+		default:
+			allDocs, allTests, allBuild, allConfig, allSource = false, false, false, false, false
+		}
+	}
+	switch {
+	case allDocs:
+		return "docs"
+	case allTests:
+		return "test"
+	case allBuild:
+		return "build"
+	case allConfig:
+		return "chore"
+	case allSource:
+		switch compactUniformKind(files) {
+		case KindRenamed:
+			return "refactor"
+		case KindDeleted:
+			return "chore"
+		default:
+			return "feat"
+		}
+	case allSupport:
+		return "chore"
+	default:
+		return ""
+	}
+}
+
+// compactIntent normalizes a uniform cross-cutting operation. Only a rename or
+// deletion with one extension qualifies: those are the shapes where the same
+// intent demonstrably spans directories. Ordinary edits keep their directory
+// boundary so independent work is not silently merged.
+func compactIntent(files []FileChange) (string, bool) {
+	if len(files) == 0 {
+		return "", false
+	}
+	kind := compactUniformKind(files)
+	if kind != KindRenamed && kind != KindDeleted {
+		return "", false
+	}
+	ext := ""
+	for i, file := range files {
+		if !compactSupportRole(changeRole(file)) {
+			return "", false
+		}
+		current := strings.ToLower(pathExt(file.Path))
+		if i == 0 {
+			ext = current
+		} else if current != ext {
+			return "", false
+		}
+		if kind == KindRenamed && file.OrigPath != "" {
+			if strings.ToLower(pathExt(file.OrigPath)) != ext {
+				return "", false
+			}
+		}
+	}
+	if ext == "" {
+		return "", false
+	}
+	return string(kind) + ":" + ext, true
+}
+
+// compactUniformKind reports the single observable kind shared by every file,
+// or "" when the group mixes operations.
+func compactUniformKind(files []FileChange) ChangeKind {
+	kind := ChangeKind("")
+	for _, file := range files {
+		if file.Kind == "" {
+			return ""
+		}
+		if kind == "" {
+			kind = file.Kind
+			continue
+		}
+		if file.Kind != kind {
+			return ""
+		}
+	}
+	return kind
+}
+
+// compactSupportRole reports a role whose purpose is repository support rather
+// than implementation structure.
+func compactSupportRole(role kindRole) bool {
+	switch role {
+	case roleDocs, roleTest, roleBuild, roleCI, roleConfig, roleOther:
+		return true
+	}
+	return false
+}
+
+// sortedStrings returns a sorted copy so merged evidence stays deterministic.
+func sortedStrings(values []string) []string {
+	out := append([]string(nil), values...)
+	sort.Strings(out)
+	return out
 }
 
 // primaryFile picks the anchor for a group's key and label. Implementation

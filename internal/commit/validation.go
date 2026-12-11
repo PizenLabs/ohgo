@@ -71,12 +71,13 @@ func (s *Snapshot) ValidateProposal(proposal Proposal) error {
 				"the selected change set is build or CI infrastructure; use build, ci, or chore, not %s", proposal.Type)
 		}
 	}
-	if proposal.Scope == "" {
-		return invalidCode(CodeInvalidScope, "the scope is empty")
-	}
-	if other := conflictingGroupScope(s.Context, proposal.Scope); other != "" {
-		return invalidCode(CodeInvalidScope,
-			"scope %q names the %s change, not the approved change", proposal.Scope, other)
+	// The scope is optional under Conventional Commits. Semantic alignment is
+	// still checked below when the human or model supplied one.
+	if proposal.Scope != "" {
+		if other := conflictingGroupScope(s.Context, proposal.Scope); other != "" {
+			return invalidCode(CodeInvalidScope,
+				"scope %q names the %s change, not the approved change", proposal.Scope, other)
+		}
 	}
 
 	if err := validateClaims(proposal, s.Scope, evidence); err != nil {
