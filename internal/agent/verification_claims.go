@@ -27,6 +27,23 @@ var runtimeRenderingPattern = regexp.MustCompile(
 	`(?i)\b(?:renders?|rendered|rendering|serves?|served|responding|responds|` +
 		`loads?|loaded|displayed\s+as|displays\s+as)\b`)
 
+// testPassClaimPattern names an asserted test outcome. It needs a test-class
+// verification after the last change; a static build is not a test run, and a
+// model sentence is not evidence that one happened.
+var testPassClaimPattern = regexp.MustCompile(
+	`(?i)\b(?:all\s+)?(?:tests?|test\s+suite|suite)\b[^.\n]{0,40}\b(?:pass(?:es|ed)?|(?:are|is)\s+green|succeed(?:s|ed)?)\b`)
+
+// buildPassClaimPattern names an asserted build, lint, or static-analysis
+// outcome. It needs a build-class check (or a test run) after the last change.
+var buildPassClaimPattern = regexp.MustCompile(
+	`(?i)\b(?:build|lint|vet|static\s+analysis)\b[^.\n]{0,40}\b(?:pass(?:es|ed)?|(?:are|is)\s+green|succeed(?:s|ed)?|clean)\b`)
+
+// checkPassClaimPattern names an asserted generic check outcome. Any observed
+// verification after the last change supports it: the sentence does not name
+// the check kind, so a passing behavioral or static check is the same claim.
+var checkPassClaimPattern = regexp.MustCompile(
+	`(?i)\bchecks?\b[^.\n]{0,40}\b(?:pass(?:es|ed)?|(?:are|is)\s+green|succeed(?:s|ed)?|clean)\b`)
+
 // performanceClaimPattern names a claim about timing or resource use. No
 // verification class measures frame timing, latency, or load cost, so these
 // stay unverified no matter how many motion or geometry samples passed.
@@ -101,10 +118,53 @@ var motionCuePattern = regexp.MustCompile(
 // motionClaim reports whether a sentence claims movement over time. Only the
 // ambiguous "move" needs a cue; every other motion verb is unambiguous.
 func motionClaim(sentence string) bool {
-	if unambiguousMotionPattern.MatchString(sentence) {
+	if patternAffirmed(sentence, unambiguousMotionPattern) {
 		return true
 	}
-	return moveClaimPattern.MatchString(sentence) && motionCuePattern.MatchString(sentence)
+	return patternAffirmed(sentence, moveClaimPattern) && motionCuePattern.MatchString(sentence)
+}
+
+// claimNegatorPattern matches a negation that governs the following phrase. It
+// is used on the text between a clause boundary and a positive pattern's match,
+// so "no repeated animation unit was declared" is not read as a claim that the
+// animation repeats.
+var claimNegatorPattern = regexp.MustCompile(
+	`(?i)\b(?:no|not|never|without|zero|none|neither|nor|cannot)\b|\b\w+n['’]t\b`)
+
+// patternAffirmed reports whether re matches somewhere in text where the match
+// is not negated within its own clause. A negated mention is a limitation, not
+// an assertion of the matched behavior.
+func patternAffirmed(text string, re *regexp.Regexp) bool {
+	if re == nil {
+		return false
+	}
+	for _, loc := range re.FindAllStringIndex(text, -1) {
+		if !claimNegatedAt(text, loc[0]) {
+			return true
+		}
+	}
+	return false
+}
+
+// claimNegatedAt reports whether a negator governs the text immediately before
+// one match. Only the current clause counts: an earlier clause's negation
+// cannot withdraw a later assertion. The connective split keeps "did not run
+// and the loop repeats" from turning the second, positive clause negative.
+func claimNegatedAt(text string, at int) bool {
+	if at <= 0 {
+		return false
+	}
+	start := 0
+	if index := strings.LastIndexAny(text[:at], ";:,"); index >= 0 {
+		start = index + 1
+	}
+	window := strings.ToLower(text[start:at])
+	for _, separator := range []string{" but ", " though ", " while ", " yet ", " and "} {
+		if index := strings.LastIndex(window, separator); index >= 0 {
+			window = window[index+len(separator):]
+		}
+	}
+	return claimNegatorPattern.MatchString(window)
 }
 
 // loopClaimPattern names a continuous cycle: the animation repeats and the
@@ -228,12 +288,12 @@ var visualCausativePattern = regexp.MustCompile(
 // The caller excludes hedged, causative, and request-restating sentences.
 func visualAppearanceClaim(sentence string) bool {
 	surface := visualSurfacePattern.MatchString(sentence)
-	observes := visualObservationPattern.MatchString(sentence)
-	framing := explicitVisualFramingPattern.MatchString(sentence)
+	observes := patternAffirmed(sentence, visualObservationPattern)
+	framing := patternAffirmed(sentence, explicitVisualFramingPattern)
 	switch {
-	case aestheticQualifierPattern.MatchString(sentence):
+	case patternAffirmed(sentence, aestheticQualifierPattern):
 		return surface || observes || framing
-	case visualQualityPattern.MatchString(sentence):
+	case patternAffirmed(sentence, visualQualityPattern):
 		return observes || framing
 	default:
 		return framing && surface
@@ -287,31 +347,39 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 			claimIsDocumentationAttributed(sentence) || claimIsRetraction(sentence) {
 			continue
 		}
+		// An explicit limitation label suppresses behavior-observation claims
+		// (the caveat describes what was not exercised), never a success claim:
+		// "Limitation: all tests passed" is still audited as a test claim.
+		caveat := claimIsScopeCaveat(sentence)
 		// A command or symbol quoted inline is literal text, not a prose
 		// claim. Without this, "`git show v0.1.4:internal/update/changelog.json`"
 		// is read as a rendered-page observation.
 		prose := stripInlineCode(sentence)
-		rendering := runtimeRenderingPattern.MatchString(prose)
-		motion := motionClaim(prose)
-		coverage := gapClaimPattern.MatchString(prose)
-		loop := loopClaimPattern.MatchString(prose) ||
-			(motion && seamClaimPattern.MatchString(prose))
+		rendering := !caveat && patternAffirmed(prose, runtimeRenderingPattern)
+		motion := !caveat && motionClaim(prose)
+		coverage := !caveat && gapClaimPattern.MatchString(prose)
+		loop := !caveat && (patternAffirmed(prose, loopClaimPattern) ||
+			(motion && patternAffirmed(prose, seamClaimPattern)))
 		implementationSmooth := implementationClaimPattern.MatchString(prose) &&
 			!runtimeMotionVerbPattern.MatchString(prose) &&
 			!performanceClaimPattern.MatchString(prose)
 		performance := !implementationSmooth &&
 			(performanceClaimPattern.MatchString(prose) ||
 				smoothPerformancePattern.MatchString(prose))
-		page := runtimePagePattern.MatchString(prose)
+		page := !caveat && patternAffirmed(prose, runtimePagePattern)
+		testPass := patternAffirmed(prose, testPassClaimPattern)
+		buildPass := patternAffirmed(prose, buildPassClaimPattern)
+		checkPass := patternAffirmed(prose, checkPassClaimPattern)
 		// A hedged or causative sentence states the implementation's intent,
 		// and a restatement of the request is not a result. Neither is an
 		// appearance observation, so they are excluded from the visual half
 		// without weakening the motion and performance checks.
-		visual := visualAppearanceClaim(prose) &&
+		visual := !caveat && visualAppearanceClaim(prose) &&
 			!visualClaimRestatesRequest(prose) &&
 			!visualHedgePattern.MatchString(prose) &&
 			!visualCausativePattern.MatchString(prose)
-		if !rendering && !motion && !loop && !coverage && !performance && !page && !visual {
+		if !rendering && !motion && !loop && !coverage && !performance && !page && !visual &&
+			!testPass && !buildPass && !checkPass {
 			continue
 		}
 		if runtimeObserved && runtimeStatePattern.MatchString(prose) &&
@@ -326,6 +394,34 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 			"a static build, static analysis, or test-only check cannot establish runtime behavior"
 		code := "unsupported_behavioral_claim"
 		switch {
+		case testPass:
+			if !checkKindAfter(evidence, evidence.lastPotentialMutation, contract.CheckTest) {
+				code = "unsupported_test_claim"
+				requirement = "a test run"
+				action = "run the repository's tests, or state that they were not run"
+				detail = "the answer claims a passing test outcome (%q), but no test run followed the last change; " +
+					"a build or static check cannot establish that tests passed"
+			} else {
+				continue
+			}
+		case buildPass:
+			if !checkKindAfter(evidence, evidence.lastPotentialMutation, contract.CheckBuild) {
+				code = "unsupported_check_claim"
+				requirement = "a build, lint, or test run"
+				action = "run the repository's check command, or state that it was not run"
+				detail = "the answer claims a passing build or static check (%q), but no build, lint, or test check followed the last change"
+			} else {
+				continue
+			}
+		case checkPass:
+			if evidence.lastVerification < evidence.lastPotentialMutation {
+				code = "unsupported_check_claim"
+				requirement = "a successful check"
+				action = "run the check, or state that it was not run"
+				detail = "the answer claims a passing check (%q), but no successful verification followed the last change"
+			} else {
+				continue
+			}
 		case performance:
 			// Performance has no evidence class yet. Say so instead of
 			// letting a motion or geometry sample imply it.
@@ -433,6 +529,23 @@ func classedVerificationAfter(evidence completionEvidence, after int, required V
 			continue
 		}
 		if record.evidence.Class.CoversClass(required) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkKindAfter reports whether a check of this kind followed the last
+// potential change. A test claim needs a test run; a build/lint claim accepts a
+// test run because passing tests also compile the package. An unclassified
+// legacy verification carries no kind and therefore cannot support either
+// specific claim.
+func checkKindAfter(evidence completionEvidence, after int, required contract.VerificationCheck) bool {
+	for _, record := range evidence.verificationsAfter(after) {
+		if record.evidence == nil {
+			continue
+		}
+		if checkCovers(record.evidence.EffectiveCheck(), required) {
 			return true
 		}
 	}

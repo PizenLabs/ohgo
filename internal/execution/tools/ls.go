@@ -185,7 +185,13 @@ func (t *LsTool) Execute(ctx agent.Context, args map[string]any) agent.Result {
 				}
 				if ign != nil {
 					relPath := rel(t.Root, item.path)
-					if ign.ignored(relPath, item.isDir) {
+					excluded := false
+					if item.isDir {
+						excluded = ign.prunable(relPath)
+					} else {
+						excluded = ign.ignored(relPath, false)
+					}
+					if excluded {
 						exclusions.addIgnored(relPath, ign.explain(relPath, item.isDir))
 						continue
 					}

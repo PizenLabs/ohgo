@@ -82,9 +82,15 @@ func NewStructureTool(source *StructuralSource) *StructureTool {
 			"additionalProperties": false,
 			"properties": map[string]any{
 				"view": map[string]any{
-					"type":        "string",
-					"enum":        structureViewEnum(),
-					"description": "Inventory view. Defaults to overview.",
+					"type": "string",
+					"enum": structureViewEnum(),
+					"description": "Inventory view. Defaults to overview. Per-view arguments: " +
+						"overview/scope/entrypoints/configs take none; " +
+						"languages takes limit; files/packages take path, package, limit, skip; " +
+						"tests takes symbol, path, package, limit, skip; " +
+						"relations/impact take symbol or path, depth, limit; " +
+						"analysis takes intent, level, path or symbol, limit, activation; " +
+						"expand takes node or path, limit.",
 				},
 				"path": map[string]any{
 					"type":        "string",
@@ -1949,12 +1955,37 @@ func unknownMap(unknown ast.UnknownSummary) map[string]any {
 		"ambiguous_uses":            unknown.AmbiguousUses,
 		"unresolved_uses":           unknown.UnresolvedUses,
 		"dynamic_calls":             unknown.DynamicCalls,
+		"dynamic_calls_scope":       unknownScopeLabel(unknown.DynamicCallsRepositoryWide),
 		"package_initializer_calls": unknown.PackageInitializerCalls,
 		"generic_unresolved":        unknown.GenericUnresolved,
 		"generic_ambiguous":         unknown.GenericAmbiguous,
 		"unsupported_files":         unknown.UnsupportedFiles,
 		"reasons":                   unknown.Reasons,
 	}
+}
+
+// unknownScopeLabel names the population a dynamic-call disclosure counts.
+// "repository" means the total unresolved call sites in the index, not calls
+// bound to the queried target.
+func unknownScopeLabel(repositoryWide bool) string {
+	if repositoryWide {
+		return "repository"
+	}
+	return "target"
+}
+
+// writeUnknownDynamicCalls renders the unresolved-call disclosure with its
+// scope. A repository total printed as "dynamic_calls" read as a per-target
+// count, which made two unrelated queries look like stale global statistics.
+func writeUnknownDynamicCalls(text *strings.Builder, unknown ast.UnknownSummary) {
+	if unknown.DynamicCalls <= 0 {
+		return
+	}
+	if unknown.DynamicCallsRepositoryWide {
+		fmt.Fprintf(text, "repository_dynamic_calls: %d\n", unknown.DynamicCalls)
+		return
+	}
+	fmt.Fprintf(text, "dynamic_calls: %d\n", unknown.DynamicCalls)
 }
 
 // writeImpactUnknown renders the static blind spots beside the result.
@@ -1968,9 +1999,7 @@ func writeImpactUnknown(text *strings.Builder, unknown ast.UnknownSummary) {
 	if unknown.UnresolvedUses > 0 {
 		fmt.Fprintf(text, "repository_unresolved_uses: %d\n", unknown.UnresolvedUses)
 	}
-	if unknown.DynamicCalls > 0 {
-		fmt.Fprintf(text, "dynamic_calls: %d\n", unknown.DynamicCalls)
-	}
+	writeUnknownDynamicCalls(text, unknown)
 }
 
 // Normalized evidence coordinates for the shared evidence layer. The evidence

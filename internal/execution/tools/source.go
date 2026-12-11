@@ -311,6 +311,24 @@ func (s *ignoreScope) Ignored(rel string, isDir bool) bool {
 	return matcher.Ignored(rel, isDir)
 }
 
+// Prunable reports whether a walk may skip an ignored directory entirely. A
+// directory holding tracked content stays traversable; the per-path rule then
+// excludes untracked siblings exactly as it does for a scoped-out root.
+func (s *ignoreScope) Prunable(rel string) bool {
+	if s == nil {
+		return false
+	}
+	s.ensureLoaded()
+	s.mu.RLock()
+	matcher := s.matcher
+	nested := s.nested
+	s.mu.RUnlock()
+	if base := deepestNested(nested, rel); base != "" {
+		return matcher.PrunableFrom(base, rel)
+	}
+	return matcher.Prunable(rel)
+}
+
 // Exclusion reports whether rel or an ignored ancestor is outside the current
 // scope, along with the rule that decided it.
 //
@@ -331,24 +349,7 @@ func (s *ignoreScope) Exclusion(rel string, isDir bool) (bool, string) {
 
 	rel = filepath.ToSlash(rel)
 	base := deepestNested(nested, rel)
-	if excluded, reason := matcher.MatchFrom(base, rel, isDir); excluded {
-		return true, reason
-	}
-	for {
-		index := strings.LastIndexByte(rel, '/')
-		if index < 0 {
-			return false, ""
-		}
-		rel = rel[:index]
-		// The nested boundary itself is included; only its own rules and
-		// paths beneath it may exclude a descendant.
-		if base != "" && len(rel) < len(base) {
-			return false, ""
-		}
-		if excluded, reason := matcher.MatchFrom(base, rel, true); excluded {
-			return true, reason
-		}
-	}
+	return matcher.ExcludedFrom(base, rel, isDir)
 }
 
 // Explain names the rule that excluded rel, when the scope can identify one.

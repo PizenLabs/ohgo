@@ -335,6 +335,13 @@ type Config struct {
 	// answer. Empty disables the nudge, leaving completion to report the
 	// outstanding verification.
 	VerificationContinuationRequest string
+	// MutationContinuationRequest is the bounded correction carried when a
+	// mutation-intent turn produces prose but no tool call before any change
+	// was observed. A plan is not an action: the directive asks for the
+	// concrete mutation now, or for a specific technical blocker. It never
+	// executes the prose and never widens authority. Empty disables the
+	// correction, leaving completion to report the missing change.
+	MutationContinuationRequest string
 	// CorrectionAnswerRequest is the directive carried after a correction's
 	// tool allowance is spent. The earlier candidate was withheld, not
 	// delivered, so the model must write the complete answer instead of a
@@ -706,6 +713,11 @@ type Loop struct {
 	// no longer be the one that was observed.
 	observationMu sync.Mutex
 	observations  map[string]observationRecord
+	// verificationMu guards the last passing verification plan. Repeating the
+	// exact plan while the workspace is unchanged adds no evidence and would
+	// spend a service lifecycle for a result the runtime already holds.
+	verificationMu    sync.Mutex
+	verificationPlans map[string]verificationReplay
 	// mutationMu guards lastMutation. The journal publishes its evidence when
 	// the run ends, and the host reads it immediately after Run returns.
 	mutationMu   sync.Mutex
@@ -761,6 +773,15 @@ func (l *Loop) SetUsageLog(log *UsageLog) {
 	l.cfg.Usage = log
 }
 
+// verificationReplay is one passed verification plan and the change sequence
+// it passed against. A later change increments the sequence, which is what
+// retires every record recorded before it.
+type verificationReplay struct {
+	changeSeq int
+	text      string
+	cut       bool
+}
+
 // observationRecord is one current read-only observation. Turn keeps a
 // same-batch duplicate from being answered from a sibling's result: only an
 // observation from an earlier turn is reusable.
@@ -810,6 +831,21 @@ func (l *Loop) noteEvidence(result Result) {
 	if result.Verifies && !result.IsError {
 		l.lastVerifiedSeq = l.evidenceSeq
 	}
+}
+
+// mutationObserved reports a definite workspace change in this run. It reads
+// the run's own turns rather than the loop-wide evidence sequence, because the
+// loop is reused across user turns and a previous turn's change must not make a
+// new objective look started. The journal covers a shell mutation whose command
+// text names no path.
+func (l *Loop) mutationObserved(turns []Turn) bool {
+	if evidence := scanCompletionEvidence(turns, true, false); evidence.mutated {
+		return true
+	}
+	if l == nil {
+		return false
+	}
+	return len(l.LastMutation().Changes) > 0
 }
 
 // recordMutation stores the run's published mutation evidence.
@@ -1012,6 +1048,79 @@ func boundObservationText(text string) (string, bool) {
 		cut--
 	}
 	return strings.TrimSpace(text[:cut]), true
+}
+
+// noteVerificationPlan records one passing verification plan against the
+// change sequence it observed. It runs after noteEvidence, so a mutating and a
+// verifying call in the same batch are ordered before this record is written.
+func (l *Loop) noteVerificationPlan(tool Tool, args map[string]any, result Result) {
+	if l == nil || !result.Verifies || result.IsError || result.Refused || result.Reused {
+		return
+	}
+	reporter, ok := tool.(VerificationPlanReporter)
+	if !ok {
+		return
+	}
+	signature, ok := reporter.VerificationSignature(args)
+	if !ok {
+		return
+	}
+	l.evidenceMu.Lock()
+	changeSeq := l.lastChangeSeq
+	l.evidenceMu.Unlock()
+	text, cut := boundObservationText(result.Text)
+	l.verificationMu.Lock()
+	if l.verificationPlans == nil {
+		l.verificationPlans = map[string]verificationReplay{}
+	}
+	l.verificationPlans[signature] = verificationReplay{changeSeq: changeSeq, text: text, cut: cut}
+	l.verificationMu.Unlock()
+}
+
+// replayVerification answers an identical verification plan that already
+// passed without spending a second service lifecycle. The guard is the change
+// sequence: any definite change since the pass makes the record stale, so a
+// re-run is required. The replay is a read-only observation, never fresh
+// verification evidence, and the completion evaluator still uses the recorded
+// pass at its original position.
+func (l *Loop) replayVerification(tool Tool, args map[string]any) (Result, bool) {
+	if l == nil {
+		return Result{}, false
+	}
+	reporter, ok := tool.(VerificationPlanReporter)
+	if !ok {
+		return Result{}, false
+	}
+	signature, ok := reporter.VerificationSignature(args)
+	if !ok {
+		return Result{}, false
+	}
+	l.evidenceMu.Lock()
+	changeSeq := l.lastChangeSeq
+	l.evidenceMu.Unlock()
+	l.verificationMu.Lock()
+	record, ok := l.verificationPlans[signature]
+	l.verificationMu.Unlock()
+	if !ok || record.changeSeq != changeSeq {
+		return Result{}, false
+	}
+	var replay strings.Builder
+	replay.WriteString("This verification plan already passed against the current workspace state, and no file has changed since. ")
+	replay.WriteString("Its recorded result is replayed below; do not run the same plan again. Answer from this evidence.\n\n")
+	if record.text != "" {
+		replay.WriteString(record.text)
+	} else {
+		replay.WriteString("verification: PASS (already recorded at the current workspace state)")
+	}
+	if record.cut {
+		replay.WriteString("\n\n[replay bounded at 32 KiB; the omitted tail is the only part a repeat would add]")
+	}
+	return Result{
+		Text:    replay.String(),
+		Useless: true,
+		Reused:  true,
+		Details: map[string]any{"already_verified": true, "status": "PASS"},
+	}, true
 }
 
 // SetToolProgressHook installs the progress reporter after construction.
@@ -1268,6 +1377,9 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	l.lastMutation = MutationProvenance{}
 	l.lastVerifiedTree = ""
 	l.mutationMu.Unlock()
+	l.verificationMu.Lock()
+	l.verificationPlans = nil
+	l.verificationMu.Unlock()
 	l.compactionAttempts = 0
 	l.compactionCooldown = 0
 	l.beginResponse()
@@ -1394,6 +1506,11 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// lacking the required plan. After the bound, the publication review
 	// decides; the plan gate is a preflight, not an unconditional trap.
 	planProseAttempts := 0
+	// mutationContinuations bounds the corrective request for a mutation turn
+	// that produced prose but no action. A plan is not progress; after the
+	// bound the ordinary completion review decides, so a model that will not
+	// act or name a blocker cannot turn the correction into a loop.
+	mutationContinuations := 0
 	// planBoundary records that the latest projection reached the answer
 	// boundary. The pre-prose plan audit is a boundary gate, not a tax on
 	// every informational turn: a conversational request has no evidence to
@@ -2710,6 +2827,23 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 						ErrRepetitiveOutput, proseOnlyTurns)
 				}
 			}
+			// A mutation-intent request whose model has not changed anything and
+			// answers with prose is planning, not a result. Withhold the prose and
+			// ask once for the concrete mutation or a specific technical blocker.
+			// The directive never executes the plan and never widens authority;
+			// after the bound, completion owns the missing change.
+			if mutationContinuations < 1 && !closed && !forceAnswer &&
+				len(turns) < l.cfg.MaxTurns &&
+				l.cfg.Grounding != nil && l.cfg.Grounding.MutationIntent &&
+				strings.TrimSpace(l.cfg.MutationContinuationRequest) != "" &&
+				mutationSurfaceAvailable(activeTools) && !l.mutationObserved(turns) {
+				mutationContinuations++
+				turns[len(turns)-1].Answer = AnswerNarration
+				turns[len(turns)-1].AnswerReview = ""
+				nudges = append(nudges, l.cfg.MutationContinuationRequest)
+				reportTurn()
+				continue
+			}
 			// A visible text turn ends any correction tool window. The
 			// publication gate reviews it, spends a correction pass when the
 			// host authorized one and the claim set changed, and otherwise
@@ -2836,6 +2970,14 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			} else {
 				forceAnswer = true
 			}
+		} else if conclusionDeferred {
+			// The one corrective turn the deferred conclusion granted has been
+			// spent. Waiting for a second terminal conclusion is not a bound:
+			// a model that keeps surveying after FINAL runs to the turn budget
+			// while the verdict it already recorded sits unused. Close the
+			// action surface and ask for the synthesis; completion still judges
+			// whether the answer is sufficient.
+			forceAnswer = true
 		}
 		if len(planGaps) > 0 {
 			for _, outcome := range outcomes {
@@ -3536,6 +3678,7 @@ func (l *Loop) dispatch(
 	run := func(position int, call ai.ToolCall) {
 		outcome := l.execute(ctx, byName, surface, refusals, assistant, call, turn, turnIndex, history, forcedConclusion)
 		l.noteEvidence(outcome.Result)
+		l.noteVerificationPlan(byName[call.Name], outcome.Args, outcome.Result)
 		l.noteObservation(call, outcome.Result, turnIndex)
 		record(position, outcome)
 	}
@@ -3594,6 +3737,27 @@ func (l *Loop) builtTool(name string) (Tool, bool) {
 		}
 	}
 	return nil, false
+}
+
+// mutationSurfaceAvailable reports whether the offered surface has a
+// workspace-change capability. It keeps the mutation continuation from asking
+// for an edit under a read-only authority, where no offered call could perform
+// it. An arbitrary execution is not enough: ASK can offer a sandboxed shell,
+// and a directive to mutate is wrong there even though the command would be
+// refused later.
+func mutationSurfaceAvailable(tools []Tool) bool {
+	for _, tool := range tools {
+		if tool == nil {
+			continue
+		}
+		for _, class := range ToolActionClasses(tool) {
+			switch class {
+			case ActionMutate, ActionDelegate:
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // batchMayMutate reports whether any call in a batch can change the workspace.
@@ -4142,6 +4306,15 @@ func (l *Loop) execute(
 				},
 			}
 		}
+	}
+
+	// An identical verification plan that already passed at this exact
+	// workspace state adds no evidence. Answer from the recorded result instead
+	// of spending the service lifecycle again; the completion evaluator still
+	// reads the pass at its original position. The check runs after grounding,
+	// so a verification the request never authorized is refused as before.
+	if replay, ok := l.replayVerification(tool, args); ok {
+		return ToolOutcome{CallID: call.ID, ToolName: call.Name, Args: args, Result: replay}
 	}
 
 	// A call that needs a capability the live workspace lacks asks the host

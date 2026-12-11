@@ -465,6 +465,33 @@ func IsConversationalAcknowledgement(text string) bool {
 	}
 }
 
+// trimTrailingDirectives removes a discourse tail that adds urgency but no
+// objective ("fix it now", "continue please"). Continuation vocabulary is a
+// closed set, so without this the same request becomes a new task merely
+// because the user appended a word. A bare directive is left intact: the
+// helper never reduces a request to nothing.
+func trimTrailingDirectives(request string) string {
+	request = strings.TrimSpace(request)
+	for {
+		trimmed := request
+		for _, suffix := range []string{
+			" right now", " now", " please", " asap", " immediately",
+		} {
+			if strings.HasSuffix(request, suffix) {
+				candidate := strings.TrimSpace(strings.TrimSuffix(request, suffix))
+				if candidate != "" {
+					trimmed = candidate
+					break
+				}
+			}
+		}
+		if trimmed == request {
+			return request
+		}
+		request = trimmed
+	}
+}
+
 // IsContinuation reports whether a request explicitly continues work already
 // in progress rather than stating a new objective.
 //
@@ -474,7 +501,7 @@ func IsConversationalAcknowledgement(text string) bool {
 // not a grant: the turn still runs under the current authority, and every action
 // remains subject to the security gate.
 func IsContinuation(text string) bool {
-	normalized := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(text))), " ")
+	normalized := trimTrailingDirectives(strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(text))), " "))
 	switch normalized {
 	case "continue", "continue.", "go on", "keep going", "resume", "resume.",
 		"retry", "retry.", "try again", "finish", "finish it", "carry on",
@@ -556,7 +583,7 @@ func IsExecutionFollowUp(text string) bool {
 	if normalized == "" {
 		return false
 	}
-	switch stripPoliteness(normalized) {
+	switch stripPoliteness(trimTrailingDirectives(normalized)) {
 	case "run it", "run this", "run that", "run it again", "run this again",
 		"start it", "start this", "start that", "start it again",
 		"launch it", "launch this", "launch that", "launch it again",
@@ -593,6 +620,7 @@ func IsDepthFollowUp(text string) bool {
 // isTaskFollowUpCore reports a short request whose object is the open task's
 // own result.
 func isTaskFollowUpCore(normalized string) bool {
+	normalized = trimTrailingDirectives(normalized)
 	switch normalized {
 	case "do it", "go ahead", "proceed", "make it so",
 		"fix it", "fix this", "fix that", "fix the issue", "fix the bug",

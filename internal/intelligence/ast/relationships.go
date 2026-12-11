@@ -256,6 +256,13 @@ type UnknownSummary struct {
 	// DynamicCalls counts call sites that are not statically resolvable
 	// (method dispatch, function values, unresolved targets).
 	DynamicCalls int
+	// DynamicCallsRepositoryWide reports that DynamicCalls is the repository
+	// total, not a count scoped to the queried target. An unresolved call site
+	// anywhere could dispatch to any symbol, so the total is the honest
+	// disclosure for a caller/reference query; the callee projection narrows it
+	// to the returned nodes and clears this flag. The rendering names the scope
+	// so a reader does not take one repository total for a per-target count.
+	DynamicCallsRepositoryWide bool
 	// PackageInitializerCalls counts static calls made from package-level
 	// initializers.
 	PackageInitializerCalls int
@@ -1959,11 +1966,15 @@ func (idx *Index) callsForTargetLocked(ctx context.Context, result *RefResult, t
 	})
 	focal.Depth = 0
 	result.Unknown = UnknownSummary{
-		DynamicCalls: idx.symbolGraph.unknownTotal,
-		Reasons:      copyReasons(idx.symbolGraph.unknownReasons),
+		DynamicCalls:               idx.symbolGraph.unknownTotal,
+		DynamicCallsRepositoryWide: true,
+		Reasons:                    copyReasons(idx.symbolGraph.unknownReasons),
 	}
 	if result.Relation == RelationCallees {
+		// A callee's own unresolved calls bound the transitive answer; this
+		// count is scoped to the returned nodes, not the repository.
 		result.Unknown.DynamicCalls = idx.symbolGraph.unknownByCaller[focal.key]
+		result.Unknown.DynamicCallsRepositoryWide = false
 		result.Unknown.Reasons = copyReasons(idx.symbolGraph.unknownReasonsByCaller[focal.key])
 	}
 	result.Complete = result.ParseFailures == 0 && result.Unknown.DynamicCalls == 0 && !result.Truncated
@@ -2245,6 +2256,7 @@ func (idx *Index) traverseCallsLocked(ctx context.Context, result *RefResult, fo
 			}
 		}
 		result.Unknown.DynamicCalls = dynamic
+		result.Unknown.DynamicCallsRepositoryWide = false
 		result.Unknown.Reasons = copyReasons(reasons)
 		result.Complete = result.ParseFailures == 0 && dynamic == 0 && !result.Truncated
 	}

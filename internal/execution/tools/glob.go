@@ -369,7 +369,7 @@ func (t *GlobTool) scan(ctx context.Context, scanRoot, pattern string, hidden bo
 			if !hidden && isHidden(entry.Name()) {
 				return filepath.SkipDir
 			}
-			if ignorer.ignored(rel, true) {
+			if ignorer.prunable(rel) {
 				exclusions.addIgnored(rel, ignorer.explain(rel, true))
 				return filepath.SkipDir
 			}

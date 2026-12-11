@@ -426,9 +426,7 @@ func writeRefUnknown(sb *strings.Builder, unknown ast.UnknownSummary) {
 	if unknown.UnresolvedUses > 0 {
 		fmt.Fprintf(sb, "repository_unresolved_uses: %d\n", unknown.UnresolvedUses)
 	}
-	if unknown.DynamicCalls > 0 {
-		fmt.Fprintf(sb, "dynamic_calls: %d\n", unknown.DynamicCalls)
-	}
+	writeUnknownDynamicCalls(sb, unknown)
 	if unknown.PackageInitializerCalls > 0 {
 		fmt.Fprintf(sb, "package_initializer_calls: %d\n", unknown.PackageInitializerCalls)
 	}
@@ -536,6 +534,7 @@ func refsDetails(status string, result ast.RefResult) map[string]any {
 		"ambiguous_uses":            result.Unknown.AmbiguousUses,
 		"unresolved_uses":           result.Unknown.UnresolvedUses,
 		"dynamic_calls":             result.Unknown.DynamicCalls,
+		"dynamic_calls_scope":       unknownScopeLabel(result.Unknown.DynamicCallsRepositoryWide),
 		"package_initializer_calls": result.Unknown.PackageInitializerCalls,
 		"generic_unresolved":        result.Unknown.GenericUnresolved,
 		"generic_ambiguous":         result.Unknown.GenericAmbiguous,

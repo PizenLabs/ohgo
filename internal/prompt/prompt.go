@@ -78,7 +78,13 @@ Guidelines:
   run mode returns structured outcomes and verification evidence. Use verify
   when the acceptance requires starting a service, checking it while it is
   live, and stopping it. bash output is an observation; it is not the
-  structured verification record the completion contract requires.
+  structured verification record the completion contract requires. Ground a
+  service or preview command in the project's own run configuration (manifest
+  scripts, Makefile or task runner, README run instructions) or in a build
+  artifact this run observed; never assume a framework's default start command.
+  If the build emits a static directory, serve that directory. Reuse a passing
+  verification plan when no file has changed since it passed; do not repeat an
+  identical plan.
 - Make the smallest change that solves the problem. Do not refactor code the
   task did not ask you to touch.
 - Do not widen, uncenter, or otherwise change a container's layout to make a
@@ -258,6 +264,14 @@ const CompletionReviewRequest = `Runtime completion review: the previous answer 
 // runtime-authored, never persisted as a user turn, and never shown in the
 // transcript.
 const VerificationContinuationRequest = `Runtime verification continuation: the answer cannot be published because {{reason}}. Do not rewrite the answer and do not make another edit. Re-run the check that covers the modified target at the same target and viewport. If it passes, answer from that result; if it fails, state the observed limitation and what remains unverified.`
+
+// MutationContinuationRequest is the bounded correction carried when a
+// mutation-intent turn produced prose but no tool call before any change was
+// observed. A plan is not an action: the directive asks for the concrete
+// mutation now, or for the specific blocker that prevents it. It is
+// runtime-authored, never persisted as a user turn, and never shown in the
+// transcript.
+const MutationContinuationRequest = `Runtime continuation: this request requires a repository change, and no change has been applied yet. Do not finish with a plan, a summary, or a description of what you intend to do. Either emit the concrete edit or write call now for the target, with complete arguments, or state the specific technical blocker that prevents the change and the observation that establishes it. Do not repeat the plan.`
 
 // ClaimRepairRequest is the bounded, claim-level correction. It is used in
 // place of CompletionReviewRequest when the review can name the rejected

@@ -142,6 +142,23 @@ func TestIdentityForbidsSelfIntroduction(t *testing.T) {
 	}
 }
 
+// Verification guidance is a contract, not decoration: a start command must
+// come from observed project configuration or a build artifact, and a passing
+// plan is not replayed. This test pins the three clauses the model would
+// otherwise be free to replace with a framework default.
+func TestVerificationGuidanceIsGroundedInProjectConfiguration(t *testing.T) {
+	lower := strings.Join(strings.Fields(strings.ToLower(Identity)), " ")
+	for _, want := range []string{
+		"project's own run configuration",
+		"never assume a framework's default start command",
+		"reuse a passing verification plan",
+	} {
+		if !strings.Contains(lower, want) {
+			t.Errorf("identity lost verification grounding (%q):\n%s", want, Identity)
+		}
+	}
+}
+
 // TestProposalDecisionRendersHumanProvenance proves a recorded decision
 // reaches the model as control-plane-authored text: the human's choice, the
 // question it answered, and its provenance, never bare wording the model could

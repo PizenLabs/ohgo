@@ -279,35 +279,62 @@ func (idx *Index) packageInfoLocked(node *graphNode) PackageInfo {
 	}
 }
 
+// languagePackageID is the identity of one non-Go package aggregate.
+type languagePackageID struct {
+	dir, name string
+	language  Language
+}
+
+// languagePackageIDLocked derives the aggregate identity of a non-Go source
+// record. It is the single predicate behind both the package list and the
+// snapshot's package count, so the two cannot report different totals for the
+// same inventory.
+func (idx *Index) languagePackageIDLocked(rel string, rec fileRecord) (languagePackageID, bool) {
+	if !rec.current() || rec.language == string(LanguageGo) || !IsSourcePath(rel) {
+		return languagePackageID{}, false
+	}
+	dir := dirOf(rel)
+	name := rec.packageName
+	if name == "" {
+		name = dir
+	}
+	return languagePackageID{dir: dir, name: name, language: rec.languageValue()}, true
+}
+
+// countLanguagePackagesLocked reports how many non-Go package aggregates the
+// current snapshot contains. The snapshot header publishes it beside the Go
+// package count; counting only the Go graph made the header understate the
+// packages view by one for every non-Go package.
+func (idx *Index) countLanguagePackagesLocked() int {
+	seen := make(map[languagePackageID]bool)
+	for rel, rec := range idx.files {
+		if id, ok := idx.languagePackageIDLocked(rel, rec); ok {
+			seen[id] = true
+		}
+	}
+	return len(seen)
+}
+
 // languagePackagesLocked aggregates parsed non-Go files by directory and
 // namespace. It is derived from the same records; it is not a second package
 // graph. Go stays with the module-aware graph above.
 func (idx *Index) languagePackagesLocked(query PackageQuery, scope string, scopeFile bool) []PackageInfo {
-	type key struct {
-		dir, name string
-		language  Language
-	}
-	aggregates := map[key]*PackageInfo{}
+	aggregates := map[languagePackageID]*PackageInfo{}
 	for rel, rec := range idx.files {
-		if !rec.current() || rec.language == string(LanguageGo) || !IsSourcePath(rel) {
+		id, ok := idx.languagePackageIDLocked(rel, rec)
+		if !ok {
 			continue
 		}
 		if scope != "" && !fileScopeContains(scope, scopeFile, rel) {
 			continue
 		}
-		dir := dirOf(rel)
-		name := rec.packageName
-		if name == "" {
-			name = dir
-		}
-		if query.Name != "" && name != query.Name {
+		if query.Name != "" && id.name != query.Name {
 			continue
 		}
-		k := key{dir: dir, name: name, language: rec.languageValue()}
-		info := aggregates[k]
+		info := aggregates[id]
 		if info == nil {
-			info = &PackageInfo{Dir: dir, Name: name, Language: rec.languageValue()}
-			aggregates[k] = info
+			info = &PackageInfo{Dir: id.dir, Name: id.name, Language: id.language}
+			aggregates[id] = info
 		}
 		info.Files++
 		if rec.test {
@@ -1142,6 +1169,7 @@ func (idx *Index) impactUnknownLocked(targets []RefTarget) UnknownSummary {
 	if len(targets) == 1 {
 		result = idx.referenceUnknownLocked(targets[0])
 		result.DynamicCalls = idx.symbolGraph.unknownTotal
+		result.DynamicCallsRepositoryWide = true
 		result.Reasons = copyReasons(idx.symbolGraph.unknownReasons)
 	} else {
 		dotFiles := map[string]bool{}
@@ -1151,11 +1179,12 @@ func (idx *Index) impactUnknownLocked(targets []RefTarget) UnknownSummary {
 			}
 		}
 		result = UnknownSummary{
-			DotImportFiles: len(dotFiles),
-			AmbiguousUses:  idx.symbolGraph.ambiguousUses,
-			UnresolvedUses: idx.symbolGraph.unresolvedUses,
-			DynamicCalls:   idx.symbolGraph.unknownTotal,
-			Reasons:        copyReasons(idx.symbolGraph.unknownReasons),
+			DotImportFiles:             len(dotFiles),
+			AmbiguousUses:              idx.symbolGraph.ambiguousUses,
+			UnresolvedUses:             idx.symbolGraph.unresolvedUses,
+			DynamicCalls:               idx.symbolGraph.unknownTotal,
+			DynamicCallsRepositoryWide: true,
+			Reasons:                    copyReasons(idx.symbolGraph.unknownReasons),
 		}
 	}
 	if idx.languageGraph != nil {

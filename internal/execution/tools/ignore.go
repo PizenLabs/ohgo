@@ -46,6 +46,19 @@ func (ig *ignorer) ignored(rel string, isDir bool) bool {
 	return ig.matcher.Ignored(rel, isDir)
 }
 
+// prunable reports whether a directory walk may skip rel entirely. It is the
+// traversal decision, distinct from membership: an ignored directory with a
+// tracked path beneath it must still be descended.
+func (ig *ignorer) prunable(rel string) bool {
+	if ig == nil || !ig.enabled {
+		return false
+	}
+	if ig.scope != nil {
+		return ig.scope.Prunable(rel)
+	}
+	return ig.matcher.Prunable(rel)
+}
+
 // explain names the rule that excluded rel, empty when no rule decided it.
 func (ig *ignorer) explain(rel string, isDir bool) string {
 	if ig == nil || !ig.enabled {

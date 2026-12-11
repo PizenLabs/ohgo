@@ -286,6 +286,20 @@ type Context struct {
 	Deadline time.Time
 }
 
+// VerificationPlanReporter identifies a verification invocation by the exact
+// plan it runs.
+//
+// It is the runtime's deduplication seam: an identical plan that already
+// passed against the current workspace state adds no evidence and must not be
+// executed again. The tool owns the signature because only it knows which
+// arguments change what the check observes; the runtime supplies the cache and
+// the change-state guard. It grants no authority and proves nothing by itself.
+type VerificationPlanReporter interface {
+	// VerificationSignature returns a stable identity for one verification
+	// invocation, or false when the arguments cannot be canonicalised.
+	VerificationSignature(args map[string]any) (string, bool)
+}
+
 // CapabilityReporter lets a tool refine the capability a specific invocation
 // exercises, when its declared Approval tier is only the default.
 //

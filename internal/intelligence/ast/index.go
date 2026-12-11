@@ -40,6 +40,16 @@ type Scope interface {
 	Fingerprint() string
 }
 
+// ScopePruner optionally distinguishes "this directory is outside the
+// repository" from "a walk must still descend because it holds tracked
+// content". Git applies ignore rules only to untracked paths, so a rule that
+// matches a directory name (the usual .gitignore line for a binary) does not
+// hide a committed entrypoint below it. A scope that does not implement this
+// keeps its Ignored decision for directories.
+type ScopePruner interface {
+	Prunable(rel string) bool
+}
+
 // ScopeExplainer optionally names the rule that excluded a path. The index
 // keeps the decision visible in SnapshotInfo instead of reporting an
 // unexplained file-count drop.
@@ -321,6 +331,16 @@ type treeScan struct {
 	jsPaths jsPathConfig
 }
 
+// prunes reports whether the walk may skip a directory entirely. A scope that
+// can tell tracked content from untracked content answers for the directory;
+// otherwise the membership decision is the prune decision.
+func (idx *Index) prunes(rel string) bool {
+	if pruner, ok := idx.scope.(ScopePruner); ok {
+		return pruner.Prunable(rel)
+	}
+	return idx.scope.Ignored(rel, true)
+}
+
 // scanLockedCtx walks the tree and records signatures. It does not parse:
 // freshness costs one stat walk, not one parse per query.
 func (idx *Index) scanLockedCtx(ctx context.Context) (treeScan, error) {
@@ -359,7 +379,7 @@ func (idx *Index) scanLockedCtx(ctx context.Context) (treeScan, error) {
 			if path != idx.walkRoot && shouldSkipIndexDir(entry.Name()) {
 				return filepath.SkipDir
 			}
-			if path != idx.walkRoot && idx.scope != nil && idx.scope.Ignored(rel, true) {
+			if path != idx.walkRoot && idx.scope != nil && idx.prunes(rel) {
 				scan.excludedRoots = append(scan.excludedRoots, idx.excludedRoot(rel, path, nestedSet[rel]))
 				return filepath.SkipDir
 			}
@@ -1541,9 +1561,12 @@ func (idx *Index) infoLocked() SnapshotInfo {
 		Activation:        idx.activation,
 	}
 	dirs := map[string]bool{}
-	packages := 0
+	// A package is one language-scoped identity, not a Go-graph node: the
+	// packages view enumerates Go graph nodes plus non-Go aggregates, so a
+	// header that counted only the graph disagreed with its own view.
+	packages := idx.countLanguagePackagesLocked()
 	if idx.graph != nil {
-		packages = len(idx.graph.order)
+		packages += len(idx.graph.order)
 	}
 	coverage := map[Language]*LanguageCoverage{}
 	unsupported := map[string]int{}
