@@ -6503,8 +6503,10 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 	// task keeps the baseline captured before its first run: recapturing an
 	// already changed file would erase the change the contract must see. No
 	// second repository index is built: the resolver is the symbols tool's own
-	// index.
-	if targetSnapshot == nil && intent.Kind == workspace.ObjectiveMutation && p.completionRoot != "" {
+	// index. Informational objectives are captured too: the shape needs to know
+	// that a named path is absent before it can stop demanding its content.
+	if targetSnapshot == nil && p.completionRoot != "" &&
+		(intent.Kind == workspace.ObjectiveMutation || len(intent.Targets) > 0) {
 		targetSnapshot = agent.CaptureTargetsContext(ctx, p.completionRoot, intent, p.completionResolver)
 	}
 

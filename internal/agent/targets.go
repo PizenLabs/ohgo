@@ -87,6 +87,13 @@ type TargetSnapshotEntry struct {
 	Ambiguous bool `json:"ambiguous,omitempty"`
 	// Issue explains why the target could not be resolved.
 	Issue string `json:"issue,omitempty"`
+	// Exists reports whether a filesystem target was present when captured.
+	//
+	// It is a pointer because absence and "not observed" are different facts:
+	// a snapshot written before this field existed must not be read as "the
+	// path is absent" and silently drop an evidence obligation. Only path
+	// targets set it.
+	Exists *bool `json:"exists,omitempty"`
 	// Files are the file states for a path or package target.
 	Files []FileState `json:"files,omitempty"`
 	// Symbols are the declaration states for a symbol target.
@@ -233,10 +240,18 @@ func captureTarget(entry *TargetSnapshotEntry, root string, resolver StructuralR
 	switch entry.Target.Kind {
 	case contract.TargetPath:
 		if entry.Target.Directory {
+			exists := directoryExists(root, entry.Target.Value)
+			entry.Exists = &exists
 			files, err := readTargetDirectory(root, entry.Target.Value, cache, reads)
 			if err != nil {
 				entry.Issue = err.Error()
 				return
+			}
+			if len(files) > 0 && !exists {
+				// The extractor marked a directory, but the coordinate is a
+				// file. The capture path already handles that mixed case.
+				exists = true
+				entry.Exists = &exists
 			}
 			entry.Resolved = true
 			entry.Files = files
@@ -251,7 +266,9 @@ func captureTarget(entry *TargetSnapshotEntry, root string, resolver StructuralR
 			if directoryExists(root, entry.Target.Value) {
 				files, walkErr := readTargetDirectory(root, entry.Target.Value, cache, reads)
 				if walkErr == nil {
+					exists := true
 					entry.Target.Directory = true
+					entry.Exists = &exists
 					entry.Resolved = true
 					entry.Files = files
 					return
@@ -260,6 +277,8 @@ func captureTarget(entry *TargetSnapshotEntry, root string, resolver StructuralR
 			entry.Issue = err.Error()
 			return
 		}
+		exists := state.Exists
+		entry.Exists = &exists
 		entry.Resolved = true
 		entry.Files = []FileState{state}
 

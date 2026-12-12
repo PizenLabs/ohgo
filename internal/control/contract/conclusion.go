@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -129,10 +130,14 @@ func (m ConclusionMode) Instruction() string {
 
 // ConclusionRequested reports an investigation prompt that explicitly asks for
 // a terminal verdict.
+//
+// A bare "verdict" is not enough: a comprehensive review can ask for a verdict
+// on contract conformance without asking whether a specific failure is
+// production-reachable. The safety vocabulary is requested by the pairs below.
 func ConclusionRequested(objective string) bool {
 	normalized := " " + NormalizeWords(objective) + " "
 	for _, phrase := range []string{
-		" conclude ", " conclusion ", " verdict ", " safe or bug ",
+		" conclude ", " conclusion ", " safe or bug ",
 		" safe bug ", " safe or unresolved ", " bug or unresolved ",
 	} {
 		if strings.Contains(normalized, phrase) {
@@ -145,14 +150,40 @@ func ConclusionRequested(objective string) bool {
 // FailureInvestigation reports an investigation whose subject is a failure
 // mode. Those prompts need a verdict even when they do not spell out the word
 // "conclude".
+//
+// A checklist that mentions "bugs" or "failure handling" is a review, not a
+// failure-mode investigation: its answer is a report, and the defect vocabulary
+// would force it to name a single production reachability verdict. Weak failure
+// nouns therefore need a definite referent ("the bug", "this failure"); strong
+// failure terms (a crash, a panic, a reproduction) name the subject by
+// themselves.
 func FailureInvestigation(objective string) bool {
 	normalized := " " + NormalizeWords(objective) + " "
 	for _, phrase := range []string{
-		" failure ", " failures ", " failing ", " bug ", " bugs ", " crash ",
-		" panics ", " panic ", " deadlock ", " race condition ", " reproduce ",
+		" crash ", " crashes ", " crashing ", " panic ", " panics ",
+		" deadlock ", " deadlocks ", " race condition ", " reproduce ", " reproduces ",
 	} {
 		if strings.Contains(normalized, phrase) {
 			return true
+		}
+	}
+	for _, noun := range []string{"failure", "failures", "failing", "bug", "bugs"} {
+		for _, article := range []string{"the ", "this ", "a "} {
+			if strings.Contains(normalized, " "+article+noun+" ") {
+				return true
+			}
+		}
+	}
+	// "Investigate the parser for malformed-input failures" names a failure
+	// mode without an article. The investigation verb makes the weak noun the
+	// subject of the work rather than one item in a checklist, so the defect
+	// vocabulary still applies.
+	investigationVerb := regexp.MustCompile(`\b(?:investigate|diagnose|reproduce|determine|debug|triage)\b`)
+	if investigationVerb.MatchString(normalized) {
+		for _, noun := range []string{" failure ", " failures ", " failing ", " bug ", " bugs "} {
+			if strings.Contains(normalized, noun) {
+				return true
+			}
 		}
 	}
 	return false

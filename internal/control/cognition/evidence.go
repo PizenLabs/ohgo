@@ -1387,6 +1387,17 @@ func (s *EvidenceState) ObserveTurns(shape TaskShape, turns []agent.Turn) (obser
 func (s *EvidenceState) ensureRequirements(shape TaskShape) {
 	s.Facts = shape.RepositoryFacts
 	s.conclusionMode = contract.ConclusionModeFor(shape.Kind, shape.Objective)
+	// A named path the pre-run probe observed absent has no state or content to
+	// read. Leaving target_state/target_content as blocking needs makes the
+	// requirement impossible: no later call can read a file that does not
+	// exist. The absence is itself the observation, so record it as an
+	// established limitation instead of an open obligation.
+	absent := map[string]bool{}
+	for _, path := range shape.Mutation.AbsentPaths {
+		if path = cleanPath(path); path != "" {
+			absent[path] = true
+		}
+	}
 	for _, need := range shape.RequiredKnowledge {
 		found := false
 		for _, existing := range s.Requirements {
@@ -1396,9 +1407,30 @@ func (s *EvidenceState) ensureRequirements(shape TaskShape) {
 			}
 		}
 		if !found {
-			s.Requirements = append(s.Requirements, Requirement{Key: need.Key, Reason: need.Reason})
+			requirement := Requirement{Key: need.Key, Reason: need.Reason}
+			// A deferred mutation phase still has to reach the authority
+			// boundary: closing it to an answer because the target is absent
+			// would hide the refusal that tells the model why it cannot write.
+			if path, ok := requiredTargetPath(need.Key); ok && absent[path] && !shape.Phase {
+				requirement.Unresolved = fmt.Sprintf(
+					"%q does not exist in the workspace; its absence is the established state", path)
+			}
+			s.Requirements = append(s.Requirements, requirement)
 		}
 	}
+}
+
+// requiredTargetPath returns the path named by a target_state or
+// target_content requirement. Other requirements name a facet, symbol, or
+// observation and have no filesystem path.
+func requiredTargetPath(key string) (string, bool) {
+	for _, prefix := range []string{"target_state:", "target_content:"} {
+		if strings.HasPrefix(key, prefix) {
+			path := cleanPath(strings.TrimPrefix(key, prefix))
+			return path, path != ""
+		}
+	}
+	return "", false
 }
 
 // ObserveOutcome folds one tool outcome into the state and reports whether it

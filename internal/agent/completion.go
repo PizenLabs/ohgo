@@ -568,17 +568,54 @@ func rejectedDraftIssues(turn Turn) []contract.GroundingIssue {
 // the final state the proof depends on, not merely one acquisition path. A
 // control refusal (authorization, invalid arguments, correction budget) never
 // ran and is excluded earlier as a rejection, not a pending failure.
-func pendingFailureVetoes(evidence completionEvidence, evidenceReview string) bool {
+//
+// An informational objective with no required verification is different for
+// one class: a `verify` call used as a probe observes the artifact and fails
+// precisely when the defect exists. A review that demonstrates a traversal
+// produces "verification: FAIL" as its finding; treating that as an
+// unrecovered failure withheld the review that found the bug. Runtime and
+// capability failures still veto: they may have prevented the evidence the
+// answer needs. The evidence review remains authoritative about whether the
+// answer's claims are supported.
+func pendingFailureVetoes(evidence completionEvidence, evidenceReview string, intent contract.IntentContract) bool {
+	observationalProbe := intent.Kind == contract.ObjectiveInformational &&
+		len(intent.Verification) == 0
 	if strings.TrimSpace(evidenceReview) != "" {
+		if observationalProbe && onlyVerificationProbeFailures(evidence) {
+			return false
+		}
 		return true
 	}
-	for _, class := range evidence.pendingFailureClasses {
+	for tool, class := range evidence.pendingFailureClasses {
 		switch class {
-		case ToolFailureVerification, ToolFailureInsufficient, ToolFailureRuntime:
+		case ToolFailureVerification:
+			if observationalProbe && tool == "verify" {
+				continue
+			}
+			return true
+		case ToolFailureInsufficient, ToolFailureRuntime:
 			return true
 		}
 	}
 	return false
+}
+
+// onlyVerificationProbeFailures reports that every pending failure is a
+// failed `verify` call. The tool name matters: a failed bash test run is a
+// capability or runtime observation the answer may need to account for, while
+// a `verify` probe is the runtime's own check and its failure can be the
+// finding. A mixed failure set is not an observation the review can publish
+// around.
+func onlyVerificationProbeFailures(evidence completionEvidence) bool {
+	if len(evidence.pendingFailureClasses) == 0 {
+		return false
+	}
+	for tool, class := range evidence.pendingFailureClasses {
+		if tool != "verify" || class != ToolFailureVerification {
+			return false
+		}
+	}
+	return true
 }
 
 // CompletionInput is the evidence a task-aware completion decision uses.
@@ -776,7 +813,7 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	}
 	evidence := scanCompletionEvidence(input.Turns, intent.Kind == contract.ObjectiveMutation, input.Mutations.Captured)
 	applyMutationProvenance(&evidence, input.Turns, input.Mutations)
-	if len(evidence.pendingFailures) > 0 && pendingFailureVetoes(evidence, input.EvidenceReview) {
+	if len(evidence.pendingFailures) > 0 && pendingFailureVetoes(evidence, input.EvidenceReview, input.Contract) {
 		return needsReview("a tool call failed and no later success or verification recovered it: %s",
 			pendingFailureNames(evidence.pendingFailures, evidence.pendingFailureClasses))
 	}

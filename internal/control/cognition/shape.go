@@ -630,10 +630,21 @@ func BuildShape(intent contract.IntentContract, params ShapeParams) TaskShape {
 				continue
 			}
 			path := cleanPath(entry.Target.Value)
-			if path == "" || len(entry.Files) == 0 {
+			if path == "" {
 				continue
 			}
-			if entry.Files[0].Exists {
+			exists := false
+			switch {
+			case entry.Exists != nil:
+				// A directory target has no file states when it is absent, so
+				// the captured existence is the only reliable signal.
+				exists = *entry.Exists
+			case len(entry.Files) > 0:
+				exists = entry.Files[0].Exists
+			default:
+				continue
+			}
+			if exists {
 				shape.Mutation.PresentPaths = appendUnique(shape.Mutation.PresentPaths, path)
 			} else {
 				shape.Mutation.AbsentPaths = appendUnique(shape.Mutation.AbsentPaths, path)

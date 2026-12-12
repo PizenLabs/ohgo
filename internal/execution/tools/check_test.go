@@ -367,3 +367,46 @@ func TestCheckToolCancellationIsNotAFailedCheck(t *testing.T) {
 		t.Fatalf("cancellation was not reported: %s", result.Text)
 	}
 }
+
+// A Node suite commonly lives in test/ or tests/. That directory name is not
+// a Python signal: planning pytest there turns a missing Python runner into a
+// failing check for a project whose own suite passes, and the failure becomes
+// a pending evidence veto.
+func TestCheckToolDoesNotTreatNodeTestDirectoryAsPython(t *testing.T) {
+	root := symbolsFixture(t, map[string]string{
+		"package.json":     `{"scripts": {"test": "vitest run"}}`,
+		"test/app.test.ts": "export const value = 1;\n",
+	})
+	tool := NewCheckTool(NewStructuralSource(root))
+	result := tool.Execute(testContext(), map[string]any{"mode": "discover"})
+	if result.IsError {
+		t.Fatalf("discover: %s", result.Text)
+	}
+	if strings.Contains(strings.ToLower(result.Text), "pytest") ||
+		strings.Contains(result.Text, "ecosystems: python") {
+		t.Fatalf("a Node test directory was planned as Python:\n%s", result.Text)
+	}
+	for _, want := range []string{"npm run test", "ecosystems: node"} {
+		if !strings.Contains(result.Text, want) {
+			t.Fatalf("plan = %s\nmissing %q", result.Text, want)
+		}
+	}
+}
+
+// A real Python suite still gets its runner. The fix must narrow the ecosystem
+// signal, not disable Python checks.
+func TestCheckToolPlansPytestForPythonTestDirectory(t *testing.T) {
+	root := symbolsFixture(t, map[string]string{
+		"tests/test_app.py": "def test_ok():\n    assert True\n",
+	})
+	tool := NewCheckTool(NewStructuralSource(root))
+	result := tool.Execute(testContext(), map[string]any{"mode": "discover"})
+	if result.IsError {
+		t.Fatalf("discover: %s", result.Text)
+	}
+	for _, want := range []string{"python3 -m pytest", "ecosystems: python"} {
+		if !strings.Contains(result.Text, want) {
+			t.Fatalf("plan = %s\nmissing %q", result.Text, want)
+		}
+	}
+}

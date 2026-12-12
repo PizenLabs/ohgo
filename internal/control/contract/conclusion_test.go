@@ -64,3 +64,28 @@ func TestIsProvisionalConclusion(t *testing.T) {
 		}
 	}
 }
+
+// A comprehensive review mentions bugs as one category and can ask for a
+// verdict on contract conformance. That is an answer, not a request to decide
+// whether one failure is production-reachable. Classifying it as a defect
+// investigation made the answer vocabulary invalid and refused the review's
+// terminal conclusion.
+func TestComprehensiveReviewIsAnAnswerNotADefectVerdict(t *testing.T) {
+	objective := `Perform a comprehensive engineering review of this repository. Cover correctness, security-relevant issues, performance, tests, and unsupported claims. Are there protocol or lifecycle bugs? Finish with a short verdict on whether this implementation meets its stated contract.`
+	if mode := ConclusionModeFor(ObjectiveInformational, objective); mode != ConclusionAnswer {
+		t.Fatalf("comprehensive review mode = %q, want %q", mode, ConclusionAnswer)
+	}
+}
+
+// A specific defect investigation keeps the defect vocabulary.
+func TestSpecificFailureInvestigationKeepsTheDefectVocabulary(t *testing.T) {
+	for _, objective := range []string{
+		"Investigate the failing checkout test and reproduce the bug.",
+		"Determine whether this crash is production-reachable.",
+		"Find the race condition in the session store.",
+	} {
+		if mode := ConclusionModeFor(ObjectiveInformational, objective); mode != ConclusionDefect {
+			t.Errorf("objective %q mode = %q, want %q", objective, mode, ConclusionDefect)
+		}
+	}
+}

@@ -913,3 +913,60 @@ func TestBuildIntentContractRequiresFlowForTraceHops(t *testing.T) {
 		t.Fatalf("required facets = %+v, want the flow facet", intent.RequiredFacets)
 	}
 }
+
+// The stack a request describes is context, not a declaration. Parsing
+// "TypeScript client + Node/WebSocket server" as symbol targets made the
+// contract demand coordinate evidence for names the repository cannot contain,
+// and a review could not reach an answer boundary.
+func TestStackNamesAreNotSymbolTargets(t *testing.T) {
+	contract := BuildIntentContract("It is a server-authoritative browser game (TypeScript client + Node/WebSocket server).")
+	for _, target := range contract.Targets {
+		if target.Kind == TargetSymbol {
+			t.Errorf("BuildIntentContract produced symbol target %q from a stack name", target.Value)
+		}
+	}
+}
+
+// A user can report a failing suite as a statement ("the tests fail") and ask
+// for a fix plus a passing run. That names the behavioural oracle exactly as
+// "fix the failing tests" does; treating only the imperative spelling as
+// verifiable reported a correct, test-verified fix as NEEDS_REVIEW.
+func TestStatedFailingSuiteIsABehavioralObjective(t *testing.T) {
+	contract := BuildIntentContract("The tests in this project fail. Find the bugs, fix the code, and verify the tests pass. Do not change the tests.")
+	if contract.Kind != ObjectiveMutation {
+		t.Fatalf("kind = %s, want mutation", contract.Kind)
+	}
+	if contract.Ambiguous || !contract.BehavioralObjective {
+		t.Fatalf("contract = ambiguous:%v behavioral:%v issues:%v", contract.Ambiguous, contract.BehavioralObjective, contract.Issues)
+	}
+	if len(contract.Verification) == 0 || contract.Verification[0].Scope != "*" {
+		t.Fatalf("verification = %+v, want a repository-scoped check", contract.Verification)
+	}
+}
+
+// A review of what the suite proves is a coverage finding, not a request for a
+// test inventory. The facet review read the answer's own "these tests do not
+// establish X" as an unfinished deliverable and refused the report the request
+// asked for.
+func TestTestGapReviewDoesNotRequireATestInventoryFacet(t *testing.T) {
+	intent := BuildIntentContract("Review this project.\n\nCover, with evidence:\n- tests: what they actually prove, what important behavior is untested\n")
+	for _, facet := range intent.RequiredFacets {
+		if facet.Facet == FacetTests {
+			t.Fatalf("test-gap review required a test inventory facet: %+v", facet)
+		}
+	}
+}
+
+// A request for the test inventory still requires it.
+func TestReportTheTestsStillRequiresTheTestsFacet(t *testing.T) {
+	intent := BuildIntentContract("Report the tests in this project.")
+	var found bool
+	for _, facet := range intent.RequiredFacets {
+		if facet.Facet == FacetTests {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("a test inventory request did not require the tests facet: %+v", intent.RequiredFacets)
+	}
+}

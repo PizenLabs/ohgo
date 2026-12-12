@@ -836,3 +836,42 @@ func TestCorrectionBudgetRefusalIsNotAnUnrecoveredFailure(t *testing.T) {
 		t.Fatalf("a correction-budget refusal vetoed the answer: %s", verdict.Reason)
 	}
 }
+
+// A review's failed probe is the finding, not an unmet obligation. The user
+// asked for an account of the artifact; a `verify` call that observes a
+// traversal returning 200 FAILS by design, and withholding the review for that
+// failure hides the bug it demonstrates.
+func TestInformationalReviewSurvivesAnObservationalFailure(t *testing.T) {
+	turns := []Turn{
+		{Results: []ToolOutcome{toolOutcome("verify", Result{
+			Text:         "verification: FAIL\ntraversal: status 200",
+			IsError:      true,
+			FailureClass: ToolFailureVerification,
+		})}},
+		answerTurn("The static handler serves a sibling directory through a prefix traversal."),
+	}
+	intent := contract.IntentContract{Objective: "Review this project for defects.", Kind: contract.ObjectiveInformational}
+	verdict := EvaluateTaskCompletion(CompletionInput{Turns: turns, Contract: intent})
+	if !verdict.Complete() {
+		t.Fatalf("an observational failure vetoed a review: %s", verdict.Reason)
+	}
+}
+
+// The same failure in a mutation is still a hard veto: the change's required
+// verification did not succeed.
+func TestMutationStillRequiresARecoveredVerification(t *testing.T) {
+	turns := []Turn{
+		{Results: []ToolOutcome{toolOutcome("edit", Result{Text: "edited", Mutates: true})}},
+		{Results: []ToolOutcome{toolOutcome("verify", Result{
+			Text:         "verification: FAIL",
+			IsError:      true,
+			FailureClass: ToolFailureVerification,
+		})}},
+		answerTurn("done"),
+	}
+	intent := contract.IntentContract{Objective: "Fix the handler.", Kind: contract.ObjectiveMutation}
+	verdict := EvaluateTaskCompletion(CompletionInput{Turns: turns, Contract: intent})
+	if verdict.Complete() {
+		t.Fatal("a mutation completed with a failed verification")
+	}
+}
