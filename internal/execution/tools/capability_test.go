@@ -325,6 +325,41 @@ func TestCommandAffectedPaths(t *testing.T) {
 	}
 }
 
+// A heredoc body is interpreter input, not shell syntax. Its JavaScript arrows
+// and comparisons used to be read as output redirections, so a Node measurement
+// script attributed code fragments such as "Math.abs" and "0.5" as repository
+// paths and fabricated a scope violation.
+func TestCommandAffectedPathsIgnoresHeredocBodies(t *testing.T) {
+	root := t.TempDir()
+	body := "node --input-type=module - <<'EOF'\n" +
+		"const f = (x) => x > 0;\n" +
+		"const g = (a, b) => a >= b;\n" +
+		"ctx.querySelectorAll('x');\n" +
+		"> fake.txt\n" +
+		"EOF\n"
+	if got := CommandAffectedPaths(body, root); len(got) != 0 {
+		t.Fatalf("heredoc body produced paths %v, want none", got)
+	}
+
+	// A real redirect on the command line survives; the body's arrows do not.
+	command := "echo hi > real.txt\n" + body
+	got := CommandAffectedPaths(command, root)
+	if len(got) != 1 || got[0] != "real.txt" {
+		t.Fatalf("paths = %v, want [real.txt]", got)
+	}
+
+	// "<<-" strips leading tabs from the terminator, and its body is data.
+	tabbed := "cat <<-EOF\n\tconst f = (x) => x > 0;\n\tEOF\n"
+	if got := CommandAffectedPaths(tabbed, root); len(got) != 0 {
+		t.Fatalf("tab-stripped heredoc produced paths %v, want none", got)
+	}
+
+	// "<<<" is a here-string, not a heredoc: the real redirect after it counts.
+	if got := CommandAffectedPaths("cat <<< 'x' > real.txt", root); len(got) != 1 || got[0] != "real.txt" {
+		t.Fatalf("here-string paths = %v, want [real.txt]", got)
+	}
+}
+
 // A git mutation stays a mutation when a global option sits between "git" and
 // the subcommand. Reading the first non-flag word treated the option's value as
 // the subcommand, so `git -C . commit` was admitted as an execution and the

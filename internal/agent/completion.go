@@ -273,6 +273,10 @@ type completionEvidence struct {
 	lastVerification      int
 	pendingFailures       map[string]int
 	pendingFailureClasses map[string]string
+	// terminalConclusion records a successful FINAL conclusion. A defect
+	// investigation's deliverable is the conclusion; its failing check is the
+	// observation, not an unmet post-change verification.
+	terminalConclusion bool
 	// observed reports that at least one call produced a usable result:
 	// success, a negative observation, or a completed command. rejected
 	// counts invocations the runtime refused or the capability rejected.
@@ -371,6 +375,10 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 				continue
 			}
 			evidence.observed = true
+			if outcome.ToolName == "conclude" && !outcome.Result.IsError && !outcome.Refused() &&
+				strings.EqualFold(detailString(outcome.Result.Details, "status"), "FINAL") {
+				evidence.terminalConclusion = true
+			}
 
 			definite := outcome.Result.Mutates || (outcome.Authorization != nil && outcome.Authorization.Mutates)
 			if definite {
@@ -580,6 +588,7 @@ func rejectedDraftIssues(turn Turn) []contract.GroundingIssue {
 func pendingFailureVetoes(evidence completionEvidence, evidenceReview string, intent contract.IntentContract) bool {
 	observationalProbe := intent.Kind == contract.ObjectiveInformational &&
 		len(intent.Verification) == 0
+	diagnosticConclusion := intent.Kind == contract.ObjectiveExecution && evidence.terminalConclusion
 	if strings.TrimSpace(evidenceReview) != "" {
 		if observationalProbe && onlyVerificationProbeFailures(evidence) {
 			return false
@@ -590,6 +599,9 @@ func pendingFailureVetoes(evidence completionEvidence, evidenceReview string, in
 		switch class {
 		case ToolFailureVerification:
 			if observationalProbe && tool == "verify" {
+				continue
+			}
+			if diagnosticConclusion {
 				continue
 			}
 			return true
@@ -880,9 +892,10 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	// and none ran. The position rule matters: a workspace can gain a check
 	// command as part of the change itself, so a NOT_RUN observed before the
 	// change is not proof that the final state cannot be checked.
-	verificationOutstanding := evidence.lastVerification < evidence.lastPotentialMutation ||
+	diagnosticConclusion := effective.Kind == contract.ObjectiveExecution && evidence.terminalConclusion
+	verificationOutstanding := (evidence.lastVerification < evidence.lastPotentialMutation ||
 		(effective.Kind == contract.ObjectiveExecution && len(effective.Verification) > 0 &&
-			evidence.lastVerification < 0)
+			evidence.lastVerification < 0)) && !diagnosticConclusion
 	if verificationOutstanding {
 		if limited == "" {
 			after := evidence.lastPotentialMutation
@@ -1380,6 +1393,13 @@ func AssessBehavior(intent contract.IntentContract, snapshot *TargetSnapshot, ev
 	// but that does not turn the path into a verification scope. Requiring a
 	// build/test after "what package is declared here?" was a false review.
 	if intent.Kind == contract.ObjectiveInformational {
+		return result
+	}
+	if intent.Kind == contract.ObjectiveExecution && evidence.terminalConclusion {
+		// The run closed a defect investigation with a terminal conclusion.
+		// The failing check is the diagnosis the conclusion rests on; the
+		// answer's claims are still audited separately.
+		result.Detail = "the terminal conclusion is the deliverable"
 		return result
 	}
 	after := evidence.verificationsAfter(evidence.lastPotentialMutation)

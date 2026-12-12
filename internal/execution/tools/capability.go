@@ -573,6 +573,12 @@ func CommandAffectedPaths(command, root string) []string {
 
 // commandWriteTargets resolves every deterministic write target in a command.
 func commandWriteTargets(command, root string) []string {
+	// A heredoc body is data for the interpreter, not shell syntax. Splitting
+	// it as shell segments made every JavaScript arrow (">") look like an
+	// output redirect and attributed arbitrary code tokens as changed paths;
+	// a Node measurement script then poisoned the run with a fake scope
+	// violation. Strip the bodies before the shell grammar sees them.
+	command = stripHeredocBodies(command)
 	cwd := root
 	var out []string
 	for _, segment := range shellSegments(command) {
@@ -1931,6 +1937,103 @@ func isCharDevice(target string) bool {
 		return true
 	}
 	return strings.HasPrefix(target, "/dev/fd/")
+}
+
+// stripHeredocBodies removes heredoc payloads from a shell command while
+// preserving the command line that starts each heredoc. The shell parser only
+// needs the operator and the delimiter to know a heredoc is attached; the body
+// is interpreter input and must never be read as redirections or commands.
+//
+// Only "<<" (and "<<-") starts a heredoc. "<<<" is a here-string and is left
+// alone. The delimiter may be quoted or bare. A quoted delimiter disables
+// expansion in the shell, but the termination rule is the same: a line whose
+// leading tabs (for "<<-") and trailing newline are removed equals the
+// delimiter.
+func stripHeredocBodies(command string) string {
+	if !strings.Contains(command, "<<") {
+		return command
+	}
+	lines := strings.Split(command, "\n")
+	var out []string
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		out = append(out, line)
+		delim, stripTabs, ok := heredocDelimiter(line)
+		if !ok {
+			continue
+		}
+		for i++; i < len(lines); i++ {
+			candidate := lines[i]
+			if stripTabs {
+				candidate = strings.TrimLeft(candidate, "\t")
+			}
+			if candidate == delim {
+				out = append(out, lines[i])
+				break
+			}
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// heredocDelimiter reports the delimiter introduced by a heredoc operator on
+// one line and whether the operator uses tab stripping (<<-). It scans outside
+// quotes and ignores "<<<".
+func heredocDelimiter(line string) (string, bool, bool) {
+	quoted := false
+	var quote rune
+	for i := 0; i < len(line); i++ {
+		ch := rune(line[i])
+		if quoted {
+			if ch == quote {
+				quoted = false
+			}
+			continue
+		}
+		if ch == '\'' || ch == '"' {
+			quoted = true
+			quote = ch
+			continue
+		}
+		if ch != '<' || i+1 >= len(line) || line[i+1] != '<' {
+			continue
+		}
+		if i+2 < len(line) && line[i+2] == '<' {
+			i += 2
+			continue
+		}
+		j := i + 2
+		stripTabs := false
+		if j < len(line) && line[j] == '-' {
+			stripTabs = true
+			j++
+		}
+		for j < len(line) && (line[j] == ' ' || line[j] == '\t') {
+			j++
+		}
+		start := j
+		var delimiter strings.Builder
+		for j < len(line) {
+			c := line[j]
+			if c == '\'' || c == '"' {
+				if delimiter.Len() == 0 && j == start {
+					j++
+					continue
+				}
+				break
+			}
+			if c == ' ' || c == '\t' || c == ';' || c == '&' || c == '|' || c == ')' {
+				break
+			}
+			delimiter.WriteByte(c)
+			j++
+		}
+		if delimiter.Len() == 0 {
+			return "", false, false
+		}
+		return delimiter.String(), stripTabs, true
+	}
+	return "", false, false
 }
 
 // shellSegments splits a command on unquoted statement and pipeline

@@ -89,7 +89,17 @@ var smoothPerformancePattern = regexp.MustCompile(
 // timeline (VerificationMotion) can.
 var unambiguousMotionPattern = regexp.MustCompile(
 	`(?i)\b(?:scrolls?|scrolled|animates?|animating|` +
-		`slides?|sliding|plays?|playing|has\s+motion)\b`)
+		`slides?|sliding|has\s+motion)\b`)
+
+// playbackMotionPattern names "plays" only when a media subject makes it a
+// claim about time. "Play is enabled" and "the play button" describe the game
+// phase or its control, not an animation; treating the bare verb as motion
+// withheld a valid input-transport answer whose only "play" referred to the
+// playing phase.
+var playbackMotionPattern = regexp.MustCompile(
+	`(?i)(?:\b(?:animation|video|clip|scene|demo|trailer|timeline|loop)\b` +
+		`[^.]{0,40}\bplays?\b)|(?:\bplays?\b[^.]{0,40}` +
+		`\b(?:animation|video|clip|scene|demo|trailer|timeline|loop)\b)`)
 
 // moveClaimPattern names the ambiguous movement verb. "Move" is also the
 // ordinary noun for a layout or source transformation ("an uncommitted move of
@@ -119,6 +129,9 @@ var motionCuePattern = regexp.MustCompile(
 // ambiguous "move" needs a cue; every other motion verb is unambiguous.
 func motionClaim(sentence string) bool {
 	if patternAffirmed(sentence, unambiguousMotionPattern) {
+		return true
+	}
+	if patternAffirmed(sentence, playbackMotionPattern) {
 		return true
 	}
 	return patternAffirmed(sentence, moveClaimPattern) && motionCuePattern.MatchString(sentence)
@@ -317,6 +330,17 @@ func visualClaimRestatesRequest(sentence string) bool {
 	return false
 }
 
+// claimFileSubjectPattern names a sentence whose subject is a source or test
+// file: a markdown bullet that starts with a path and a colon. Such a sentence
+// describes the implementation, not the running artifact. A test-file bullet
+// saying it "loads the real InputTransport" and counts "loop" frames is not a
+// claim that the page loops; auditing it as runtime motion withheld a valid
+// optimization answer.
+var claimFileSubjectPattern = regexp.MustCompile(
+	`(?i)^\s*(?:[-*•]\s*)?(?:\*\*)?` + "`?" +
+		`(?:[\w.-]+/)*[\w-]+(?:\.[\w-]+)*\.(?:ts|tsx|js|mjs|cjs|css|html|go|py|rs|java|md)` + "`?" +
+		`\s*(?:\([^)]*\))?(?:\*\*)?\s*:`)
+
 // AssessVerificationClaims checks whether a mutation or execution answer
 // claims observed behavior that the run's verification class cannot support.
 //
@@ -344,7 +368,8 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 	for _, raw := range claimSentenceBoundary.Split(answer, -1) {
 		sentence := strings.TrimSpace(raw)
 		if sentence == "" || claimIsNonAssertive(sentence) || claimIsBounded(sentence) ||
-			claimIsDocumentationAttributed(sentence) || claimIsRetraction(sentence) {
+			claimIsDocumentationAttributed(sentence) || claimIsRetraction(sentence) ||
+			claimFileSubjectPattern.MatchString(sentence) {
 			continue
 		}
 		// An explicit limitation label suppresses behavior-observation claims

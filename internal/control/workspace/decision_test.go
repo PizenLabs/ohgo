@@ -230,3 +230,37 @@ func TestTransitionDecisionIsDataOnly(t *testing.T) {
 		}
 	}
 }
+
+// "Run the build and tests" names tests as an object, not as an imperative
+// test probe. The clause splitter can make that object the next clause head;
+// treating its plural as the verb "test" moved an explicit BUILD request to
+// FUZZ, where the change was forbidden and the one-shot run ended.
+func TestPluralTestsDoNotRouteToInvestigation(t *testing.T) {
+	for _, text := range []string{
+		"Change the client input loop. Run the build and tests. Verify the live page.",
+		"Fix the parser. Run the tests.",
+	} {
+		requirement := AnalyzeRequest(text)
+		if requirement.Capability != CapabilityMutate {
+			t.Errorf("AnalyzeRequest(%q) = %s, want mutate", text, requirement.Capability)
+		}
+	}
+}
+
+// The singular imperative still names a FUZZ probe.
+func TestSingularTestStillInvestigates(t *testing.T) {
+	if got := AnalyzeRequest("Test the parser for malformed input").Capability; got != CapabilityInvestigate {
+		t.Fatalf("singular test capability = %s, want investigate", got)
+	}
+}
+
+// A later sentence is a new clause. "A regression was introduced. Run go test
+// to reproduce" used to merge into one clause headed by "a"; the execution
+// verb was lost and an explicit FUZZ reproduction was narrowed to ASK.
+func TestSentenceBoundaryKeepsLaterExecution(t *testing.T) {
+	text := "A regression was introduced in calc.go after the previous fix. Run go test ./... to reproduce, read calc.go, and report the exact defect. Do not modify any file."
+	requirement := AnalyzeRequest(text)
+	if requirement.Capability == CapabilityRead {
+		t.Fatalf("AnalyzeRequest(%q) = read, want execution/investigation", text)
+	}
+}

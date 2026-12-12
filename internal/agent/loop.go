@@ -1568,10 +1568,12 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	lastProseFingerprint := ""
 	lastProseStatusLike := false
 	stopReason := ""
-	// reverifyNudged bounds the trailing-edit continuation to one per run. A
-	// second edit after the re-check is a real review boundary, not another
-	// opportunity to loop.
-	reverifyNudged := false
+	// verificationNudges bounds the trailing-edit continuation. A failed
+	// re-check followed by another repair edit is a normal recovery boundary,
+	// so one continuation is not enough; the second is the last. The global
+	// turn and correction budgets still bound the run.
+	verificationNudges := 0
+	const maxVerificationNudges = 2
 	// lastEvidenceReview is the projection's frontier verdict for the request
 	// that produced the current candidate. It is the control plane's
 	// statement that the answer may be premature, not a model judgement.
@@ -1840,9 +1842,9 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// host falls back to NEEDS_REVIEW; the answer itself is withheld so it
 		// cannot be published as complete. A second trailing edit is not
 		// nudged again.
-		if !reverifyNudged && len(turns) < l.cfg.MaxTurns {
+		if verificationNudges < maxVerificationNudges && len(turns) < l.cfg.MaxTurns {
 			if directive := l.verificationContinuationDirective(turns); directive != "" {
-				reverifyNudged = true
+				verificationNudges++
 				if haveDraft {
 					draft.State = AnswerDraftSuperseded
 					ledger.supersede(draft.Version)
