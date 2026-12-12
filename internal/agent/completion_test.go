@@ -875,3 +875,34 @@ func TestMutationStillRequiresARecoveredVerification(t *testing.T) {
 		t.Fatal("a mutation completed with a failed verification")
 	}
 }
+
+// A FUZZ defect investigation ends with a terminal conclusion and a failing
+// check. The failure is the observation, not an unmet success obligation; the
+// conclusion is the deliverable. A mutation still needs its recovery.
+func TestDiagnosticConclusionSatisfiesAFailedReproduction(t *testing.T) {
+	turns := []Turn{
+		{Results: []ToolOutcome{toolOutcome("bash", Result{
+			Text:         "FAIL TestSum: got 12, want 6",
+			IsError:      true,
+			Executes:     true,
+			Finished:     true,
+			FailureClass: ToolFailureVerification,
+			Diagnosis:    &VerificationEvidence{Command: "go test ./...", Check: contract.CheckTest, Class: VerificationTest},
+		})}},
+		{Results: []ToolOutcome{toolOutcome("conclude", Result{
+			Text:    "conclusion: BUG\nstatus: FINAL",
+			Details: map[string]any{"status": "FINAL", "verdict": "BUG", "mode": "defect"},
+		})}},
+		answerTurn("calc.go doubles every element."),
+	}
+	intent := contract.IntentContract{
+		Objective: "Run go test to reproduce the failure and report the defect.",
+		Kind:      contract.ObjectiveExecution,
+		Verification: []contract.VerificationRequirement{
+			{Kind: contract.VerifyAny},
+		},
+	}
+	if verdict := EvaluateTaskCompletion(CompletionInput{Turns: turns, Contract: intent}); !verdict.Complete() {
+		t.Fatalf("a terminal diagnostic conclusion was withheld: %s", verdict.Reason)
+	}
+}
