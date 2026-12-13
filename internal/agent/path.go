@@ -55,20 +55,36 @@ func ClassifyPath(path string) PathClass {
 		return PathUnknown
 	}
 	base := filepath.Base(normalized)
-	for _, prefix := range []string{
-		"vendor", "node_modules", "third_party", "third-party",
-		"dist", "build", "gen", "generated",
-	} {
-		if normalized == prefix || strings.HasPrefix(normalized, prefix+"/") ||
-			strings.Contains(normalized, "/"+prefix+"/") ||
-			strings.HasSuffix(normalized, "/"+prefix) {
+	// Dependency roots are third-party content by definition: a source file
+	// there is not the project's own implementation, whatever its extension.
+	for _, prefix := range []string{"vendor", "node_modules", "third_party", "third-party"} {
+		if inPathDirectory(normalized, prefix) {
 			return PathGenerated
 		}
 	}
+	// Artifact names are generated regardless of the directory that holds
+	// them. This runs before the build-output heuristic so a minified bundle
+	// stays generated even when it sits in an ambiguous directory.
 	if strings.Contains(base, ".pb.") || strings.Contains(base, "_generated.") ||
 		strings.Contains(base, ".gen.") || strings.HasSuffix(base, ".min.js") ||
 		strings.HasSuffix(base, ".min.css") {
 		return PathGenerated
+	}
+	// Build-output directories usually hold derived artifacts, but they also
+	// hold authored build tooling: a Vite plugin at build/plugins.ts is source
+	// of truth, not a generated copy. The directory name alone cannot decide,
+	// and treating a read source file as generated made its observations
+	// invisible to provenance, so a term it verified stayed "documentation
+	// only" and the answer gate refused a claim the run had already read.
+	// A recognized source extension is authored source; anything else in an
+	// output directory is the generated artifact it looks like.
+	for _, prefix := range []string{"dist", "build", "gen", "generated"} {
+		if inPathDirectory(normalized, prefix) {
+			if sourceExtension(filepath.Ext(base)) {
+				return PathSource
+			}
+			return PathGenerated
+		}
 	}
 	if _, ok := manifestLanguages[base]; ok {
 		return PathManifest
@@ -102,14 +118,32 @@ func ClassifyPath(path string) PathClass {
 			return PathConfiguration
 		}
 	}
-	switch filepath.Ext(base) {
+	if sourceExtension(filepath.Ext(base)) {
+		return PathSource
+	}
+	return PathUnknown
+}
+
+// sourceExtension reports whether an extension names a language whose authored
+// content is implementation source. It is shared by the plain source check and
+// the build-output heuristic so one list decides both.
+func sourceExtension(ext string) bool {
+	switch ext {
 	case ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
 		".py", ".rs", ".java", ".kt", ".kts", ".rb", ".php", ".cs",
 		".c", ".cc", ".cpp", ".h", ".hpp", ".swift", ".scala",
 		".sh", ".bash", ".vue", ".svelte":
-		return PathSource
+		return true
 	}
-	return PathUnknown
+	return false
+}
+
+// inPathDirectory reports whether one normalized path is the named directory
+// or sits below any occurrence of it.
+func inPathDirectory(normalized, dir string) bool {
+	return normalized == dir || strings.HasPrefix(normalized, dir+"/") ||
+		strings.Contains(normalized, "/"+dir+"/") ||
+		strings.HasSuffix(normalized, "/"+dir)
 }
 
 // IsTextFilePath reports whether a path names content a reader can interpret

@@ -354,6 +354,80 @@ func TestAnswerProvenanceClearsAfterImplementationCorroboration(t *testing.T) {
 	}
 }
 
+// A grep of authored build tooling is an implementation observation. The path
+// classifier used to call every build/ path generated, so the grep that
+// verified 404.html never cleared the documentation-only term and the answer
+// plan kept refusing the same claim after the evidence existed.
+func TestGrepUnderAuthoredBuildDirectoryClearsDocumentationTerm(t *testing.T) {
+	shape := broadShape(RepositoryFacts{JavaScript: true})
+	state := NewEvidenceState()
+	observeReads(state, shape,
+		readEvidenceForTest("read-1", "README.md",
+			"GitHub Pages: the build copies index.html to 404.html and writes .nojekyll."),
+	)
+	state.ObserveOutcome(agent.ToolOutcome{
+		CallID: "grep-1", ToolName: "grep",
+		Args: map[string]any{"pattern": "404", "path": "build/githubPagesPlugin.ts"},
+		Result: agent.Result{
+			Text: "build/githubPagesPlugin.ts:\n" +
+				"    6:  * GitHub Pages serves `404.html` for any path it cannot resolve.\n" +
+				"   27:       fs.copyFileSync(index, path.join(outDir, '404.html'))\n\n" +
+				"1 file(s) matched\n",
+			Details: map[string]any{
+				"path": "build/githubPagesPlugin.ts", "matches": 2, "files": 1,
+			},
+		},
+	})
+	summary := state.Provenance(shape)
+	if !summary.HasImplementation {
+		t.Fatalf("authored build tooling was not implementation evidence: %+v", summary)
+	}
+	for _, term := range summary.DocumentationTerms {
+		if term == "404" {
+			t.Fatalf("source-observed 404 remained documentation-only: %+v", summary.DocumentationTerms)
+		}
+	}
+}
+
+// The answer plan must converge when the evidence it was refused for arrives.
+// This is the test #2705 shape: the README documents 404.html, the plan is
+// refused, the run greps the authored build plugin that writes it, and the
+// same plan must then be accepted rather than holding the stale refusal.
+func TestAnswerPlanAcceptsClaimAfterBuildSourceObservation(t *testing.T) {
+	shape := broadShape(RepositoryFacts{JavaScript: true})
+	intent := contract.IntentContract{
+		Objective: "analyze what this project is about",
+		Kind:      contract.ObjectiveInformational,
+	}
+	plan := agent.AnswerPlan{Claims: []string{
+		"The build copies index.html to 404.html.",
+	}}
+	state := NewEvidenceState()
+	observeReads(state, shape,
+		readEvidenceForTest("read-1", "README.md",
+			"GitHub Pages: the build copies index.html to 404.html and writes .nojekyll."),
+	)
+	before := agent.ReviewAnswerPlan(intent, nil, plan, state.Provenance(shape))
+	if len(before) == 0 {
+		t.Fatal("the plan asserted the documented term before any source observation")
+	}
+	state.ObserveOutcome(agent.ToolOutcome{
+		CallID: "grep-1", ToolName: "grep",
+		Args: map[string]any{"pattern": "404", "path": "build/githubPagesPlugin.ts"},
+		Result: agent.Result{
+			Text: "build/githubPagesPlugin.ts:\n" +
+				"   27:       fs.copyFileSync(index, path.join(outDir, '404.html'))\n\n" +
+				"1 file(s) matched\n",
+			Details: map[string]any{
+				"path": "build/githubPagesPlugin.ts", "matches": 1, "files": 1,
+			},
+		},
+	})
+	if after := agent.ReviewAnswerPlan(intent, nil, plan, state.Provenance(shape)); len(after) != 0 {
+		t.Fatalf("the plan kept a stale refusal after the source observation: %+v", after)
+	}
+}
+
 // The project's own title is identity, and generic nouns are not claims; the
 // documentation vocabulary keeps only specific proper names and metrics.
 func TestDocumentationTitleAndGenericNounsAreNotClaims(t *testing.T) {

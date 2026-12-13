@@ -7,6 +7,20 @@ immutable.
 
 ### Fixed
 
+- Authored source under a build-output directory is implementation evidence.
+  The path classifier treated every `build/` path as generated, so reading or
+  grepping authored build tooling (for example `build/githubPagesPlugin.ts`)
+  could not corroborate a claim. A term the run had just observed stayed
+  “documentation only”, the answer plan kept refusing the same claim after the
+  evidence existed, and the run withheld an answer it could prove. Dependency
+  roots (`vendor`, `node_modules`, `third_party`) and generated artifact names
+  (`*.min.js`, `*_generated.*`, `*.pb.go`) remain generated.
+- A read-only investigation narrative is no longer an unrequested action. The
+  answer audit refused “I inspected the source” on an actionless informational
+  request as if the model had performed an action the user did not ask for,
+  which withdrew the truthful answer to a summary request. Only claimed state
+  changes (fix, edit, deploy, publish, and the like) now trigger that boundary.
+
 - An unqualified directory file or entry count no longer completes over an
   incomplete listing. “The project root contains four files” and “the workspace
   root contains five entries” need a complete listing of that scope: a
