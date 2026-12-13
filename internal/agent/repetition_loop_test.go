@@ -181,8 +181,7 @@ func TestRepeatedStatusGetsOneActionDirective(t *testing.T) {
 				}), nil
 			case 3:
 				for _, message := range req.Messages {
-					if state, ok := message.(ai.RuntimeStateMessage); ok &&
-						strings.Contains(state.Text, "Runtime action continuation") {
+					if strings.Contains(messageText(message), "Runtime action continuation") {
 						sawDirective = true
 					}
 				}
@@ -221,10 +220,31 @@ func TestRepeatedStatusGetsOneActionDirective(t *testing.T) {
 	if !sawDirective {
 		t.Fatal("the action directive did not reach the request after repeated status text")
 	}
+	if lastChoice := atomic.LoadInt32(&requests); lastChoice != 4 {
+		t.Fatalf("requests = %d, want 4", lastChoice)
+	}
 	if got := atomic.LoadInt32(&requests); got != 4 {
 		t.Fatalf("requests = %d, want 2 status turns, one directed action, one answer", got)
 	}
 	if len(turns) == 0 || !strings.Contains(turns[len(turns)-1].Assistant.Text(), "done") {
 		t.Fatalf("turns = %+v, want the final answer after the action", turns)
 	}
+}
+
+// messageText extracts the text the runtime or a user message carries, so a
+// directive can be asserted wherever the loop chooses to place it.
+func messageText(message ai.Message) string {
+	switch m := message.(type) {
+	case ai.RuntimeStateMessage:
+		return m.Text
+	case ai.UserMessage:
+		var b strings.Builder
+		for _, block := range m.Content {
+			if text, ok := block.(ai.TextContent); ok {
+				b.WriteString(text.Text)
+			}
+		}
+		return b.String()
+	}
+	return ""
 }
