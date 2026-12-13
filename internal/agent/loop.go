@@ -2413,6 +2413,14 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// Per-turn state rides at the very end, after every cached byte. The
 		// slice is copied because append would otherwise write into the live
 		// conversation's spare capacity.
+		if proseActionPending && strings.TrimSpace(l.cfg.ProseActionRequest) != "" {
+			// The trailing runtime briefing is easy for a model to skim past.
+			// A user-role instruction is part of the conversation it must
+			// answer, so the one directed action is carried there as well.
+			converted = append(append([]ai.Message(nil), converted...),
+				ai.UserMessage{Content: []ai.ContentBlock{ai.TextContent{Text: l.cfg.ProseActionRequest}}})
+			requestOrigins = append(requestOrigins, ai.ProvenanceSynthetic)
+		}
 		if text := joinRuntime(runtimeBlocks); text != "" {
 			converted = append(append([]ai.Message(nil), converted...), ai.RuntimeStateMessage{Text: text})
 			requestOrigins = append(requestOrigins, ai.ProvenanceRuntimeState)
@@ -2467,7 +2475,14 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			proseActionPending = false
 			closed = false
 			projectedToolChoice = ai.ToolChoice{}
-			toolChoice = ai.ToolChoiceAny
+			if toolNamed(activeTools, "check") != nil {
+				// The directive names the check. A named choice makes the
+				// provider constrain the response to that call, so prose is
+				// not an available answer for this request.
+				toolChoice = ai.ToolChoice{Type: "tool", ToolName: "check"}
+			} else {
+				toolChoice = ai.ToolChoiceAny
+			}
 		}
 
 		if err := ctx.Err(); err != nil {
@@ -2879,7 +2894,6 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 					proseActionNudges++
 					proseActionPending = true
 					turns[len(turns)-1].Answer = AnswerNarration
-					nudges = append(nudges, l.cfg.ProseActionRequest)
 					reportTurn()
 					continue
 				}
