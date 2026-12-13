@@ -437,7 +437,7 @@ func buildCheckPlan(root string, inventory ast.Inventory, scope *checkScope, kin
 			plan.Notes = appendUnique(plan.Notes, "path scope is applied to Go commands only; Rust checks run at the workspace root")
 		}
 	}
-	if pythonProject(paths, dirs) {
+	if pythonProject(paths) {
 		ecosystem("python")
 		if commands, notes := pythonCheckCommands(root, paths, dirs, scope); len(commands) > 0 || len(notes) > 0 {
 			for _, command := range commands {
@@ -690,15 +690,22 @@ func nodeTestArgs(runner string) []string {
 	}
 }
 
-func pythonProject(paths, dirs map[string]bool) bool {
+// pythonProject reports whether the inventory contains a Python signal.
+//
+// A directory named "test" or "tests" is not one: it is the dominant layout for
+// JavaScript, TypeScript, Go, and Rust suites too. Treating the directory name
+// as an ecosystem marker planned `python3 -m pytest` in a Node project, and the
+// resulting missing-runner failure became a pending check failure that blocked
+// completion of a change with a green suite. Python needs a Python artifact:
+// a manifest, pytest configuration, or source file.
+func pythonProject(paths map[string]bool) bool {
 	if paths["pyproject.toml"] || paths["requirements.txt"] || paths["setup.py"] ||
 		paths["pytest.ini"] || paths["tox.ini"] || paths["conftest.py"] ||
-		dirs["tests"] || dirs["test"] {
+		paths["setup.cfg"] {
 		return true
 	}
 	for candidate := range paths {
-		base := path.Base(candidate)
-		if strings.HasPrefix(base, "test_") && strings.HasSuffix(base, ".py") {
+		if strings.HasSuffix(strings.ToLower(candidate), ".py") {
 			return true
 		}
 	}

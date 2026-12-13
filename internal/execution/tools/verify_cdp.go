@@ -506,7 +506,7 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 			"items":     motion.Items,
 			"maxGap":    motion.MaxGap,
 		})
-		motionScript = `(function(spec){` +
+		motionScript = `(async function(spec){` +
 			// The timeline is sampled through the Web Animations API, so the
 			// result does not depend on wall-clock timing or a resize.
 			`var el=document.querySelector(spec.selector);` +
@@ -539,6 +539,12 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 			// reads the end of the cycle the user actually sees.
 			`var eps=Math.min(1,Math.max(1e-6,duration*1e-6));` +
 			`m.found=true;m.infinite=(chosen.t.iterations===Infinity);m.duration=duration;` +
+			// A CSS animation can still be pending when the probe runs, especially
+			// after the page pauses every animation at currentTime zero. Setting
+			// currentTime on a pending animation is ignored, so the sampler read
+			// the base style for every phase of a scale transform. Wait for the
+			// animation to be ready before pausing and seeking it.
+			`await chosen.a.ready;` +
 			`chosen.a.pause();` +
 			`var covered=function(progress){` +
 			`var vp=document.querySelector(spec.cover);` +
@@ -625,6 +631,9 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 			`var at=delay+duration*(i/(n-1));` +
 			`if(i===n-1){at=delay+duration-eps;}` +
 			`chosen.a.currentTime=at;` +
+			// Reading layout forces the style recalc that applies the new
+			// animation time before getComputedStyle samples it.
+			`void el.offsetWidth;` +
 			`var cs=getComputedStyle(el);` +
 			`var value=(cs.getPropertyValue(prop)||cs.transform||'none').trim();` +
 			`m.samples.push({progress:i/(n-1),value:value});` +
@@ -661,7 +670,7 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 		`}` +
 		`var fonts={family:'',loaded:true,status:'',faces:[]};` +
 		`try{var ff=getComputedStyle(document.body).fontFamily||'';var first=(ff.split(',')[0]||'').replace(/["']/g,'').trim();fonts.family=first;if(first&&document.fonts){var faces=[];document.fonts.forEach(function(f){if((f.family||'').replace(/["']/g,'')===first){faces.push(f.family+':'+f.status);}});fonts.faces=faces;fonts.loaded=faces.length===0||faces.some(function(x){return x.slice(-7)===':loaded';});fonts.status=document.fonts.status;}}catch(e){}` +
-		`var motion=` + motionScript + `;` +
+		`var motion=await ` + motionScript + `;` +
 		`return {rects:rects,text:text,motion:motion,fonts:fonts,styles:styles};` +
 		`})()`
 }

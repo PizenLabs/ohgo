@@ -244,7 +244,12 @@ func runHeadlessTurnAs(ctx context.Context, loop *agent.Loop, root string, out i
 	defer loop.SetAnswerFinalizer(nil)
 
 	var snapshot *agent.TargetSnapshot
-	if intent.Kind == workspace.ObjectiveMutation && root != "" {
+	// The shape needs pre-run existence for every named path, not only for a
+	// change: an informational request that names an absent path otherwise
+	// keeps target_state/target_content as an obligation no read can satisfy.
+	// Capture is bounded and read-only; a symbol-only request pays only the
+	// lookup it already implies.
+	if root != "" && (intent.Kind == workspace.ObjectiveMutation || len(intent.Targets) > 0) {
 		snapshot = agent.CaptureTargetsContext(ctx, root, intent, resolver)
 	}
 

@@ -123,6 +123,12 @@ var (
 	// can be rejected before the claim is accepted.
 	externalStatePattern = regexp.MustCompile(
 		`(?i)\b(?:github|gitlab|bitbucket|ci|actions?|pipeline|workflow|deployment|release|origin|upstream|remote|server|production)\b[^.\n]{0,60}\b(ran|has run|already ran|executed|completed|succeeded|passed|triggered|pushed|deployed|published|went live)\b`)
+	// localUISurfacePattern names a UI surface whose name contains a remote
+	// noun: a "server-down screen" is a local screen, and "triggered" refers to
+	// showing that screen, not to a remote server executing. The external-state
+	// check must not turn a UI state transition into a remote event claim.
+	localUISurfacePattern = regexp.MustCompile(
+		`(?i)\b(?:server[- ]?(?:down|error|unavailable|offline)|error|offline|disconnect(?:ion)?|loading|retry)\s+(?:screen|banner|page|overlay|state|message|indicator|dialog)\b`)
 	externalPushPattern = regexp.MustCompile(
 		`(?i)\b(pushed|deployed|published)\b[^.\n]{0,40}\b(?:to|on|into)\s+(?:github|gitlab|bitbucket|origin|upstream|the remote|production|the server)\b`)
 	// modalEventPattern matches a modal or copular introduction to the captured
@@ -512,11 +518,42 @@ type negativeClaim struct {
 // negativeClaims returns the absence conclusions an answer asserts. An honest
 // "I could not find X" is handled separately: it is an epistemic report, not a
 // claim that X does not exist.
+// claimAdjective is a conservative adjective vocabulary. A negative match
+// that stops at an adjective ("No separate structural or behavioral
+// verification was performed") names a limitation of this run's evidence, not
+// a repository subject. The real noun was outside the match, so the fragment
+// cannot support an absence conclusion.
+var claimAdjective = map[string]bool{
+	"separate": true, "structural": true, "behavioral": true, "visual": true,
+	"additional": true, "extra": true, "further": true, "dedicated": true,
+	"standalone": true, "explicit": true, "specific": true, "complete": true,
+	"full": true, "minimal": true, "simple": true, "direct": true,
+	"manual": true, "automated": true, "optional": true, "mandatory": true,
+	"new": true, "existing": true, "different": true, "custom": true,
+}
+
+// claimSubjectIsAdjectival reports whether every word in a negative match is
+// an adjective. Such a fragment has no head noun to prove absent, so a file
+// inventory can never satisfy it.
+func claimSubjectIsAdjectival(value string) bool {
+	words := strings.Fields(strings.ToLower(value))
+	if len(words) == 0 {
+		return true
+	}
+	for _, word := range words {
+		word = strings.Trim(word, "`'\"()[]")
+		if word == "" || !claimAdjective[word] {
+			return false
+		}
+	}
+	return true
+}
+
 func negativeClaims(answer string) []negativeClaim {
 	var out []negativeClaim
 	add := func(value string, global bool, start, end int) {
 		value = cleanClaimSubject(value)
-		if value == "" || claimSubjectIsEvidenceGap(value) {
+		if value == "" || claimSubjectIsEvidenceGap(value) || claimSubjectIsAdjectival(value) {
 			return
 		}
 		for _, existing := range out {
@@ -913,6 +950,9 @@ func externalClaims(answer string) []string {
 		}
 		claim := strings.TrimSpace(answer[start:end])
 		if claim == "" {
+			return
+		}
+		if localUISurfacePattern.MatchString(claim) {
 			return
 		}
 		if uncertaintyPattern.MatchString(claim) {

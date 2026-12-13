@@ -434,3 +434,24 @@ func TestParseVerifyPlanMotionCoverage(t *testing.T) {
 		}
 	}
 }
+
+// A scale pulse changes a unitless matrix component by a few hundredths. The
+// pixel tolerance used for translation used to classify every phase as equal,
+// so a valid menu pulse failed as "does not move".
+func TestScaleTransformCountsAsMovement(t *testing.T) {
+	spec := &verifyMotionSpec{Selector: "#btn", Property: "transform", Samples: 5, Tolerance: DefaultVerifyMotionToler}
+	observed := &verifyMotionObservation{
+		Found:    true,
+		Infinite: true,
+		Duration: 1200,
+		Samples: []verifyMotionSample{
+			{Progress: 0, Value: "matrix(1, 0, 0, 1, 0, 0)"},
+			{Progress: 0.5, Value: "matrix(1.0175, 0, 0, 1.0175, 0, 0)"},
+			{Progress: 1, Value: "matrix(1.035, 0, 0, 1.035, 0, 0)"},
+		},
+	}
+	failures, _ := evaluateMotion(spec, observed, nil)
+	if len(failures) != 0 {
+		t.Fatalf("a scale pulse was judged stationary: %v", failures)
+	}
+}

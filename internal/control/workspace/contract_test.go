@@ -913,3 +913,90 @@ func TestBuildIntentContractRequiresFlowForTraceHops(t *testing.T) {
 		t.Fatalf("required facets = %+v, want the flow facet", intent.RequiredFacets)
 	}
 }
+
+// The stack a request describes is context, not a declaration. Parsing
+// "TypeScript client + Node/WebSocket server" as symbol targets made the
+// contract demand coordinate evidence for names the repository cannot contain,
+// and a review could not reach an answer boundary.
+func TestStackNamesAreNotSymbolTargets(t *testing.T) {
+	contract := BuildIntentContract("It is a server-authoritative browser game (TypeScript client + Node/WebSocket server).")
+	for _, target := range contract.Targets {
+		if target.Kind == TargetSymbol {
+			t.Errorf("BuildIntentContract produced symbol target %q from a stack name", target.Value)
+		}
+	}
+}
+
+// A user can report a failing suite as a statement ("the tests fail") and ask
+// for a fix plus a passing run. That names the behavioural oracle exactly as
+// "fix the failing tests" does; treating only the imperative spelling as
+// verifiable reported a correct, test-verified fix as NEEDS_REVIEW.
+func TestStatedFailingSuiteIsABehavioralObjective(t *testing.T) {
+	contract := BuildIntentContract("The tests in this project fail. Find the bugs, fix the code, and verify the tests pass. Do not change the tests.")
+	if contract.Kind != ObjectiveMutation {
+		t.Fatalf("kind = %s, want mutation", contract.Kind)
+	}
+	if contract.Ambiguous || !contract.BehavioralObjective {
+		t.Fatalf("contract = ambiguous:%v behavioral:%v issues:%v", contract.Ambiguous, contract.BehavioralObjective, contract.Issues)
+	}
+	if len(contract.Verification) == 0 || contract.Verification[0].Scope != "*" {
+		t.Fatalf("verification = %+v, want a repository-scoped check", contract.Verification)
+	}
+}
+
+// A review of what the suite proves is a coverage finding, not a request for a
+// test inventory. The facet review read the answer's own "these tests do not
+// establish X" as an unfinished deliverable and refused the report the request
+// asked for.
+func TestTestGapReviewDoesNotRequireATestInventoryFacet(t *testing.T) {
+	intent := BuildIntentContract("Review this project.\n\nCover, with evidence:\n- tests: what they actually prove, what important behavior is untested\n")
+	for _, facet := range intent.RequiredFacets {
+		if facet.Facet == FacetTests {
+			t.Fatalf("test-gap review required a test inventory facet: %+v", facet)
+		}
+	}
+}
+
+// A request for the test inventory still requires it.
+func TestReportTheTestsStillRequiresTheTestsFacet(t *testing.T) {
+	intent := BuildIntentContract("Report the tests in this project.")
+	var found bool
+	for _, facet := range intent.RequiredFacets {
+		if facet.Facet == FacetTests {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("a test inventory request did not require the tests facet: %+v", intent.RequiredFacets)
+	}
+}
+
+// A greenfield build that says "do not stop at scaffolding" and asks for
+// "anything still broken or risky" is not a repair request. Treating it as one
+// required a pre-change failure observation the build could not have.
+func TestGreenfieldDeliverableIsNotADefectRepair(t *testing.T) {
+	objective := "Build a complete playable game. Do not stop at scaffolding. " +
+		"Deliver a working repository and a final report that distinguishes what is implemented, " +
+		"what is unverified, and anything still broken or risky."
+	intent := BuildIntentContract(objective)
+	if intent.DiagnosisRequired {
+		t.Fatalf("a greenfield deliverable required a pre-change failure: %+v", intent)
+	}
+	if !defectRepairRequest("Fix the broken parser and stop the panic.") {
+		t.Fatal("a real repair request lost its diagnosis requirement")
+	}
+}
+
+// A greenfield build has no prior behavior to observe. Requiring a baseline for
+// the app's first implementation withheld a complete game.
+func TestGreenfieldBuildDoesNotRequireABaseline(t *testing.T) {
+	objective := "Build a complete, polished, playable browser game in this empty repository. " +
+		"Add at least one failing-path test. Check /health over HTTP while the server runs."
+	intent := BuildIntentContract(objective)
+	if intent.Kind != ObjectiveMutation {
+		t.Fatalf("kind = %s, want mutation: %+v", intent.Kind, intent)
+	}
+	if intent.BaselineRequired {
+		t.Fatalf("a greenfield build acquired a pre-change baseline: %+v", intent)
+	}
+}

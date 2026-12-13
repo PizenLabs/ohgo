@@ -290,6 +290,11 @@ type Config struct {
 	// canonical call; the runtime never executes the prose. Empty keeps the
 	// classification but does not spend the recovery request.
 	ExecutionRecoveryRequest string
+	// ProseActionRequest is the directive carried once when consecutive
+	// tool-free turns repeat the same status text. It asks for the next
+	// concrete action instead of another status update. Empty keeps the
+	// repetition bound but does not spend the recovery request.
+	ProseActionRequest string
 	// ProtocolRecoveryRequest is the directive carried once when a serialized
 	// tool-call envelope could not be normalized. It asks for a native or
 	// correctly serialized call without inventing arguments. Empty keeps the
@@ -335,6 +340,11 @@ type Config struct {
 	// answer. Empty disables the nudge, leaving completion to report the
 	// outstanding verification.
 	VerificationContinuationRequest string
+	// TestCheckContinuationRequest is the one bounded continuation carried
+	// when the request names tests and the final change has no structured test
+	// check. It may contain {{reason}}. The directive asks for the test check,
+	// not another edit or a rewritten answer. Empty disables the nudge.
+	TestCheckContinuationRequest string
 	// MutationContinuationRequest is the bounded correction carried when a
 	// mutation-intent turn produces prose but no tool call before any change
 	// was observed. A plan is not an action: the directive asks for the
@@ -1565,13 +1575,18 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// both: work is progress even when its result needs another turn.
 	proseOnlyTurns := 0
 	repeatedProseTurns := 0
+	proseActionNudges := 0
+	proseActionPending := false
 	lastProseFingerprint := ""
 	lastProseStatusLike := false
 	stopReason := ""
-	// reverifyNudged bounds the trailing-edit continuation to one per run. A
-	// second edit after the re-check is a real review boundary, not another
-	// opportunity to loop.
-	reverifyNudged := false
+	// verificationNudges bounds the trailing-edit continuation. A failed
+	// re-check followed by another repair edit is a normal recovery boundary,
+	// so one continuation is not enough; the second is the last. The global
+	// turn and correction budgets still bound the run.
+	verificationNudges := 0
+	const maxVerificationNudges = 2
+	testVerificationNudges := 0
 	// lastEvidenceReview is the projection's frontier verdict for the request
 	// that produced the current candidate. It is the control plane's
 	// statement that the answer may be premature, not a model judgement.
@@ -1840,9 +1855,33 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// host falls back to NEEDS_REVIEW; the answer itself is withheld so it
 		// cannot be published as complete. A second trailing edit is not
 		// nudged again.
-		if !reverifyNudged && len(turns) < l.cfg.MaxTurns {
+		if verificationNudges < maxVerificationNudges && len(turns) < l.cfg.MaxTurns {
 			if directive := l.verificationContinuationDirective(turns); directive != "" {
-				reverifyNudged = true
+				verificationNudges++
+				if haveDraft {
+					draft.State = AnswerDraftSuperseded
+					ledger.supersede(draft.Version)
+					last.Draft = &draft
+				}
+				l.reopenResponseForCorrection()
+				supersede()
+				l.noteRejected()
+				l.correctionCalls.Store(0)
+				l.correctionLimit.Store(int64(l.correctionToolBudget()))
+				correctionPending = true
+				answerOnlyCorrection = false
+				correctionDirective = directive
+				l.correctionActive.Store(true)
+				finish()
+				return false
+			}
+		}
+		// The request names tests but the final change has no structured test
+		// check. A bash test piped through tail is not verification evidence,
+		// so withhold the answer once and ask for the check tool's test check.
+		if testVerificationNudges < 1 && len(turns) < l.cfg.MaxTurns {
+			if directive := l.testCheckContinuationDirective(turns); directive != "" {
+				testVerificationNudges++
 				if haveDraft {
 					draft.State = AnswerDraftSuperseded
 					ledger.supersede(draft.Version)
@@ -2374,6 +2413,14 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// Per-turn state rides at the very end, after every cached byte. The
 		// slice is copied because append would otherwise write into the live
 		// conversation's spare capacity.
+		if proseActionPending && strings.TrimSpace(l.cfg.ProseActionRequest) != "" {
+			// The trailing runtime briefing is easy for a model to skim past.
+			// A user-role instruction is part of the conversation it must
+			// answer, so the one directed action is carried there as well.
+			converted = append(append([]ai.Message(nil), converted...),
+				ai.UserMessage{Content: []ai.ContentBlock{ai.TextContent{Text: l.cfg.ProseActionRequest}}})
+			requestOrigins = append(requestOrigins, ai.ProvenanceSynthetic)
+		}
 		if text := joinRuntime(runtimeBlocks); text != "" {
 			converted = append(append([]ai.Message(nil), converted...), ai.RuntimeStateMessage{Text: text})
 			requestOrigins = append(requestOrigins, ai.ProvenanceRuntimeState)
@@ -2418,6 +2465,24 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// answer with a call, spending the last turn on a refusal instead
 			// of prose.
 			toolChoice = ai.ToolChoiceNone
+		}
+		if proseActionPending && !forceAnswer && len(activeTools) > 0 {
+			// The prose bound is a recoverable stop only when the model can
+			// still act. Reopen the offered surface for this one request and
+			// require a call; the directive names the action. The full built
+			// set is not substituted, so authority and projection still bound
+			// what can be called.
+			proseActionPending = false
+			closed = false
+			projectedToolChoice = ai.ToolChoice{}
+			if toolNamed(activeTools, "check") != nil {
+				// The directive names the check. A named choice makes the
+				// provider constrain the response to that call, so prose is
+				// not an available answer for this request.
+				toolChoice = ai.ToolChoice{Type: "tool", ToolName: "check"}
+			} else {
+				toolChoice = ai.ToolChoiceAny
+			}
 		}
 
 		if err := ctx.Err(); err != nil {
@@ -2816,6 +2881,22 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				}
 				lastProseStatusLike = statusLike
 				proseOnlyTurns++
+				// Before the terminal bound, one bounded directive asks for the
+				// action the repeated status text is avoiding. It rides the next
+				// request only; after it, another repeat is the same loop and the
+				// run stops. This gives a model stuck on a failed verification a
+				// concrete way out without widening the repetition budget.
+				repeatedBound := statusLike && repeatedProseTurns == MaxRepeatedProseTurns-1
+				proseBound := proseOnlyTurns == MaxConsecutiveProseTurns-1
+				if (repeatedBound || proseBound) && proseActionNudges < 1 &&
+					len(turns) < l.cfg.MaxTurns &&
+					strings.TrimSpace(l.cfg.ProseActionRequest) != "" {
+					proseActionNudges++
+					proseActionPending = true
+					turns[len(turns)-1].Answer = AnswerNarration
+					reportTurn()
+					continue
+				}
 				if (statusLike && repeatedProseTurns >= MaxRepeatedProseTurns) ||
 					proseOnlyTurns >= MaxConsecutiveProseTurns {
 					// The turn is already appended; classify the appended copy

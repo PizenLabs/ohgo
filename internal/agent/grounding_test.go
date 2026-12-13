@@ -1482,3 +1482,47 @@ func hasGroundingIssue(assessment contract.GroundingAssessment, code string) boo
 	}
 	return false
 }
+
+// A server-down screen is a local UI state, not a remote server event. The
+// external-state audit previously read the screen name as "server" plus the
+// completed verb "triggered" and withheld a correct report.
+func TestServerDownScreenIsALocalUIState(t *testing.T) {
+	intent := informationalContract(&contract.IntentGrounding{
+		Objective:  "Check the connection-error behavior.",
+		Action:     contract.GroundingRead,
+		Confidence: contract.GroundingConfidenceHigh,
+	})
+	answer := "Server-down screen triggered when the socket closed; the retry button became visible."
+	if assessment := AssessGrounding(intent, nil, answer); !assessment.Pass() {
+		t.Fatalf("a local UI state was reviewed as an external event: %s", assessment.Reason())
+	}
+
+	// A real remote event is still a claim.
+	if assessment := AssessGrounding(intent, nil, "The server was triggered and restarted."); assessment.Pass() {
+		t.Fatal("a remote server event passed without an observation")
+	}
+}
+
+// A negative match that stops at an adjective names an evidence limitation,
+// not a repository subject. "No separate structural or behavioral
+// verification" describes what this run did not exercise; a file inventory
+// cannot satisfy it. The fragment has no head noun to prove absent.
+func TestAdjectivalAbsenceFragmentIsNotAConclusion(t *testing.T) {
+	intent := informationalContract(&contract.IntentGrounding{
+		Objective:  "Review the game implementation.",
+		Action:     contract.GroundingRead,
+		Confidence: contract.GroundingConfidenceHigh,
+	})
+	for _, answer := range []string{
+		"No separate structural or behavioral verification was performed.",
+		"No additional visual inspection was completed.",
+	} {
+		if assessment := AssessGrounding(intent, nil, answer); !assessment.Pass() {
+			t.Fatalf("%q was reviewed as a repository absence: %s", answer, assessment.Reason())
+		}
+	}
+
+	if assessment := AssessGrounding(intent, nil, "No tests exist in this repository."); assessment.Pass() {
+		t.Fatal("a concrete repository absence passed without coverage")
+	}
+}

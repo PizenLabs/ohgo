@@ -273,6 +273,10 @@ type completionEvidence struct {
 	lastVerification      int
 	pendingFailures       map[string]int
 	pendingFailureClasses map[string]string
+	// terminalConclusion records a successful FINAL conclusion. A defect
+	// investigation's deliverable is the conclusion; its failing check is the
+	// observation, not an unmet post-change verification.
+	terminalConclusion bool
 	// observed reports that at least one call produced a usable result:
 	// success, a negative observation, or a completed command. rejected
 	// counts invocations the runtime refused or the capability rejected.
@@ -371,6 +375,10 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 				continue
 			}
 			evidence.observed = true
+			if outcome.ToolName == "conclude" && !outcome.Result.IsError && !outcome.Refused() &&
+				strings.EqualFold(detailString(outcome.Result.Details, "status"), "FINAL") {
+				evidence.terminalConclusion = true
+			}
 
 			definite := outcome.Result.Mutates || (outcome.Authorization != nil && outcome.Authorization.Mutates)
 			if definite {
@@ -379,7 +387,8 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 				if evidence.firstMutation < 0 {
 					evidence.firstMutation = position
 				}
-			} else if mutationIntent && outcome.Result.Executes && !outcome.ReadOnly() {
+			} else if mutationIntent && outcome.Result.Executes && !outcome.ReadOnly() &&
+				!outcome.Result.Verifies {
 				// Without a captured journal the runtime cannot prove this
 				// process did not change the repository, so a mutation
 				// objective must verify after it. A read-only authorization is
@@ -568,17 +577,58 @@ func rejectedDraftIssues(turn Turn) []contract.GroundingIssue {
 // the final state the proof depends on, not merely one acquisition path. A
 // control refusal (authorization, invalid arguments, correction budget) never
 // ran and is excluded earlier as a rejection, not a pending failure.
-func pendingFailureVetoes(evidence completionEvidence, evidenceReview string) bool {
+//
+// An informational objective with no required verification is different for
+// one class: a `verify` call used as a probe observes the artifact and fails
+// precisely when the defect exists. A review that demonstrates a traversal
+// produces "verification: FAIL" as its finding; treating that as an
+// unrecovered failure withheld the review that found the bug. Runtime and
+// capability failures still veto: they may have prevented the evidence the
+// answer needs. The evidence review remains authoritative about whether the
+// answer's claims are supported.
+func pendingFailureVetoes(evidence completionEvidence, evidenceReview string, intent contract.IntentContract) bool {
+	observationalProbe := intent.Kind == contract.ObjectiveInformational &&
+		len(intent.Verification) == 0
+	diagnosticConclusion := intent.Kind == contract.ObjectiveExecution && evidence.terminalConclusion
 	if strings.TrimSpace(evidenceReview) != "" {
+		if observationalProbe && onlyVerificationProbeFailures(evidence) {
+			return false
+		}
 		return true
 	}
-	for _, class := range evidence.pendingFailureClasses {
+	for tool, class := range evidence.pendingFailureClasses {
 		switch class {
-		case ToolFailureVerification, ToolFailureInsufficient, ToolFailureRuntime:
+		case ToolFailureVerification:
+			if observationalProbe && tool == "verify" {
+				continue
+			}
+			if diagnosticConclusion {
+				continue
+			}
+			return true
+		case ToolFailureInsufficient, ToolFailureRuntime:
 			return true
 		}
 	}
 	return false
+}
+
+// onlyVerificationProbeFailures reports that every pending failure is a
+// failed `verify` call. The tool name matters: a failed bash test run is a
+// capability or runtime observation the answer may need to account for, while
+// a `verify` probe is the runtime's own check and its failure can be the
+// finding. A mixed failure set is not an observation the review can publish
+// around.
+func onlyVerificationProbeFailures(evidence completionEvidence) bool {
+	if len(evidence.pendingFailureClasses) == 0 {
+		return false
+	}
+	for tool, class := range evidence.pendingFailureClasses {
+		if tool != "verify" || class != ToolFailureVerification {
+			return false
+		}
+	}
+	return true
 }
 
 // CompletionInput is the evidence a task-aware completion decision uses.
@@ -776,7 +826,7 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	}
 	evidence := scanCompletionEvidence(input.Turns, intent.Kind == contract.ObjectiveMutation, input.Mutations.Captured)
 	applyMutationProvenance(&evidence, input.Turns, input.Mutations)
-	if len(evidence.pendingFailures) > 0 && pendingFailureVetoes(evidence, input.EvidenceReview) {
+	if len(evidence.pendingFailures) > 0 && pendingFailureVetoes(evidence, input.EvidenceReview, input.Contract) {
 		return needsReview("a tool call failed and no later success or verification recovered it: %s",
 			pendingFailureNames(evidence.pendingFailures, evidence.pendingFailureClasses))
 	}
@@ -843,9 +893,10 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	// and none ran. The position rule matters: a workspace can gain a check
 	// command as part of the change itself, so a NOT_RUN observed before the
 	// change is not proof that the final state cannot be checked.
-	verificationOutstanding := evidence.lastVerification < evidence.lastPotentialMutation ||
+	diagnosticConclusion := effective.Kind == contract.ObjectiveExecution && evidence.terminalConclusion
+	verificationOutstanding := (evidence.lastVerification < evidence.lastPotentialMutation ||
 		(effective.Kind == contract.ObjectiveExecution && len(effective.Verification) > 0 &&
-			evidence.lastVerification < 0)
+			evidence.lastVerification < 0)) && !diagnosticConclusion
 	if verificationOutstanding {
 		if limited == "" {
 			after := evidence.lastPotentialMutation
@@ -1343,6 +1394,13 @@ func AssessBehavior(intent contract.IntentContract, snapshot *TargetSnapshot, ev
 	// but that does not turn the path into a verification scope. Requiring a
 	// build/test after "what package is declared here?" was a false review.
 	if intent.Kind == contract.ObjectiveInformational {
+		return result
+	}
+	if intent.Kind == contract.ObjectiveExecution && evidence.terminalConclusion {
+		// The run closed a defect investigation with a terminal conclusion.
+		// The failing check is the diagnosis the conclusion rests on; the
+		// answer's claims are still audited separately.
+		result.Detail = "the terminal conclusion is the deliverable"
 		return result
 	}
 	after := evidence.verificationsAfter(evidence.lastPotentialMutation)

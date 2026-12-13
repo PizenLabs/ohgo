@@ -196,3 +196,109 @@ func TestBoundedTimingLimitationIsNotWithdrawn(t *testing.T) {
 		t.Fatalf("bounded timing limitation was refused: %+v", assessment)
 	}
 }
+
+// "Play" in the playing phase or the play control is not animation. The bare
+// verb used to require a motion sample, so a valid input-transport answer that
+// said "when play is enabled" was withheld.
+func TestPlayPhaseIsNotAMotionClaim(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{mutationTurn(), classedVerification(VerificationStatic, contract.CheckAny)}
+	answer := "The client now sends an input frame on change and a 1 s keepalive; polling runs through inputTransport.poll(), and reset() runs when play is enabled."
+	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("the playing phase was audited as motion: %+v", assessment.Reasons)
+	}
+}
+
+// A media subject restores the motion reading: a video that plays needs a
+// sampled timeline.
+func TestMediaPlaybackStillRequiresMotion(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{mutationTurn(), classedVerification(VerificationStatic, contract.CheckAny)}
+	if assessment := AssessVerificationClaims(intent, turns, "The intro video plays on the menu."); assessment.Pass() {
+		t.Fatal("media playback published without a motion sample")
+	}
+	turns = append(turns, classedVerification(VerificationMotion, contract.CheckAny))
+	if assessment := AssessVerificationClaims(intent, turns, "The intro video plays on the menu."); !assessment.Pass() {
+		t.Fatalf("a motion sample did not support media playback: %+v", assessment.Reasons)
+	}
+}
+
+// A bullet that describes a test file is implementation evidence, not a
+// runtime observation. The file's subject made the sentence's "loads" and
+// "loop" words look like a page-motion claim.
+func TestTestFileDescriptionIsNotARuntimeClaim(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{mutationTurn(), classedVerification(VerificationStatic, contract.CheckAny)}
+	answer := "- **`test/input-transport.test.ts` (6368 bytes, new):** Loads the real `InputTransport` with a fake send and virtual clock, then counts frames for idle and active play."
+	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("a test-file description was audited as runtime motion: %+v", assessment.Reasons)
+	}
+}
+
+// A server game loop is a program loop, not a visual cycle. The benchmark
+// answer described the authoritative game loop and was withheld as an
+// unmeasured animation loop.
+func TestServerGameLoopIsNotAnAnimationLoop(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{mutationTurn(), classedVerification(VerificationBehavioral, contract.CheckAny)}
+	answer := "- Implemented the server game loop and rules: per-connection WebSocket sessions, validation, enemy AI, and restart."
+	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("a server game loop was audited as animation: %+v", assessment.Reasons)
+	}
+}
+
+// A character trait is not a measured timing claim. The game answer listed
+// "Sable (rogue/fast)" and was withheld as an unmeasured performance claim.
+func TestCharacterTraitIsNotAPerformanceClaim(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{mutationTurn(), classedVerification(VerificationBehavioral, contract.CheckAny)}
+	answer := "- Roster: Bram (knight/tank), Sable (rogue/fast), and Lyra (mage/ranged)."
+	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("a character stat was audited as measured timing: %+v", assessment.Reasons)
+	}
+	// A process adjective still needs timing evidence.
+	if assessment := AssessVerificationClaims(intent, turns, "The page loads fast."); assessment.Pass() {
+		t.Fatalf("a runtime speed claim passed without timing evidence: %+v", assessment)
+	}
+}
+
+// A comparative smoothness claim is still a performance claim. The accent is
+// yellow is supported by the change; "smoother and faster" was not measured by
+// the motion sample and must be refused.
+func TestComparativeSmoothnessStillNeedsTimingEvidence(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{mutationTurn(), classedVerification(VerificationMotion, contract.CheckAny)}
+	answer := "The accent is yellow and the motion is now smoother and faster."
+	if assessment := AssessVerificationClaims(intent, turns, answer); assessment.Pass() {
+		t.Fatalf("a comparative speed claim passed with only a motion sample: %+v", assessment)
+	}
+}
+
+// An explicit limitation is not a performance claim. The game answer said no
+// frame-time, FPS, or profiler measurement was performed; that honesty must
+// publish.
+func TestPerformanceLimitationIsNotAPerformanceClaim(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{mutationTurn(), classedVerification(VerificationBehavioral, contract.CheckAny)}
+	answer := "- **Performance/timing:** No frame-time, FPS, motion-sampling, or profiler measurement was performed."
+	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("an explicit performance limitation was withheld: %+v", assessment.Reasons)
+	}
+	// A positive "no FPS drop" remains a performance claim; it is not a
+	// statement that timing went unmeasured.
+	if assessment := AssessVerificationClaims(intent, turns, "No FPS drop was observed."); assessment.Pass() {
+		t.Fatalf("a positive no-drop claim passed without timing evidence: %+v", assessment)
+	}
+}
+
+// A contrast names what the implementation does not use. "Canvas rendering
+// rather than a CSS animation loop" is not a claim that the page loops; the
+// loop noun is negated by the contrast.
+func TestRatherThanCSSAnimationLoopIsNotALoopClaim(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{mutationTurn(), classedVerification(VerificationBehavioral, contract.CheckAny)}
+	answer := "The game uses canvas rendering rather than a CSS animation loop, so no motion is defined in CSS."
+	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("a contrasted CSS loop was audited as animation: %+v", assessment.Reasons)
+	}
+}

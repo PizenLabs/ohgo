@@ -828,6 +828,53 @@ func TestVerifiedAnswerGetsNoReverifyContinuation(t *testing.T) {
 	}
 }
 
+// A failed re-check followed by another repair edit is a normal recovery
+// boundary. The one-shot continuation used to end the run with an unverified
+// last edit: the model had already spent its nudge on an earlier edit. The
+// second continuation must re-arm so the repair can be checked, while a third
+// answer after another edit stays terminal.
+func TestFailedReverifyAfterAnotherEditGetsSecondNudge(t *testing.T) {
+	write := &reviewActionTool{}
+	verify := &sequenceVerifyTool{outcomes: []Result{
+		{Text: "verification: PASS; motion sampled", Executes: true, Finished: true, Verifies: true,
+			Verification: &VerificationEvidence{Command: "verify", Check: contract.CheckAny, Class: VerificationMotion}},
+		{Text: "verification: FAIL; #btn-play does not move", IsError: true, Executes: true, Finished: true,
+			FailureClass: ToolFailureVerification,
+			Verification: &VerificationEvidence{Command: "verify", Check: contract.CheckAny, Class: VerificationMotion}},
+		{Text: "verification: PASS; motion sampled", Executes: true, Finished: true, Verifies: true,
+			Verification: &VerificationEvidence{Command: "verify", Check: contract.CheckAny, Class: VerificationMotion}},
+	}}
+	stream := &reviewStream{responses: []ai.AssistantMessage{
+		{Content: []ai.ContentBlock{ai.ToolCall{ID: "edit-a", Name: "write", Arguments: map[string]any{"path": "styles.css"}}}, StopReason: ai.StopToolUse},
+		{Content: []ai.ContentBlock{ai.ToolCall{ID: "check-a", Name: "verify", Arguments: map[string]any{"check": "motion"}}}, StopReason: ai.StopToolUse},
+		{Content: []ai.ContentBlock{ai.ToolCall{ID: "edit-b", Name: "write", Arguments: map[string]any{"path": "styles.css"}}}, StopReason: ai.StopToolUse},
+		reviewAnswer("done"),
+		{Content: []ai.ContentBlock{ai.ToolCall{ID: "check-b", Name: "verify", Arguments: map[string]any{"check": "motion"}}}, StopReason: ai.StopToolUse},
+		{Content: []ai.ContentBlock{ai.ToolCall{ID: "edit-c", Name: "write", Arguments: map[string]any{"path": "styles.css"}}}, StopReason: ai.StopToolUse},
+		reviewAnswer("done"),
+		{Content: []ai.ContentBlock{ai.ToolCall{ID: "check-c", Name: "verify", Arguments: map[string]any{"check": "motion"}}}, StopReason: ai.StopToolUse},
+		reviewAnswer("done"),
+	}}
+	loop := newActionReviewLoop(t, stream.fn(), []Tool{write, verify}, testReviewDirective)
+	loop.cfg.VerificationContinuationRequest = "Runtime verification continuation: {{reason}}"
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "change the colour and add motion"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if verify.calls.Load() != 3 {
+		t.Fatalf("verify calls = %d, want the initial pass, failed re-check, and final pass", verify.calls.Load())
+	}
+	if turns[len(turns)-1].Answer != AnswerCommitted {
+		t.Fatalf("final answer = %v, want committed after the second re-check", turns[len(turns)-1].Answer)
+	}
+	for _, index := range []int{4, 7} {
+		state := strings.Join(messageTexts(stream.requests[index].Messages), "\n")
+		if !strings.Contains(state, "Runtime verification continuation:") {
+			t.Fatalf("request %d lost the verification continuation:\n%s", index, state)
+		}
+	}
+}
+
 // A trailing edit after a passing check is the exact unsafe shape: the answer
 // follows a change that the earlier PASS did not cover. It gets one targeted
 // re-check, and the same target/viewport check then commits the answer.
@@ -860,5 +907,93 @@ func TestEditAfterPassGetsOneReverify(t *testing.T) {
 	state := strings.Join(messageTexts(stream.requests[4].Messages), "\n")
 	if !strings.Contains(state, "Runtime verification continuation:") {
 		t.Fatalf("the trailing edit earned no re-verify continuation:\n%s", state)
+	}
+}
+
+// reviewTestCheckTool presents the structured test check the completion
+// contract accepts. A check tool that only ran static analysis is a different
+// capability.
+type reviewTestCheckTool struct {
+	ran atomic.Int64
+}
+
+func (t *reviewTestCheckTool) Name() string        { return "check" }
+func (t *reviewTestCheckTool) Description() string { return "check fixture" }
+func (t *reviewTestCheckTool) Parameters() *jsonschema.Schema {
+	return jsonschema.MustCompile([]byte(`{"type":"object"}`))
+}
+func (t *reviewTestCheckTool) Approval() Approval            { return Approval{Tier: TierExec} }
+func (t *reviewTestCheckTool) Exclusive(map[string]any) bool { return false }
+func (t *reviewTestCheckTool) Execute(Context, map[string]any) Result {
+	t.ran.Add(1)
+	return Result{
+		Text:     "checks: PASS (1 checks · node)",
+		Executes: true,
+		Finished: true,
+		Verifies: true,
+		Verification: &VerificationEvidence{
+			Command: "npm test", Check: contract.CheckTest, Class: VerificationBehavioral,
+		},
+	}
+}
+
+// A request that names tests cannot publish an answer whose final change has
+// only a static check or a piped bash test. The loop asks once for the
+// structured test check, then accepts the next answer.
+func TestMissingTestCheckGetsOneContinuation(t *testing.T) {
+	write := &reviewActionTool{}
+	check := &reviewTestCheckTool{}
+	stream := &reviewStream{responses: []ai.AssistantMessage{
+		{Content: []ai.ContentBlock{ai.ToolCall{ID: "edit", Name: "write", Arguments: map[string]any{"path": "styles.css"}}}, StopReason: ai.StopToolUse},
+		reviewAnswer("done"),
+		{Content: []ai.ContentBlock{ai.ToolCall{ID: "check", Name: "check", Arguments: map[string]any{"checks": []any{"test"}}}}, StopReason: ai.StopToolUse},
+		reviewAnswer("done"),
+	}}
+	loop := newActionReviewLoop(t, stream.fn(), []Tool{write, check}, testReviewDirective)
+	loop.cfg.Grounding.Objective = "change the colour and run npm test"
+	loop.cfg.TestCheckContinuationRequest = "Runtime test verification continuation: {{reason}}"
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "change the colour and run npm test"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if check.ran.Load() != 1 {
+		t.Fatalf("test checks = %d, want one", check.ran.Load())
+	}
+	if len(turns) != 4 {
+		t.Fatalf("turns = %d, want edit, withheld answer, test check, final answer", len(turns))
+	}
+	if turns[len(turns)-1].Answer != AnswerCommitted {
+		t.Fatalf("final answer = %v, want committed after the test check", turns[len(turns)-1].Answer)
+	}
+	if len(stream.requests) != 4 {
+		t.Fatalf("requests = %d, want one continuation", len(stream.requests))
+	}
+	state := strings.Join(messageTexts(stream.requests[2].Messages), "\n")
+	if !strings.Contains(state, "Runtime test verification continuation:") {
+		t.Fatalf("the test-check continuation was not carried:\n%s", state)
+	}
+	if !strings.Contains(state, "no structured test check") {
+		t.Fatalf("the continuation did not name the missing test check:\n%s", state)
+	}
+}
+
+// A test check already after the final change needs no continuation.
+func TestPresentTestCheckGetsNoContinuation(t *testing.T) {
+	write := &reviewActionTool{}
+	check := &reviewTestCheckTool{}
+	stream := &reviewStream{responses: []ai.AssistantMessage{
+		{Content: []ai.ContentBlock{ai.ToolCall{ID: "edit", Name: "write", Arguments: map[string]any{"path": "styles.css"}}}, StopReason: ai.StopToolUse},
+		{Content: []ai.ContentBlock{ai.ToolCall{ID: "check", Name: "check", Arguments: map[string]any{"checks": []any{"test"}}}}, StopReason: ai.StopToolUse},
+		reviewAnswer("done"),
+	}}
+	loop := newActionReviewLoop(t, stream.fn(), []Tool{write, check}, testReviewDirective)
+	loop.cfg.Grounding.Objective = "change the colour and run npm test"
+	loop.cfg.TestCheckContinuationRequest = "Runtime test verification continuation: {{reason}}"
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "change the colour and run npm test"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(turns) != 3 || len(stream.requests) != 3 {
+		t.Fatalf("turns = %d, requests = %d; want no continuation after the test check", len(turns), len(stream.requests))
 	}
 }

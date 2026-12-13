@@ -140,7 +140,7 @@ func BuildIntentContract(text string) IntentContract {
 	// semantics, targets, and verification survive for the branch, but records
 	// that the change is deferred until the investigation finds a reason for it.
 	contract.ConditionalMutation = mutation && ConditionalWorkflow(objective)
-	contract.DiagnosisRequired = mutation && defectRequestPattern.MatchString(objective)
+	contract.DiagnosisRequired = mutation && defectRepairRequest(objective)
 	switch {
 	case mutation:
 		contract.Kind = ObjectiveMutation
@@ -353,6 +353,7 @@ func BuildIntentContract(text string) IntentContract {
 	// same target lacking it first. A defect request already carries the
 	// equivalent obligation through DiagnosisRequired.
 	if contract.Kind == ObjectiveMutation && !contract.DiagnosisRequired &&
+		!greenfieldObjective(objective) &&
 		additiveBehaviorObjective(objective) && behavioralObservationRequired(contract.Verification) {
 		contract.BaselineRequired = true
 	}
@@ -519,6 +520,18 @@ func behavioralObservationRequired(requirements []VerificationRequirement) bool 
 var additiveBehaviorPattern = regexp.MustCompile(
 	`(?i)\b(?:add|adding|create|creating|implement|implementing|introduce|introducing|apply|applying|enable|enabling)\b`)
 
+// greenfieldObjective names a build that starts with no implementation to
+// observe. A pre-change baseline of a brand-new app is empty by construction;
+// requiring it withheld a complete game whose only "addition" was its own
+// initial implementation.
+func greenfieldObjective(text string) bool {
+	return greenfieldPattern.MatchString(text)
+}
+
+var greenfieldPattern = regexp.MustCompile(
+	`(?i)\b(?:empty|fresh|new)\s+(?:repository|repo|project|workspace|directory)\b|` +
+		`\bfrom\s+scratch\b|\bgreenfield\b|\bbuild\s+a\s+complete\b`)
+
 // additiveBehaviorObjective reports whether the request asks to introduce a
 // behavior rather than repair an existing one.
 func additiveBehaviorObjective(text string) bool {
@@ -536,7 +549,8 @@ func ReconcileBaseline(intent IntentContract) (IntentContract, bool) {
 	if intent.Kind != ObjectiveMutation || intent.BaselineRequired || intent.DiagnosisRequired {
 		return intent, false
 	}
-	if !additiveBehaviorObjective(intent.Objective) || !behavioralObservationRequired(intent.Verification) {
+	if greenfieldObjective(intent.Objective) ||
+		!additiveBehaviorObjective(intent.Objective) || !behavioralObservationRequired(intent.Verification) {
 		return intent, false
 	}
 	intent.BaselineRequired = true
@@ -551,7 +565,7 @@ func ReconcileDiagnosis(intent IntentContract) (IntentContract, bool) {
 	if intent.Kind != ObjectiveMutation || intent.DiagnosisRequired {
 		return intent, false
 	}
-	if !defectRequestPattern.MatchString(intent.Objective) {
+	if !defectRepairRequest(intent.Objective) {
 		return intent, false
 	}
 	intent.DiagnosisRequired = true
@@ -1178,6 +1192,10 @@ func behavioralMutationObjective(text string) bool {
 		"make the build pass", "make it compile", "make the project compile",
 		"ensure the tests pass", "ensure tests pass", "ensure the test passes",
 		"keep the tests passing",
+		"verify the tests pass", "verify tests pass", "verify the test passes",
+		"confirm the tests pass", "confirm tests pass", "confirm the test passes",
+		"the tests fail", "the tests are failing", "tests fail", "tests are failing",
+		"the test fails", "the test is failing", "test fails", "test is failing",
 	} {
 		if strings.Contains(normalized, phrase) {
 			return true
@@ -1325,6 +1343,20 @@ var technologyNames = map[string]bool{
 	"d3.js": true, "three.js": true, "chart.js": true, "ember.js": true,
 	"backbone.js": true, "socket.io": true, "tailwindcss": true,
 	"nestjs": true, "astro.build": true,
+	// Unambiguous language and protocol names. Unlike "go" or "rust", these
+	// are not ordinary English verbs or nouns, so the stack a request
+	// describes ("TypeScript client + Node/WebSocket server") is a semantic
+	// target rather than an identifier to locate. Treating them as symbols
+	// demanded a declaration lookup that cannot exist and blocked a review.
+	"typescript": true, "javascript": true, "websocket": true,
+}
+
+// contextOnlyName reports whether a proper noun is context that describe the environment, stack, or
+// document surface of a request rather than a repository coordinate. The set
+// is data; it is not a model or provider special case.
+func contextOnlyName(lower string) bool {
+	return symbolStopWords[lower] || technologyNames[lower] ||
+		migrationTechnologyNames[lower] || resourceNames[lower]
 }
 
 // migrationTechnologyNames are bare names that are technologies only in a
@@ -2031,7 +2063,7 @@ func extractSymbolTargets(text string) []string {
 	var out []string
 	for _, value := range extractBackticked(text) {
 		if qualifiedExact.MatchString(value) || identifierPattern.MatchString(value) {
-			if !symbolStopWords[strings.ToLower(value)] && !looksLikePath(value) {
+			if !contextOnlyName(strings.ToLower(value)) && !looksLikePath(value) {
 				out = appendUnique(out, value)
 			}
 		}
@@ -2039,7 +2071,7 @@ func extractSymbolTargets(text string) []string {
 	var qualifiedSpans [][2]int
 	for _, match := range qualifiedPattern.FindAllStringIndex(text, -1) {
 		value := text[match[0]:match[1]]
-		if looksLikePath(value) || symbolStopWords[strings.ToLower(value)] {
+		if looksLikePath(value) || contextOnlyName(strings.ToLower(value)) {
 			continue
 		}
 		if !hasUpper(value) {
@@ -2053,7 +2085,7 @@ func extractSymbolTargets(text string) []string {
 			continue
 		}
 		value := text[match[0]:match[1]]
-		if symbolStopWords[strings.ToLower(value)] || !camelLike(value) {
+		if contextOnlyName(strings.ToLower(value)) || !camelLike(value) {
 			continue
 		}
 		if pathStemAt(text, match[1]) {
@@ -2263,6 +2295,11 @@ func requiredFacets(text string, kind ObjectiveKind) []RequiredFacet {
 	// report of it. "Investigate why the tests fail" names the subject of the
 	// investigation, not a request for a test inventory.
 	reportVerb := regexp.MustCompile(`\b(?:report|list|identify|which|what|how\s+many|count|find|show|include|map)\b`)
+	// A clause that asks what the tests prove, what remains untested, or what
+	// test gaps exist is a coverage review. Its answer legitimately reports
+	// behavior the suite does not establish; that is the deliverable, not an
+	// unfinished inventory.
+	testGapAnalysis := regexp.MustCompile(`(?i)\b(?:what\b[^.]{0,80}\b(?:prove|proves|untested|not\s+tested|gaps?|missing)|untested\s+(?:behavio|code|path|area|surface)r?s?|test\s+gaps?|coverage\s+gaps?)\b`)
 	var out []RequiredFacet
 	seen := map[Facet]bool{}
 	for _, clause := range facetClauses(normalized) {
@@ -2270,6 +2307,14 @@ func requiredFacets(text string, kind ObjectiveKind) []RequiredFacet {
 		hasReport := reportVerb.MatchString(clause) || strings.HasSuffix(clause, " (requested)")
 		for _, candidate := range rules {
 			if !candidate.pattern.MatchString(clause) {
+				continue
+			}
+			// "tests: what they actually prove / what is untested" is a review
+			// of the suite, not a request for a test inventory. The facet
+			// review would read the answer's own "these tests do not establish
+			// X" finding as an unfinished deliverable and refuse the report
+			// that asked for it.
+			if candidate.facet == FacetTests && testGapAnalysis.MatchString(clause) {
 				continue
 			}
 			if candidate.noun && !hasReport {
@@ -2361,15 +2406,35 @@ func facetSubject(text string, facet Facet) string {
 	identifier := regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\b`)
 	for _, match := range identifier.FindAllStringSubmatch(rest, -1) {
 		value := match[1]
-		if hasUpper(value) || strings.Contains(value, ".") || strings.Contains(value, "_") {
-			switch strings.ToLower(value) {
-			case "the", "and", "for", "of", "in", "this", "project", "repository":
-				continue
-			}
-			return value
+		if !codeShapedSubject(value) {
+			continue
 		}
+		switch strings.ToLower(value) {
+		case "the", "and", "for", "of", "in", "this", "project", "repository":
+			continue
+		}
+		return value
 	}
 	return ""
+}
+
+// codeShapedSubject reports whether a token is a code coordinate rather than
+// an ordinary capitalised word. The nearest token after a facet noun used to be
+// accepted whenever it had an initial capital, so the heading "Cover" in a
+// review checklist became the subject of a required test facet and completion
+// demanded "tests of Cover". An initial capital is sentence grammar, not
+// evidence of an identifier; a qualified name, an underscore, or an internal
+// capital is.
+func codeShapedSubject(value string) bool {
+	if strings.ContainsAny(value, "._") {
+		return true
+	}
+	for i := 1; i < len(value); i++ {
+		if value[i] >= 'A' && value[i] <= 'Z' {
+			return true
+		}
+	}
+	return false
 }
 
 // defectRequestPattern matches wording that asks to repair an existing
@@ -2381,3 +2446,20 @@ var defectRequestPattern = regexp.MustCompile(`(?i)\b(?:fix(?:es|ed|ing)?|repair
 	`broken|bug(?:s|gy)?|defect(?:s|ive)?|regression|incorrect|wrong|instead\s+of|` +
 	`no\s+longer|not\s+(?:working|displaying|rendering|showing)|currently|remove(?:s|d|ing)?|` +
 	`stop(?:s|ped|ping)?|eliminate(?:s|d|ing)?|prevent(?:s|ed|ing)?)\b`)
+
+// nonRepairDefectLanguage names defect words that do not ask to repair the
+// existing product: a prohibition ("do not stop at scaffolding") and a report
+// category ("anything still broken or risky"). A greenfield build that asks for
+// those must not owe a pre-change failure observation.
+var nonRepairDefectLanguage = regexp.MustCompile(
+	`(?i)\b(?:do\s+not|don't|never)\s+stop(?:\s+at)?\b|` +
+		`\b(?:anything|something|what(?:'s|\s+is)?)\s+(?:still\s+)?(?:broken|wrong)\b|` +
+		`\bbroken\s+or\s+risky\b`)
+
+// defectRepairRequest reports whether the request asks to repair a stated
+// defect, after removing prohibitions and report categories that use the same
+// words.
+func defectRepairRequest(objective string) bool {
+	cleaned := nonRepairDefectLanguage.ReplaceAllString(objective, " ")
+	return defectRequestPattern.MatchString(cleaned)
+}

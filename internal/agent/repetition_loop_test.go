@@ -162,3 +162,89 @@ func TestRunStopsRepeatedStatusProseAcrossTurns(t *testing.T) {
 		t.Fatalf("last turn = %+v, want the repeated filler classified as narration", turns)
 	}
 }
+
+// A model stuck restating status text gets one bounded directive to act before
+// the turn bound. The directive must reach the next request; a model that then
+// emits the call proceeds instead of being closed as a repetition loop.
+func TestRepeatedStatusGetsOneActionDirective(t *testing.T) {
+	const filler = "Waiting for the build to settle before checking again."
+	var requests int32
+	var sawDirective bool
+	loop, err := agent.New(agent.Config{
+		Model: ai.Model{ID: "m", Provider: "p"},
+		Stream: func(_ context.Context, req ai.Request) (*ai.Stream, error) {
+			switch atomic.AddInt32(&requests, 1) {
+			case 1, 2:
+				return ai.NewCompletedStream(ai.AssistantMessage{
+					Content:    []ai.ContentBlock{ai.TextContent{Text: filler}},
+					StopReason: ai.StopEndTurn,
+				}), nil
+			case 3:
+				for _, message := range req.Messages {
+					if strings.Contains(messageText(message), "Runtime action continuation") {
+						sawDirective = true
+					}
+				}
+				return ai.NewCompletedStream(ai.AssistantMessage{
+					Content: []ai.ContentBlock{ai.ToolCall{
+						ID: "read-1", Name: "read", Arguments: map[string]any{"path": "README.md"},
+					}},
+					StopReason: ai.StopToolUse,
+				}), nil
+			default:
+				return ai.NewCompletedStream(ai.AssistantMessage{
+					Content:    []ai.ContentBlock{ai.TextContent{Text: "done"}},
+					StopReason: ai.StopEndTurn,
+				}), nil
+			}
+		},
+		Tools:              []agent.Tool{evidenceReadTool{}},
+		ProseActionRequest: "Runtime action continuation: emit the next concrete call now.",
+		AnswerReview: func(_ []agent.Turn, answer string) string {
+			if strings.Contains(answer, "done") {
+				return ""
+			}
+			return "the previous answer is not publishable yet"
+		},
+		CompletionReviewRequest:  "Take the missing action: {{reason}}",
+		ExecutionRecoveryRequest: "Emit the actual tool call now.",
+		MaxTurns:                 12,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	turns, err := loop.Run(context.Background(), []agent.Message{agent.UserMessage{Text: "finish the change"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !sawDirective {
+		t.Fatal("the action directive did not reach the request after repeated status text")
+	}
+	if lastChoice := atomic.LoadInt32(&requests); lastChoice != 4 {
+		t.Fatalf("requests = %d, want 4", lastChoice)
+	}
+	if got := atomic.LoadInt32(&requests); got != 4 {
+		t.Fatalf("requests = %d, want 2 status turns, one directed action, one answer", got)
+	}
+	if len(turns) == 0 || !strings.Contains(turns[len(turns)-1].Assistant.Text(), "done") {
+		t.Fatalf("turns = %+v, want the final answer after the action", turns)
+	}
+}
+
+// messageText extracts the text the runtime or a user message carries, so a
+// directive can be asserted wherever the loop chooses to place it.
+func messageText(message ai.Message) string {
+	switch m := message.(type) {
+	case ai.RuntimeStateMessage:
+		return m.Text
+	case ai.UserMessage:
+		var b strings.Builder
+		for _, block := range m.Content {
+			if text, ok := block.(ai.TextContent); ok {
+				b.WriteString(text.Text)
+			}
+		}
+		return b.String()
+	}
+	return ""
+}

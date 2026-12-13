@@ -852,10 +852,21 @@ func hasExistingResultReference(normalized string) bool {
 	return false
 }
 
+// sentenceBoundaryPattern matches terminal punctuation followed by space.
+// It is applied before normalization so a new sentence starts a new clause.
+var sentenceBoundaryPattern = regexp.MustCompile(`\.[ \t]+`)
+
 // normalizeRequest lowercases a request and collapses every run of
 // non-word characters to a single space, so phrase matching is not defeated
 // by trailing punctuation, code syntax, or doubled whitespace.
 func normalizeRequest(text string) string {
+	// A sentence boundary is a clause boundary. Dropping it merged "Run go
+	// test to reproduce" into the preceding declarative sentence; the clause
+	// head became the article "a", the execution verb was never seen, and an
+	// explicit FUZZ reproduction was narrowed to ASK. Split first, then keep
+	// the existing comma tokenizer. A period inside a filename or version is
+	// not followed by whitespace, so it survives as one token.
+	text = sentenceBoundaryPattern.ReplaceAllString(text, " , ")
 	var b strings.Builder
 	b.Grow(len(text))
 	space := false
@@ -1066,11 +1077,32 @@ func containsAnyWord(text string, markers ...string) bool {
 // corroborating phrase set so a later read clause cannot make a leading
 // investigation ambiguous.
 func clauseInvestigates(clause string) bool {
-	if headMatches(investigateHeads, clauseHead(clause)) {
+	head := clauseHead(clause)
+	// A plural head is a noun or a third-person verb, not an imperative
+	// request. "Run the build and tests. Verify the live page" was split so
+	// the object "tests" became the next clause head; matching it as the verb
+	// "test" routed a BUILD request to FUZZ. The singular imperative form
+	// ("test the parser") still matches.
+	if pluralHeadForm(investigateHeads, head) {
+		return false
+	}
+	if headMatches(investigateHeads, head) {
 		return true
 	}
 	for _, phrase := range investigativeHeadPhrases {
 		if clause == phrase || strings.HasPrefix(clause, phrase+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+// pluralHeadForm reports whether token is the plural form of a head in heads.
+// The inflector adds "s" and "es"; a pronoun-free imperative request uses the
+// singular, so a plural match is a noun or third-person form.
+func pluralHeadForm(heads map[string]bool, token string) bool {
+	for head := range heads {
+		if token == head+"s" || token == head+"es" {
 			return true
 		}
 	}

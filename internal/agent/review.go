@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -212,6 +213,51 @@ func (l *Loop) verificationContinuationDirective(turns []Turn) string {
 		return ""
 	}
 	return completionReviewDirective(l.cfg.VerificationContinuationRequest, reason)
+}
+
+// testRequestPattern names a request whose acceptance includes tests. It is
+// deliberately explicit: a general "review" or "implement" prompt does not
+// impose a test check, while a named test command or test suite does.
+var testRequestPattern = regexp.MustCompile(
+	`(?i)\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b|` +
+		`\bgo\s+test\b|\bpytest\b|\bvitest\b|\bcargo\s+test\b|` +
+		`\bmake\s+test\b|\btest\s+suite\b|\btests?\b`)
+
+// testCheckContinuationDirective asks for the missing structured test check
+// before an answer is published. The last definite change is the position a
+// test check must follow; an execution such as the check itself is not a
+// change and must not move the boundary.
+func (l *Loop) testCheckContinuationDirective(turns []Turn) string {
+	if l == nil || l.cfg.TestCheckContinuationRequest == "" ||
+		l.cfg.Grounding == nil || !l.cfg.Grounding.MutationIntent {
+		return ""
+	}
+	if !testRequestPattern.MatchString(l.cfg.Grounding.Objective) {
+		return ""
+	}
+	lastChange := -1
+	position := 0
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			definite := outcome.Result.Mutates ||
+				(outcome.Authorization != nil && outcome.Authorization.Mutates)
+			if definite {
+				lastChange = position
+			}
+			position++
+		}
+	}
+	if lastChange < 0 {
+		return ""
+	}
+	for _, record := range scanCompletionEvidence(turns, true, false).verifications {
+		if record.position > lastChange && record.evidence != nil &&
+			record.evidence.EffectiveCheck() == contract.CheckTest {
+			return ""
+		}
+	}
+	return completionReviewDirective(l.cfg.TestCheckContinuationRequest,
+		"the request names tests and no structured test check followed the final change")
 }
 
 // answerPlanLedgerReason renders the accepted plan ledger for the next

@@ -408,7 +408,16 @@ func motionValueEqual(a, b string, tolerance float64) bool {
 			return false
 		}
 		for index := range av {
-			if math.Abs(av[index]-bv[index]) > tolerance {
+			// A transform matrix mixes pixels and unitless factors. The
+			// translation components are CSS pixels and use the pixel
+			// tolerance; scale, rotation, and skew are unitless. Comparing a
+			// 3.5% scale pulse against a 0.2px tolerance made a valid animation
+			// look stationary.
+			limit := transformUnitTolerance
+			if isTranslationComponent(len(av), index) {
+				limit = tolerance
+			}
+			if math.Abs(av[index]-bv[index]) > limit {
 				return false
 			}
 		}
@@ -420,6 +429,20 @@ func motionValueEqual(a, b string, tolerance float64) bool {
 		}
 	}
 	return strings.TrimSpace(a) == strings.TrimSpace(b)
+}
+
+// transformUnitTolerance is the smallest unitless matrix change that counts as
+// motion. A 0.1 degree rotation changes a sine by about 0.0017, so this catches
+// subtle rotation and scale while ignoring floating-point noise.
+const transformUnitTolerance = 1e-3
+
+// isTranslationComponent reports whether a matrix component is a CSS pixel
+// translation rather than a unitless scale, rotation, or skew factor.
+func isTranslationComponent(count, index int) bool {
+	if count == 16 {
+		return index >= 12 && index < 15
+	}
+	return index >= 4
 }
 
 // matrixValues returns every component of a computed transform, normalizing

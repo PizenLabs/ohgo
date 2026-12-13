@@ -281,3 +281,43 @@ func TestTargetSnapshotBoundsTotalBytes(t *testing.T) {
 		t.Fatalf("err = %v, want the total-byte bound", err)
 	}
 }
+
+// An absent directory target has no file states. Without an explicit
+// existence fact the shape cannot tell "absent" from "empty", and its
+// target_state/target_content obligations become impossible to satisfy.
+func TestCaptureTargetsRecordsDirectoryExistenceWithoutFiles(t *testing.T) {
+	root := t.TempDir()
+	target := contract.Target{Kind: contract.TargetPath, Value: "missing/dir", Directory: true}
+	intent := contract.IntentContract{
+		Objective:       "review missing/dir",
+		Kind:            contract.ObjectiveInformational,
+		Targets:         []contract.Target{target},
+		ExpectedChanges: []contract.ExpectedChange{{Target: target, Operation: contract.ChangeAny}},
+	}
+	snapshot := CaptureTargets(root, intent, nil)
+	if len(snapshot.Entries) != 1 {
+		t.Fatalf("entries = %d, want 1", len(snapshot.Entries))
+	}
+	entry := snapshot.Entries[0]
+	if entry.Exists == nil || *entry.Exists {
+		t.Fatalf("absent directory existence = %v, want false", entry.Exists)
+	}
+	if len(entry.Files) != 0 {
+		t.Fatalf("absent directory files = %+v, want none", entry.Files)
+	}
+
+	if err := os.MkdirAll(filepath.Join(root, "empty"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	emptyTarget := contract.Target{Kind: contract.TargetPath, Value: "empty", Directory: true}
+	emptyIntent := contract.IntentContract{
+		Objective:       "review empty",
+		Kind:            contract.ObjectiveInformational,
+		Targets:         []contract.Target{emptyTarget},
+		ExpectedChanges: []contract.ExpectedChange{{Target: emptyTarget, Operation: contract.ChangeAny}},
+	}
+	empty := CaptureTargets(root, emptyIntent, nil)
+	if len(empty.Entries) != 1 || empty.Entries[0].Exists == nil || !*empty.Entries[0].Exists {
+		t.Fatalf("empty directory existence = %+v, want true", empty.Entries)
+	}
+}

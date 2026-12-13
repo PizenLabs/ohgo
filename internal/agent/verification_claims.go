@@ -53,7 +53,16 @@ var checkPassClaimPattern = regexp.MustCompile(
 // or frame timing is a performance claim; see smoothPerformancePattern.
 var performanceClaimPattern = regexp.MustCompile(
 	`(?i)\b(?:jank(?:y|iness)?|no\s+lag|without\s+(?:any\s+)?lag|` +
-		`fps|frame\s+rate|latency|fast(?:er)?|slow(?:er)?|performance)\b`)
+		`fps|frame\s+rate|latency|performance)\b`)
+
+// performanceAdjectivePattern names fast/slow only when a process verb or a
+// comparison makes the adjective a timing claim. A character trait ("Sable
+// (rogue/fast)") is a stat, not a measured latency, and withholding a finished
+// game answer for it is a false negative.
+var performanceAdjectivePattern = regexp.MustCompile(
+	`(?i)\b(?:fast(?:er)?|slow(?:er)?)\s+(?:than|compared\s+to)\b|` +
+		`\b(?:loads?|runs?|renders?|responds?|starts?|is|are|was|were|feels?|plays?)\s+` +
+		`(?:very\s+|really\s+|quite\s+)?(?:fast|slow)\b`)
 
 // smoothPerformancePattern names smoothness that actually describes motion or
 // a running process. Without one of those subjects, "smooth" is a surface
@@ -73,13 +82,21 @@ var implementationClaimPattern = regexp.MustCompile(
 var runtimeMotionVerbPattern = regexp.MustCompile(
 	`(?i)\b(?:runs?|running|animates?|animating|scrolls?|scrolling|plays?|playing|loops?|looping|loads?|loading)\b`)
 
+// performanceLimitationPattern names an explicit statement that timing was not
+// measured. "No frame-time or FPS measurement was performed" is the opposite
+// of a performance claim; that sentence withheld a complete game answer.
+var performanceLimitationPattern = regexp.MustCompile(
+	`(?i)\b(?:no|not|without|did\s+not|didn't|never)\b[^.\n]{0,100}` +
+		`\b(?:frame[- ]?time|fps|frame\s+rate|motion[- ]?sampling|profiler|performance|latency)\b` +
+		`[^.\n]{0,80}\b(?:measurement|measured|measure|sampled|sampling|profiled|profiling|performed|collected|run)\b`)
+
 var smoothPerformancePattern = regexp.MustCompile(
 	`(?i)(?:` +
 		`\b(?:runs?|running|animat(?:e|es|ed|ing|ion)|scrolls?|scrolling|scrolled|` +
 		`plays?|playing|motion|frames?|fps|loops?|looped|looping|transitions?|` +
-		`loads?|loading)\b[^.]{0,30}\bsmooth(?:ly)?\b` +
+		`loads?|loading)\b[^.]{0,30}\bsmooth(?:ly|er|est)?\b` +
 		`|` +
-		`\bsmooth(?:ly)?\b[^.]{0,30}\b(?:runs?|running|animat(?:e|es|ed|ing|ion)|` +
+		`\bsmooth(?:ly|er|est)?\b[^.]{0,30}\b(?:runs?|running|animat(?:e|es|ed|ing|ion)|` +
 		`scrolls?|scrolling|scrolled|plays?|playing|motion|frames?|fps|loops?|` +
 		`looped|looping|transitions?|loads?|loading)\b` +
 		`)`)
@@ -89,7 +106,17 @@ var smoothPerformancePattern = regexp.MustCompile(
 // timeline (VerificationMotion) can.
 var unambiguousMotionPattern = regexp.MustCompile(
 	`(?i)\b(?:scrolls?|scrolled|animates?|animating|` +
-		`slides?|sliding|plays?|playing|has\s+motion)\b`)
+		`slides?|sliding|has\s+motion)\b`)
+
+// playbackMotionPattern names "plays" only when a media subject makes it a
+// claim about time. "Play is enabled" and "the play button" describe the game
+// phase or its control, not an animation; treating the bare verb as motion
+// withheld a valid input-transport answer whose only "play" referred to the
+// playing phase.
+var playbackMotionPattern = regexp.MustCompile(
+	`(?i)(?:\b(?:animation|video|clip|scene|demo|trailer|timeline|loop)\b` +
+		`[^.]{0,40}\bplays?\b)|(?:\bplays?\b[^.]{0,40}` +
+		`\b(?:animation|video|clip|scene|demo|trailer|timeline|loop)\b)`)
 
 // moveClaimPattern names the ambiguous movement verb. "Move" is also the
 // ordinary noun for a layout or source transformation ("an uncommitted move of
@@ -121,6 +148,9 @@ func motionClaim(sentence string) bool {
 	if patternAffirmed(sentence, unambiguousMotionPattern) {
 		return true
 	}
+	if patternAffirmed(sentence, playbackMotionPattern) {
+		return true
+	}
 	return patternAffirmed(sentence, moveClaimPattern) && motionCuePattern.MatchString(sentence)
 }
 
@@ -129,7 +159,7 @@ func motionClaim(sentence string) bool {
 // so "no repeated animation unit was declared" is not read as a claim that the
 // animation repeats.
 var claimNegatorPattern = regexp.MustCompile(
-	`(?i)\b(?:no|not|never|without|zero|none|neither|nor|cannot)\b|\b\w+n['’]t\b`)
+	`(?i)\b(?:no|not|never|without|zero|none|neither|nor|cannot|rather\s+than|instead\s+of|as\s+opposed\s+to|unlike)\b|\b\w+n['’]t\b`)
 
 // patternAffirmed reports whether re matches somewhere in text where the match
 // is not negated within its own clause. A negated mention is a limitation, not
@@ -175,6 +205,15 @@ var loopClaimPattern = regexp.MustCompile(
 	`(?i)\b(?:loops?|looping|repeats?|repeating|cycles?|cycling|` +
 		`continuously|endlessly|non-?stop|closed[\s-]+loop|` +
 		`wraps?\s+around)\b`)
+
+// codeLoopPattern names a program loop, not an animation loop. A game loop,
+// event loop, or "loop over the files" is implementation work; requiring a
+// sampled visual cycle for it withheld a completed game answer.
+var codeLoopPattern = regexp.MustCompile(
+	`(?i)\b(?:game|event|server|render|request|message|main|update|tick|` +
+		`simulation|network|read|write|retry|feedback|control|lifecycle)[\s-]+loops?\b|` +
+		`\bloops?\s+(?:over|through|until)\b|` +
+		`\b(?:for|while)\s+loops?\b`)
 
 // seamClaimPattern names the boundary defect a continuity claim promises to
 // avoid. It is only a loop claim when the same sentence also claims motion: a
@@ -317,6 +356,17 @@ func visualClaimRestatesRequest(sentence string) bool {
 	return false
 }
 
+// claimFileSubjectPattern names a sentence whose subject is a source or test
+// file: a markdown bullet that starts with a path and a colon. Such a sentence
+// describes the implementation, not the running artifact. A test-file bullet
+// saying it "loads the real InputTransport" and counts "loop" frames is not a
+// claim that the page loops; auditing it as runtime motion withheld a valid
+// optimization answer.
+var claimFileSubjectPattern = regexp.MustCompile(
+	`(?i)^\s*(?:[-*•]\s*)?(?:\*\*)?` + "`?" +
+		`(?:[\w.-]+/)*[\w-]+(?:\.[\w-]+)*\.(?:ts|tsx|js|mjs|cjs|css|html|go|py|rs|java|md)` + "`?" +
+		`\s*(?:\([^)]*\))?(?:\*\*)?\s*:`)
+
 // AssessVerificationClaims checks whether a mutation or execution answer
 // claims observed behavior that the run's verification class cannot support.
 //
@@ -344,7 +394,8 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 	for _, raw := range claimSentenceBoundary.Split(answer, -1) {
 		sentence := strings.TrimSpace(raw)
 		if sentence == "" || claimIsNonAssertive(sentence) || claimIsBounded(sentence) ||
-			claimIsDocumentationAttributed(sentence) || claimIsRetraction(sentence) {
+			claimIsDocumentationAttributed(sentence) || claimIsRetraction(sentence) ||
+			claimFileSubjectPattern.MatchString(sentence) {
 			continue
 		}
 		// An explicit limitation label suppresses behavior-observation claims
@@ -358,13 +409,15 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 		rendering := !caveat && patternAffirmed(prose, runtimeRenderingPattern)
 		motion := !caveat && motionClaim(prose)
 		coverage := !caveat && gapClaimPattern.MatchString(prose)
-		loop := !caveat && (patternAffirmed(prose, loopClaimPattern) ||
-			(motion && patternAffirmed(prose, seamClaimPattern)))
+		loop := !caveat && !codeLoopPattern.MatchString(prose) &&
+			(patternAffirmed(prose, loopClaimPattern) ||
+				(motion && patternAffirmed(prose, seamClaimPattern)))
 		implementationSmooth := implementationClaimPattern.MatchString(prose) &&
 			!runtimeMotionVerbPattern.MatchString(prose) &&
 			!performanceClaimPattern.MatchString(prose)
-		performance := !implementationSmooth &&
+		performance := !implementationSmooth && !performanceLimitationPattern.MatchString(prose) &&
 			(performanceClaimPattern.MatchString(prose) ||
+				performanceAdjectivePattern.MatchString(prose) ||
 				smoothPerformancePattern.MatchString(prose))
 		page := !caveat && patternAffirmed(prose, runtimePagePattern)
 		testPass := patternAffirmed(prose, testPassClaimPattern)
