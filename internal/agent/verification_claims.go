@@ -82,6 +82,14 @@ var implementationClaimPattern = regexp.MustCompile(
 var runtimeMotionVerbPattern = regexp.MustCompile(
 	`(?i)\b(?:runs?|running|animates?|animating|scrolls?|scrolling|plays?|playing|loops?|looping|loads?|loading)\b`)
 
+// performanceLimitationPattern names an explicit statement that timing was not
+// measured. "No frame-time or FPS measurement was performed" is the opposite
+// of a performance claim; that sentence withheld a complete game answer.
+var performanceLimitationPattern = regexp.MustCompile(
+	`(?i)\b(?:no|not|without|did\s+not|didn't|never)\b[^.\n]{0,100}` +
+		`\b(?:frame[- ]?time|fps|frame\s+rate|motion[- ]?sampling|profiler|performance|latency)\b` +
+		`[^.\n]{0,80}\b(?:measurement|measured|measure|sampled|sampling|profiled|profiling|performed|collected|run)\b`)
+
 var smoothPerformancePattern = regexp.MustCompile(
 	`(?i)(?:` +
 		`\b(?:runs?|running|animat(?:e|es|ed|ing|ion)|scrolls?|scrolling|scrolled|` +
@@ -407,7 +415,7 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 		implementationSmooth := implementationClaimPattern.MatchString(prose) &&
 			!runtimeMotionVerbPattern.MatchString(prose) &&
 			!performanceClaimPattern.MatchString(prose)
-		performance := !implementationSmooth &&
+		performance := !implementationSmooth && !performanceLimitationPattern.MatchString(prose) &&
 			(performanceClaimPattern.MatchString(prose) ||
 				performanceAdjectivePattern.MatchString(prose) ||
 				smoothPerformancePattern.MatchString(prose))

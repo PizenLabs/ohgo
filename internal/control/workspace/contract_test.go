@@ -986,3 +986,17 @@ func TestGreenfieldDeliverableIsNotADefectRepair(t *testing.T) {
 		t.Fatal("a real repair request lost its diagnosis requirement")
 	}
 }
+
+// A greenfield build has no prior behavior to observe. Requiring a baseline for
+// the app's first implementation withheld a complete game.
+func TestGreenfieldBuildDoesNotRequireABaseline(t *testing.T) {
+	objective := "Build a complete, polished, playable browser game in this empty repository. " +
+		"Add at least one failing-path test. Check /health over HTTP while the server runs."
+	intent := BuildIntentContract(objective)
+	if intent.Kind != ObjectiveMutation {
+		t.Fatalf("kind = %s, want mutation: %+v", intent.Kind, intent)
+	}
+	if intent.BaselineRequired {
+		t.Fatalf("a greenfield build acquired a pre-change baseline: %+v", intent)
+	}
+}

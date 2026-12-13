@@ -273,3 +273,20 @@ func TestComparativeSmoothnessStillNeedsTimingEvidence(t *testing.T) {
 		t.Fatalf("a comparative speed claim passed with only a motion sample: %+v", assessment)
 	}
 }
+
+// An explicit limitation is not a performance claim. The game answer said no
+// frame-time, FPS, or profiler measurement was performed; that honesty must
+// publish.
+func TestPerformanceLimitationIsNotAPerformanceClaim(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{mutationTurn(), classedVerification(VerificationBehavioral, contract.CheckAny)}
+	answer := "- **Performance/timing:** No frame-time, FPS, motion-sampling, or profiler measurement was performed."
+	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("an explicit performance limitation was withheld: %+v", assessment.Reasons)
+	}
+	// A positive "no FPS drop" remains a performance claim; it is not a
+	// statement that timing went unmeasured.
+	if assessment := AssessVerificationClaims(intent, turns, "No FPS drop was observed."); assessment.Pass() {
+		t.Fatalf("a positive no-drop claim passed without timing evidence: %+v", assessment)
+	}
+}

@@ -335,6 +335,11 @@ type Config struct {
 	// answer. Empty disables the nudge, leaving completion to report the
 	// outstanding verification.
 	VerificationContinuationRequest string
+	// TestCheckContinuationRequest is the one bounded continuation carried
+	// when the request names tests and the final change has no structured test
+	// check. It may contain {{reason}}. The directive asks for the test check,
+	// not another edit or a rewritten answer. Empty disables the nudge.
+	TestCheckContinuationRequest string
 	// MutationContinuationRequest is the bounded correction carried when a
 	// mutation-intent turn produces prose but no tool call before any change
 	// was observed. A plan is not an action: the directive asks for the
@@ -1574,6 +1579,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// turn and correction budgets still bound the run.
 	verificationNudges := 0
 	const maxVerificationNudges = 2
+	testVerificationNudges := 0
 	// lastEvidenceReview is the projection's frontier verdict for the request
 	// that produced the current candidate. It is the control plane's
 	// statement that the answer may be premature, not a model judgement.
@@ -1845,6 +1851,30 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		if verificationNudges < maxVerificationNudges && len(turns) < l.cfg.MaxTurns {
 			if directive := l.verificationContinuationDirective(turns); directive != "" {
 				verificationNudges++
+				if haveDraft {
+					draft.State = AnswerDraftSuperseded
+					ledger.supersede(draft.Version)
+					last.Draft = &draft
+				}
+				l.reopenResponseForCorrection()
+				supersede()
+				l.noteRejected()
+				l.correctionCalls.Store(0)
+				l.correctionLimit.Store(int64(l.correctionToolBudget()))
+				correctionPending = true
+				answerOnlyCorrection = false
+				correctionDirective = directive
+				l.correctionActive.Store(true)
+				finish()
+				return false
+			}
+		}
+		// The request names tests but the final change has no structured test
+		// check. A bash test piped through tail is not verification evidence,
+		// so withhold the answer once and ask for the check tool's test check.
+		if testVerificationNudges < 1 && len(turns) < l.cfg.MaxTurns {
+			if directive := l.testCheckContinuationDirective(turns); directive != "" {
+				testVerificationNudges++
 				if haveDraft {
 					draft.State = AnswerDraftSuperseded
 					ledger.supersede(draft.Version)

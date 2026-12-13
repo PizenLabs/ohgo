@@ -353,6 +353,7 @@ func BuildIntentContract(text string) IntentContract {
 	// same target lacking it first. A defect request already carries the
 	// equivalent obligation through DiagnosisRequired.
 	if contract.Kind == ObjectiveMutation && !contract.DiagnosisRequired &&
+		!greenfieldObjective(objective) &&
 		additiveBehaviorObjective(objective) && behavioralObservationRequired(contract.Verification) {
 		contract.BaselineRequired = true
 	}
@@ -519,6 +520,18 @@ func behavioralObservationRequired(requirements []VerificationRequirement) bool 
 var additiveBehaviorPattern = regexp.MustCompile(
 	`(?i)\b(?:add|adding|create|creating|implement|implementing|introduce|introducing|apply|applying|enable|enabling)\b`)
 
+// greenfieldObjective names a build that starts with no implementation to
+// observe. A pre-change baseline of a brand-new app is empty by construction;
+// requiring it withheld a complete game whose only "addition" was its own
+// initial implementation.
+func greenfieldObjective(text string) bool {
+	return greenfieldPattern.MatchString(text)
+}
+
+var greenfieldPattern = regexp.MustCompile(
+	`(?i)\b(?:empty|fresh|new)\s+(?:repository|repo|project|workspace|directory)\b|` +
+		`\bfrom\s+scratch\b|\bgreenfield\b|\bbuild\s+a\s+complete\b`)
+
 // additiveBehaviorObjective reports whether the request asks to introduce a
 // behavior rather than repair an existing one.
 func additiveBehaviorObjective(text string) bool {
@@ -536,7 +549,8 @@ func ReconcileBaseline(intent IntentContract) (IntentContract, bool) {
 	if intent.Kind != ObjectiveMutation || intent.BaselineRequired || intent.DiagnosisRequired {
 		return intent, false
 	}
-	if !additiveBehaviorObjective(intent.Objective) || !behavioralObservationRequired(intent.Verification) {
+	if greenfieldObjective(intent.Objective) ||
+		!additiveBehaviorObjective(intent.Objective) || !behavioralObservationRequired(intent.Verification) {
 		return intent, false
 	}
 	intent.BaselineRequired = true
