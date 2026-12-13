@@ -970,3 +970,19 @@ func TestReportTheTestsStillRequiresTheTestsFacet(t *testing.T) {
 		t.Fatalf("a test inventory request did not require the tests facet: %+v", intent.RequiredFacets)
 	}
 }
+
+// A greenfield build that says "do not stop at scaffolding" and asks for
+// "anything still broken or risky" is not a repair request. Treating it as one
+// required a pre-change failure observation the build could not have.
+func TestGreenfieldDeliverableIsNotADefectRepair(t *testing.T) {
+	objective := "Build a complete playable game. Do not stop at scaffolding. " +
+		"Deliver a working repository and a final report that distinguishes what is implemented, " +
+		"what is unverified, and anything still broken or risky."
+	intent := BuildIntentContract(objective)
+	if intent.DiagnosisRequired {
+		t.Fatalf("a greenfield deliverable required a pre-change failure: %+v", intent)
+	}
+	if !defectRepairRequest("Fix the broken parser and stop the panic.") {
+		t.Fatal("a real repair request lost its diagnosis requirement")
+	}
+}

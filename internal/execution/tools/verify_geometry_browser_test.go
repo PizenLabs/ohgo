@@ -403,3 +403,42 @@ body{margin:0}
 		t.Fatalf("failure = %q, want the measured gap", result.Text)
 	}
 }
+
+// A real scale animation must sample as movement. This is the menu-pulse shape
+// the product benchmark used; a scale-only transform is unitless in the matrix
+// and must not be compared against a pixel tolerance.
+func TestVerifyToolMotionSamplesScale(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real browser measurement")
+	}
+	tool := NewVerifyTool(t.TempDir())
+	binary, err := tool.browserBinary()
+	if err != nil {
+		t.Skip(err)
+	}
+	tool.BrowserPath = binary
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprint(w, `<html><head><style>
+body{margin:0;background:#111;color:#fff}
+#btn{display:block;margin:100px auto;padding:20px 40px;font-size:20px;animation:pulse 1.2s ease-in-out infinite alternate}
+@keyframes pulse{from{transform:scale(1);opacity:1}to{transform:scale(1.035);opacity:.82}}
+</style></head><body><button id="btn">Play</button></body></html>`)
+	}))
+	defer server.Close()
+	for attempt := 0; attempt < 3; attempt++ {
+		result := tool.Execute(agent.Context{Ctx: context.Background()}, map[string]any{
+			"checks": []any{map[string]any{
+				"kind":   "browser",
+				"url":    server.URL,
+				"motion": map[string]any{"selector": "#btn", "property": "transform", "samples": float64(5)},
+			}},
+		})
+		if result.IsError {
+			if result.FailureClass == agent.ToolFailureInsufficient {
+				t.Skipf("real browser motion unavailable: %s", result.Text)
+			}
+			t.Fatalf("attempt %d: scale motion check failed: %s", attempt, result.Text)
+		}
+	}
+}

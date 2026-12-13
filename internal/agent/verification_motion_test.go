@@ -234,3 +234,42 @@ func TestTestFileDescriptionIsNotARuntimeClaim(t *testing.T) {
 		t.Fatalf("a test-file description was audited as runtime motion: %+v", assessment.Reasons)
 	}
 }
+
+// A server game loop is a program loop, not a visual cycle. The benchmark
+// answer described the authoritative game loop and was withheld as an
+// unmeasured animation loop.
+func TestServerGameLoopIsNotAnAnimationLoop(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{mutationTurn(), classedVerification(VerificationBehavioral, contract.CheckAny)}
+	answer := "- Implemented the server game loop and rules: per-connection WebSocket sessions, validation, enemy AI, and restart."
+	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("a server game loop was audited as animation: %+v", assessment.Reasons)
+	}
+}
+
+// A character trait is not a measured timing claim. The game answer listed
+// "Sable (rogue/fast)" and was withheld as an unmeasured performance claim.
+func TestCharacterTraitIsNotAPerformanceClaim(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{mutationTurn(), classedVerification(VerificationBehavioral, contract.CheckAny)}
+	answer := "- Roster: Bram (knight/tank), Sable (rogue/fast), and Lyra (mage/ranged)."
+	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("a character stat was audited as measured timing: %+v", assessment.Reasons)
+	}
+	// A process adjective still needs timing evidence.
+	if assessment := AssessVerificationClaims(intent, turns, "The page loads fast."); assessment.Pass() {
+		t.Fatalf("a runtime speed claim passed without timing evidence: %+v", assessment)
+	}
+}
+
+// A comparative smoothness claim is still a performance claim. The accent is
+// yellow is supported by the change; "smoother and faster" was not measured by
+// the motion sample and must be refused.
+func TestComparativeSmoothnessStillNeedsTimingEvidence(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{mutationTurn(), classedVerification(VerificationMotion, contract.CheckAny)}
+	answer := "The accent is yellow and the motion is now smoother and faster."
+	if assessment := AssessVerificationClaims(intent, turns, answer); assessment.Pass() {
+		t.Fatalf("a comparative speed claim passed with only a motion sample: %+v", assessment)
+	}
+}

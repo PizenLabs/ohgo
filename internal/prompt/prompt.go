@@ -361,8 +361,11 @@ convenient, but never withhold a supported final answer to reconcile
 bookkeeping. Required work is established by the objective and observed
 evidence, not by the todo list.
 After a repository change, run the runtime's check tool for the tests, static
-analysis, or build the change needs. Use verify when acceptance requires a
-live service. For a layout change, add a browser check with geometry
+analysis, or build the change needs. When the request names a test command, a
+test suite, or tests as acceptance evidence, the final check must include the
+test check after the last change; a bash test piped through tail or head is an
+observation, not the structured test evidence completion requires. Use verify
+when acceptance requires a live service. For a layout change, add a browser check with geometry
 assertions at the viewport widths that must hold; rendered text alone cannot
 prove alignment or containment. For an animation, motion, or loop change, add
 motion sampling to that browser check and set repeat to the element that

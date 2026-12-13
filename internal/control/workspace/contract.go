@@ -140,7 +140,7 @@ func BuildIntentContract(text string) IntentContract {
 	// semantics, targets, and verification survive for the branch, but records
 	// that the change is deferred until the investigation finds a reason for it.
 	contract.ConditionalMutation = mutation && ConditionalWorkflow(objective)
-	contract.DiagnosisRequired = mutation && defectRequestPattern.MatchString(objective)
+	contract.DiagnosisRequired = mutation && defectRepairRequest(objective)
 	switch {
 	case mutation:
 		contract.Kind = ObjectiveMutation
@@ -551,7 +551,7 @@ func ReconcileDiagnosis(intent IntentContract) (IntentContract, bool) {
 	if intent.Kind != ObjectiveMutation || intent.DiagnosisRequired {
 		return intent, false
 	}
-	if !defectRequestPattern.MatchString(intent.Objective) {
+	if !defectRepairRequest(intent.Objective) {
 		return intent, false
 	}
 	intent.DiagnosisRequired = true
@@ -2432,3 +2432,20 @@ var defectRequestPattern = regexp.MustCompile(`(?i)\b(?:fix(?:es|ed|ing)?|repair
 	`broken|bug(?:s|gy)?|defect(?:s|ive)?|regression|incorrect|wrong|instead\s+of|` +
 	`no\s+longer|not\s+(?:working|displaying|rendering|showing)|currently|remove(?:s|d|ing)?|` +
 	`stop(?:s|ped|ping)?|eliminate(?:s|d|ing)?|prevent(?:s|ed|ing)?)\b`)
+
+// nonRepairDefectLanguage names defect words that do not ask to repair the
+// existing product: a prohibition ("do not stop at scaffolding") and a report
+// category ("anything still broken or risky"). A greenfield build that asks for
+// those must not owe a pre-change failure observation.
+var nonRepairDefectLanguage = regexp.MustCompile(
+	`(?i)\b(?:do\s+not|don't|never)\s+stop(?:\s+at)?\b|` +
+		`\b(?:anything|something|what(?:'s|\s+is)?)\s+(?:still\s+)?(?:broken|wrong)\b|` +
+		`\bbroken\s+or\s+risky\b`)
+
+// defectRepairRequest reports whether the request asks to repair a stated
+// defect, after removing prohibitions and report categories that use the same
+// words.
+func defectRepairRequest(objective string) bool {
+	cleaned := nonRepairDefectLanguage.ReplaceAllString(objective, " ")
+	return defectRequestPattern.MatchString(cleaned)
+}

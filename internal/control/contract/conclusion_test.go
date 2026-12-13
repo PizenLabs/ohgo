@@ -89,3 +89,16 @@ func TestSpecificFailureInvestigationKeepsTheDefectVocabulary(t *testing.T) {
 		}
 	}
 }
+
+// A robustness requirement is not a reported defect. The game prompt asked for
+// malformed input to be rejected without crashing and for a failing-path test;
+// treating that as a failure investigation demanded a pre-change reproduction
+// that a greenfield build cannot have.
+func TestRobustnessRequirementIsNotADefectInvestigation(t *testing.T) {
+	objective := "Malformed input must be rejected per-message without crashing the connection or the process. " +
+		"Add at least one failing-path test: a malformed WebSocket message is rejected and the server survives. " +
+		"Sensible failure handling: port in use, invalid env, and unexpected disconnect."
+	if mode := ConclusionModeFor(ObjectiveInformational, objective); mode != ConclusionAnswer {
+		t.Fatalf("robustness requirements classified as %q, want %q", mode, ConclusionAnswer)
+	}
+}

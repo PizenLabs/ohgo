@@ -53,7 +53,16 @@ var checkPassClaimPattern = regexp.MustCompile(
 // or frame timing is a performance claim; see smoothPerformancePattern.
 var performanceClaimPattern = regexp.MustCompile(
 	`(?i)\b(?:jank(?:y|iness)?|no\s+lag|without\s+(?:any\s+)?lag|` +
-		`fps|frame\s+rate|latency|fast(?:er)?|slow(?:er)?|performance)\b`)
+		`fps|frame\s+rate|latency|performance)\b`)
+
+// performanceAdjectivePattern names fast/slow only when a process verb or a
+// comparison makes the adjective a timing claim. A character trait ("Sable
+// (rogue/fast)") is a stat, not a measured latency, and withholding a finished
+// game answer for it is a false negative.
+var performanceAdjectivePattern = regexp.MustCompile(
+	`(?i)\b(?:fast(?:er)?|slow(?:er)?)\s+(?:than|compared\s+to)\b|` +
+		`\b(?:loads?|runs?|renders?|responds?|starts?|is|are|was|were|feels?|plays?)\s+` +
+		`(?:very\s+|really\s+|quite\s+)?(?:fast|slow)\b`)
 
 // smoothPerformancePattern names smoothness that actually describes motion or
 // a running process. Without one of those subjects, "smooth" is a surface
@@ -77,9 +86,9 @@ var smoothPerformancePattern = regexp.MustCompile(
 	`(?i)(?:` +
 		`\b(?:runs?|running|animat(?:e|es|ed|ing|ion)|scrolls?|scrolling|scrolled|` +
 		`plays?|playing|motion|frames?|fps|loops?|looped|looping|transitions?|` +
-		`loads?|loading)\b[^.]{0,30}\bsmooth(?:ly)?\b` +
+		`loads?|loading)\b[^.]{0,30}\bsmooth(?:ly|er|est)?\b` +
 		`|` +
-		`\bsmooth(?:ly)?\b[^.]{0,30}\b(?:runs?|running|animat(?:e|es|ed|ing|ion)|` +
+		`\bsmooth(?:ly|er|est)?\b[^.]{0,30}\b(?:runs?|running|animat(?:e|es|ed|ing|ion)|` +
 		`scrolls?|scrolling|scrolled|plays?|playing|motion|frames?|fps|loops?|` +
 		`looped|looping|transitions?|loads?|loading)\b` +
 		`)`)
@@ -188,6 +197,15 @@ var loopClaimPattern = regexp.MustCompile(
 	`(?i)\b(?:loops?|looping|repeats?|repeating|cycles?|cycling|` +
 		`continuously|endlessly|non-?stop|closed[\s-]+loop|` +
 		`wraps?\s+around)\b`)
+
+// codeLoopPattern names a program loop, not an animation loop. A game loop,
+// event loop, or "loop over the files" is implementation work; requiring a
+// sampled visual cycle for it withheld a completed game answer.
+var codeLoopPattern = regexp.MustCompile(
+	`(?i)\b(?:game|event|server|render|request|message|main|update|tick|` +
+		`simulation|network|read|write|retry|feedback|control|lifecycle)[\s-]+loops?\b|` +
+		`\bloops?\s+(?:over|through|until)\b|` +
+		`\b(?:for|while)\s+loops?\b`)
 
 // seamClaimPattern names the boundary defect a continuity claim promises to
 // avoid. It is only a loop claim when the same sentence also claims motion: a
@@ -383,13 +401,15 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 		rendering := !caveat && patternAffirmed(prose, runtimeRenderingPattern)
 		motion := !caveat && motionClaim(prose)
 		coverage := !caveat && gapClaimPattern.MatchString(prose)
-		loop := !caveat && (patternAffirmed(prose, loopClaimPattern) ||
-			(motion && patternAffirmed(prose, seamClaimPattern)))
+		loop := !caveat && !codeLoopPattern.MatchString(prose) &&
+			(patternAffirmed(prose, loopClaimPattern) ||
+				(motion && patternAffirmed(prose, seamClaimPattern)))
 		implementationSmooth := implementationClaimPattern.MatchString(prose) &&
 			!runtimeMotionVerbPattern.MatchString(prose) &&
 			!performanceClaimPattern.MatchString(prose)
 		performance := !implementationSmooth &&
 			(performanceClaimPattern.MatchString(prose) ||
+				performanceAdjectivePattern.MatchString(prose) ||
 				smoothPerformancePattern.MatchString(prose))
 		page := !caveat && patternAffirmed(prose, runtimePagePattern)
 		testPass := patternAffirmed(prose, testPassClaimPattern)

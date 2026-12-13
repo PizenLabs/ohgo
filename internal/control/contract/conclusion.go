@@ -159,6 +159,12 @@ func ConclusionRequested(objective string) bool {
 // themselves.
 func FailureInvestigation(objective string) bool {
 	normalized := " " + NormalizeWords(objective) + " "
+	// A robustness requirement ("without crashing", "failure handling") and a
+	// requested failing-path test name the protections to add, not a reported
+	// defect to reproduce. Removing those phrases before the vocabulary scan
+	// keeps a greenfield build from being classified as a failure
+	// investigation.
+	normalized = nonDefectFailureRequirement.ReplaceAllString(normalized, " ")
 	for _, phrase := range []string{
 		" crash ", " crashes ", " crashing ", " panic ", " panics ",
 		" deadlock ", " deadlocks ", " race condition ", " reproduce ", " reproduces ",
@@ -188,6 +194,16 @@ func FailureInvestigation(objective string) bool {
 	}
 	return false
 }
+
+// nonDefectFailureRequirement names failure language that is a requirement or
+// a test type rather than the subject of an investigation.
+var nonDefectFailureRequirement = regexp.MustCompile(
+	`(?i)(?:\b(?:without|no|avoid(?:ing)?|prevent(?:ing)?|must\s+not|does\s+not|do\s+not|never|not)\s+` +
+		`(?:\w+\s+){0,3}(?:crash(?:es|ing)?|panic(?:s|king)?|deadlock(?:s|ing)?|` +
+		`fail(?:s|ed|ing|ure|ures)?|bug(?:s)?)\b|` +
+		`\b(?:failing|failure|negative|error)[- ]path\s+tests?\b|` +
+		`\bfailing\s+tests?\b|` +
+		`\b(?:failure|error)\s+handling\b)`)
 
 // IsProvisionalConclusion reports whether a conclusion payload explicitly says
 // the investigation is not settled yet.
