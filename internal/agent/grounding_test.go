@@ -504,6 +504,38 @@ func TestEvaluateTaskCompletionAcceptsConditionalObservation(t *testing.T) {
 	}
 }
 
+// Reading is how an informational answer is produced. An actionless request
+// therefore permits the answer to say what the run read; only a state change
+// it did not ask for is an invented action. Refusing "I inspected the source"
+// withdrew the truthful answer to a summary request.
+func TestGroundingAcceptsObservationNarrative(t *testing.T) {
+	intent := informationalContract(actionlessGrounding())
+	answer := "I only inspected the source files. k8s and opencode are additional projects."
+	if assessment := AssessGrounding(intent, nil, answer); !assessment.Pass() {
+		t.Fatalf("a read-only observation narrative was refused: %s", assessment.Reason())
+	}
+}
+
+// The narrowed rule still catches a claimed state change the request never
+// asked for.
+func TestGroundingRejectsMutationNarrative(t *testing.T) {
+	intent := informationalContract(actionlessGrounding())
+	answer := "I fixed the k8s configuration, and opencode is an additional project."
+	assessment := AssessGrounding(intent, nil, answer)
+	if assessment.Pass() {
+		t.Fatal("a claimed mutation passed an actionless request")
+	}
+	found := false
+	for _, issue := range assessment.Issues {
+		if issue.Code == "action_narrative_ungrounded" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("issues = %+v, want the unrequested-action boundary", assessment.Issues)
+	}
+}
+
 // A tool failure is not a negative conclusion, and an answer that only reports
 // the failure is not a completed objective.
 func TestEvaluateTaskCompletionRejectsUnverifiedSearchResult(t *testing.T) {
@@ -801,7 +833,7 @@ func TestEvaluateTaskCompletionRejectsProvenConceptAbsence(t *testing.T) {
 func TestEvaluateTaskCompletionRejectsUngroundedActionNarrative(t *testing.T) {
 	intent := informationalContract(actionlessGrounding())
 	verdict := EvaluateTaskCompletion(CompletionInput{
-		Turns:    []Turn{answerTurnNoTools("I inspected k8s and opencode and found them healthy.")},
+		Turns:    []Turn{answerTurnNoTools("I fixed the k8s configuration and deployed opencode.")},
 		Contract: intent,
 	})
 	if verdict.Complete() {

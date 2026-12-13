@@ -107,8 +107,14 @@ var (
 	// not assessable, and completion must not demand a file scan for it.
 	negativeEpistemicPattern = regexp.MustCompile(
 		`(?i)\bno\s+[^.\n]{0,80}?\bto\s+(?:arbitrate|assess|establish|verify|compare|evaluate|resolve|determine|inspect|test|run|read|measure|observe|report|describe|present|provide|offer|demonstrate|quantify)\b`)
+	// performedActionPattern matches a claim to have performed a state change
+	// the request did not ask for. Read-only investigation ("I inspected the
+	// source", "I read the README") is how an informational answer is produced,
+	// not an invented action: matching it refused the truthful answer to
+	// "summarize this project" because the model said what it had read. Only
+	// mutating or publishing verbs can be an unrequested action.
 	performedActionPattern = regexp.MustCompile(
-		`(?i)\b(?:i|we)\s+(?:have\s+)?(?:already\s+)?(?:inspected|checked|reviewed|read|examined|scanned|analy[sz]ed|searched|looked\s+at|opened)\b`)
+		`(?i)\b(?:i|we)\s+(?:have\s+)?(?:already\s+)?(?:fixed|changed|edited|modified|refactored|implemented|created|added|removed|deleted|installed|upgraded|migrated|deployed|published|pushed|committed)\b`)
 	restatedObjectivePattern = regexp.MustCompile(
 		`(?i)\b(?:the\s+task\s+is|the\s+objective\s+is|you\s+asked\s+me\s+to|you\s+want\s+me\s+to|i\s+was\s+asked\s+to)\b[^.\n]{0,100}`)
 	scopeNarrowPattern = regexp.MustCompile(
