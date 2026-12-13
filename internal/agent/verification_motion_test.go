@@ -290,3 +290,15 @@ func TestPerformanceLimitationIsNotAPerformanceClaim(t *testing.T) {
 		t.Fatalf("a positive no-drop claim passed without timing evidence: %+v", assessment)
 	}
 }
+
+// A contrast names what the implementation does not use. "Canvas rendering
+// rather than a CSS animation loop" is not a claim that the page loops; the
+// loop noun is negated by the contrast.
+func TestRatherThanCSSAnimationLoopIsNotALoopClaim(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{mutationTurn(), classedVerification(VerificationBehavioral, contract.CheckAny)}
+	answer := "The game uses canvas rendering rather than a CSS animation loop, so no motion is defined in CSS."
+	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("a contrasted CSS loop was audited as animation: %+v", assessment.Reasons)
+	}
+}

@@ -265,6 +265,12 @@ const CompletionReviewRequest = `Runtime completion review: the previous answer 
 // transcript.
 const TestCheckContinuationRequest = `Runtime test verification continuation: the answer cannot be published because {{reason}}. Do not rewrite the answer and do not make another edit. Run the check tool with the test check now (checks: ["test"]). If it passes, answer from that result; if it fails, report the observed failure and what remains unverified.`
 
+// ProseActionRequest is the one bounded continuation carried when repeated
+// tool-free turns restate status text instead of acting. It asks for the next
+// concrete call, not another status update. It is runtime-authored, never
+// persisted as a user turn, and never shown in the transcript.
+const ProseActionRequest = `Runtime action continuation: your last responses repeated status text without taking an action. Do not restate the status. Emit the next concrete tool call now: correct and run the failing check, or fix the cause it reports. If the check cannot be corrected, state the exact blocker and stop.`
+
 const VerificationContinuationRequest = `Runtime verification continuation: the answer cannot be published because {{reason}}. Do not rewrite the answer and do not make another edit. Re-run the check that covers the modified target at the same target and viewport. If it passes, answer from that result; if it fails, state the observed limitation and what remains unverified.`
 
 // MutationContinuationRequest is the bounded correction carried when a

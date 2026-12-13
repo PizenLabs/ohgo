@@ -159,7 +159,7 @@ func motionClaim(sentence string) bool {
 // so "no repeated animation unit was declared" is not read as a claim that the
 // animation repeats.
 var claimNegatorPattern = regexp.MustCompile(
-	`(?i)\b(?:no|not|never|without|zero|none|neither|nor|cannot)\b|\b\w+n['’]t\b`)
+	`(?i)\b(?:no|not|never|without|zero|none|neither|nor|cannot|rather\s+than|instead\s+of|as\s+opposed\s+to|unlike)\b|\b\w+n['’]t\b`)
 
 // patternAffirmed reports whether re matches somewhere in text where the match
 // is not negated within its own clause. A negated mention is a limitation, not

@@ -198,3 +198,20 @@ func TestProviderFailureAfterMutationPreservesResumableEvidence(t *testing.T) {
 		t.Fatalf("evidence = mutated %t verified %t, want the change preserved without a verification", mutated, verified)
 	}
 }
+
+// A later check is verification, not a new mutation. Moving the mutation
+// boundary onto the verify itself made the behavioral observation look older
+// than the change, so a passing browser check could never support a behavioral
+// claim followed by a test check.
+func TestLaterVerificationDoesNotMoveTheMutationBoundary(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{
+		mutationTurn(),
+		classedVerification(VerificationBehavioral, contract.CheckAny),
+		classedVerification(VerificationStatic, contract.CheckTest),
+	}
+	answer := "The page renders the menu with Play."
+	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("a passing behavioral check was invalidated by a later check: %s", assessment.Reason())
+	}
+}

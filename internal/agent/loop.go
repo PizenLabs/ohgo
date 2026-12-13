@@ -290,6 +290,11 @@ type Config struct {
 	// canonical call; the runtime never executes the prose. Empty keeps the
 	// classification but does not spend the recovery request.
 	ExecutionRecoveryRequest string
+	// ProseActionRequest is the directive carried once when consecutive
+	// tool-free turns repeat the same status text. It asks for the next
+	// concrete action instead of another status update. Empty keeps the
+	// repetition bound but does not spend the recovery request.
+	ProseActionRequest string
 	// ProtocolRecoveryRequest is the directive carried once when a serialized
 	// tool-call envelope could not be normalized. It asks for a native or
 	// correctly serialized call without inventing arguments. Empty keeps the
@@ -1570,6 +1575,8 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// both: work is progress even when its result needs another turn.
 	proseOnlyTurns := 0
 	repeatedProseTurns := 0
+	proseActionNudges := 0
+	proseActionPending := false
 	lastProseFingerprint := ""
 	lastProseStatusLike := false
 	stopReason := ""
@@ -2451,6 +2458,17 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// of prose.
 			toolChoice = ai.ToolChoiceNone
 		}
+		if proseActionPending && !forceAnswer && len(activeTools) > 0 {
+			// The prose bound is a recoverable stop only when the model can
+			// still act. Reopen the offered surface for this one request and
+			// require a call; the directive names the action. The full built
+			// set is not substituted, so authority and projection still bound
+			// what can be called.
+			proseActionPending = false
+			closed = false
+			projectedToolChoice = ai.ToolChoice{}
+			toolChoice = ai.ToolChoiceAny
+		}
 
 		if err := ctx.Err(); err != nil {
 			return turns, err
@@ -2848,6 +2866,23 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				}
 				lastProseStatusLike = statusLike
 				proseOnlyTurns++
+				// Before the terminal bound, one bounded directive asks for the
+				// action the repeated status text is avoiding. It rides the next
+				// request only; after it, another repeat is the same loop and the
+				// run stops. This gives a model stuck on a failed verification a
+				// concrete way out without widening the repetition budget.
+				repeatedBound := statusLike && repeatedProseTurns == MaxRepeatedProseTurns-1
+				proseBound := proseOnlyTurns == MaxConsecutiveProseTurns-1
+				if (repeatedBound || proseBound) && proseActionNudges < 1 &&
+					len(turns) < l.cfg.MaxTurns &&
+					strings.TrimSpace(l.cfg.ProseActionRequest) != "" {
+					proseActionNudges++
+					proseActionPending = true
+					turns[len(turns)-1].Answer = AnswerNarration
+					nudges = append(nudges, l.cfg.ProseActionRequest)
+					reportTurn()
+					continue
+				}
 				if (statusLike && repeatedProseTurns >= MaxRepeatedProseTurns) ||
 					proseOnlyTurns >= MaxConsecutiveProseTurns {
 					// The turn is already appended; classify the appended copy
