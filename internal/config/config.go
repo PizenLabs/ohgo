@@ -399,14 +399,22 @@ func (s MCPServer) IsEnabled() bool {
 	return s.Enabled == nil || *s.Enabled
 }
 
-// BrowserSettings configures bounded browser read/navigation.
+// BrowserSettings bounds the GET browser and the persistent live-browser
+// capability.
 //
-// The browser has no interaction or mutation surface in Phase 8. A page is
-// fetched only with GET; forms, clicks, JavaScript, and non-GET methods are
-// unsupported and fail closed.
+// The GET browser is registered only when this block exists, because it
+// needs an explicit host trust decision. The live browser is registered in
+// every session: its default target class is a loopback dev server, and a
+// public page requires an AllowedHosts entry. The GET browser has no
+// interaction surface (a page is fetched only with GET; forms, clicks,
+// JavaScript, and non-GET methods fail closed), while the live browser
+// drives real browser input under its own approval boundary. See
+// docs/architecture/BROWSER_CAPABILITY.md.
 type BrowserSettings struct {
-	// AllowedHosts is the exact host allowlist. Empty means the host opened
-	// first; a session never widens automatically.
+	// AllowedHosts is the exact host allowlist. For the GET browser an empty
+	// list pins the first host opened. For the live browser an empty list
+	// restricts it to loopback dev servers; a listed host may be driven and
+	// must resolve to a public (or loopback) address.
 	AllowedHosts []string `json:"allowedHosts,omitempty"`
 	// MaxNavigations bounds network navigations per session.
 	MaxNavigations int `json:"maxNavigations,omitempty"`
@@ -424,6 +432,19 @@ type BrowserSettings struct {
 	TimeoutSeconds int `json:"timeoutSeconds,omitempty"`
 	// SessionTTLSeconds bounds a session's lifetime.
 	SessionTTLSeconds int `json:"sessionTtlSeconds,omitempty"`
+	// BrowserPath optionally overrides the headless browser binary. Empty
+	// uses the standard discovery (env overrides, then PATH candidates).
+	BrowserPath string `json:"browserPath,omitempty"`
+	// Headed shows a real browser window for the live session so the human can
+	// inspect it. Nil means the interactive host decides (headed when a window
+	// server is available); false keeps every session headless.
+	Headed *bool `json:"headed,omitempty"`
+	// AllowLoopback permits the GET browser to reach loopback/private
+	// targets. The live browser already defaults to loopback; it refuses
+	// private-network addresses even when a host is listed in AllowedHosts.
+	// Production leaves this false so the GET browser cannot reach internal
+	// services or cloud metadata endpoints.
+	AllowLoopback bool `json:"allowLoopback,omitempty"`
 }
 
 // Compaction settings as configured by the user.

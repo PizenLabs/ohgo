@@ -239,6 +239,9 @@ type Program struct {
 	// Emission writes the encoded sequence synchronously to termOut, so
 	// Copied means the bytes reached the terminal transport, not a queue.
 	clipboard func(string) string
+	// browserFocus brings the live headed browser window forward. Nil when no
+	// live browser is registered; /browser then reports the limitation.
+	browserFocus func() error
 	// traceFn receives lightweight UI events when diagnostics are enabled.
 	traceFn func(string)
 	// lastFollowing and lastScrollSeq detect transitions for instrumentation.
@@ -2355,6 +2358,10 @@ func (p *Program) runCommand(command Command) tea.Cmd {
 
 	case "activity":
 		p.activityCommand(command.Args)
+		return nil
+
+	case "browser":
+		p.browserCommand()
 		return nil
 
 	// Hidden compatibility commands. They stay runnable for existing scripts
@@ -6832,6 +6839,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 				IsError:   progress.Result.IsError,
 				Truncated: truncated,
 				Chart:     chartInput(progress.Result.Details),
+				Browser:   BrowserEvidenceFrom(progress.ToolName, progress.Result.Details),
 				At:        time.Now(),
 				Seq:       seq,
 			})
@@ -7279,6 +7287,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 					Declined:  outcome.Declined(),
 					Truncated: truncated,
 					Chart:     chartInput(outcome.Result.Details),
+					Browser:   BrowserEvidenceFrom(outcome.ToolName, outcome.Result.Details),
 					At:        time.Now(),
 					Seq:       seq,
 				})

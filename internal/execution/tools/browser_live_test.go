@@ -1,0 +1,550 @@
+package tools
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/security"
+)
+
+// liveTestApp serves a deterministic state transition: clicking Attack
+// drops enemy HP from 40 to 30 on the working page, and does nothing on
+// the broken page. The two routes let tests separate "input dispatched"
+// from "transition verified".
+func liveTestApp(t *testing.T) *httptest.Server {
+	t.Helper()
+	page := func(broken bool) string {
+		action := "document.getElementById('hp').textContent = String(Number(document.getElementById('hp').textContent) - 10);"
+		if broken {
+			action = "void 0;"
+		}
+		return `<!doctype html><html><head><title>Battle</title></head><body>` +
+			`<div id="hp">40</div><button id="attack">Attack</button>` +
+			`<input id="name" type="text"><div id="toast"></div>` +
+			`<script>document.getElementById('attack').addEventListener('click', function(){ ` + action + ` });</script>` +
+			`</body></html>`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprint(w, page(r.URL.Path == "/broken"))
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// liveTestTool builds a tool against a real Chromium when one exists; a
+// host without a browser skips, mirroring the verify geometry probe test.
+func liveTestTool(t *testing.T, cfg LiveBrowserConfig) *LiveBrowserTool {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("real browser test")
+	}
+	if _, err := browserBinaryPath(cfg.BrowserPath); err != nil {
+		t.Skip(err)
+	}
+	tool := NewLiveBrowserTool(cfg)
+	t.Cleanup(tool.CloseSessions)
+	return tool
+}
+
+func liveCall(tool *LiveBrowserTool, args map[string]any) agent.Result {
+	return tool.Execute(agent.Context{Ctx: context.Background()}, args)
+}
+
+// The core truthfulness contract: observe HP=40, click Attack, and only an
+// assert against the new state earns the PASS.
+func TestLiveBrowserVerifiesStateTransition(t *testing.T) {
+	server := liveTestApp(t)
+	tool := liveTestTool(t, LiveBrowserConfig{})
+
+	result := liveCall(tool, map[string]any{"operation": "open", "url": server.URL + "/"})
+	if result.IsError {
+		t.Fatalf("open failed: %s (%s)", result.Text, result.FailureClass)
+	}
+	if !strings.Contains(result.Text, "40") {
+		t.Fatalf("open observation missing initial HP:\n%s", result.Text)
+	}
+
+	result = liveCall(tool, map[string]any{"operation": "observe", "selectors": []any{"#hp"}})
+	if result.IsError {
+		t.Fatalf("observe failed: %s", result.Text)
+	}
+	if !strings.Contains(result.Text, "40") {
+		t.Fatalf("observe missing HP=40:\n%s", result.Text)
+	}
+
+	result = liveCall(tool, map[string]any{"operation": "act", "action": "click", "selector": "#attack"})
+	if result.IsError {
+		t.Fatalf("act click failed: %s (%s)", result.Text, result.FailureClass)
+	}
+	details, ok := result.Details.(map[string]any)
+	if !ok {
+		t.Fatalf("act details = %T, want map", result.Details)
+	}
+	before, _ := details["before"].(map[string]any)
+	if before == nil || before["selector"] != "#attack" || before["text"] != "Attack" {
+		t.Fatalf("act before facts = %v, want the Attack button facts", details["before"])
+	}
+
+	result = liveCall(tool, map[string]any{
+		"operation": "assert", "selector": "#hp", "kind": "number_equals", "expected": float64(30),
+	})
+	if result.IsError {
+		t.Fatalf("assert failed: %s", result.Text)
+	}
+	details, _ = result.Details.(map[string]any)
+	if details["verdict"] != "PASS" {
+		t.Fatalf("assert verdict = %v, want PASS (%v)", details["verdict"], details)
+	}
+	if details["observed"] != "30" {
+		t.Fatalf("assert observed = %v, want 30", details["observed"])
+	}
+	// A passed assertion is the check the runtime counts after a change. If
+	// it carries no verification evidence, the BUILD → browser-verify loop
+	// stalls as "a change was observed but no successful check followed it".
+	if !result.Verifies || result.Verification == nil {
+		t.Fatal("passing assert carried no verification evidence")
+	}
+	if result.Verification.Class != agent.VerificationBehavioral {
+		t.Fatalf("verification class = %s, want BEHAVIORAL", result.Verification.Class)
+	}
+	if target := result.Verification.Target; target.Kind != "browser" || target.Primary != "#hp" || target.Modality != "interaction" {
+		t.Fatalf("verification target = %+v, want browser/#hp/interaction after a dispatched act", target)
+	}
+}
+
+// An assertion on a page that was only opened observes rendering, not an
+// interaction. The two must not share a verification identity: completion
+// requires the interaction one when the request asks how a control behaves.
+func TestLiveBrowserAssertBeforeActIsRenderingState(t *testing.T) {
+	server := liveTestApp(t)
+	tool := liveTestTool(t, LiveBrowserConfig{})
+
+	if result := liveCall(tool, map[string]any{"operation": "open", "url": server.URL + "/"}); result.IsError {
+		t.Fatalf("open failed: %s", result.Text)
+	}
+	result := liveCall(tool, map[string]any{
+		"operation": "assert", "selector": "#hp", "kind": "number_equals", "expected": float64(40),
+	})
+	if result.IsError {
+		t.Fatalf("assert failed: %s", result.Text)
+	}
+	if target := result.Verification.Target; target.Kind != "browser" || target.Primary != "#hp" || target.Modality != "state" {
+		t.Fatalf("pre-interaction target = %+v, want browser/#hp/state", target)
+	}
+}
+
+// A click that dispatches but changes nothing must not pass as behaviour:
+// act succeeds, assert fails as verification evidence against the target.
+func TestLiveBrowserAssertFailureIsNotToolSuccess(t *testing.T) {
+	server := liveTestApp(t)
+	tool := liveTestTool(t, LiveBrowserConfig{})
+
+	if result := liveCall(tool, map[string]any{"operation": "open", "url": server.URL + "/broken"}); result.IsError {
+		t.Fatalf("open failed: %s", result.Text)
+	}
+	result := liveCall(tool, map[string]any{"operation": "act", "action": "click", "selector": "#attack"})
+	if result.IsError {
+		t.Fatalf("act on broken page should dispatch cleanly: %s", result.Text)
+	}
+	result = liveCall(tool, map[string]any{
+		"operation": "assert", "selector": "#hp", "kind": "number_equals", "expected": float64(30),
+	})
+	if !result.IsError {
+		t.Fatalf("assert on unchanged HP passed; tool success was collapsed into behaviour success")
+	}
+	if result.FailureClass != agent.ToolFailureVerification {
+		t.Fatalf("assert failure class = %q, want %q", result.FailureClass, agent.ToolFailureVerification)
+	}
+	if result.Diagnosis == nil {
+		t.Fatal("failed assert carried no Diagnosis binding the target")
+	}
+	if target := result.Diagnosis.Target; target.Kind != "browser" || target.Primary != "#hp" || target.Modality != "interaction" {
+		t.Fatalf("failed interaction diagnosis = %+v, want browser/#hp/interaction", target)
+	}
+	if result.Verifies || result.Verification != nil {
+		t.Fatal("failed assert was credited as verification evidence")
+	}
+	details, _ := result.Details.(map[string]any)
+	if details["verdict"] != "FAIL" || details["observed"] != "40" {
+		t.Fatalf("assert details = %v, want FAIL with observed 40", details)
+	}
+}
+
+// A verification session must observe what the last BUILD wrote. Chromium
+// reuses a subresource under its freshness rules, so a re-open after a
+// correction can run the pre-change script and report a stale failure. The
+// served asset is explicitly cacheable to make the failure deterministic.
+func TestLiveBrowserReloadSeesRebuiltAssets(t *testing.T) {
+	var build atomic.Int32
+	build.Store(1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/app.js" {
+			w.Header().Set("Content-Type", "application/javascript")
+			w.Header().Set("Cache-Control", "max-age=3600")
+			_, _ = fmt.Fprintf(w, `document.getElementById("marker").textContent = "build-%d";`, build.Load())
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprint(w, `<!doctype html><html><head><title>Rebuild</title></head><body>`+
+			`<div id="marker">unset</div><script src="/app.js"></script></body></html>`)
+	}))
+	t.Cleanup(server.Close)
+
+	tool := liveTestTool(t, LiveBrowserConfig{})
+	if result := liveCall(tool, map[string]any{"operation": "open", "url": server.URL + "/"}); result.IsError {
+		t.Fatalf("open failed: %s", result.Text)
+	}
+	requireMarker := func(want string) {
+		t.Helper()
+		result := liveCall(tool, map[string]any{
+			"operation": "assert", "selector": "#marker", "kind": "text_equals", "expected": want,
+		})
+		if result.IsError {
+			t.Fatalf("assert %q failed: %s", want, result.Text)
+		}
+	}
+	requireMarker("build-1")
+
+	// The correction rewrites the served asset; the same session must see it.
+	build.Store(2)
+	if result := liveCall(tool, map[string]any{"operation": "open", "url": server.URL + "/"}); result.IsError {
+		t.Fatalf("second open failed: %s", result.Text)
+	}
+	requireMarker("build-2")
+}
+
+// A failing assert must diagnose, not invite a blind retry. An element that
+// exists with empty text names the empty-text hypothesis; an identical repeat
+// names the repetition itself; an interaction resets the streak because the
+// page state may have moved.
+func TestLiveBrowserRepeatedAssertNamesTheStreak(t *testing.T) {
+	server := liveTestApp(t)
+	tool := liveTestTool(t, LiveBrowserConfig{})
+
+	if result := liveCall(tool, map[string]any{"operation": "open", "url": server.URL + "/"}); result.IsError {
+		t.Fatalf("open failed: %s", result.Text)
+	}
+	expect := func() agent.Result {
+		return liveCall(tool, map[string]any{
+			"operation": "assert", "selector": "#toast", "kind": "text_contains", "expected": "hello",
+		})
+	}
+
+	first := expect()
+	if !first.IsError {
+		t.Fatal("assert on an empty toast passed")
+	}
+	if !strings.Contains(first.Text, "exists but its text is empty") {
+		t.Fatalf("first failure did not name the empty-text hypothesis:\n%s", first.Text)
+	}
+	if strings.Contains(first.Text, "identical failure") {
+		t.Fatalf("first failure was already reported as a repeat:\n%s", first.Text)
+	}
+
+	second := expect()
+	details, _ := second.Details.(map[string]any)
+	if details["repeat"] != 2 {
+		t.Fatalf("repeat count = %v, want 2 (%v)", details["repeat"], details)
+	}
+	if !strings.Contains(second.Text, "identical failure #2") {
+		t.Fatalf("identical repeat was not named in the result:\n%s", second.Text)
+	}
+
+	if result := liveCall(tool, map[string]any{"operation": "act", "action": "click", "selector": "#attack"}); result.IsError {
+		t.Fatalf("act after failed asserts failed: %s", result.Text)
+	}
+	third := expect()
+	details, _ = third.Details.(map[string]any)
+	if _, repeated := details["repeat"]; repeated {
+		t.Fatalf("an interaction did not reset the failure streak: %v", details)
+	}
+	if strings.Contains(third.Text, "identical failure") {
+		t.Fatalf("failure after an interaction was reported as a repeat:\n%s", third.Text)
+	}
+}
+
+// One bad target must stay request-scoped: act on a missing selector is a
+// target fault, and the same session then completes a corrected act.
+func TestLiveBrowserInvalidTargetDoesNotPoisonSession(t *testing.T) {
+	server := liveTestApp(t)
+	tool := liveTestTool(t, LiveBrowserConfig{})
+
+	if result := liveCall(tool, map[string]any{"operation": "open", "url": server.URL + "/"}); result.IsError {
+		t.Fatalf("open failed: %s", result.Text)
+	}
+	result := liveCall(tool, map[string]any{"operation": "act", "action": "click", "selector": "#missing"})
+	if !result.IsError {
+		t.Fatal("click on a missing selector succeeded")
+	}
+	if result.FailureClass != agent.ToolFailureInvalidTarget {
+		t.Fatalf("missing-selector class = %q, want %q", result.FailureClass, agent.ToolFailureInvalidTarget)
+	}
+
+	result = liveCall(tool, map[string]any{"operation": "act", "action": "click", "selector": "#attack"})
+	if result.IsError {
+		t.Fatalf("corrected click after one bad target failed: %s (%s)", result.Text, result.FailureClass)
+	}
+	result = liveCall(tool, map[string]any{
+		"operation": "assert", "selector": "#hp", "kind": "number_equals", "expected": float64(30),
+	})
+	if result.IsError {
+		t.Fatalf("assert after recovery failed: %s", result.Text)
+	}
+}
+
+// Fill and type drive real input; the filled value is observable state.
+func TestLiveBrowserFillAndType(t *testing.T) {
+	server := liveTestApp(t)
+	tool := liveTestTool(t, LiveBrowserConfig{})
+
+	if result := liveCall(tool, map[string]any{"operation": "open", "url": server.URL + "/"}); result.IsError {
+		t.Fatalf("open failed: %s", result.Text)
+	}
+	result := liveCall(tool, map[string]any{"operation": "act", "action": "fill", "selector": "#name", "text": "Ash"})
+	if result.IsError {
+		t.Fatalf("fill failed: %s (%s)", result.Text, result.FailureClass)
+	}
+	result = liveCall(tool, map[string]any{"operation": "act", "action": "type", "selector": "#name", "text": " Ketchum"})
+	if result.IsError {
+		t.Fatalf("type failed: %s (%s)", result.Text, result.FailureClass)
+	}
+	result = liveCall(tool, map[string]any{
+		"operation": "assert", "selector": "#name", "kind": "value_equals", "expected": "Ash Ketchum",
+	})
+	if result.IsError {
+		t.Fatalf("assert filled value failed: %s", result.Text)
+	}
+}
+
+// Capture is the only screenshot path and must produce a real PNG file.
+func TestLiveBrowserCaptureProducesPNG(t *testing.T) {
+	server := liveTestApp(t)
+	tool := liveTestTool(t, LiveBrowserConfig{})
+
+	if result := liveCall(tool, map[string]any{"operation": "open", "url": server.URL + "/"}); result.IsError {
+		t.Fatalf("open failed: %s", result.Text)
+	}
+	result := liveCall(tool, map[string]any{"operation": "capture"})
+	if result.IsError {
+		t.Fatalf("capture failed: %s (%s)", result.Text, result.FailureClass)
+	}
+	details, _ := result.Details.(map[string]any)
+	path, _ := details["screenshot_path"].(string)
+	if path == "" {
+		t.Fatalf("capture details missing screenshot_path: %v", details)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read screenshot: %v", err)
+	}
+	if len(raw) < 8 || string(raw[:8]) != "\x89PNG\r\n\x1a\n" {
+		t.Fatalf("screenshot is not a PNG (%d bytes)", len(raw))
+	}
+	if width, _ := details["width"].(int); width <= 0 {
+		t.Fatalf("screenshot width = %v, want positive", details["width"])
+	}
+	// A capture is human-review evidence. The result must not read as a
+	// visual verdict the tool never established.
+	if inspected, ok := details["pixels_inspected"].(bool); !ok || inspected {
+		t.Fatalf("capture claimed pixel inspection: %v", details["pixels_inspected"])
+	}
+	if !strings.Contains(result.Text, "not inspected") {
+		t.Fatalf("capture text did not bound the visual claim:\n%s", result.Text)
+	}
+}
+
+// The configured operation bound stops a looping investigation at the
+// session boundary with a request-level fault, not a hang.
+func TestLiveBrowserOperationBound(t *testing.T) {
+	server := liveTestApp(t)
+	tool := liveTestTool(t, LiveBrowserConfig{MaxOperations: 2})
+
+	if result := liveCall(tool, map[string]any{"operation": "open", "url": server.URL + "/"}); result.IsError {
+		t.Fatalf("open failed: %s", result.Text)
+	}
+	if result := liveCall(tool, map[string]any{"operation": "observe"}); result.IsError {
+		t.Fatalf("observe within bound failed: %s", result.Text)
+	}
+	result := liveCall(tool, map[string]any{"operation": "observe"})
+	if !result.IsError {
+		t.Fatal("observe beyond the bound succeeded")
+	}
+	if !strings.Contains(result.Text, "bound") {
+		t.Fatalf("bound refusal text = %q, want the bound named", result.Text)
+	}
+	if result.FailureClass != agent.ToolFailureInvalidTarget {
+		t.Fatalf("bound class = %q, want request-level %q", result.FailureClass, agent.ToolFailureInvalidTarget)
+	}
+}
+
+// A missing browser binary is a capability start fault surfaced once, not
+// retried into a hang. Deterministic on every host.
+func TestLiveBrowserMissingBinaryFailsFast(t *testing.T) {
+	tool := NewLiveBrowserTool(LiveBrowserConfig{
+		BrowserPath: "/nonexistent/ohgo-no-such-chromium",
+	})
+	defer tool.CloseSessions()
+	result := liveCall(tool, map[string]any{"operation": "open", "url": "http://127.0.0.1:1/"})
+	if !result.IsError {
+		t.Fatal("open with a missing binary succeeded")
+	}
+	if result.FailureClass != agent.ToolFailureStart {
+		t.Fatalf("missing-binary class = %q, want %q", result.FailureClass, agent.ToolFailureStart)
+	}
+}
+
+// The default target class is the local dev server: a loopback URL opens
+// with no configuration, which is the workflow the capability exists for.
+func TestLiveBrowserDefaultsToLoopbackDevServer(t *testing.T) {
+	server := liveTestApp(t)
+	tool := liveTestTool(t, LiveBrowserConfig{})
+	result := liveCall(tool, map[string]any{"operation": "open", "url": server.URL + "/"})
+	if result.IsError {
+		t.Fatalf("open loopback dev server failed: %s (%s)", result.Text, result.FailureClass)
+	}
+}
+
+// A public page is a human trust decision, refused before any browser
+// launches unless browser.allowedHosts names it. The literal address
+// resolves without network, so this is deterministic on every host.
+func TestLiveBrowserPublicTargetNeedsAllowlist(t *testing.T) {
+	tool := NewLiveBrowserTool(LiveBrowserConfig{})
+	defer tool.CloseSessions()
+	result := liveCall(tool, map[string]any{"operation": "open", "url": "http://93.184.216.34/"})
+	if !result.IsError || result.FailureClass != agent.ToolFailureInvalidTarget {
+		t.Fatalf("public open = err:%v class:%s, want invalid target", result.IsError, result.FailureClass)
+	}
+	if !strings.Contains(result.Text, "allowedHosts") {
+		t.Fatalf("refusal does not name the switch: %s", result.Text)
+	}
+}
+
+// A page that steers itself to another host must not move the session
+// there: the pinned host is the only one the policy admitted.
+func TestLiveBrowserConfinesOffHostNavigation(t *testing.T) {
+	local := newLiveProvider(LiveBrowserConfig{})
+	pinned := &liveSession{allowed: map[string]bool{"127.0.0.1": true}}
+	if fault := local.confine(pinned, "http://127.0.0.1:8080/page"); fault != nil {
+		t.Fatalf("same-host navigation refused: %s", fault)
+	}
+	if fault := local.confine(pinned, "http://metadata.example/latest"); fault == nil || fault.class != agent.ToolFailureInvalidTarget {
+		t.Fatalf("off-host navigation = %v, want invalid target", fault)
+	}
+
+	listed := newLiveProvider(LiveBrowserConfig{AllowedHosts: []string{"example.com"}})
+	if fault := listed.confine(&liveSession{}, "https://example.com/app"); fault != nil {
+		t.Fatalf("allowlisted navigation refused: %s", fault)
+	}
+	if fault := listed.confine(&liveSession{}, "https://other.example/"); fault == nil {
+		t.Fatal("navigation outside the allowlist admitted")
+	}
+}
+
+// Malformed invocations are request-level argument faults and need no
+// browser at all.
+func TestLiveBrowserRejectsMalformedCalls(t *testing.T) {
+	tool := NewLiveBrowserTool(LiveBrowserConfig{})
+	defer tool.CloseSessions()
+	cases := []map[string]any{
+		{"operation": "act", "action": "click"},
+		{"operation": "act", "selector": "#x"},
+		{"operation": "assert", "selector": "#x", "kind": "number_equals"},
+		{"operation": "assert", "selector": "#x", "kind": "bogus"},
+		{"operation": "explode"},
+	}
+	for _, args := range cases {
+		result := liveCall(tool, args)
+		if !result.IsError || result.FailureClass != agent.ToolFailureInvalidArgument {
+			t.Errorf("args %v: class = %q err=%v, want invalid argument", args, result.FailureClass, result.IsError)
+		}
+	}
+}
+
+// Authority naming is per-operation: observe is a read, act is execution.
+func TestLiveBrowserCapabilityClassification(t *testing.T) {
+	tool := NewLiveBrowserTool(LiveBrowserConfig{})
+	act := map[string]any{"operation": "act", "action": "click", "selector": "#x"}
+	observe := map[string]any{"operation": "observe"}
+	if got := tool.SecurityCapabilityFor(act); got != security.CapabilityExternalBrowserExecute {
+		t.Fatalf("act capability = %s, want %s", got, security.CapabilityExternalBrowserExecute)
+	}
+	if got := tool.SecurityCapabilityFor(observe); got != security.CapabilityExternalBrowserRead {
+		t.Fatalf("observe capability = %s, want %s", got, security.CapabilityExternalBrowserRead)
+	}
+	if got := tool.Capability(act); got != agent.TierExec {
+		t.Fatalf("act tier = %s, want exec", got)
+	}
+	if got := tool.Capability(observe); got != agent.TierRead {
+		t.Fatalf("observe tier = %s, want read", got)
+	}
+	if tool.SecurityCapability() != security.CapabilityExternalBrowserRead {
+		t.Fatalf("default capability = %s, want read", tool.SecurityCapability())
+	}
+	// The action surface is execution, like verify. Classifying the live
+	// browser as external knowledge let the planner withhold it from local
+	// UI verification unless the request asked for the web.
+	if !agent.HasActionClass(tool, agent.ActionExecute) {
+		t.Fatal("browser_live is not execution-class; the planner would withhold it from runtime verification")
+	}
+	if agent.HasActionClass(tool, agent.ActionExternal) {
+		t.Fatal("browser_live is external-class; the planner would withhold it unless the request asks for the web")
+	}
+}
+
+// The human surface learns about the session from the tool, not by probing a
+// process. Open publishes the real URL; close clears it. A headless test keeps
+// the callback contract while no window is created.
+func TestLiveBrowserPublishesSessionVisibility(t *testing.T) {
+	server := liveTestApp(t)
+	tool := liveTestTool(t, LiveBrowserConfig{})
+
+	var mu sync.Mutex
+	var states []LiveBrowserSession
+	tool.SetSessionObserver(func(session LiveBrowserSession) {
+		mu.Lock()
+		states = append(states, session)
+		mu.Unlock()
+	})
+
+	if result := liveCall(tool, map[string]any{"operation": "open", "url": server.URL + "/"}); result.IsError {
+		t.Fatalf("open failed: %s", result.Text)
+	}
+	mu.Lock()
+	opened := states[len(states)-1]
+	mu.Unlock()
+	if !opened.Active || opened.URL == "" || opened.Headed {
+		t.Fatalf("open published %+v, want an active headless session with a URL", opened)
+	}
+
+	liveCall(tool, map[string]any{"operation": "close"})
+	mu.Lock()
+	closed := states[len(states)-1]
+	mu.Unlock()
+	if closed.Active {
+		t.Fatalf("close published %+v, want an inactive session", closed)
+	}
+}
+
+// Focus finds the application bundle that contains the launched binary; a
+// bare executable has no dependency-free activation path.
+func TestMacAppBundleResolution(t *testing.T) {
+	cases := map[string]string{
+		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome": "/Applications/Google Chrome.app",
+		"/opt/homebrew/bin/chromium":                                   "",
+		"":                                                             "",
+	}
+	for executable, want := range cases {
+		if got := macAppBundle(executable); got != want {
+			t.Errorf("macAppBundle(%q) = %q, want %q", executable, got, want)
+		}
+	}
+}

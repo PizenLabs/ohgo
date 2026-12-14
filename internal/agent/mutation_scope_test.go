@@ -113,6 +113,36 @@ func TestDirectoryTargetRejectsUnrelatedPath(t *testing.T) {
 	}
 }
 
+// A helper file the run created and removed leaves no durable change. The
+// journal is the final-state authority: when it captured the run, does not
+// name the path, and the path is absent, the helper is a transient execution
+// artifact rather than an out-of-scope product mutation.
+func TestRemovedTransientHelperIsNotADurableMutation(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "site"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "site", "index.html"), []byte("redesigned"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	intent := directoryPathContract("site")
+	turns := []Turn{{Results: []ToolOutcome{
+		mutationOutcome(root, "site/index.html"),
+		mutationOutcome(root, "apply_redesign.py"),
+	}}}
+	mutations := ClassifyMutations(root, turns, intent, nil, MutationProvenance{
+		Captured: true,
+		Source:   "recovery.edit",
+		Changes:  []MutationChange{{Path: "site/index.html", Status: "M"}},
+	})
+	if got := classOf(mutations, "apply_redesign.py"); got != "" {
+		t.Fatalf("removed helper was classified as %s: %+v", got, mutations)
+	}
+	if got := classOf(mutations, "site/index.html"); got != MutationExpected {
+		t.Fatalf("durable scope change class = %s, want EXPECTED (%+v)", got, mutations)
+	}
+}
+
 // A shell mutation with no path in the command is attributed by the run's
 // journal diff, not by the final model statement.
 func TestShellMutationIsAttributedByJournalDiff(t *testing.T) {

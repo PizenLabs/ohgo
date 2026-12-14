@@ -52,6 +52,11 @@ const (
 	CapabilityExternalMCPExecute Capability = "external.mcp.execute"
 	// CapabilityExternalBrowserRead opens, follows, or reads a bounded page.
 	CapabilityExternalBrowserRead Capability = "external.browser.read"
+	// CapabilityExternalBrowserExecute interacts with a live page (click,
+	// type, fill). It changes state in the target application, not in the
+	// repository, so FUZZ and BUILD may perform it after approval; ASK may
+	// not. It mirrors CapabilityExternalMCPExecute.
+	CapabilityExternalBrowserExecute Capability = "external.browser.execute"
 	// CapabilityExternalBrowserMutate is the reserved capability for browser
 	// interaction or mutation. No Phase 8 tool implements it; it fails closed.
 	CapabilityExternalBrowserMutate Capability = "external.browser.mutate"
@@ -63,7 +68,8 @@ func (c Capability) Known() bool {
 	case CapabilityRead, CapabilityWrite, CapabilityExec, CapabilityNetwork,
 		CapabilityExternalSearch, CapabilityExternalMCPRead,
 		CapabilityExternalMCPMutate, CapabilityExternalMCPExecute,
-		CapabilityExternalBrowserRead, CapabilityExternalBrowserMutate:
+		CapabilityExternalBrowserRead, CapabilityExternalBrowserExecute,
+		CapabilityExternalBrowserMutate:
 		return true
 	}
 	return false
@@ -79,7 +85,8 @@ func (c Capability) External() bool {
 	switch c {
 	case CapabilityNetwork, CapabilityExternalSearch, CapabilityExternalMCPRead,
 		CapabilityExternalMCPMutate, CapabilityExternalMCPExecute,
-		CapabilityExternalBrowserRead, CapabilityExternalBrowserMutate:
+		CapabilityExternalBrowserRead, CapabilityExternalBrowserExecute,
+		CapabilityExternalBrowserMutate:
 		return true
 	}
 	return false

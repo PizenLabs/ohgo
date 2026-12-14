@@ -5,8 +5,85 @@ immutable.
 
 ## [Unreleased]
 
+### Added
+
+- Interactive live browser capability (`browser_live`), registered in every
+  session (it starts no process until `open`). One persistent headless
+  Chromium session can open, observe bounded element facts, click/type/fill,
+  assert an expected state transition, and capture a screenshot for review.
+  The default target is a loopback dev server, so a BUILD/FUZZ verification
+  works without configuration; a public page requires `browser.allowedHosts`,
+  and private/metadata addresses stay refused. Acting is
+  `external.browser.execute` authority (FUZZ/BUILD after approval, never
+  ASK); tool success never collapses into behaviour success — only `assert`
+  against observed state passes. The tool is execution-class like `verify`,
+  never external-knowledge-class: the planner withholds external tools unless
+  the request names the web, which had hidden the capability from BUILD/FUZZ
+  UI verification. The provider reuses the verify probe's
+  dependency-free CDP client and launcher; no new package or dependency.
+  Contract: `docs/architecture/BROWSER_CAPABILITY.md`.
+
+### Changed
+
+- The live browser runs headed in an interactive session, so the human can see
+  the real window. The footer names the session (`BROWSER ● LIVE host:port`)
+  and `/browser` brings the existing window forward (macOS). A headless session
+  is labelled; the TUI never claims a window it does not have. No browser
+  dashboard, DOM inspector, or second authority path was added.
+- Browser interaction evidence is distinct from rendering evidence. An assert
+  after a dispatched act carries `modality: interaction`; the same assert on an
+  untouched page carries `state`. A request that asks how a control behaves
+  attaches `ObserveInteraction`, which a geometry, appearance, motion, or
+  page-render check cannot satisfy. Completion now reports the missing state
+  transition instead of certifying a redesign whose controls were never used.
+- A live browser observation is durable evidence and advances the projection.
+  Re-observing an unchanged page is not novelty; a changed page state, a
+  dispatched act, and a first-time assertion failure are. Only an identical
+  repeated assertion failure (the tool's own repeat count) stops counting.
+  This removes the spurious `progress_stalled` stop that closed a valid
+  browser investigation before it could act.
+- A helper file that a run creates and removes is a transient execution
+  artifact, not a durable out-of-scope mutation: when the edit journal
+  captured the run and its final diff does not name the path, an absent path
+  no longer blocks completion. A path that remains, or one the journal cannot
+  rule out, is still a review boundary.
+
+- Browser verification is visible as evidence, not only as a tool event. A
+  standalone `browser_live` row now carries a compact card: an `act` names the
+  fields its dispatch changed (or says "no observable change"), an `assert`
+  names the observed and expected values plus an identical-repeat count, and a
+  `capture` names the file and pixel dimensions. The invocation also names the
+  operation's target (`browser_live assert text_contains #toast`) instead of
+  the bare capability. The projection is UI-only; the model-facing result and
+  the verdict are unchanged.
+- A failing `browser_live assert` now diagnoses instead of inviting a blind
+  retry. The result includes the observed element's facts, names the
+  empty-text hypothesis when a text assertion observes an existing empty node,
+  and reports an identical failure repeated with no intervening interaction as
+  a repeat that cannot change the result. A pass, a navigation, or any
+  interaction resets the streak.
+- `browser_live capture` states that the screenshot bytes were not inspected.
+  A screenshot is human-review evidence, not a visual verdict; a machine-checked
+  visual claim still needs element state or a geometry/appearance check.
+
 ### Fixed
 
+- A passing `browser_live assert` is now the runtime's post-change check. It
+  carried no verification evidence, so a BUILD → browser-verify cycle that
+  observed the expected transition still stopped with “a change was observed
+  but no successful check followed it”. A failed assertion remains a
+  diagnosis, never verification credit.
+- The live browser disables the HTTP cache for its session. A persistent
+  session reused a cached script after a correction, so a re-verification ran
+  the pre-change code and reported a stale failure until the session was
+  reopened.
+- A truthful run-accounting report is no longer withheld as an unmeasured
+  performance claim. The claim audit matched the bare word “performance”, so a
+  report section titled “Performance” that listed tool calls, screenshots, and
+  elapsed time was audited as a claim about the artifact's timing. The audit now
+  requires an evaluated statement (“performance is good”, “improved
+  performance”); a section heading and an accounting list are not claims.
+  “No lag”, FPS, frame rate, latency, and smoothness claims still withhold.
 - Authored source under a build-output directory is implementation evidence.
   The path classifier treated every `build/` path as generated, so reading or
   grepping authored build tooling (for example `build/githubPagesPlugin.ts`)

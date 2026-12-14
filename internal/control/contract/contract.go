@@ -237,6 +237,12 @@ const (
 	// ObserveBehavioral requires a live service or browser observation of the
 	// rendered result. A build or an isolated unit test does not observe it.
 	ObserveBehavioral Observation = "behavioral"
+	// ObserveInteraction requires a real state transition: a live interaction
+	// (click, type, toggle) followed by an observation of the resulting state.
+	// Geometry, appearance, and a rendered snapshot prove what the page looks
+	// like, not that a control did anything. It is a distinct property, so only
+	// an interaction observation covers it.
+	ObserveInteraction Observation = "interaction"
 	// ObserveVisual requires an observation of the rendered appearance: the
 	// resolved compositing a visitor sees (an edge fade, opacity, border, or
 	// color). A behavioural observation proves the page rendered and ran; it
@@ -277,6 +283,11 @@ func (o Observation) Rank() int {
 		return 4
 	case ObserveVisual:
 		return 3
+	case ObserveInteraction:
+		// Interaction is a distinct property rather than a stronger rendering
+		// sample; Covers special-cases it. The numeric rank only keeps it above
+		// a static/test check for callers that compare strength.
+		return 3
 	case ObserveBehavioral:
 		return 2
 	case ObserveTest:
@@ -302,6 +313,12 @@ func (o Observation) Covers(required Observation) bool {
 		// measurement, or a rendered behavioral check says the page ran, not
 		// how its surface looked. Only a visual observation covers it.
 		return o == ObserveVisual
+	}
+	if required == ObserveInteraction || o == ObserveInteraction {
+		// Interaction is likewise distinct: geometry, appearance, motion, and a
+		// rendered snapshot prove the page rendered, not that a control caused
+		// a state transition. Only an interaction observation covers it.
+		return o == required
 	}
 	if o == ObservePerformance || required == ObservePerformance {
 		return o == required

@@ -171,6 +171,31 @@ func TestBuildIntentContractDoesNotTreatCSSSelectorsAsPaths(t *testing.T) {
 	}
 }
 
+// Modes and technology stacks are written as slash compounds, but they are
+// not filesystem coordinates. Treating "FUZZ/BUILD" or "HTML/CSS/JS" as
+// targets made completion wait for files that cannot exist and narrowed a
+// site redesign away from its own stylesheet and script.
+func TestBuildIntentContractDoesNotTreatAcronymCompoundsAsPaths(t *testing.T) {
+	request := "Redesign the static site whose files contain HTML/CSS/JS. " +
+		"Use the browser inside FUZZ/BUILD and keep the existing purpose."
+	contract := BuildIntentContract(request)
+	if contract.Kind != ObjectiveMutation {
+		t.Fatalf("kind = %s, want mutation", contract.Kind)
+	}
+	for _, target := range contract.Targets {
+		if target.Kind != TargetPath {
+			continue
+		}
+		lower := strings.ToLower(target.Value)
+		if strings.Contains(lower, "fuzz") || strings.Contains(lower, "html/") || strings.Contains(lower, "css/") {
+			t.Fatalf("acronym compound became a path target: %+v", target)
+		}
+	}
+	if scope := contract.MutationScope; scope.ExplicitPaths() {
+		t.Fatalf("an acronym compound narrowed the mutation scope: %+v", scope)
+	}
+}
+
 // Fixing the failing tests is bounded by the check itself: the user named no
 // file, but did name the oracle. This must not be marked ambiguous.
 func TestBuildIntentContractAcceptsBehaviouralMutationObjective(t *testing.T) {
@@ -998,5 +1023,23 @@ func TestGreenfieldBuildDoesNotRequireABaseline(t *testing.T) {
 	}
 	if intent.BaselineRequired {
 		t.Fatalf("a greenfield build acquired a pre-change baseline: %+v", intent)
+	}
+}
+
+// An explicit interaction-verification request is a state-transition outcome,
+// not a rendering outcome. It must attach the interaction observation so a
+// geometry or appearance check cannot stand in for clicking the control.
+func TestBuildIntentContractRequiresInteractionObservation(t *testing.T) {
+	request := "Redesign the site. Use the browser to interact with important controls " +
+		"and verify that the redesign behaves correctly."
+	contract := BuildIntentContract(request)
+	found := false
+	for _, requirement := range contract.Verification {
+		if requirementObservation(requirement) == ObserveInteraction {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("interaction request lost its state-transition requirement: %+v", contract.Verification)
 	}
 }

@@ -249,6 +249,23 @@ func (r *ReasoningEntry) Duration(now time.Time) time.Duration {
 	return end.Sub(r.StartedAt)
 }
 
+// BrowserSession is the human-facing state of the live browser, as published
+// by the host. Zero means no session. It never carries authority or evidence.
+type BrowserSession struct {
+	Active bool
+	URL    string
+	Headed bool
+	PID    int
+}
+
+// BrowserSessionChanged publishes the live browser state for chrome and the
+// /browser action. It is presentation-only and never enters the transcript.
+type BrowserSessionChanged struct {
+	Session BrowserSession
+}
+
+func (BrowserSessionChanged) eventKind() string { return "browser_session_changed" }
+
 // ToolEntry is the live state of one tool call.
 type ToolEntry struct {
 	// ID is the provider's tool call id.
@@ -303,6 +320,10 @@ type ToolEntry struct {
 	// Chart is the structured input a chart capability returned, or nil. It
 	// is UI-only: Text carries the compact acknowledgement the model saw.
 	Chart *chart.PlanInput
+	// Browser is the structured evidence a browser_live result carried, or
+	// nil. Like Chart it is UI-only and derived from Details; the model-facing
+	// Text is unchanged, and a resumed transcript simply has no projection.
+	Browser *BrowserEvidence
 }
 
 // toolRun is one adjacent batch of tool calls. The collapsed projection is a
@@ -797,6 +818,10 @@ type State struct {
 	Entries []Entry
 	// Status is the footer.
 	Status Status
+	// Browser is the live browser session the host last published. It is
+	// presentation state only: the tool owns the process, and no authority or
+	// evidence decision reads this field.
+	Browser BrowserSession
 	// ProviderWait is the current provider transport state while a turn runs.
 	// Nil means no provider failure or retry is outstanding.
 	ProviderWait *ProviderWait
@@ -1456,6 +1481,10 @@ func (s *State) Apply(event Event) {
 		s.appendTurnFooter(&TurnFooter{Kind: FooterCancelled}, e.At)
 		s.resetTelemetryStatus()
 
+	case BrowserSessionChanged:
+		s.Browser = e.Session
+		s.dirtyReset = true
+
 	case ToolStarted:
 		if e.Seq != 0 && e.Seq != s.TurnSeq {
 			return
@@ -1562,6 +1591,7 @@ func (s *State) Apply(event Event) {
 		tool.Operation = e.Operation
 		tool.Truncated = e.Truncated
 		tool.Chart = e.Chart
+		tool.Browser = e.Browser
 		switch {
 		case e.Guarded:
 			tool.Status = ToolGuarded
@@ -4452,7 +4482,10 @@ type ToolFinished struct {
 	// Chart is the UI-only structured input a chart capability produced. The
 	// model-facing Text remains the compact acknowledgement.
 	Chart *chart.PlanInput
-	At    time.Time
+	// Browser is the UI-only structured evidence a browser_live result
+	// carried. Nil for every other tool and for a result without Details.
+	Browser *BrowserEvidence
+	At      time.Time
 	// Seq identifies the turn. Zero accepts any turn for legacy callers.
 	Seq int
 }
@@ -5248,6 +5281,12 @@ func ToolActionForCall(name string, args map[string]any) string {
 			return "Run browser " + operation + " against " + oneLineFull(rawURL)
 		}
 		return "Run browser " + operation
+	case "browser_live":
+		if footerStringArg(args, "operation") == "act" {
+			action := footerStringArg(args, "action")
+			target := footerStringArg(args, "selector")
+			return strings.TrimSpace("Interact with the live page: " + action + " " + oneLineFull(target))
+		}
 	case "mcp_call":
 		server := footerStringArg(args, "server")
 		tool := footerStringArg(args, "tool")
@@ -5326,6 +5365,33 @@ func toolSummaryBody(name string, args map[string]any, full bool) string {
 			return fmt.Sprintf("browser %s #%d", operation, int(index))
 		}
 		return "browser " + operation
+	case "browser_live":
+		// The badge names the operation's target, not just the capability:
+		// an assert row without its selector and predicate reads as tool
+		// noise, and the value of the transcript is the evidence chain.
+		operation, _ := args["operation"].(string)
+		if operation == "" {
+			operation = "browser_live"
+		}
+		switch operation {
+		case "open":
+			if rawURL, ok := args["url"].(string); ok && rawURL != "" {
+				return "browser_live open " + oneLine(rawURL)
+			}
+		case "act":
+			action, _ := args["action"].(string)
+			selector, _ := args["selector"].(string)
+			return strings.TrimSpace("browser_live act " + oneLine(action) + " " + oneLineFull(selector))
+		case "assert":
+			kind, _ := args["kind"].(string)
+			selector, _ := args["selector"].(string)
+			return strings.TrimSpace("browser_live assert " + oneLine(kind) + " " + oneLineFull(selector))
+		case "observe":
+			if selectors, ok := args["selectors"].([]any); ok && len(selectors) > 0 {
+				return fmt.Sprintf("browser_live observe %d selector(s)", len(selectors))
+			}
+		}
+		return "browser_live " + operation
 	case "verify":
 		if service, ok := args["service"].(map[string]any); ok {
 			if command, ok := service["command"].(string); ok && command != "" {
@@ -5613,6 +5679,7 @@ var Commands = []CommandSpec{
 	{Name: "resume", Usage: "resume", Description: "browse and resume saved sessions", Hidden: true, Category: CommandGroupControl},
 	{Name: "jobs", Usage: "jobs", Description: "inspect background jobs", Category: CommandGroupControl},
 	{Name: "task", Usage: "task [status|list|show|resume|cancel|accept]", Description: "manage durable tasks: inspect, list, resume, or abandon", Category: CommandGroupControl},
+	{Name: "browser", Usage: "browser", Description: "show the live browser window when a browser session is active", Category: CommandGroupControl},
 	{Name: "activity", Usage: "activity [n]", Description: "inspect what Ohgo executed, decided, and verified", Category: CommandGroupControl},
 	{Name: "experience", Usage: "experience [list|show <id>|retire <id>|reject <id>]", Description: "inspect or retire learned execution experience", Hidden: true, Category: CommandGroupControl},
 	{Name: "autonomy", Usage: "autonomy [manual|adaptive|candidates]", Description: "choose how much runs without a prompt; authority is unchanged", Hidden: true, Category: CommandGroupControl},

@@ -1578,6 +1578,8 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 		}
 	case "web_fetch", "search", "browser", "mcp_list", "mcp_read", "mcp_call":
 		fact, changed = true, s.addExternal(outcome, details, seq)
+	case "browser_live":
+		fact, changed = true, s.addBrowser(outcome, details, seq)
 	default:
 		s.addGeneric(outcome, seq)
 		fact, changed = false, false
@@ -3309,6 +3311,70 @@ func (s *EvidenceState) addExternal(outcome agent.ToolOutcome, details map[strin
 		Source: Source{Tool: outcome.ToolName, CallID: outcome.CallID, URL: locator,
 			Provider: provider, Trust: trust},
 		Seq: seq,
+	})
+}
+
+// addBrowser records one live-browser observation as durable evidence.
+//
+// The browser observes the running result: a page fact, a dispatched
+// interaction, or an assertion verdict. Without this case the projection saw
+// only addGeneric, which never changes, so a run that opened and observed a
+// real page accumulated no progress and was parked as stalled before it could
+// act.
+//
+// The identity is the observed coordinate, not the call: re-observing an
+// unchanged page is not new evidence, while the post-interaction state and a
+// changed assertion result are. That is exactly the distinction the progress
+// breaker needs.
+func (s *EvidenceState) addBrowser(outcome agent.ToolOutcome, details map[string]any, seq int) bool {
+	operation := detailString(details, "operation")
+	if operation == "" {
+		operation = argString(outcome.Args, "operation")
+	}
+	if operation == "" {
+		s.addGeneric(outcome, seq)
+		return false
+	}
+	selector := detailString(details, "selector")
+	if selector == "" {
+		selector = argString(outcome.Args, "selector")
+	}
+	url := detailString(details, "url")
+	if url == "" {
+		url = argString(outcome.Args, "url")
+	}
+	key := operation
+	switch operation {
+	case "open", "observe":
+		if url != "" {
+			key += ":" + url
+		}
+	case "act":
+		action := detailString(details, "action")
+		key += ":" + action + ":" + selector
+	case "assert":
+		kind := detailString(details, "kind")
+		expected := detailString(details, "expected")
+		key += ":" + kind + ":" + selector + ":" + expected
+	}
+	text := bound(outcome.Result.Text, MaxEvidenceValueBytes)
+	summary := "browser " + operation
+	if selector != "" {
+		summary += " " + bound(selector, 80)
+	}
+	if verdict := detailString(details, "verdict"); verdict != "" {
+		summary += " " + verdict
+	}
+	return s.upsert(EvidenceItem{
+		ID:         "browser:" + bound(key, 240),
+		Status:     StatusKnown,
+		Retention:  RetentionExact,
+		Provenance: ProvenanceObservation,
+		Summary:    bound(summary, MaxEvidenceSummaryBytes),
+		Value:      text,
+		Digest:     digest(text),
+		Source:     Source{Tool: outcome.ToolName, CallID: outcome.CallID},
+		Seq:        seq,
 	})
 }
 

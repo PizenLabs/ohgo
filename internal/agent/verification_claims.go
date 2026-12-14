@@ -44,16 +44,33 @@ var buildPassClaimPattern = regexp.MustCompile(
 var checkPassClaimPattern = regexp.MustCompile(
 	`(?i)\bchecks?\b[^.\n]{0,40}\b(?:pass(?:es|ed)?|(?:are|is)\s+green|succeed(?:s|ed)?|clean)\b`)
 
-// performanceClaimPattern names a claim about timing or resource use. No
-// verification class measures frame timing, latency, or load cost, so these
-// stay unverified no matter how many motion or geometry samples passed.
+// performanceClaimPattern names an unconditional claim about timing or
+// resource use. No verification class measures frame timing, latency, or load
+// cost, so these stay unverified no matter how many motion or geometry samples
+// passed.
+//
+// The bare word "performance" is absent: a report section titled
+// "Performance" that accounts for tool calls or elapsed time asserts nothing
+// about the artifact, and auditing the heading withheld a truthful report.
+// An evaluated performance statement matches performanceEvaluationPattern.
 //
 // "Smooth" is deliberately absent: a static edge can look smooth without any
 // timing measurement. Only smoothness attached to motion, a running process,
 // or frame timing is a performance claim; see smoothPerformancePattern.
 var performanceClaimPattern = regexp.MustCompile(
 	`(?i)\b(?:jank(?:y|iness)?|no\s+lag|without\s+(?:any\s+)?lag|` +
-		`fps|frame\s+rate|latency|performance)\b`)
+		`fps|frame\s+rate|latency)\b`)
+
+// performanceEvaluationPattern names a quality judgement about performance,
+// as opposed to a section label or a run-accounting heading: "performance is
+// good", "load time improved", "it improved performance". Only the evaluated
+// form asserts something a verification class would have to measure.
+var performanceEvaluationPattern = regexp.MustCompile(
+	`(?i)\bperformance\b[^.\n]{0,40}\b(?:is|was|remains?|feels?|looks?|seems?|became|got)\b\s+` +
+		`(?:very\s+|much\s+|significantly\s+|noticeably\s+|more\s+)?` +
+		`(?:good|great|excellent|poor|bad|better|worse|faster|slower|smooth(?:er)?|janky|laggy|acceptable|improved|degraded|optimized|tuned)\b|` +
+		`\b(?:improve[sd]?|degrade[sd]?|regress(?:ed|es)?|optimize[sd]?|tune[sd]?)\b[^.\n]{0,40}\bperformance\b|` +
+		`\bperformance\b[^.\n]{0,40}\b(?:improve[sd]?|degrade[sd]?|regress(?:ed|es)?|optimiz(?:e|ed|es)|tun(?:e|ed|es))\b`)
 
 // performanceAdjectivePattern names fast/slow only when a process verb or a
 // comparison makes the adjective a timing claim. A character trait ("Sable
@@ -417,6 +434,7 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 			!performanceClaimPattern.MatchString(prose)
 		performance := !implementationSmooth && !performanceLimitationPattern.MatchString(prose) &&
 			(performanceClaimPattern.MatchString(prose) ||
+				performanceEvaluationPattern.MatchString(prose) ||
 				performanceAdjectivePattern.MatchString(prose) ||
 				smoothPerformancePattern.MatchString(prose))
 		page := !caveat && patternAffirmed(prose, runtimePagePattern)

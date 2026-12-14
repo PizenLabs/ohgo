@@ -440,6 +440,25 @@ func runSession(cmd *cobra.Command, args []string) error {
 			programOpts = append(programOpts, tui.WithMouseReporting())
 		}
 		program := tui.NewProgram(loop, opts.model.Ref(), opts.model.ContextWindow, programOpts...)
+		// The live browser is a capability; this wiring only makes its session
+		// visible to the human. An interactive host shows a real window by
+		// default (browser.headed overrides), publishes the session to the
+		// status row, and exposes /browser to focus it. Headless hosts keep
+		// the measurement path unchanged.
+		if live, ok := tools.LiveBrowserFrom(loop.Tools()); ok {
+			if browserSettings := opts.settings.Browser; browserSettings == nil || browserSettings.Headed == nil {
+				live.SetHeaded(tools.HeadedBrowserAvailable())
+			}
+			live.SetSessionObserver(func(session tools.LiveBrowserSession) {
+				program.PublishBrowserSession(tui.BrowserSession{
+					Active: session.Active,
+					URL:    session.URL,
+					Headed: session.Headed,
+					PID:    session.PID,
+				})
+			})
+			program.SetBrowserFocus(live.FocusWindow)
+		}
 		scratch := installPromptScratch(program, opts.root)
 		stopScratchSignals := installScratchSignalCleanup(func() { _ = scratch.ReleaseAll() })
 		defer stopScratchSignals()

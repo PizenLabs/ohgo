@@ -696,6 +696,14 @@ func (e ExecutionState) verifiesObservationAfter(position int, observation contr
 		if record.Position < position {
 			continue
 		}
+		if observation == contract.ObserveInteraction {
+			// Interaction is not implied by a rendered check, even though both
+			// carry the behavioural class. Only an assertion on a transition
+			// the browser tool observed after a dispatched act counts.
+			if record.Target.Kind != "browser" || record.Target.Modality != "interaction" {
+				continue
+			}
+		}
 		if record.Class.SatisfiesObservation(observation) {
 			return true
 		}
@@ -1781,6 +1789,8 @@ func nextEvidenceText(key string) string {
 			return "run a browser verify check with motion.selector and sample the animation timeline; a rendered snapshot cannot establish movement"
 		case contract.ObserveBehavioral:
 			return "run a live service or browser verify check that observes the rendered result; a build or isolated unit test cannot establish it"
+		case contract.ObserveInteraction:
+			return "use browser_live: open the served page, observe the control, act on it, observe the resulting state, and assert the expected transition; geometry or an appearance check cannot prove that the control did anything"
 		case contract.ObserveVisual:
 			return "run a browser verify check with appearance.selector and appearance.effect; a behavioral check proves the page ran, not how the surface looked"
 		case contract.ObserveTest:

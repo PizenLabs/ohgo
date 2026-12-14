@@ -1621,7 +1621,14 @@ func (t *VerifyTool) runBrowserDocument(ctx context.Context, binary, rawURL stri
 }
 
 func (t *VerifyTool) browserBinary() (string, error) {
-	if override := strings.TrimSpace(t.BrowserPath); override != "" {
+	return browserBinaryPath(t.BrowserPath)
+}
+
+// browserBinaryPath resolves the headless browser binary: explicit override,
+// then OHGO_CHROMIUM/OHGO_BROWSER env, then PATH candidates. One lookup for
+// verify probes and the live browser provider.
+func browserBinaryPath(override string) (string, error) {
+	if override = strings.TrimSpace(override); override != "" {
 		return override, nil
 	}
 	for _, env := range []string{"OHGO_CHROMIUM", "OHGO_BROWSER"} {
