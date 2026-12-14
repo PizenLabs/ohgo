@@ -40,16 +40,61 @@ func liveTestApp(t *testing.T) *httptest.Server {
 	return server
 }
 
-// liveTestTool builds a tool against a real Chromium when one exists; a
-// host without a browser skips, mirroring the verify geometry probe test.
+// liveBrowserProbe records, once per test binary, whether this host can
+// actually launch Chromium. A binary can exist and still fail to start in a
+// container that denies the namespaces the zygote sandbox needs; the
+// real-browser suite is optional, so that host skips it instead of failing
+// every case, mirroring the verify geometry probe test.
+var liveBrowserProbe struct {
+	once  sync.Once
+	skip  string
+	other string
+}
+
+// requireLiveBrowser proves a real launch before a test pins browser
+// behaviour: presence on PATH says nothing about whether Chrome can start.
+func requireLiveBrowser(t *testing.T) {
+	t.Helper()
+	liveBrowserProbe.once.Do(func() {
+		if _, err := browserBinaryPath(""); err != nil {
+			liveBrowserProbe.skip = err.Error()
+			return
+		}
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = fmt.Fprint(w, "<!doctype html><title>probe</title><p>ok</p>")
+		}))
+		defer server.Close()
+		tool := NewLiveBrowserTool(LiveBrowserConfig{})
+		defer tool.CloseSessions()
+		result := liveCall(tool, map[string]any{"operation": "open", "url": server.URL + "/"})
+		if !result.IsError {
+			return
+		}
+		if result.FailureClass == agent.ToolFailureStart {
+			liveBrowserProbe.skip = result.Text
+			return
+		}
+		// Any other class is this code's fault, not the host's: a loopback
+		// open against a live browser must not fail as a request fault.
+		liveBrowserProbe.other = fmt.Sprintf("%s (%s)", result.Text, result.FailureClass)
+	})
+	switch {
+	case liveBrowserProbe.skip != "":
+		t.Skipf("real browser unavailable: %s", liveBrowserProbe.skip)
+	case liveBrowserProbe.other != "":
+		t.Fatalf("live browser launch probe failed: %s", liveBrowserProbe.other)
+	}
+}
+
+// liveTestTool builds a tool against a real Chromium on a host that can
+// launch one.
 func liveTestTool(t *testing.T, cfg LiveBrowserConfig) *LiveBrowserTool {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("real browser test")
 	}
-	if _, err := browserBinaryPath(cfg.BrowserPath); err != nil {
-		t.Skip(err)
-	}
+	requireLiveBrowser(t)
 	tool := NewLiveBrowserTool(cfg)
 	t.Cleanup(tool.CloseSessions)
 	return tool

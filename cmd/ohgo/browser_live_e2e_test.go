@@ -49,19 +49,45 @@ func liveE2EBinary(t *testing.T) {
 	if testing.Short() {
 		t.Skip("real browser E2E")
 	}
+	binary := ""
 	for _, candidate := range []string{
 		os.Getenv("OHGO_CHROMIUM"), os.Getenv("OHGO_BROWSER"),
 		"chromium", "google-chrome", "google-chrome-stable", "chrome",
 		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 		"/Applications/Chromium.app/Contents/MacOS/Chromium",
 	} {
-		if candidate != "" {
-			if _, err := exec.LookPath(candidate); err == nil {
-				return
-			}
+		if candidate == "" {
+			continue
+		}
+		if _, err := exec.LookPath(candidate); err == nil {
+			binary = candidate
+			break
 		}
 	}
-	t.Skip("no headless browser binary on this host")
+	if binary == "" {
+		t.Skip("no headless browser binary on this host")
+	}
+	// A binary can exist and still fail to start in a container that denies
+	// the namespaces Chromium's zygote needs. The live E2E is optional, so a
+	// real launch decides: skip the host rather than pin its inability as a
+	// failing call sequence.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprint(w, "<!doctype html><title>probe</title><p>ok</p>")
+	}))
+	defer server.Close()
+	tool := tools.NewLiveBrowserTool(tools.LiveBrowserConfig{BrowserPath: binary})
+	defer tool.CloseSessions()
+	result := tool.Execute(agent.Context{Ctx: context.Background()}, map[string]any{
+		"operation": "open", "url": server.URL + "/",
+	})
+	if !result.IsError {
+		return
+	}
+	if result.FailureClass == agent.ToolFailureStart {
+		t.Skipf("real browser unavailable: %s", result.Text)
+	}
+	t.Fatalf("live browser launch probe failed: %s (%s)", result.Text, result.FailureClass)
 }
 
 // The real FUZZ path: the loop runs under FUZZ authority, the gate admits
