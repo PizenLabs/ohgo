@@ -85,6 +85,7 @@ const (
 
 	ObserveTest        = contract.ObserveTest
 	ObserveBehavioral  = contract.ObserveBehavioral
+	ObserveInteraction = contract.ObserveInteraction
 	ObserveVisual      = contract.ObserveVisual
 	ObserveMotion      = contract.ObserveMotion
 	ObserveLoop        = contract.ObserveLoop
@@ -1112,6 +1113,15 @@ var expectedOutcomePatterns = []expectedOutcomePattern{
 	// remains a rendered-layout observation, not a motion sample.
 	{contract.ObserveCoverage, regexp.MustCompile(`(?i)\b(?:gap|seam|dead\s+space|blank\s+space|empty\s+space)\b[^.]{0,120}\b(?:loop|scroll|marquee|carousel|animation|continuous(?:ly)?|moving)\b`)},
 	{contract.ObserveCoverage, regexp.MustCompile(`(?i)\b(?:loop|scroll|marquee|carousel|animation|continuous(?:ly)?|moving)\b[^.]{0,120}\b(?:gap|seam|dead\s+space|blank\s+space|empty\s+space)\b`)},
+	// How a control behaves is a state transition, not a layout property.
+	// "Interact with important controls", "the menu opens", and "verify that
+	// it behaves correctly" require an act→observe→assert sequence; a geometry
+	// or appearance check can pass while the click does nothing.
+	{contract.ObserveInteraction, regexp.MustCompile(`(?i)\b(?:interact(?:s|ed|ing)?\s+with|` +
+		`click(?:s|ed|ing)?\s+(?:the|a|an|each|important|every)\b[^.]{0,40}\b(?:control|button|link|menu|tab|toggle)|` +
+		`(?:menu|nav|navbar|panel|toggle|tab)\b[^.]{0,40}\b(?:opens|closes|expands|collapses|switches)|` +
+		`(?:ui|interface|redesign|layout|page|site|menu|button|control)\b[^.]{0,40}\bbehav(?:e|es|ed|ing)\s+(?:correctly|as\s+expected)|` +
+		`state\s+transition)\b`)},
 }
 
 // requirementObservation returns the observation class a requirement already
@@ -1566,6 +1576,14 @@ func extractPathTargets(text string, commandSpans [][2]int, semantic map[string]
 		if !strings.Contains(value, "/") && !looksLikeFile(value) {
 			continue
 		}
+		// A slash compound whose every segment is an all-caps acronym is a
+		// concept pair, not a filesystem coordinate. "FUZZ/BUILD" and
+		// "HTML/CSS/JS" name modes and technologies; treating them as target
+		// paths made the completion contract demand files that cannot exist
+		// and scoped a redesign away from the site's own source files.
+		if allCapsCompound(value) {
+			continue
+		}
 		if !literalPathTarget(text, match[0], match[1], value) {
 			continue
 		}
@@ -1660,6 +1678,32 @@ var pathCuePrepositions = map[string]bool{
 var pathDeterminers = map[string]bool{
 	"the": true, "a": true, "an": true, "this": true, "that": true,
 	"these": true, "those": true, "our": true, "its": true, "your": true,
+}
+
+// allCapsCompound reports a slash-separated token whose every segment is an
+// all-caps acronym of at least two letters ("FUZZ/BUILD", "HTML/CSS/JS").
+//
+// The path extractor cannot know the workspace, so it needs a shape test: a
+// real repository coordinate almost always carries a lowercase segment or a
+// file extension. A pure acronym compound names modes, protocols, or
+// technologies in prose, and a path target built from it can never be
+// satisfied.
+func allCapsCompound(value string) bool {
+	if !strings.Contains(value, "/") || looksLikeFile(value) {
+		return false
+	}
+	for _, segment := range strings.Split(value, "/") {
+		segment = strings.TrimSpace(segment)
+		if len(segment) < 2 {
+			return false
+		}
+		for _, r := range segment {
+			if r < 'A' || r > 'Z' {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // literalPathTarget reports whether a slash token is a filesystem coordinate

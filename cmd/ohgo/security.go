@@ -61,7 +61,7 @@ func operationForCapability(cap security.Capability) (workspace.Operation, bool)
 		// Reading external knowledge observes a remote resource. It is not a
 		// repository read, but it consumes the same read authority today.
 		return workspace.OpRead, true
-	case security.CapabilityExternalMCPExecute:
+	case security.CapabilityExternalMCPExecute, security.CapabilityExternalBrowserExecute:
 		// Execution outside the workspace is execution, not a repository
 		// write. FUZZ and BUILD may run it after approval; ASK may not.
 		return workspace.OpExec, true
@@ -902,7 +902,7 @@ func approvalFor(decision security.Decision, preview agent.MutationPreview) agen
 		tier = agent.TierWrite
 	case security.CapabilityExec:
 		tier = agent.TierExec
-	case security.CapabilityExternalMCPExecute:
+	case security.CapabilityExternalMCPExecute, security.CapabilityExternalBrowserExecute:
 		tier = agent.TierExec
 	case security.CapabilityExternalMCPMutate, security.CapabilityExternalBrowserMutate:
 		tier = agent.TierWrite
@@ -1029,7 +1029,8 @@ func scopeFor(cap security.Capability, root string, args map[string]any) securit
 			server = "any"
 		}
 		return security.ExternalScope("mcp:"+server, "mcp:"+server)
-	case security.CapabilityExternalBrowserRead, security.CapabilityExternalBrowserMutate:
+	case security.CapabilityExternalBrowserRead, security.CapabilityExternalBrowserExecute,
+		security.CapabilityExternalBrowserMutate:
 		raw := strings.TrimSpace(argString(args, "url"))
 		host := ""
 		if parsed, err := url.Parse(raw); err == nil {
@@ -1083,7 +1084,8 @@ func summarize(cap security.Capability, args map[string]any) string {
 			parts = append(parts, "prompt="+prompt)
 		}
 		return strings.Join(parts, " ")
-	case security.CapabilityExternalBrowserRead, security.CapabilityExternalBrowserMutate:
+	case security.CapabilityExternalBrowserRead, security.CapabilityExternalBrowserExecute,
+		security.CapabilityExternalBrowserMutate:
 		operation := argString(args, "operation")
 		url := argString(args, "url")
 		session := argString(args, "session")

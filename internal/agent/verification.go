@@ -196,6 +196,12 @@ func ObservationClass(observation contract.Observation) VerificationClass {
 		return VerificationMotion
 	case contract.ObserveBehavioral:
 		return VerificationBehavioral
+	case contract.ObserveInteraction:
+		// An interaction is a live behavioural observation; the distinction
+		// from a plain rendering check lives in the verification target's
+		// modality, not in a second class. The completion matcher requires an
+		// interaction-specific target for this observation.
+		return VerificationBehavioral
 	case contract.ObserveVisual:
 		return VerificationVisual
 	case contract.ObserveTest:

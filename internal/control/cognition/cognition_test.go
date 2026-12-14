@@ -731,6 +731,75 @@ func TestCandidatesKeepConfiguredExternalTools(t *testing.T) {
 	}
 }
 
+// A passed browser assertion is a check after the change, exactly like a
+// verify plan. Without verification evidence on the result, the projector
+// refuses to close the loop with "a change was observed but no successful
+// check followed it" and the run stalls despite an observed transition.
+func TestBrowserAssertionSatisfiesPostChangeVerification(t *testing.T) {
+	shape := BuildShape(contract.IntentContract{
+		Kind:         contract.ObjectiveMutation,
+		Objective:    "Redesign the page and verify the interaction in the browser",
+		Verification: []contract.VerificationRequirement{{Kind: contract.VerifyAny}},
+	}, ShapeParams{Authority: "build"})
+
+	mutation := agent.ToolOutcome{
+		CallID: "edit-1", ToolName: "edit",
+		Result: agent.Result{Mutates: true, Details: map[string]any{"path": "styles.css"}},
+	}
+	assertion := agent.ToolOutcome{
+		CallID: "assert-1", ToolName: "browser_live",
+		Result: agent.Result{
+			Text:     "ASSERT PASS text_contains #toast",
+			Verifies: true,
+			Verification: &agent.VerificationEvidence{
+				Check: contract.CheckAny, Class: agent.VerificationBehavioral,
+				Target: agent.TargetIdentity{Kind: "browser", Primary: "#toast", Modality: "state"},
+			},
+		},
+	}
+	execution := SummarizeExecution([]agent.Turn{{Results: []agent.ToolOutcome{mutation, assertion}}})
+	if !execution.VerifiedAfterMutation {
+		t.Fatal("a passing browser assertion did not count as verification after the change")
+	}
+
+	suff := EvaluateSufficiency(shape, NewEvidenceState(), execution, false)
+	if suff.Stage == StageVerify {
+		t.Fatalf("sufficiency still demands verification: %v", suff.Reasons)
+	}
+	if strings.Contains(strings.Join(suff.Reasons, " "), "no successful check") {
+		t.Fatalf("the browser assertion was not credited: %v", suff.Reasons)
+	}
+}
+
+// A live-browser capability is execution-class, so a local layout change
+// keeps it in the action space. Classifying it as external knowledge made the
+// planner withhold it from the BUILD verification workflow.
+func TestCandidatesKeepExecutionClassBrowserForLocalVerification(t *testing.T) {
+	tools := []agent.Tool{
+		testTool{name: "read", tier: agent.TierRead, classes: []agent.ActionClass{agent.ActionObserve}},
+		testTool{name: "browser_live", tier: agent.TierRead, classes: []agent.ActionClass{agent.ActionExecute}},
+	}
+	shape := BuildShape(contract.IntentContract{
+		Kind:      contract.ObjectiveMutation,
+		Objective: "Redesign the page and verify the result in the browser",
+	}, ShapeParams{Authority: "build"})
+	if shape.External.Required {
+		t.Fatal("the test objective must not require web knowledge")
+	}
+	if !shape.NeedsExecution {
+		t.Fatal("the test objective must require execution")
+	}
+	suff := EvaluateSufficiency(shape, NewEvidenceState(), ExecutionState{}, false)
+	set := Candidates(shape, NewEvidenceState(), ExecutionState{}, tools, RepositoryFacts{}, suff)
+	var names []string
+	for _, tool := range set.Tools {
+		names = append(names, tool.Name())
+	}
+	if strings.Join(names, ",") != "read,browser_live" {
+		t.Fatalf("candidates = %v, want read,browser_live for local UI verification", names)
+	}
+}
+
 // Once a repository overview question has the evidence its contract requires,
 // the next request is for the answer: every observation tool is withheld.
 func TestRepositoryOverviewAtStageAnswerWithholdsAllTools(t *testing.T) {

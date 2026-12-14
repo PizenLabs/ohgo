@@ -1022,6 +1022,25 @@ func ClassifyMutations(root string, turns []Turn, intent contract.IntentContract
 		classify(rel, change.Status, "journal")
 	}
 
+	// A path is transient when the journal captured the run, the final diff
+	// does not name it, and it is absent now. A helper file that a tool wrote
+	// and the same run removed leaves no durable workspace change; recording it
+	// as an out-of-scope mutation made a correct redesign unreviewable even
+	// though the final tree matched the requested scope.
+	journalPaths := map[string]bool{}
+	for _, change := range provenance.Changes {
+		if rel, ok := repositoryRelative(root, change.Path); ok {
+			journalPaths[rel] = true
+		}
+	}
+	transient := func(rel string) bool {
+		if !provenance.Captured || journalPaths[rel] {
+			return false
+		}
+		_, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel)))
+		return os.IsNotExist(err)
+	}
+
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
 			if outcome.Result.IsError {
@@ -1043,6 +1062,9 @@ func ClassifyMutations(root string, turns []Turn, intent contract.IntentContract
 				continue
 			}
 			for _, path := range paths {
+				if transient(path) {
+					continue
+				}
 				classify(path, "", "tool")
 			}
 		}

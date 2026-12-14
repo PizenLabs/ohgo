@@ -14,7 +14,7 @@ import (
 func TestFinalizeAnswerPreservesDraftAndReportsUnsupportedClaim(t *testing.T) {
 	turns := []Turn{{Results: []ToolOutcome{
 		claimListing(".", "README.md\npackage.json\nlib\ncomponents\n"),
-		claimRead("README.md", "# andev0x\nA terminal-style personal blog.\n", 20),
+		claimRead("README.md", "# anxng\nA terminal-style personal blog.\n", 20),
 		claimRead("package.json", `{"dependencies":{"next":"16.2.0","react":"19.2.4"}}`, 72),
 		claimRead("lib/post-loader.ts", "export async function loadPostsFromReadmes() {}\n", 201),
 	}}}

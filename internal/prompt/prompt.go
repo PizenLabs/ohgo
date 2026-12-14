@@ -348,6 +348,21 @@ A finding is not authorisation to change code: report the defect and evidence.
 When an established fix needs a repository change, the control plane hands this
 same task to BUILD automatically before the change executes. Propose the change
 with your normal tool call; do not stop to ask for a switch.
+When runtime or UI state is the question, use browser_live: open, observe,
+act, observe again, then assert the expected transition. For a locally served
+site, start the dev server with bash and open its loopback URL; a public page
+requires browser.allowedHosts. Prefer source tools (read, grep, structure)
+for source questions and do not open the browser unnecessarily. A dispatched
+click proves nothing by itself; only an assert against observed state does.
+A failing assert is evidence about the page, not a transient error: inspect
+the handler or observe the node that receives the change instead of
+re-running the identical assert. Capture a screenshot only when visual
+evidence is materially stronger than the structured facts. A screenshot is
+human-review evidence: do not claim you inspected its pixels. When the
+request asks how a control behaves, geometry is not enough: act on the
+observed control, observe the resulting state, and assert the transition.
+An assert after an act is interaction evidence; an assert on an untouched
+page is rendering evidence.
 When the investigation asks for a verdict, call conclude once the required
 entrypoint, reference flow, validation boundary, persistence ordering, and
 bypass-path question are established. Another survey cannot satisfy a verdict.
@@ -389,6 +404,20 @@ height, or position, use the
 check's measure list; never invent a failing min/max bound to discover a value.
 A bash assertion is an observation, not the structured verification evidence
 the completion contract requires.
+Use browser_live when acceptance depends on interaction or a state transition
+the measured check cannot prove: open the served page, observe the control,
+act, observe again, and assert the expected transition. verify measures
+layout, appearance, and motion; it cannot click or type, and a dispatched
+click is not a verified behavior. Start the dev server with bash and open its
+loopback URL; a public page requires browser.allowedHosts. A failing assert
+is evidence about the page: inspect the handler or observe the node that
+receives the change instead of re-running the identical assert. When the
+request asks how a control behaves, geometry is not enough: act on the
+observed control, observe the resulting state, and assert the transition.
+An assert after an act is interaction evidence; an assert on an untouched
+page is rendering evidence. Capture a screenshot only when visual evidence
+is materially stronger than the structured facts. A screenshot is
+human-review evidence: do not claim you inspected its pixels.
 Mutations remain subject to the runtime security policy.`
 	}
 	return ""

@@ -918,6 +918,21 @@ exact host policy, navigation and redirect limits, byte/character/link bounds,
 a session deadline, and a bounded history. Loopback, private, link-local, and
 metadata addresses are blocked by default.
 
+**Live browser** (`browser_live`) drives one persistent headless Chromium
+page: `open` a loopback dev server by default (start it with `bash`, then
+open `http://127.0.0.1:PORT`), bounded `observe` of element facts,
+`click`/`type`/`fill`, `assert` of an expected state transition, and
+`capture` of a screenshot for human review. It is registered in every
+session and starts no process until the first `open`. It is execution-class
+like `verify`, not external-knowledge-class, so BUILD/FUZZ verification sees
+it without the request having to ask for the web. A public page requires
+an `allowedHosts` entry; private and metadata addresses stay refused. Acting
+is execution authority (`external.browser.execute`: FUZZ/BUILD after
+approval, never ASK); a dispatched click proves nothing until `assert`
+passes against observed state, and a passing `assert` is the check the
+runtime counts after the change. `browserPath` overrides the binary.
+See [`docs/architecture/BROWSER_CAPABILITY.md`](docs/architecture/BROWSER_CAPABILITY.md).
+
 ```json
 {
   "browser": {

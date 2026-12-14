@@ -1326,7 +1326,7 @@ func TestAssessGroundingDoesNotRequireACoverageDisclaimer(t *testing.T) {
 	}}}
 	for _, answer := range []string{
 		"This project is a Next.js blog with a terminal UI.",
-		"This is andev0x - Terminal Blog, a Next.js 16 personal developer blog with a terminal-style UI.",
+		"This is anxng - Terminal Blog, a Next.js 16 personal developer blog with a terminal-style UI.",
 		"According to package.json and app/layout.tsx, this project is a Next.js blog.",
 		"This project is a Next.js blog. No tests exist in the inspected scope.",
 	} {

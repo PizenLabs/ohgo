@@ -12,11 +12,11 @@ import (
 // background SGR sequence here would recreate the full-width strip the
 // minimalist contract removes.
 func TestUserPromptAttributionHasNoBackgroundFill(t *testing.T) {
-	lines := userPromptLines("check this project", "andev0x", forcedPalette(), Layout{ContentWidth: 60})
+	lines := userPromptLines("check this project", "anxng", forcedPalette(), Layout{ContentWidth: 60})
 	if len(lines) != 1 {
 		t.Fatalf("prompt rows = %d, want one", len(lines))
 	}
-	if got, want := ansi.Strip(lines[0]), "andev0x › check this project"; got != want {
+	if got, want := ansi.Strip(lines[0]), "anxng › check this project"; got != want {
 		t.Fatalf("prompt = %q, want %q", got, want)
 	}
 	for _, sequence := range []string{"\x1b[48;", "\x1b[49m"} {
@@ -56,11 +56,11 @@ func TestUserPromptAttributionStripsInjectedStyling(t *testing.T) {
 func TestUserPromptWrapHangsUnderAttribution(t *testing.T) {
 	const width = 32
 	text := strings.Repeat("alpha beta gamma ", 6)
-	lines := userPromptLines(text, "andev0x", forcedPalette(), Layout{ContentWidth: width})
+	lines := userPromptLines(text, "anxng", forcedPalette(), Layout{ContentWidth: width})
 	if len(lines) < 2 {
 		t.Fatalf("prompt rows = %d, want a wrapped prompt", len(lines))
 	}
-	prefix := CellWidth("andev0x › ")
+	prefix := CellWidth("anxng › ")
 	indent := strings.Repeat(" ", prefix)
 	for i, line := range lines {
 		if got := CellWidth(line); got > width {
@@ -68,7 +68,7 @@ func TestUserPromptWrapHangsUnderAttribution(t *testing.T) {
 		}
 		plain := ansi.Strip(line)
 		if i == 0 {
-			if !strings.HasPrefix(plain, "andev0x › ") {
+			if !strings.HasPrefix(plain, "anxng › ") {
 				t.Fatalf("first row = %q, want the attribution", plain)
 			}
 			continue
@@ -84,11 +84,11 @@ func TestUserPromptWrapHangsUnderAttribution(t *testing.T) {
 func TestTranscriptPromptRendersConfiguredIdentity(t *testing.T) {
 	state := New()
 	state.Apply(TerminalResized{Width: 80, Height: 24})
-	state.Apply(IdentityUpdated{User: "andev0x"})
+	state.Apply(IdentityUpdated{User: "anxng"})
 	state.Apply(UserSubmitted{Text: "check this project"})
 
 	out := ansi.Strip(Render(state))
-	if !strings.Contains(out, "andev0x › check this project") {
+	if !strings.Contains(out, "anxng › check this project") {
 		t.Fatalf("transcript lacks the configured prompt attribution:\n%s", out)
 	}
 }
@@ -97,7 +97,7 @@ func TestTranscriptPromptRendersConfiguredIdentity(t *testing.T) {
 // paths ever diverge, a resumed prompt looks different from a fresh one.
 func TestLiveUserPromptUsesSameAttribution(t *testing.T) {
 	state := New()
-	state.Status.User = "andev0x"
+	state.Status.User = "anxng"
 	state.Apply(TerminalResized{Width: 60, Height: 20})
 	entry := Entry{Kind: EntryUser, UserText: "same projection"}
 	pal := DarkPalette()

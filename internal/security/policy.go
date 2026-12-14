@@ -157,6 +157,7 @@ func guard(d Decision, rule, reason string) Decision {
 func guardedCapability(c Capability) bool {
 	switch c {
 	case CapabilityWrite, CapabilityExec, CapabilityExternalMCPExecute,
+		CapabilityExternalBrowserExecute,
 		CapabilityExternalMCPMutate, CapabilityExternalBrowserMutate:
 		return true
 	}

@@ -259,6 +259,14 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 			if outcome.Result.Verifies && !outcome.Result.IsError {
 				actionSucceeded = true
 			}
+			if browserInteractionProgress(outcome) {
+				// A dispatched interaction or a first-time assertion failure is
+				// new runtime evidence: the page state may have moved, or the
+				// hypothesis just learned why it did not. Only an identical
+				// repeated failure is not progress; the tool counts that
+				// repetition itself.
+				advanced = true
+			}
 			if outcome.Result.IsError {
 				// A refused answer plan is the publication protocol's explicit
 				// blocker: it names the missing observation and the permitted
@@ -314,6 +322,25 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 	tracker.missing = strings.Join(suff.Missing, "\x00")
 	tracker.kind = suff.Kind
 	return activity
+}
+
+// browserInteractionProgress reports a live-browser outcome that advanced the
+// investigation: a dispatched act, or an assert failure the tool has not
+// already observed identically. The tool publishes the repeat count in
+// Details; a second identical failure cannot change the next decision, so it
+// must not keep the run alive forever.
+func browserInteractionProgress(outcome agent.ToolOutcome) bool {
+	if outcome.ToolName != "browser_live" || outcome.Refused() {
+		return false
+	}
+	details := detailsMap(outcome.Result.Details)
+	switch detailString(details, "operation") {
+	case "act":
+		return !outcome.Result.IsError
+	case "assert":
+		return outcome.Result.IsError && detailInt(details, "repeat") <= 1
+	}
+	return false
 }
 
 // mutationAction reports whether one outcome attempted to change the

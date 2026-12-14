@@ -138,6 +138,15 @@ func externalTools(settings config.Settings, root string, runtime *mcpRuntime) [
 	if settings.Browser != nil {
 		out = append(out, tools.NewBrowserTool(browserConfigFromSettings(*settings.Browser)))
 	}
+	// The live browser is always offered. Registering it starts no process,
+	// and its default policy (loopback dev servers only) is already the safe
+	// case; a public page still needs an explicit allowlist entry. The GET
+	// browser stays opt-in because it has no comparable safe default.
+	browser := config.BrowserSettings{}
+	if settings.Browser != nil {
+		browser = *settings.Browser
+	}
+	out = append(out, tools.NewLiveBrowserTool(liveBrowserConfigFromSettings(browser)))
 	return out
 }
 
@@ -261,7 +270,22 @@ func browserConfigFromSettings(settings config.BrowserSettings) tools.BrowserCon
 		SessionTTL:     seconds(settings.SessionTTLSeconds),
 		MaxSessions:    settings.MaxSessions,
 		RequestTimeout: seconds(settings.TimeoutSeconds),
+		AllowLoopback:  settings.AllowLoopback,
 	}
+}
+
+// liveBrowserConfigFromSettings converts live browser bounds. Registration
+// is unconditional (it starts no process); without an allowlist the provider
+// accepts loopback dev servers only.
+func liveBrowserConfigFromSettings(settings config.BrowserSettings) tools.LiveBrowserConfig {
+	cfg := tools.LiveBrowserConfig{
+		AllowedHosts: settings.AllowedHosts,
+		BrowserPath:  settings.BrowserPath,
+	}
+	if settings.Headed != nil {
+		cfg.Headed = *settings.Headed
+	}
+	return cfg
 }
 
 // seconds converts a configured second count into a duration. Zero means the

@@ -1304,9 +1304,29 @@ func dropUnresolvedSemanticTargets(evidence StructuralEvidence, unresolved map[s
 // rendered loop. Completion matching on kind alone let a build certify a
 // behavioural outcome.
 type verificationNeed struct {
-	scope string
-	check contract.VerificationCheck
-	class VerificationClass
+	scope       string
+	check       contract.VerificationCheck
+	class       VerificationClass
+	observation contract.Observation
+}
+
+// requirementNeedsInteraction reports the one observation that ordinary
+// rendered checks cannot establish. Geometry and appearance prove what the
+// page looks like, never that a control performed its transition.
+func requirementNeedsInteraction(need verificationNeed) bool {
+	return need.observation == contract.ObserveInteraction
+}
+
+// recordProvesInteraction reports a live browser state transition: the
+// browser tool marks an assertion after a dispatched interaction with the
+// "interaction" modality. A page, geometry, motion, or appearance observation
+// on the same selector is a different subject.
+func recordProvesInteraction(evidence *VerificationEvidence) bool {
+	if evidence == nil {
+		return false
+	}
+	target := evidence.Target
+	return target.Kind == "browser" && target.Modality == "interaction"
 }
 
 // unmeasurableObservation returns a required observation no capability in
@@ -1423,8 +1443,9 @@ func AssessBehavior(intent contract.IntentContract, snapshot *TargetSnapshot, ev
 	var needs []verificationNeed
 	for _, requirement := range measurableRequirements(intent.Verification) {
 		need := verificationNeed{
-			check: requirement.EffectiveCheck(),
-			class: ObservationClass(requirement.Observation),
+			check:       requirement.EffectiveCheck(),
+			class:       ObservationClass(requirement.Observation),
+			observation: requirement.Observation,
 		}
 		if requirement.Kind == contract.VerifyScope {
 			need.scope = requirement.Scope
@@ -1470,6 +1491,9 @@ func AssessBehavior(intent contract.IntentContract, snapshot *TargetSnapshot, ev
 				// requirement accepts any successful check.
 				if need.class != VerificationStatic &&
 					!record.evidence.EffectiveClass().CoversClass(need.class) {
+					continue
+				}
+				if requirementNeedsInteraction(need) && !recordProvesInteraction(record.evidence) {
 					continue
 				}
 				if scope == "" || record.evidence.Covers(scope) {

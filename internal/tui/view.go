@@ -2702,6 +2702,11 @@ func renderToolAt(sb *strings.Builder, tool *ToolEntry, pal *Palette, layout Lay
 	// The hint width is reserved up front so the whole row stays bounded.
 	if status != ToolRunning && status != ToolPending {
 		outcome := collapsedOutcome(tool)
+		if label := browserOutcomeLabel(tool.Browser); label != "" {
+			// The card below elaborates this line; repeating the same
+			// observed/expected pair on two rows would read as two facts.
+			outcome = label
+		}
 		hint := ""
 		// Ctrl+O targets the latest expandable block, so the affordance
 		// belongs on the last call of the run rather than repeated under
@@ -2736,6 +2741,20 @@ func renderToolAt(sb *strings.Builder, tool *ToolEntry, pal *Palette, layout Lay
 			// empty then, but the expansion affordance must still be visible
 			// or the diff would be unreachable.
 			sb.WriteString(pal.Muted.Render(TruncateToWidth(hint, width)) + "\n")
+		}
+	}
+
+	// A browser result carries the evidence a one-line outcome cannot: the
+	// observed value, the state transition, or the capture file. The card is
+	// bounded, and it renders only for a standalone call; a batch member keeps
+	// the tree compact, and the same Details stay reachable by expanding it.
+	if status != ToolRunning && status != ToolPending && tool.Browser != nil {
+		budget := width - 5
+		if budget < 1 {
+			budget = 1
+		}
+		for _, line := range browserEvidenceLines(tool.Browser, budget) {
+			sb.WriteString("     " + pal.Muted.Render(line) + "\n")
 		}
 	}
 

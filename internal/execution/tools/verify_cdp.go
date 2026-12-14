@@ -32,6 +32,79 @@ const (
 	cdpWebSocketGUID   = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 )
 
+// headlessBrowser owns one launched Chromium process and the goroutine
+// reaping it. The geometry probe uses it for one shot; the live browser
+// provider holds it for a session. One launcher, two lifetimes.
+type headlessBrowser struct {
+	cmd     *exec.Cmd
+	exited  chan struct{}
+	stderr  *boundedOutput
+	waitMu  sync.Mutex
+	waitErr error
+}
+
+// startHeadlessBrowser launches an isolated headless Chromium against a fresh
+// profile in dir, listening on an ephemeral DevTools port. It is the
+// measurement path: verify never shows a window.
+func startHeadlessBrowser(ctx context.Context, binary, dir string) (*headlessBrowser, error) {
+	return startBrowser(ctx, binary, dir, true)
+}
+
+// startBrowser launches one isolated Chromium. headless=false creates a real
+// window the human can inspect; the live provider uses that so the session is
+// visible, while verify keeps the measurement path headless. The process,
+// profile isolation, DevTools port, and lifecycle are identical either way.
+func startBrowser(ctx context.Context, binary, dir string, headless bool) (*headlessBrowser, error) {
+	args := []string{
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--disable-extensions",
+		"--disable-background-networking",
+		"--disk-cache-size=0",
+		"--media-cache-size=0",
+		"--hide-scrollbars",
+		"--force-device-scale-factor=1",
+		"--remote-debugging-port=0",
+		"--remote-debugging-address=127.0.0.1",
+		"--user-data-dir=" + dir,
+		"about:blank",
+	}
+	if headless {
+		args = append([]string{"--headless", "--disable-gpu"}, args...)
+	}
+	if os.Getenv("OHGO_BROWSER_NO_SANDBOX") == "1" {
+		args = append([]string{"--no-sandbox"}, args...)
+	}
+	cmd := exec.CommandContext(ctx, binary, args...)
+	sandbox.Configure(cmd)
+	stderr := newBoundedOutput(verifyEvidenceTailBytes * 2)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	browser := &headlessBrowser{cmd: cmd, exited: make(chan struct{}), stderr: stderr}
+	go func() {
+		err := cmd.Wait()
+		browser.waitMu.Lock()
+		browser.waitErr = err
+		browser.waitMu.Unlock()
+		close(browser.exited)
+	}()
+	return browser, nil
+}
+
+// port waits for the DevTools port Chromium writes into its profile.
+func (b *headlessBrowser) port(ctx context.Context, dir string) (int, error) {
+	return waitDevToolsPort(ctx, dir, b.exited, &b.waitMu, &b.waitErr)
+}
+
+// kill terminates the process and waits for the reaper.
+func (b *headlessBrowser) kill() {
+	_ = sandbox.Kill(b.cmd)
+	<-b.exited
+}
+
 // runHeadlessGeometry launches one isolated headless browser, emulates the
 // requested viewport through the DevTools protocol, and returns the measured
 // rects plus visible page text. Emulation is required because the headless CLI
@@ -48,57 +121,15 @@ func runHeadlessGeometry(ctx context.Context, binary, rawURL string, viewport ve
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 
-	args := []string{
-		"--headless",
-		"--disable-gpu",
-		"--no-first-run",
-		"--no-default-browser-check",
-		"--disable-extensions",
-		"--disable-background-networking",
-		// Each probe already gets a fresh --user-data-dir, so it starts with
-		// no HTTP cache. Zero-sized caches make that boundary explicit and
-		// stop a browser build that reuses a profile path from serving stale
-		// assets to a verification check.
-		"--disk-cache-size=0",
-		"--media-cache-size=0",
-		"--hide-scrollbars",
-		"--force-device-scale-factor=1",
-		"--remote-debugging-port=0",
-		"--remote-debugging-address=127.0.0.1",
-		"--user-data-dir=" + dir,
-		"about:blank",
-	}
-	if os.Getenv("OHGO_BROWSER_NO_SANDBOX") == "1" {
-		args = append([]string{"--no-sandbox"}, args...)
-	}
-	cmd := exec.CommandContext(runCtx, binary, args...)
-	sandbox.Configure(cmd)
-	stderr := newBoundedOutput(verifyEvidenceTailBytes * 2)
-	cmd.Stdout = io.Discard
-	cmd.Stderr = stderr
-	if err := cmd.Start(); err != nil {
+	browser, err := startHeadlessBrowser(runCtx, binary, dir)
+	if err != nil {
 		return empty, fmt.Errorf("%w: %v", errGeometryUnsupported, err)
 	}
-	var (
-		waitMu  sync.Mutex
-		waitErr error
-		exited  = make(chan struct{})
-	)
-	go func() {
-		err := cmd.Wait()
-		waitMu.Lock()
-		waitErr = err
-		waitMu.Unlock()
-		close(exited)
-	}()
-	defer func() {
-		_ = sandbox.Kill(cmd)
-		<-exited
-	}()
+	defer browser.kill()
 
-	port, err := waitDevToolsPort(runCtx, dir, exited, &waitMu, &waitErr)
+	port, err := browser.port(runCtx, dir)
 	if err != nil {
-		return empty, fmt.Errorf("%w: %v: %s", errGeometryUnsupported, err, stderr.Tail(verifyEvidenceTailBytes))
+		return empty, fmt.Errorf("%w: %v: %s", errGeometryUnsupported, err, browser.stderr.Tail(verifyEvidenceTailBytes))
 	}
 	wsURL, err := newCDPTarget(runCtx, port)
 	if err != nil {

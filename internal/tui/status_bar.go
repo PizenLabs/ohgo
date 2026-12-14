@@ -72,6 +72,7 @@ const (
 	statusKindTurn      statusKind = "turn"
 	statusKindWorkspace statusKind = "workspace"
 	statusKindAutonomy  statusKind = "autonomy"
+	statusKindBrowser   statusKind = "browser"
 	statusKindAction    statusKind = "action"
 	statusKindNotice    statusKind = "notice"
 )
@@ -221,9 +222,43 @@ func projectStatusBarFor(state State, surface statusSurface) statusBarProjection
 	if strings.EqualFold(strings.TrimSpace(state.Status.Autonomy), "adaptive") {
 		add(newStatusItem(statusKindAutonomy, "adaptive", statusPriorityWorkspace, statusToneNeutral))
 	}
+	if item := browserStatusItem(state); item.visible {
+		add(item)
+	}
 
 	p.actions = statusActionItems(state, surface)
 	return p
+}
+
+// browserStatusItem names the one live browser session the host published.
+// It is a status fact, not a dashboard: host:port, whether a window exists,
+// and nothing else. A headless session is labelled because the human cannot
+// see it; hiding that would make /browser fail without explanation.
+func browserStatusItem(state State) statusItem {
+	if !state.Browser.Active {
+		return statusItem{}
+	}
+	label := "BROWSER ● LIVE"
+	if host := browserSessionHost(state.Browser.URL); host != "" {
+		label += " " + host
+	}
+	if !state.Browser.Headed {
+		label += " · headless"
+	}
+	return newStatusItem(statusKindBrowser, label, statusPriorityWorkspace, statusToneNeutral)
+}
+
+// browserSessionHost strips the scheme and path so the footer shows the dev
+// server the session is driving, not a full URL the width would truncate.
+func browserSessionHost(raw string) string {
+	value := strings.TrimSpace(raw)
+	for _, prefix := range []string{"http://", "https://"} {
+		value = strings.TrimPrefix(value, prefix)
+	}
+	if index := strings.IndexAny(value, "/?#"); index >= 0 {
+		value = value[:index]
+	}
+	return sanitizeInline(value)
 }
 
 // workspaceStatusItem projects repository identity: shortened path, active
@@ -275,6 +310,11 @@ func statusActionItems(state State, surface statusSurface) []statusItem {
 	// mode the terminal's scrollback is the viewport, so the hint would be a
 	// lie there.
 	scrolled := surface == statusSurfaceCanvas && state.Scroll > 0 && !state.Follow
+	if state.Browser.Active {
+		// The command is the affordance: it focuses the existing window and
+		// works even while a turn runs. It never starts a browser.
+		add("/browser view")
+	}
 
 	if state.Status.Busy {
 		// Cancel outranks every other key while a turn owns the runtime.

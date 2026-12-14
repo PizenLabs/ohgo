@@ -197,6 +197,39 @@ func TestBoundedTimingLimitationIsNotWithdrawn(t *testing.T) {
 	}
 }
 
+// A report section titled "Performance" that accounts for the run is not a
+// claim about the artifact's timing. The acceptance report format requires
+// that heading; auditing the heading itself withheld a truthful report.
+func TestReportAccountingHeadingIsNotAPerformanceClaim(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{
+		mutationTurn(),
+		classedVerification(VerificationMotion, contract.CheckAny),
+	}
+	answer := "The verification observed that .eyebrow__line moved across sampled frames; timing was not measured.\n\n" +
+		"### Performance and efficiency\n\n" +
+		"- browser calls: 6\n- elapsed time: 4.5s\n- unnecessary calls observed: 0"
+	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("run accounting was audited as a performance claim: %+v", assessment)
+	}
+}
+
+// The evaluated form is still a claim: an unmeasured "performance is good"
+// must not publish. Narrowing the heading does not narrow the assertion.
+func TestEvaluatedPerformanceClaimStillNeedsReview(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{
+		mutationTurn(),
+		classedVerification(VerificationMotion, contract.CheckAny),
+	}
+	if assessment := AssessVerificationClaims(intent, turns, "The page performance is good."); assessment.Pass() {
+		t.Fatal("an evaluated performance claim published without a measurement")
+	}
+	if assessment := AssessVerificationClaims(intent, turns, "The change improved performance."); assessment.Pass() {
+		t.Fatal("an improved-performance claim published without a measurement")
+	}
+}
+
 // "Play" in the playing phase or the play control is not animation. The bare
 // verb used to require a motion sample, so a valid input-transport answer that
 // said "when play is enabled" was withheld.

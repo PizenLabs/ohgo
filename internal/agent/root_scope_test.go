@@ -12,7 +12,7 @@ import (
 func TestRootScopedAbsenceIsSupportedByRootListing(t *testing.T) {
 	turns := []Turn{{Results: []ToolOutcome{
 		claimListing(".", ".gitignore\napp/\ncomponents/\ncontent/\ndocs/\nlib/\npackage.json\n"),
-		claimRead("package.json", `{"name":"andev0x"}`, 92),
+		claimRead("package.json", `{"name":"anxng"}`, 92),
 	}}}
 	answer := "No README at repo root (docs live in docs/requirement.md)."
 
@@ -29,7 +29,7 @@ func TestRootScopedAbsenceIsSupportedByRootListing(t *testing.T) {
 func TestRepositoryWideAbsenceStillRequiresCoverage(t *testing.T) {
 	turns := []Turn{{Results: []ToolOutcome{
 		claimListing(".", ".gitignore\napp/\ncomponents/\ncontent/\ndocs/\nlib/\npackage.json\n"),
-		claimRead("package.json", `{"name":"andev0x"}`, 92),
+		claimRead("package.json", `{"name":"anxng"}`, 92),
 	}}}
 	answer := "There is no README anywhere in the repository."
 
@@ -65,7 +65,7 @@ func TestRootMentionDoesNotWeakenRepositoryScope(t *testing.T) {
 // The review detail names the subject so the model can see what is unproven.
 func TestRootScopeReviewDetailNamesTheSubject(t *testing.T) {
 	turns := []Turn{{Results: []ToolOutcome{
-		claimRead("package.json", `{"name":"andev0x"}`, 92),
+		claimRead("package.json", `{"name":"anxng"}`, 92),
 	}}}
 	reason := strings.ToLower(AssessGrounding(claimContract(), turns, "There is no README in the repository.").Reason())
 	if !strings.Contains(reason, "readme") {
