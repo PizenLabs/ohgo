@@ -18,7 +18,7 @@ func TestCitedPathRequiresSourceObservation(t *testing.T) {
 		claimRead("app/page.tsx", "export default function HomePage() { return null }\n", 14),
 	}}}
 	answer := strings.Join([]string{
-		"andev0x is a personal blog built as a Next.js 16 static site.",
+		"anxng is a personal blog built as a Next.js 16 static site.",
 		"State: Zustand (store/ui.ts) for UI mode and selection.",
 		"Search: FlexSearch with a build-time prebuilt index (lib/search.ts, lib/content.ts).",
 	}, "\n\n")

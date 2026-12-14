@@ -393,7 +393,7 @@ func TestAnswerObjectiveRejectsDefectVerdict(t *testing.T) {
 	shape := conclusionShape("Analyze this project and explain what it is about.")
 	evidence := NewEvidenceState()
 	evidence.ObserveTurns(shape, []agent.Turn{
-		readTurn("read-1", "README.md", "# andev0x\nA terminal blog.\n"),
+		readTurn("read-1", "README.md", "# anxng\nA terminal blog.\n"),
 		conclusionTurn("conclude-safe", "SAFE", "the project is a Next.js blog", ""),
 	})
 	if _, ok := evidence.latestConclusion(); ok {
@@ -430,7 +430,7 @@ func TestAnswerObjectiveAcceptsAnsweredOutcome(t *testing.T) {
 	shape := conclusionShape("Analyze this project and explain what it is about.")
 	evidence := NewEvidenceState()
 	evidence.ObserveTurns(shape, []agent.Turn{
-		readTurn("read-1", "README.md", "# andev0x\nA terminal blog.\n"),
+		readTurn("read-1", "README.md", "# anxng\nA terminal blog.\n"),
 		conclusionTurn("conclude-answered", "ANSWERED", "the entrypoint loads Markdown posts", ""),
 	})
 	latest, ok := evidence.latestConclusion()
@@ -461,7 +461,7 @@ func TestPartialAnswerKeepsGapsWithoutReopeningTheConclusion(t *testing.T) {
 	shape := conclusionShape("Analyze this project and explain what it is about.")
 	evidence := NewEvidenceState()
 	evidence.ObserveTurns(shape, []agent.Turn{
-		readTurn("read-1", "README.md", "# andev0x\nA terminal blog.\n"),
+		readTurn("read-1", "README.md", "# anxng\nA terminal blog.\n"),
 		conclusionTurn("conclude-partial", "PARTIAL",
 			"the entrypoint loads Markdown posts", "StockReserver.Reserve was not read"),
 	})
@@ -484,7 +484,7 @@ func TestAnsweredWithNamedGapRemainsProvisional(t *testing.T) {
 	shape := conclusionShape("Analyze this project and explain what it is about.")
 	evidence := NewEvidenceState()
 	evidence.ObserveTurns(shape, []agent.Turn{
-		readTurn("read-1", "README.md", "# andev0x\nA terminal blog.\n"),
+		readTurn("read-1", "README.md", "# anxng\nA terminal blog.\n"),
 		conclusionTurn("conclude-answered-gap", "ANSWERED",
 			"the entrypoint loads Markdown posts", "StockReserver.Reserve was not read"),
 	})

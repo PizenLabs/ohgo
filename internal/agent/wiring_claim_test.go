@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-const nextManifest = `{"name":"andev0x","dependencies":{"next":"16.2.4","react":"^19","flexsearch":"^0.8.212","zustand":"^5.0.13","next-themes":"^0.4.6","shiki":"^4.0.2"}}`
+const nextManifest = `{"name":"anxng","dependencies":{"next":"16.2.4","react":"^19","flexsearch":"^0.8.212","zustand":"^5.0.13","next-themes":"^0.4.6","shiki":"^4.0.2"}}`
 
 // Session 298: a manifest-only survey wrote a stack table with "FlexSearch with
 // a build-time prebuilt index". The dependency is declared, the mechanism was
