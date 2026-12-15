@@ -42,6 +42,11 @@ const (
 	// PickerTasks resumes a resumable durable task. Choosing attaches the
 	// selected task to the current session.
 	PickerTasks = "tasks"
+	// PickerAmbiguousTask resolves a continuation that several resumable tasks
+	// matched. Choosing a task resumes it and runs the pending prompt; choosing
+	// the new-task row starts that same prompt as a fresh task. Esc closes the
+	// picker and restores the prompt to the composer.
+	PickerAmbiguousTask = "ambiguous-task"
 	// PickerMCP manages MCP server enablement. Space stages a change and
 	// Enter applies it; no network work happens while navigating.
 	PickerMCP = "mcp"
@@ -64,6 +69,11 @@ const (
 	// newSessionCustomValue uses the text typed into the filter line. An empty
 	// line falls back to auto rather than creating an unnamed custom session.
 	newSessionCustomValue = "custom"
+
+	// ambiguousNewTaskValue selects the "start a new task" row of the
+	// ambiguous-continuation picker. It cannot collide with a task id because
+	// task ids are generated with a "task-" prefix.
+	ambiguousNewTaskValue = "new-task"
 )
 
 // PickerItem is one choice in a selection overlay.
