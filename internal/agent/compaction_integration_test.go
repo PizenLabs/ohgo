@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 	"github.com/PizenLabs/ohgo/internal/provider/catalog"
 	"strings"
@@ -166,5 +167,92 @@ func TestSetCompactHookRoutesCompactionReports(t *testing.T) {
 	}
 	if len(reports) != 1 {
 		t.Fatalf("reports = %d after silencing, want still 1", len(reports))
+	}
+}
+
+// A long turn on a large-window model can compact evidence several times.
+// The per-run overflow attempt bound must not turn a healthy proactive
+// compaction into ErrContextOverflow, and Context must return the compacted
+// conversation so the host does not resurrect the old payloads.
+func TestLoopProactivelyCompactsAcceptedEvidenceRepeatedly(t *testing.T) {
+	const calls = 5
+	messages := make([]ai.AssistantMessage, 0, calls+1)
+	for i := range calls {
+		messages = append(messages, ai.AssistantMessage{
+			Content: []ai.ContentBlock{ai.ToolCall{
+				ID: fmt.Sprintf("call-%d", i), Name: "read",
+				Arguments: map[string]any{"value": fmt.Sprintf("p%d", i)},
+			}},
+			StopReason: ai.StopToolUse,
+		})
+	}
+	messages = append(messages, ai.AssistantMessage{
+		Content:    []ai.ContentBlock{ai.TextContent{Text: "finished"}},
+		StopReason: ai.StopEndTurn,
+	})
+	streamFn, requests := scriptedStream(messages...)
+	tool := newScriptedTool("read", strings.Repeat("payload ", 300))
+	loop, err := New(Config{
+		Model:     ai.Model{ID: "large", Provider: "p", ContextWindow: 1 << 20},
+		Stream:    streamFn,
+		Tools:     []Tool{tool},
+		MaxTokens: 128,
+		MaxTurns:  calls + 2,
+		Compaction: Compaction{
+			Enabled: true, Strategy: StrategySummarize,
+			ThresholdPercent: 80, MaxContextTokens: 300,
+			KeepRecent: 1, MaxAttempts: 2,
+		},
+		Summarize: func(context.Context, []Message) (string, error) {
+			return "unused semantic summary", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	projection := ContextProjection{
+		Authority: "BUILD · mutation permitted",
+		Objective: "inspect five accepted observations",
+		Blocks:    []string{"Status: RUNNING", "Next action: answer from accepted evidence"},
+	}
+	loop.SetCompactionProjection(func() (ContextProjection, bool) { return projection, true })
+	var compactions int
+	loop.SetCompactHook(func(result CompactResult) {
+		compactions++
+		if result.Mode != ModeReconstructed {
+			t.Fatalf("compaction mode = %q, want reconstructed", result.Mode)
+		}
+	})
+	if _, err := loop.Run(context.Background(), []Message{UserMessage{Text: "inspect"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if compactions < 3 {
+		t.Fatalf("compactions = %d, want repeated evidence compaction across the long turn", compactions)
+	}
+	if got := len(requests()); got != calls+1 {
+		t.Fatalf("provider requests = %d, want %d", got, calls+1)
+	}
+	context := loop.Context()
+	if len(context) == 0 {
+		t.Fatal("Context returned no conversation after Run")
+	}
+	var parts []string
+	for _, message := range context {
+		switch typed := message.(type) {
+		case UserMessage:
+			parts = append(parts, typed.Text)
+		case AssistantMessage:
+			parts = append(parts, typed.Message.Text())
+		case ToolResultMessage:
+			parts = append(parts, typed.Text())
+		}
+	}
+	joined := strings.Join(parts, "\n")
+	if !strings.Contains(joined, "Authoritative task state") ||
+		!strings.Contains(joined, "inspect five accepted observations") {
+		t.Fatalf("Context lost the durable projection after compaction:\n%s", joined)
+	}
+	if strings.Contains(joined, "p0") {
+		t.Fatalf("Context resurrected a compacted early observation:\n%s", joined)
 	}
 }

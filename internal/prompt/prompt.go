@@ -117,6 +117,9 @@ Guidelines:
   image conversion as a substitute.
 - A moving row with "no gap" needs sampled coverage: verify motion with cover
   set to the viewport and items set to the cards, not only a cycle.
+- To verify a removed or disabled animation, set motion.expect to "absent" on
+  the element: static is the passing outcome. If the animated element itself
+  was removed, assert the selector absent with browser_live instead.
 - An edge, fade, border, shadow, or color change needs an appearance assertion:
   geometry proves where the box is, not how its surface looks. A behavioral
   browser check alone does not establish the appearance.
@@ -362,7 +365,10 @@ human-review evidence: do not claim you inspected its pixels. When the
 request asks how a control behaves, geometry is not enough: act on the
 observed control, observe the resulting state, and assert the transition.
 An assert after an act is interaction evidence; an assert on an untouched
-page is rendering evidence.
+page is rendering evidence. To verify persistence across a reload, act on the
+control, re-open the same URL (a fresh document load), then observe or assert
+the restored state; a state observed only before navigation is not persistence
+evidence.
 When the investigation asks for a verdict, call conclude once the required
 entrypoint, reference flow, validation boundary, persistence ordering, and
 bypass-path question are established. Another survey cannot satisfy a verdict.
@@ -393,7 +399,9 @@ assertions at the viewport widths that must hold; rendered text alone cannot
 prove alignment or containment. For an animation, motion, or loop change, add
 motion sampling to that browser check and set repeat to the element that
 repeats: the check then measures the timeline and the cycle advance instead of
-trusting a single snapshot. For an edge, fade, border, shadow, color, or other
+trusting a single snapshot. For a removed or static animation, set motion.expect
+to "absent" rather than sampling an animation that should not exist; if the
+element itself was removed, assert its selector absent with browser_live. For an edge, fade, border, shadow, color, or other
 appearance change, add appearance assertions to that browser check: a geometry
 or text check proves the page ran, not how the surface looked. A plain
 appearance request may complete with a limited proof when no appearance check
@@ -415,7 +423,10 @@ receives the change instead of re-running the identical assert. When the
 request asks how a control behaves, geometry is not enough: act on the
 observed control, observe the resulting state, and assert the transition.
 An assert after an act is interaction evidence; an assert on an untouched
-page is rendering evidence. Capture a screenshot only when visual evidence
+page is rendering evidence. To verify persistence across a reload, act on the
+control, re-open the same URL (a fresh document load), then observe or assert
+the restored state; a state observed only before navigation is not persistence
+evidence. Capture a screenshot only when visual evidence
 is materially stronger than the structured facts. A screenshot is
 human-review evidence: do not claim you inspected its pixels.
 Mutations remain subject to the runtime security policy.`

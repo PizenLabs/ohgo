@@ -616,6 +616,9 @@ func compactionFromSettings(settings config.Settings) agent.Compaction {
 	if settings.Compaction.ThresholdPercent != nil {
 		c.ThresholdPercent = *settings.Compaction.ThresholdPercent
 	}
+	if settings.Compaction.MaxContextTokens != nil {
+		c.MaxContextTokens = *settings.Compaction.MaxContextTokens
+	}
 	if settings.Compaction.KeepRecentToolResults != nil {
 		c.KeepRecentToolResults = *settings.Compaction.KeepRecentToolResults
 	}

@@ -223,6 +223,13 @@ var loopClaimPattern = regexp.MustCompile(
 		`continuously|endlessly|non-?stop|closed[\s-]+loop|` +
 		`wraps?\s+around)\b`)
 
+// motionRemovalPattern names a removal of a motion effect: the expected
+// outcome is a static element, which a motion absence observation supports
+// instead of a measured cycle.
+var motionRemovalPattern = regexp.MustCompile(
+	`(?i)\b(?:remov(?:e|ed|es|ing)|disabl(?:e|ed|es|ing)|delet(?:e|ed|es|ing)|` +
+		`eliminat(?:e|ed|es|ing)|strip(?:ped|s|ping)?|drop(?:ped|s|ping)?|clear(?:ed|s|ing)?)\b`)
+
 // codeLoopPattern names a program loop, not an animation loop. A game loop,
 // event loop, or "loop over the files" is implementation work; requiring a
 // sampled visual cycle for it withheld a completed game answer.
@@ -424,9 +431,13 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 		// is read as a rendered-page observation.
 		prose := stripInlineCode(sentence)
 		rendering := !caveat && patternAffirmed(prose, runtimeRenderingPattern)
-		motion := !caveat && motionClaim(prose)
+		plainMotion := !caveat && motionClaim(prose)
+		removalMotion := !caveat && motionRemovalPattern.MatchString(prose) &&
+			!codeLoopPattern.MatchString(prose) &&
+			(patternAffirmed(prose, loopClaimPattern) || plainMotion)
+		motion := plainMotion || removalMotion
 		coverage := !caveat && gapClaimPattern.MatchString(prose)
-		loop := !caveat && !codeLoopPattern.MatchString(prose) &&
+		loop := !caveat && !codeLoopPattern.MatchString(prose) && !removalMotion &&
 			(patternAffirmed(prose, loopClaimPattern) ||
 				(motion && patternAffirmed(prose, seamClaimPattern)))
 		implementationSmooth := implementationClaimPattern.MatchString(prose) &&
@@ -527,6 +538,13 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 					"or state the claim as unverified"
 				detail = "the answer claims motion (%q) but no check sampled the animation; " +
 					"a rendered snapshot or a static assertion cannot establish movement"
+				if removalMotion {
+					requirement = "a motion absence observation"
+					action = "run a browser verify motion check with motion.expect set to absent on the element, " +
+						"or state the removal as unverified"
+					detail = "the answer claims an animation was removed (%q) but no motion check observed the element static; " +
+						"a source edit or static assertion cannot establish the absence"
+				}
 			} else {
 				continue
 			}

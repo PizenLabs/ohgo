@@ -442,3 +442,54 @@ body{margin:0;background:#111;color:#fff}
 		}
 	}
 }
+
+// The real probe must distinguish a static element from a missing one and from
+// one still animating, so a removed animation is a PASS while a typo selector
+// is not.
+func TestVerifyToolMotionAbsentMeasuresStaticElementWithRealBrowser(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real browser measurement")
+	}
+	tool := NewVerifyTool(t.TempDir())
+	binary, err := tool.browserBinary()
+	if err != nil {
+		t.Skip(err)
+	}
+	tool.BrowserPath = binary
+	page := func(css string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = fmt.Fprintf(w, `<html><head><style>
+body{margin:0}
+.work-item{width:200px;height:40px;background:#333}
+%s
+</style></head><body><div class="work-item"></div></body></html>`, css)
+		}))
+	}
+	check := func(url, selector string) agent.Result {
+		return tool.Execute(agent.Context{Ctx: context.Background()}, map[string]any{
+			"checks": []any{map[string]any{
+				"kind":   "browser",
+				"url":    url,
+				"motion": map[string]any{"selector": selector, "expect": "absent"},
+			}},
+		})
+	}
+	static := page("")
+	defer static.Close()
+	result := check(static.URL, ".work-item")
+	if result.IsError {
+		if result.FailureClass == agent.ToolFailureInsufficient {
+			t.Skipf("real browser motion unavailable: %s", result.Text)
+		}
+		t.Fatalf("a static element failed its absence check: %s", result.Text)
+	}
+	animated := page(".work-item{animation:shift 2s linear infinite}@keyframes shift{from{transform:translate3d(0,0,0)}to{transform:translate3d(100px,0,0)}}")
+	defer animated.Close()
+	if got := check(animated.URL, ".work-item"); !got.IsError || !strings.Contains(got.Text, "still has an active animation") {
+		t.Fatalf("an animated element passed its absence check: %s", got.Text)
+	}
+	if got := check(static.URL, ".missing"); !got.IsError || !strings.Contains(got.Text, "was not found") {
+		t.Fatalf("a missing selector passed its absence check: %s", got.Text)
+	}
+}

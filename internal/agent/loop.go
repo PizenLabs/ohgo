@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -742,6 +743,10 @@ type Loop struct {
 	// compactionAttempts bounds context rewrites in one run. It is reset at
 	// Run start so a pathological loop cannot compact forever.
 	compactionAttempts int
+	// lastCompactResult is the rewrite that last changed live context in this
+	// run. Run uses it to rebase the host conversation without replaying turns
+	// the rewrite already summarized.
+	lastCompactResult CompactResult
 	// compactionCooldown skips the next trigger after a rewrite. The rebuilt
 	// context is the smallest truthful one available; re-running compaction
 	// before the provider sees it would summarise the summary.
@@ -766,6 +771,11 @@ type Loop struct {
 	// the next turn look already published.
 	responseMu sync.Mutex
 	response   ResponseAudit
+	// contextMu guards the final conversation of the last Run. A host rebases
+	// its history from Context after Run so an automatic compaction rewrite is
+	// not discarded by replaying the pre-run request.
+	contextMu   sync.Mutex
+	liveContext []Message
 	// acceptedPlan is the pre-prose claim ledger for the current run. It is
 	// set only by a reviewed, accepted plan and is reset at Run start. The
 	// answer request and the final prose audit use this exact ledger rather
@@ -1392,6 +1402,9 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	l.verificationMu.Unlock()
 	l.compactionAttempts = 0
 	l.compactionCooldown = 0
+	l.contextMu.Lock()
+	l.liveContext = nil
+	l.contextMu.Unlock()
 	l.beginResponse()
 	defer func() { l.abortResponse(runErr) }()
 
@@ -1423,6 +1436,17 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 
 	live := make([]Message, len(messages))
 	copy(live, messages)
+	hostBase := append([]Message(nil), messages...)
+	hostTurnBase := 0
+	defer func() {
+		host := append([]Message(nil), hostBase...)
+		if hostTurnBase < len(turns) {
+			host = append(host, ConversationMessages(turns[hostTurnBase:])...)
+		}
+		l.contextMu.Lock()
+		l.liveContext = host
+		l.contextMu.Unlock()
+	}()
 	// origins is aligned with live so a canonical-contract failure can name
 	// the constructing stage. The input is the replayed transcript plus the
 	// current request; anything this run appends is attributed as it is added.
@@ -2011,6 +2035,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			return turns, nil
 		}
 
+		l.lastCompactResult = CompactResult{}
 		compacted, compactErr := l.compactIfNeeded(ctx, &live)
 		if compactErr != nil {
 			return turns, compactErr
@@ -2020,7 +2045,14 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// provenance no longer describes it. The reconstructed context is
 			// history by definition. The append-only baseline is dropped with
 			// it: compaction is the one deliberate prefix break, and keeping
-			// the old bytes would undo it.
+			// the old bytes would undo it. The host history adopts the rewritten
+			// tail so the next turn does not resurrect what was summarized.
+			current := append([]Message(nil), hostBase...)
+			if hostTurnBase < len(turns) {
+				current = append(current, ConversationMessages(turns[hostTurnBase:])...)
+			}
+			hostBase = hostCompactedMessages(l.lastCompactResult.Messages, current)
+			hostTurnBase = len(turns)
 			origins = historyOrigins(len(live))
 			l.forgetFrozenHistory()
 			continue
@@ -3335,6 +3367,92 @@ func (l *Loop) Budget() *budget.Budget { return l.budget }
 // CompactionPolicy returns the policy automatic compaction uses. Manual
 // compaction reads it so the two triggers cannot diverge.
 func (l *Loop) CompactionPolicy() Compaction { return l.cfg.Compaction }
+
+// Context returns the host-projected conversation of the last Run, including
+// any automatic compaction rewrite. Hosts rebase persisted history from this
+// after Run; appending turns to the pre-run request would resurrect the
+// context compaction just removed. Narration, reasoning-only attempts, and
+// withheld drafts are excluded, matching ConversationMessages.
+func (l *Loop) Context() []Message {
+	if l == nil {
+		return nil
+	}
+	l.contextMu.Lock()
+	defer l.contextMu.Unlock()
+	return append([]Message(nil), l.liveContext...)
+}
+
+// hostCompactedMessages translates a compacted provider conversation into the
+// host's persisted form. The header and historical user turns are preserved;
+// assistant and tool messages are matched to their host projection from the
+// completed turns, so narration, reasoning-only attempts, and withheld drafts
+// do not return as persisted history.
+func hostCompactedMessages(messages, hostHistory []Message) []Message {
+	resultsByCall := map[string]Message{}
+	assistantsByCalls := map[string]Message{}
+	proseAssistants := map[string][]Message{}
+	for _, message := range hostHistory {
+		switch typed := message.(type) {
+		case ToolResultMessage:
+			if typed.ToolCallID != "" {
+				resultsByCall[typed.ToolCallID] = typed
+			}
+		case AssistantMessage:
+			if key := assistantCallKey(typed.Message); key != "" {
+				assistantsByCalls[key] = typed
+			} else if text := strings.TrimSpace(typed.Message.Text()); text != "" {
+				proseAssistants[text] = append(proseAssistants[text], typed)
+			}
+		}
+	}
+	out := make([]Message, 0, len(messages))
+	for _, message := range messages {
+		switch typed := message.(type) {
+		case UserMessage:
+			out = append(out, typed)
+		case ToolResultMessage:
+			if host, ok := resultsByCall[typed.ToolCallID]; ok {
+				out = append(out, host)
+			}
+		case AssistantMessage:
+			if key := assistantCallKey(typed.Message); key != "" {
+				if host, ok := assistantsByCalls[key]; ok {
+					out = append(out, host)
+				}
+				continue
+			}
+			sanitized := SanitizeAssistantMessage(typed.Message)
+			if !ai.HasSendableContent(sanitized) {
+				continue
+			}
+			key := strings.TrimSpace(sanitized.Text())
+			queue := proseAssistants[key]
+			if len(queue) == 0 {
+				continue
+			}
+			out = append(out, queue[0])
+			proseAssistants[key] = queue[1:]
+		default:
+			out = append(out, message)
+		}
+	}
+	return out
+}
+
+// assistantCallKey identifies an assistant tool-call message by its call IDs.
+func assistantCallKey(message ai.AssistantMessage) string {
+	var ids []string
+	for _, block := range message.Content {
+		if call, ok := block.(ai.ToolCall); ok && call.ID != "" {
+			ids = append(ids, call.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return ""
+	}
+	sort.Strings(ids)
+	return strings.Join(ids, "\x00")
+}
 
 // Recall returns the run's archive so a manual compaction can write the same
 // ids the recall tool resolves.
@@ -4958,13 +5076,16 @@ func (l *Loop) compactIfNeeded(ctx context.Context, live *[]Message) (bool, erro
 	if !compactable {
 		return false, nil
 	}
-	if l.compactionAttempts >= c.maxAttempts() {
-		// Another compaction would repeat the same rewrite. Report the truth
-		// rather than sending a request that cannot fit.
-		return false, fmt.Errorf("%w: compaction ran %d times and the projected request is still %d of a %d-token window",
-			ErrContextOverflow, l.compactionAttempts, measure.Projected, window)
+	overflow := measure.Pressure == PressureCritical || measure.Projected >= window
+	if overflow {
+		if l.compactionAttempts >= c.maxAttempts() {
+			// Another compaction would repeat the same rewrite. Report the truth
+			// rather than sending a request that cannot fit.
+			return false, fmt.Errorf("%w: compaction ran %d times and the projected request is still %d of a %d-token window",
+				ErrContextOverflow, l.compactionAttempts, measure.Projected, window)
+		}
+		l.compactionAttempts++
 	}
-	l.compactionAttempts++
 
 	result, err := CompactWith(ctx, *live, CompactOptions{
 		Compaction:           c,
@@ -5033,6 +5154,7 @@ func (l *Loop) compactIfNeeded(ctx context.Context, live *[]Message) (bool, erro
 						CompactionFailures: 1,
 					},
 				}
+				l.lastCompactResult = errResult
 				if l.cfg.OnCompact != nil {
 					l.cfg.OnCompact(errResult)
 				}
@@ -5044,6 +5166,7 @@ func (l *Loop) compactIfNeeded(ctx context.Context, live *[]Message) (bool, erro
 	}
 
 	*live = result.Messages
+	l.lastCompactResult = result
 	l.lastProviderTokens = 0
 	result.Metrics.ProjectedBefore = measure.Projected
 	post := l.measureContext(*live, window, c)

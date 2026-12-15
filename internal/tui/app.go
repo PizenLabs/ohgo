@@ -6747,29 +6747,34 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	// or completion. Capturing completion at the turn boundary is correct: only
 	// an authoritative runtime event may change it, and none happens mid-run.
 	if p.task.Evidence != nil {
-		projector := cognition.NewProjector(shape, p.task.Evidence(), facts)
+		evidence := p.task.Evidence()
+		projector := cognition.NewProjector(shape, evidence, facts)
 		projector.Advisor = p.experience.Advisor
 		projector.TaskID = taskID
 		p.loop.SetProjectionHook(projector.Project)
 		p.loop.SetProjectionReportHook(p.task.RecordProjection)
-		// Capture the projection at the turn boundary. The loop runs on its own
-		// goroutine and the task controller is not concurrent; a fixed snapshot
-		// is both true (durable state changes only at checkpoint boundaries) and
-		// race-free. The bounded recent suffix carries anything observed during
-		// this run. A conversational turn carries no task state: rebuilding a
-		// greeting from a paused objective would reintroduce the exact context
-		// the runtime blocks withhold.
+		// The task checkpoint and completion state are captured at the turn
+		// boundary because the task controller is not concurrent with the loop.
+		// The evidence pointer is the one the projector updates in place during
+		// this run, so a mid-turn compaction rebuilds its brief from the
+		// observations already accepted instead of replaying their raw payloads.
+		// A conversational turn carries no task state: rebuilding a greeting
+		// from a paused objective would reintroduce the exact context the
+		// runtime blocks withhold.
 		var taskBlocks []string
 		if !conversationalTurn && p.task.Context != nil {
 			taskBlocks = p.task.Context()
 		}
-		projection := cognition.CompactionProjection(
-			shape, p.task.Evidence().Clone(), taskObjectiveState, "", taskBlocks)
 		baseline := cognition.CompactionProjection(shape, nil, taskObjectiveState, "", taskBlocks)
-		if err := cognition.ValidateCompactionProjection(projection, baseline); err != nil {
+		if err := cognition.ValidateCompactionProjection(
+			cognition.CompactionProjection(shape, evidence.Clone(), taskObjectiveState, "", taskBlocks), baseline); err != nil {
 			p.loop.SetCompactionProjection(nil)
 		} else {
 			p.loop.SetCompactionProjection(func() (agent.ContextProjection, bool) {
+				projection := cognition.CompactionProjection(shape, evidence.Clone(), taskObjectiveState, "", taskBlocks)
+				if err := cognition.ValidateCompactionProjection(projection, baseline); err != nil {
+					return agent.ContextProjection{}, false
+				}
 				return projection, true
 			})
 		}
@@ -7287,9 +7292,13 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 		liveSessID = p.session.ID
 	}
 	if liveSessID == turnSessID {
-		// Rebase from the request actually sent: appending to the old history
-		// would reintroduce anything a compaction just removed.
-		p.history = rebase(request, turns)
+		// Rebase from the conversation the loop actually held: appending to the
+		// pre-run request would reintroduce anything a compaction just removed.
+		if history := p.loop.Context(); len(history) > 0 {
+			p.history = history
+		} else {
+			p.history = rebase(request, turns)
+		}
 	}
 	p.mu.Unlock()
 

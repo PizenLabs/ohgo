@@ -80,3 +80,46 @@ func TestValidateCompactionProjectionRejectsAuthoritativeDrift(t *testing.T) {
 		})
 	}
 }
+
+// A task checkpoint supplies orientation blocks, but accepted runtime
+// observations must still be compacted into the reconstructed context instead
+// of being replayed as raw tool payloads.
+func TestCompactionProjectionIncludesAcceptedEvidenceWithTaskBlocks(t *testing.T) {
+	shape := TaskShape{
+		Objective: "redesign the site",
+		Kind:      contract.ObjectiveMutation,
+		Authority: Authority{Workspace: "build", MutationAllowed: true, ExecutionAllowed: true},
+	}
+	evidence := NewEvidenceState()
+	evidence.Items = []EvidenceItem{
+		{
+			ID: "file:index.html", Status: StatusKnown, Seq: 1,
+			Summary: "index.html: 189 lines — <!doctype html>",
+			Source:  Source{Tool: "read", Path: "index.html", StartLine: 1, EndLine: 189},
+		},
+		{
+			ID: "mutation:index.html", Status: StatusKnown, Seq: 2,
+			Summary: "changed index.html (8354 bytes)",
+			Source:  Source{Tool: "write", Path: "index.html"},
+		},
+	}
+	blocks := []string{"Status: RUNNING", "Next action: verify the page"}
+	first := CompactionProjection(shape, evidence, "IN_PROGRESS", "", blocks)
+	second := CompactionProjection(shape, evidence, "IN_PROGRESS", "", blocks)
+	if strings.Join(first.Blocks, "\n") != strings.Join(second.Blocks, "\n") {
+		t.Fatal("evidence projection is not deterministic")
+	}
+	joined := strings.Join(first.Blocks, "\n")
+	for _, want := range []string{
+		"Status: RUNNING",
+		"file:index.html [KNOWN/observation] index.html: 189 lines",
+		"mutation:index.html [KNOWN/observation] changed index.html (8354 bytes)",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("projection lost %q:\n%s", want, joined)
+		}
+	}
+	if len(blocks) != 2 {
+		t.Fatalf("caller blocks mutated: %#v", blocks)
+	}
+}

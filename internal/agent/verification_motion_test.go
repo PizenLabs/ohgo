@@ -335,3 +335,23 @@ func TestRatherThanCSSAnimationLoopIsNotALoopClaim(t *testing.T) {
 		t.Fatalf("a contrasted CSS loop was audited as animation: %+v", assessment.Reasons)
 	}
 }
+
+// Removing an animation is a motion outcome supported by a static observation,
+// not a continuity claim that needs a measured loop cycle.
+func TestRemovedAnimationClaimNeedsMotionAbsenceEvidence(t *testing.T) {
+	intent := contract.IntentContract{
+		Kind:                contract.ObjectiveMutation,
+		Objective:           "Remove the looping animation from the work item",
+		BehavioralObjective: true,
+		Verification:        []contract.VerificationRequirement{{Kind: contract.VerifyAny}},
+	}
+	answer := "Removed the looping animation from .work-item."
+	withoutCheck := []Turn{mutationTurn(), classedVerification(VerificationBehavioral, contract.CheckAny)}
+	if assessment := AssessVerificationClaims(intent, withoutCheck, answer); assessment.Pass() {
+		t.Fatalf("a static/behavioral check published an animation-removal claim: %+v", assessment)
+	}
+	withCheck := []Turn{mutationTurn(), classedVerification(VerificationMotion, contract.CheckAny)}
+	if assessment := AssessVerificationClaims(intent, withCheck, answer); !assessment.Pass() {
+		t.Fatalf("a motion absence observation did not support the removal claim: %+v", assessment.Reasons)
+	}
+}

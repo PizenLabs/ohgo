@@ -608,6 +608,9 @@ func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, 
 	}
 	if check.Motion != nil {
 		verb := "motion sampled"
+		if check.Motion.Expect == MotionExpectAbsent {
+			verb = "motion absent verified"
+		}
 		if class == agent.VerificationLoop || class == agent.VerificationCoverage {
 			verb = "motion cycle measured"
 		}
