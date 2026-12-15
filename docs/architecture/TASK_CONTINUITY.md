@@ -293,7 +293,8 @@ A passing test proves that the recorded test passed under its recorded
 conditions. It does not prove the user's objective was achieved. Verification
 evidence also carries a class: `STATIC` for a build, static analysis, or source
 assertion, `TEST` for a test run, `BEHAVIORAL` for a live HTTP/browser
-observation, `MOTION` for a sampled animation timeline, `LOOP` for a measured
+observation, `MOTION` for a sampled animation timeline or a verified static
+element (animation absence), `LOOP` for a measured
 motion cycle, `COVERAGE` for a measured cycle whose sampled phases also filled
 the viewport, and `PERFORMANCE` for timing or resource cost. The completion
 contract records the class the request's stated outcome requires, and the
@@ -488,7 +489,14 @@ Tier 3  addressable history       recall archive, referenced by id
 The agent loop measures the projected next request, not just the conversation:
 stored messages, system blocks, tool definitions, the durable projection, the
 expected output, and a safety margin. The resulting `NORMAL`/`MONITOR`/
-`PREPARE`/`COMPACT`/`CRITICAL` band decides whether to rewrite. The trigger is
+`PREPARE`/`COMPACT`/`CRITICAL` band decides whether to rewrite. The
+`MaxContextTokens` cap (default 32,768 tokens, overridable in settings) bounds
+the derived threshold so a million-token model still compacts accepted
+evidence on a bounded working set instead of carrying the full transcript. The
+compaction projection includes the accepted `EvidenceState` summaries even when
+the task checkpoint supplies its own orientation blocks, so compacted history
+keeps status, provenance, and coordinates instead of replaying raw diffs and
+grep payloads. The trigger is
 `agent.CompactWith`, which applies these levels in order:
 
 1. deterministic deduplication of repeated observations and size-bound tool
@@ -505,10 +513,15 @@ cannot become a fact and a failed check cannot become a pass through
 compaction. No summary-of-summary chain exists — each rewrite reconstructs from
 authoritative state.
 
-The loop bounds rewrites per run. If the rebuilt request is still projected
-over the window after the configured attempts, it returns
+The loop bounds overflow rewrites per run. If the rebuilt request is still
+projected over the window after the configured attempts, it returns
 `agent.ErrContextOverflow` instead of sending an impossible request or claiming
-completion.
+completion. Proactive evidence compaction below the window does not consume
+that overflow allowance, so a long turn can compact accepted evidence more
+than once. After a run, hosts rebase persisted history from `Loop.Context()`
+(the host-projected conversation after any rewrite) rather than replaying the
+pre-run request; otherwise the next turn would resurrect the summarized
+context.
 
 Three guards keep a rewrite from being attempted where it cannot help. A turn
 with no compactable prefix (`selectCut` finds no earlier turn) sends the

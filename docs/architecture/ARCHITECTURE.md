@@ -389,16 +389,23 @@ One `Loop.Run` call is one turn:
    to the ledger per turn.
 
 The caller owns the conversation: the REPL and the TUI accumulate history
-across turns and rebase it after compaction (`rebaseHistory`), because
-re-appending to a pre-compaction list would resurrect summarised context.
+across turns and rebase it from `Loop.Context()` after a run that compacted,
+because re-appending to a pre-compaction list would resurrect summarised
+context. `Loop.Context()` returns the host-projected conversation (including a
+compaction rewrite) and drops narration, reasoning-only attempts, and withheld
+drafts, so host history and the model context cannot diverge at the boundary.
 Compaction itself is injected, never constructed in the loop. `agent.CompactWith`
 prefers deterministic trimming and a state-first rebuild from
 `agent.ContextProjection`; the semantic summarizer is the fallback, and `New`
 refuses an enabled compaction with neither seam. The projection is supplied by
 the control/continuity plane (`cognition.CompactionProjection`), validated
-before use, and never includes model prose. Replaced tool output is addressable
-through the `recall` tool. The full contract is in
-[`TASK_CONTINUITY.md`](TASK_CONTINUITY.md) §5.1.
+before use, includes the accepted `EvidenceState` summaries even when task
+orientation blocks are present, and never includes model prose. The default
+compaction threshold is capped by `MaxContextTokens` (32,768 tokens) so a
+large-window model compacts accepted evidence on a bounded working set instead
+of replaying the full transcript until a percentage of its window fills it.
+Replaced tool output is addressable through the `recall` tool. The full
+contract is in [`TASK_CONTINUITY.md`](TASK_CONTINUITY.md) §5.1.
 
 ### Request shape and provider cache locality
 
@@ -1746,8 +1753,13 @@ separated words; attributes and head/script/style content cannot satisfy them.
 The core plan never requires Chromium.
 
 A browser check can also measure DOM boxes (`geometry`), sample an animation
-(`motion`), read boxes without asserting (`measure`), or observe the resolved
-surface (`appearance`). An appearance assertion reads the browser's computed
+or assert a static element (`motion`), read boxes without asserting (`measure`),
+or observe the resolved surface (`appearance`). Motion defaults to
+`motion.expect: present` and samples the animation timeline; `motion.expect:
+absent` requires the selector to exist and have no active animation, so
+verifying a removed or disabled animation is a passing check rather than a
+failed sample attempt. A missing selector still fails an absence check and is
+not evidence that the element became static. An appearance assertion reads the browser's computed
 mask/opacity for the selector, measures the left and right fade widths and the
 centre alpha, and compares the symmetry and transition band the plan declared.
 It proves the compositing the browser will paint, not sampled pixels; that
