@@ -72,9 +72,16 @@ refinement, a repeated execution) attaches to it before any archived task is
 considered. The parked identity is session-local; after a restart, an exact
 repeat or continuation still requires `/task resume`. A continuation word with
 no live and no parked task attaches only when exactly one resumable task
-matches. With several matching candidates the turn is refused with the explicit
-`/task resume <id>` choices instead of starting a stub task from wording that
-names no target. A trailing urgency or courtesy word (`fix it now`, `continue
+matches. With several matching candidates the turn is refused with an
+explanation of why it did not run automatically and a picker whose default row
+starts a new task with the pending prompt; the other rows name each matching
+task, and choosing one resumes it and runs the prompt. The user neither types
+`/new` nor re-enters the prompt, and Esc restores the prompt to the composer.
+A prompt that is a complete action objective on its own — an execution
+objective, or a mutation objective that names a bounded target — starts a new
+task instead of being trapped by stale resumable tasks that share follow-up
+wording; those tasks stay resumable and `/task list` and `/task resume` remain
+available. A trailing urgency or courtesy word (`fix it now`, `continue
 please`) is not part of the continuation vocabulary: it is trimmed before the
 match, so the same request cannot become a new task merely because the user
 added "now".
@@ -108,7 +115,8 @@ them.
 | the same objective submitted again after the task finished | a new invocation: the terminal task is archived with its proof and a new task identity starts |
 | exact same normalized objective and contract with no live task, task not in review | the matching resumable task attaches because of the submitted intent; an ambiguous or merely related prompt does not |
 | exact same objective with no live task and a `NEEDS_REVIEW` archive | a new task starts and the notice names the reviewed task; retrying it is `/task resume` or `/retry` |
-| continuation wording with no live task, no parked task, and exactly one resumable task | the one resumable task attaches; with several candidates the turn is refused with the explicit `/task resume <id>` choices, never a guess and never a targetless stub task |
+| continuation wording with no live task, no parked task, and exactly one resumable task | the one resumable task attaches; with several candidates the turn is refused with an explanation and a picker that directly starts a new task with the pending prompt or resumes a chosen match, never a guess and never a targetless stub task |
+| an execution or bounded mutation request with several resumable tasks sharing follow-up wording | a new task starts from the prompt's own contract; the matching resumable tasks stay available through `/task list` and `/task resume` |
 | a turn ending `NEEDS_REVIEW` or `PAUSED` | the task is parked: no active task owns the next prompt, but the durable task remains resumable and listed |
 
 The session's workspace is the authority for the session. It is never evidence
