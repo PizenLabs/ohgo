@@ -72,9 +72,16 @@ refinement, a repeated execution) attaches to it before any archived task is
 considered. The parked identity is session-local; after a restart, an exact
 repeat or continuation still requires `/task resume`. A continuation word with
 no live and no parked task attaches only when exactly one resumable task
-matches. With several matching candidates the turn is refused with the explicit
-`/task resume <id>` choices instead of starting a stub task from wording that
-names no target. A trailing urgency or courtesy word (`fix it now`, `continue
+matches. With several matching candidates the turn is refused with an
+explanation of why it did not run automatically and a picker whose default row
+starts a new task with the pending prompt; the other rows name each matching
+task, and choosing one resumes it and runs the prompt. The user neither types
+`/new` nor re-enters the prompt, and Esc restores the prompt to the composer.
+A prompt that is a complete action objective on its own — an execution
+objective, or a mutation objective that names a bounded target — starts a new
+task instead of being trapped by stale resumable tasks that share follow-up
+wording; those tasks stay resumable and `/task list` and `/task resume` remain
+available. A trailing urgency or courtesy word (`fix it now`, `continue
 please`) is not part of the continuation vocabulary: it is trimmed before the
 match, so the same request cannot become a new task merely because the user
 added "now".
@@ -108,7 +115,8 @@ them.
 | the same objective submitted again after the task finished | a new invocation: the terminal task is archived with its proof and a new task identity starts |
 | exact same normalized objective and contract with no live task, task not in review | the matching resumable task attaches because of the submitted intent; an ambiguous or merely related prompt does not |
 | exact same objective with no live task and a `NEEDS_REVIEW` archive | a new task starts and the notice names the reviewed task; retrying it is `/task resume` or `/retry` |
-| continuation wording with no live task, no parked task, and exactly one resumable task | the one resumable task attaches; with several candidates the turn is refused with the explicit `/task resume <id>` choices, never a guess and never a targetless stub task |
+| continuation wording with no live task, no parked task, and exactly one resumable task | the one resumable task attaches; with several candidates the turn is refused with an explanation and a picker that directly starts a new task with the pending prompt or resumes a chosen match, never a guess and never a targetless stub task |
+| an execution or bounded mutation request with several resumable tasks sharing follow-up wording | a new task starts from the prompt's own contract; the matching resumable tasks stay available through `/task list` and `/task resume` |
 | a turn ending `NEEDS_REVIEW` or `PAUSED` | the task is parked: no active task owns the next prompt, but the durable task remains resumable and listed |
 
 The session's workspace is the authority for the session. It is never evidence
@@ -285,7 +293,8 @@ A passing test proves that the recorded test passed under its recorded
 conditions. It does not prove the user's objective was achieved. Verification
 evidence also carries a class: `STATIC` for a build, static analysis, or source
 assertion, `TEST` for a test run, `BEHAVIORAL` for a live HTTP/browser
-observation, `MOTION` for a sampled animation timeline, `LOOP` for a measured
+observation, `MOTION` for a sampled animation timeline or a verified static
+element (animation absence), `LOOP` for a measured
 motion cycle, `COVERAGE` for a measured cycle whose sampled phases also filled
 the viewport, and `PERFORMANCE` for timing or resource cost. The completion
 contract records the class the request's stated outcome requires, and the
@@ -480,7 +489,14 @@ Tier 3  addressable history       recall archive, referenced by id
 The agent loop measures the projected next request, not just the conversation:
 stored messages, system blocks, tool definitions, the durable projection, the
 expected output, and a safety margin. The resulting `NORMAL`/`MONITOR`/
-`PREPARE`/`COMPACT`/`CRITICAL` band decides whether to rewrite. The trigger is
+`PREPARE`/`COMPACT`/`CRITICAL` band decides whether to rewrite. The
+`MaxContextTokens` cap (default 32,768 tokens, overridable in settings) bounds
+the derived threshold so a million-token model still compacts accepted
+evidence on a bounded working set instead of carrying the full transcript. The
+compaction projection includes the accepted `EvidenceState` summaries even when
+the task checkpoint supplies its own orientation blocks, so compacted history
+keeps status, provenance, and coordinates instead of replaying raw diffs and
+grep payloads. The trigger is
 `agent.CompactWith`, which applies these levels in order:
 
 1. deterministic deduplication of repeated observations and size-bound tool
@@ -497,10 +513,15 @@ cannot become a fact and a failed check cannot become a pass through
 compaction. No summary-of-summary chain exists — each rewrite reconstructs from
 authoritative state.
 
-The loop bounds rewrites per run. If the rebuilt request is still projected
-over the window after the configured attempts, it returns
+The loop bounds overflow rewrites per run. If the rebuilt request is still
+projected over the window after the configured attempts, it returns
 `agent.ErrContextOverflow` instead of sending an impossible request or claiming
-completion.
+completion. Proactive evidence compaction below the window does not consume
+that overflow allowance, so a long turn can compact accepted evidence more
+than once. After a run, hosts rebase persisted history from `Loop.Context()`
+(the host-projected conversation after any rewrite) rather than replaying the
+pre-run request; otherwise the next turn would resurrect the summarized
+context.
 
 Three guards keep a rewrite from being attempted where it cannot help. A turn
 with no compactable prefix (`selectCut` finds no earlier turn) sends the

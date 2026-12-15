@@ -15,24 +15,39 @@ import (
 	"github.com/PizenLabs/ohgo/internal/tokens"
 )
 
+// DefaultMaxContextTokens caps the automatic compaction threshold for models
+// with very large windows. Waiting for a percentage of a 1M-token window can
+// carry a short task to hundreds of thousands of tokens; the cap makes
+// accepted evidence compact on a bounded working set instead. Zero disables
+// the cap.
+const DefaultMaxContextTokens = 32 * 1024
+
 // Compaction settings.
 //
 // The defaults mirror the original's: a proportional reserve with a
 // compaction strategy that summarises history once the window fills. The
 // policy fields extend that behaviour without changing the meaning of the
 // original thresholds: a configured ThresholdPercent still wins, and an
-// unset policy keeps the window-minus-reserve trigger.
+// unset policy keeps the window-minus-reserve trigger. MaxContextTokens bounds
+// the resulting trigger so a large model window does not postpone evidence
+// compaction indefinitely.
 type Compaction struct {
 	// Enabled disables compaction entirely when false.
 	Enabled bool
 	// Strategy selects the compaction behaviour.
 	Strategy CompactionStrategy
 	// ThresholdTokens is a fixed trigger. When set it takes priority over
-	// ThresholdPercent and the reserve.
+	// ThresholdPercent, MaxContextTokens, and the reserve.
 	ThresholdTokens int
 	// ThresholdPercent is a percentage of the context window. Ignored when
-	// ThresholdTokens is set.
+	// ThresholdTokens is set; the resulting threshold is still capped by
+	// MaxContextTokens.
 	ThresholdPercent float64
+	// MaxContextTokens caps the threshold derived from ThresholdPercent or the
+	// window reserve. It keeps accepted evidence from replaying indefinitely
+	// on a large-window model. Zero disables the cap. ThresholdTokens is an
+	// explicit absolute choice and is never capped.
+	MaxContextTokens int
 	// ReserveTokens is the absolute budget held back from the window. When
 	// unset, a proportional reserve of 15% is used if the default would be
 	// impossible for the window.
@@ -81,6 +96,7 @@ func DefaultCompaction() Compaction {
 		Strategy:              StrategySummarize,
 		KeepRecent:            8,
 		KeepRecentToolResults: 2,
+		MaxContextTokens:      DefaultMaxContextTokens,
 		SafetyMarginPercent:   5,
 		MonitorPercent:        50,
 		MaxAttempts:           3,
@@ -168,6 +184,7 @@ func resolveThresholdTokens(contextWindow int, c Compaction) int {
 		return clamp(1, contextWindow-1, c.ThresholdTokens)
 	}
 
+	var threshold int
 	if c.ThresholdPercent > 0 {
 		pct := c.ThresholdPercent
 		if pct > 99 {
@@ -176,12 +193,15 @@ func resolveThresholdTokens(contextWindow int, c Compaction) int {
 		if pct < 1 {
 			pct = 1
 		}
-		return int(float64(contextWindow) * pct / 100)
+		threshold = int(float64(contextWindow) * pct / 100)
+	} else {
+		threshold = contextWindow - resolveBudgetReserveTokens(contextWindow, c)
 	}
-
-	threshold := contextWindow - resolveBudgetReserveTokens(contextWindow, c)
-	if threshold < 0 {
-		threshold = 0
+	if c.MaxContextTokens > 0 && threshold > c.MaxContextTokens {
+		threshold = c.MaxContextTokens
+	}
+	if threshold < 1 {
+		threshold = 1
 	}
 	if threshold > contextWindow-1 {
 		threshold = contextWindow - 1
@@ -370,8 +390,13 @@ func MeasureRequest(in MeasureInput, c Compaction) RequestMeasurement {
 	// the conversation room to grow. An explicit low threshold (for example a
 	// 1.5k trigger on a 100k window) still means "compact when the stored
 	// conversation is larger than 1.5k"; it must not fire merely because the
-	// tool definitions and the completion budget exist.
+	// tool definitions and the completion budget exist. A MaxContextTokens cap
+	// is likewise a conversation budget: it must not silently shrink by the
+	// output reserve and tool-schema overhead on a medium window.
 	predictiveLine := threshold
+	if c.ThresholdTokens == 0 && c.MaxContextTokens > 0 && threshold == c.MaxContextTokens {
+		predictiveLine = window - unavoidable
+	}
 	if predictiveLine < unavoidable {
 		predictiveLine = window - unavoidable
 	}

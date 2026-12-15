@@ -76,7 +76,7 @@ func NewVerifyTool(root string) *VerifyTool {
 			"a server and polling it by hand; a page already served needs no "+
 			"service block, so give each check its URL. Browser checks report "+
 			"unsupported without a headless browser and can measure geometry, "+
-			"motion over one cycle, and resolved appearance. measure reports box "+
+			"motion presence or absence, and resolved appearance. measure reports box "+
 			"values without asserting; browser checks emulate the default motion "+
 			"preference. Derive the service command from the project's own run "+
 			"configuration (manifest scripts, Makefile, README run instructions) "+
@@ -1974,6 +1974,7 @@ func verificationDetails(plan verifyPlan, service *verifyService, results []veri
 				}
 				samples = append(samples, map[string]any{
 					"viewport": measurement.Viewport.String(),
+					"exists":   measurement.Observation.Exists,
 					"found":    measurement.Observation.Found,
 					"infinite": measurement.Observation.Infinite,
 					"duration": measurement.Observation.Duration,
@@ -2334,20 +2335,27 @@ func verifyBrowserTarget(check verifyCheckPlan) agent.TargetIdentity {
 	viewport := verifyViewportKey(check.Viewports)
 	if check.Motion != nil {
 		supporting := make([]string, 0, 8)
-		for _, value := range []string{check.Motion.Repeat, check.Motion.Cover, check.Motion.Items} {
-			if value = strings.TrimSpace(value); value != "" {
-				supporting = append(supporting, value)
+		if check.Motion.Expect == MotionExpectAbsent {
+			// Presence and absence are different propositions about the same
+			// selector; a passing absence check cannot satisfy a baseline that
+			// asked whether the animation was running.
+			supporting = append(supporting, "expect="+MotionExpectAbsent)
+		} else {
+			for _, value := range []string{check.Motion.Repeat, check.Motion.Cover, check.Motion.Items} {
+				if value = strings.TrimSpace(value); value != "" {
+					supporting = append(supporting, value)
+				}
 			}
+			// Thresholds and property describe how the subject was observed. They
+			// are retained as descriptive evidence but are not part of the identity
+			// key, so a stricter or adjusted post-change check still matches its
+			// baseline on the same selector and viewport.
+			supporting = append(supporting,
+				"property="+strings.TrimSpace(check.Motion.Property),
+				"tolerance="+formatTargetFloat(check.Motion.Tolerance),
+				"maxGap="+formatTargetFloat(check.Motion.MaxGap),
+			)
 		}
-		// Thresholds and property describe how the subject was observed. They
-		// are retained as descriptive evidence but are not part of the identity
-		// key, so a stricter or adjusted post-change check still matches its
-		// baseline on the same selector and viewport.
-		supporting = append(supporting,
-			"property="+strings.TrimSpace(check.Motion.Property),
-			"tolerance="+formatTargetFloat(check.Motion.Tolerance),
-			"maxGap="+formatTargetFloat(check.Motion.MaxGap),
-		)
 		return agent.TargetIdentity{
 			Kind:       "browser",
 			Modality:   "motion",

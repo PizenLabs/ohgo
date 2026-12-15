@@ -1798,6 +1798,11 @@ func (s *State) Apply(event Event) {
 		}
 
 	case TaskCleared:
+		// A turn-attributed clear from a previous turn must not clear the task
+		// the user is already working on.
+		if e.Seq != 0 && e.Seq != s.TurnSeq {
+			return
+		}
 		// A new session starts without a live task. The previous task block,
 		// when present, is transcript history; the sticky header must not keep
 		// claiming an objective this session does not own.
@@ -1805,6 +1810,12 @@ func (s *State) Apply(event Event) {
 		s.taskKnown = true
 
 	case TaskProjected:
+		// A turn-attributed projection from an older turn must not replace the
+		// task surface after the user moved on (for example, an ASK completion
+		// landing while BUILD prompts are already being submitted).
+		if e.Seq != 0 && e.Seq != s.TurnSeq {
+			return
+		}
 		// The projection replaces the current task block in place, so a long
 		// turn does not stack a fresh panel on every todo change. A dropped
 		// empty projection keeps the previous one rather than blanking it.
@@ -1848,6 +1859,10 @@ func (s *State) Apply(event Event) {
 		s.taskKnown = false
 		s.task = latestTaskProjection(s)
 		s.taskKnown = true
+		// A session boundary invalidates the prior session's turn identities:
+		// late events from a turn that belonged to the old session must not
+		// apply to this transcript.
+		s.TurnSeq = 0
 		s.closedAssistant = true
 		s.footerEmitted = false
 		s.OutputTokens = 0

@@ -37,6 +37,11 @@ func CompactionProjection(shape TaskShape, evidence *EvidenceState, completionSt
 	authority := compactionAuthority(shape)
 	if len(blocks) == 0 {
 		blocks = compactionBlocks(shape, evidence, nextAction)
+	} else {
+		blocks = append([]string(nil), blocks...)
+		if evidenceBlock := compactionEvidenceBlock(evidence); evidenceBlock != "" {
+			blocks = append(blocks, evidenceBlock)
+		}
 	}
 	return agent.ContextProjection{
 		Authority:  authority,
@@ -100,29 +105,8 @@ func compactionBlocks(shape TaskShape, evidence *EvidenceState, nextAction strin
 		blocks = append(blocks, bound(contract.String(), 2400))
 	}
 
-	if evidence != nil {
-		items := append([]EvidenceItem(nil), evidence.Items...)
-		sort.SliceStable(items, func(i, j int) bool { return items[i].Seq < items[j].Seq })
-		var facts strings.Builder
-		shown := 0
-		for _, item := range items {
-			if item.Status == StatusUnknown {
-				continue
-			}
-			if shown >= CompactionEvidenceItems {
-				facts.WriteString("\n…[evidence bounded]")
-				break
-			}
-			if shown == 0 {
-				facts.WriteString("Evidence (status, provenance, summary):")
-			}
-			fmt.Fprintf(&facts, "\n- %s [%s/%s] %s",
-				bound(item.ID, 120), item.Status, compactionProvenance(item), bound(item.Summary, 360))
-			shown++
-		}
-		if facts.Len() > 0 {
-			blocks = append(blocks, bound(facts.String(), CompactionBlockBytes))
-		}
+	if block := compactionEvidenceBlock(evidence); block != "" {
+		blocks = append(blocks, block)
 	}
 
 	if strings.TrimSpace(nextAction) != "" {
@@ -135,6 +119,40 @@ func compactionBlocks(shape TaskShape, evidence *EvidenceState, nextAction strin
 		blocks = append(blocks, "Task state: no durable records are available beyond the objective and authority.")
 	}
 	return blocks
+}
+
+// compactionEvidenceBlock renders accepted runtime observations as compact
+// evidence references. It is included even when the task checkpoint supplies
+// its own orientation blocks: the checkpoint carries task-linked references,
+// while the evidence state carries the observations the turn actually
+// accepted and must not replay as raw tool payloads.
+func compactionEvidenceBlock(evidence *EvidenceState) string {
+	if evidence == nil {
+		return ""
+	}
+	items := append([]EvidenceItem(nil), evidence.Items...)
+	sort.SliceStable(items, func(i, j int) bool { return items[i].Seq < items[j].Seq })
+	var facts strings.Builder
+	shown := 0
+	for _, item := range items {
+		if item.Status == StatusUnknown {
+			continue
+		}
+		if shown >= CompactionEvidenceItems {
+			facts.WriteString("\n…[evidence bounded]")
+			break
+		}
+		if shown == 0 {
+			facts.WriteString("Evidence (status, provenance, summary):")
+		}
+		fmt.Fprintf(&facts, "\n- %s [%s/%s] %s",
+			bound(item.ID, 120), item.Status, compactionProvenance(item), bound(item.Summary, 360))
+		shown++
+	}
+	if facts.Len() == 0 {
+		return ""
+	}
+	return bound(facts.String(), CompactionBlockBytes)
 }
 
 // compactionProvenance names what one observation observes.

@@ -577,6 +577,12 @@ type Program struct {
 	// task state itself remains solely owned by the continuity controller.
 	// Guarded by mu.
 	freshTaskBoundarySession int64
+	// ambiguousPrompt is the prompt held by the ambiguous-continuation picker
+	// (PickerAmbiguousTask). Choosing a task resumes it and runs this prompt;
+	// choosing the new-task row starts it fresh; Esc restores it to the
+	// composer. Guarded by mu because runTurn stores it off the update
+	// goroutine and the picker handler consumes it there.
+	ambiguousPrompt string
 	// lastParkedTaskID is the review or paused task parked at the last turn
 	// boundary. /retry is an explicit continuation and may resume exactly this
 	// task; an ordinary prompt never consumes it. Guarded by mu.
@@ -2608,12 +2614,19 @@ func (p *Program) handlePickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // picker opened over typing. Closing never selects, and never loses the
 // saved draft.
 func (p *Program) closePicker() {
-	if picker := p.state.Picker; picker != nil && picker.Kind == PickerMCP {
+	picker := p.state.Picker
+	if picker != nil && picker.Kind == PickerMCP {
 		// Esc discards staged changes: dropping the snapshot is what makes
 		// "nothing was applied" true, even if a later picker reopens.
 		p.mcpBefore = nil
 	}
 	p.state.Apply(PickerClosed{})
+	if picker != nil && picker.Kind == PickerAmbiguousTask {
+		// Cancelling the choice keeps the prompt editable in the composer.
+		if text := p.takeAmbiguousPrompt(); text != "" {
+			p.state.Apply(InputChanged{Text: text})
+		}
+	}
 	if p.pickerRestoreSet {
 		p.state.Apply(InputChanged{Text: p.pickerRestore})
 		p.pickerRestore = ""
@@ -2640,6 +2653,16 @@ func (p *Program) choosePicker() (tea.Model, tea.Cmd) {
 			return p, nil
 		}
 		return p.chooseNewSession(item)
+	}
+	if kind == PickerAmbiguousTask {
+		if !ok {
+			p.closePicker()
+			return p, nil
+		}
+		p.state.Apply(PickerClosed{})
+		p.pickerRestore = ""
+		p.pickerRestoreSet = false
+		return p.chooseAmbiguousTask(item)
 	}
 	p.state.Apply(PickerClosed{})
 	p.pickerRestore = ""
@@ -2849,6 +2872,43 @@ func (p *Program) chooseTask(item PickerItem) (tea.Model, tea.Cmd) {
 	p.state.Apply(Notice{Text: "resumed task: " + projection.Objective})
 	p.recordTaskDecision("EXPLICIT_RESUME")
 	return p, nil
+}
+
+// chooseAmbiguousTask resolves the picker opened when several resumable tasks
+// matched one continuation prompt.
+//
+// The pending prompt is consumed here: "Start a new task" runs it under the
+// explicit new-task policy, and a task row resumes that task first and then
+// runs the same prompt against it. The user never retypes the prompt or has
+// to open a fresh session first. A failed resume restores the prompt instead
+// of dropping it.
+func (p *Program) chooseAmbiguousTask(item PickerItem) (tea.Model, tea.Cmd) {
+	prompt := p.takeAmbiguousPrompt()
+	if strings.TrimSpace(prompt) == "" {
+		p.state.Apply(Notice{Text: "the matched prompt is no longer pending"})
+		return p, nil
+	}
+	if item.Value == ambiguousNewTaskValue {
+		p.state.Apply(Notice{Text: "starting a new task"})
+		return p, p.startTurnNewTask(prompt)
+	}
+	if p.task.ResumeTask == nil {
+		p.restoreAuthorityRequest(prompt)
+		p.state.Apply(Notice{Text: "task resume is unavailable"})
+		return p, nil
+	}
+	projection := p.task.ResumeTask(item.Value)
+	if projection.Err != "" {
+		p.restoreAuthorityRequest(prompt)
+		p.state.Apply(Notice{Text: "task resume: " + projection.Err})
+		return p, nil
+	}
+	p.clearParkedTask(projection.ID)
+	p.PublishTask(projection)
+	p.restoreResumedAuthority()
+	p.state.Apply(Notice{Text: "resumed task: " + projection.Objective})
+	p.recordTaskDecision("EXPLICIT_RESUME")
+	return p, p.startTurn(prompt)
 }
 
 // recordTaskDecision stores the internal classification for observability. It
@@ -5470,14 +5530,27 @@ func (p *Program) startTurn(text string) tea.Cmd {
 	return p.startTurnWithChoice(text, "")
 }
 
+// startTurnNewTask runs a prompt the user explicitly confirmed as a fresh
+// task (the "Start a new task" row of the ambiguous-continuation picker). It
+// bypasses archived-task matching for this turn only; durable tasks remain
+// resumable.
+func (p *Program) startTurnNewTask(text string) tea.Cmd {
+	return p.startTurnWithPolicy(text, "", true)
+}
+
 // startTurnWithChoice runs a request under the workspace explicitly chosen in
 // the centered selector. The choice is captured by the command, not shared
 // state, so another input cannot consume or overwrite it before execution.
 func (p *Program) startTurnWithChoice(text string, choice workspace.Workspace) tea.Cmd {
+	return p.startTurnWithPolicy(text, choice, false)
+}
+
+func (p *Program) startTurnWithPolicy(text string, choice workspace.Workspace, newTask bool) tea.Cmd {
+	p.clearAmbiguousPrompt()
 	p.resetTurnLock(choice)
 	seq := p.beginTurn()
 	return func() tea.Msg {
-		p.executeTurn(text, choice, seq)
+		p.executeTurn(text, choice, seq, newTask)
 		p.mu.Lock()
 		suggestion := p.turnSuggestion
 		executed := p.turnExecuted
@@ -6114,13 +6187,13 @@ func (p *Program) releasePromptScratch(old, next *session.Session) {
 func (p *Program) runTurn(text string) {
 	p.resetTurnLock("")
 	seq := p.beginTurn()
-	p.executeTurn(text, "", seq)
+	p.executeTurn(text, "", seq, false)
 }
 
 func (p *Program) runTurnWithChoice(text string, choice workspace.Workspace) {
 	p.resetTurnLock(choice)
 	seq := p.beginTurn()
-	p.executeTurn(text, choice, seq)
+	p.executeTurn(text, choice, seq, false)
 }
 
 // resetTurnLock binds the next turn to an explicit choice, or clears any lock
@@ -6150,7 +6223,11 @@ func (p *Program) beginTurn() int {
 }
 
 // executeTurn runs one turn under the identity captured by beginTurn.
-func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) {
+//
+// newTask is set only when the human confirmed starting a fresh task from the
+// ambiguous-continuation picker; it skips archived-task matching for this turn
+// without changing session or task ownership.
+func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, newTask bool) {
 	// A kept-ASK decision pins the turn even when a caller starts it without
 	// an explicit per-turn choice. The lock is cleared at the turn boundary,
 	// so it can never narrow a later turn.
@@ -6217,18 +6294,39 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 	}
 
 	freshBoundary := p.newTaskBoundaryActive()
-	taskCurrent, _, taskOwned := p.taskContinuationFor(text, activeAuthority)
-	if !taskOwned && !freshBoundary {
-		if notice := p.ambiguousResumeNotice(text, activeAuthority); notice != "" {
-			// A bare continuation that several paused tasks could own has no
-			// objective of its own. Starting a task from it produces a review
-			// for a request that never named a target; the explicit choice is
-			// the only truthful next step.
-			abortTurn(notice)
-			return
+	var taskCurrent TaskResume
+	taskOwned := false
+	if !newTask {
+		taskCurrent, _, taskOwned = p.taskContinuationFor(text, activeAuthority)
+	}
+	if !taskOwned && !freshBoundary && !newTask {
+		if matches := p.ambiguousResumeMatches(text, activeAuthority); len(matches) > 1 {
+			if startsOwnActionObjective(intent) {
+				// An action prompt that carries its own execution contract is a
+				// complete objective. Old resumable tasks that happen to share
+				// follow-up wording must not trap it in a repeated refusal loop;
+				// they stay resumable and the user can still /task resume one.
+				p.publish(Notice{Text: fmt.Sprintf(
+					"detected %d resumable tasks matching this prompt; starting a new task (see /task list)",
+					len(matches))})
+			} else {
+				// A bare continuation that several paused tasks could own has no
+				// objective of its own. Starting a task from it produces a review
+				// for a request that never named a target; the explicit choice is
+				// the only truthful next step, and the picker lets the user choose
+				// or start fresh without retyping the prompt.
+				p.setAmbiguousPrompt(text)
+				abortTurn(ambiguousResumeNoticeFor(matches))
+				p.publishCritical(PickerOpened{
+					Kind:  PickerAmbiguousTask,
+					Title: fmt.Sprintf("%d resumable tasks match this prompt", len(matches)),
+					Items: ambiguousTaskItems(matches),
+				})
+				return
+			}
 		}
 	}
-	if !taskOwned && !freshBoundary {
+	if !taskOwned && !freshBoundary && !newTask {
 		// Repeating a reviewed task's objective does not silently resume its
 		// ledger. Name the decision so the new task is not mistaken for a
 		// continuation of the reviewed one.
@@ -6406,11 +6504,23 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 					return
 				}
 				if detached.ID != "" {
-					p.PublishTask(detached)
+					p.publishTaskForTurn(seq, detached)
 				}
 			}
 			p.recordTaskDecision("NEW_BOUNDARY")
 		case !ok:
+			p.recordTaskDecision("NEW_INTENT")
+		case newTask:
+			if p.task.Detach != nil {
+				detached := p.task.Detach()
+				if detached.Err != "" {
+					abortTurn("task state was not recorded: " + detached.Err)
+					return
+				}
+				if detached.ID != "" {
+					p.publishTaskForTurn(seq, detached)
+				}
+			}
 			p.recordTaskDecision("NEW_INTENT")
 		case taskStatusTerminal(current.Status):
 			if p.task.Detach != nil {
@@ -6420,7 +6530,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 					return
 				}
 				if detached.ID != "" {
-					p.PublishTask(detached)
+					p.publishTaskForTurn(seq, detached)
 				}
 			}
 			p.recordTaskDecision("NEW_INTENT")
@@ -6430,7 +6540,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 				p.recordTaskDecision(decision)
 				if decision == "VERIFICATION_CONFLICT" && p.task.RecordVerificationConflict != nil {
 					projection := p.task.RecordVerificationConflict(text)
-					p.PublishTask(projection)
+					p.publishTaskForTurn(seq, projection)
 					if projection.Err != "" {
 						abortTurn("task verification conflict: " + projection.Err)
 						return
@@ -6491,7 +6601,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 						return
 					}
 					if detached.ID != "" {
-						p.PublishTask(detached)
+						p.publishTaskForTurn(seq, detached)
 					}
 				}
 				p.recordTaskDecision("NEW_INTENT")
@@ -6537,12 +6647,12 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 			// The previous task is history. Until its replacement lands, the
 			// sticky rail and the header's review badge must not keep claiming
 			// an objective this session no longer owns.
-			p.ClearTask()
+			p.publishCritical(TaskCleared{Seq: seq})
 		}
 		projection := p.task.Begin(intent, targetSnapshot)
 		taskID = projection.ID
 		taskObjectiveState = projection.ObjectiveState
-		p.PublishTask(projection)
+		p.publishTaskForTurn(seq, projection)
 		if projection.Err != "" {
 			abortTurn("task state was not recorded: " + projection.Err)
 			return
@@ -6610,7 +6720,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 		if !preflight.Ready() {
 			reason := preflight.Reason()
 			if p.task.Fail != nil {
-				p.PublishTask(p.task.Fail(agent.RunBlocked.String() + ": " + reason))
+				p.publishTaskForTurn(seq, p.task.Fail(agent.RunBlocked.String()+": "+reason))
 			}
 			abortTurn("BLOCKED — " + reason + ". No files were changed and no implementation was attempted.")
 			return
@@ -6637,29 +6747,34 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 	// or completion. Capturing completion at the turn boundary is correct: only
 	// an authoritative runtime event may change it, and none happens mid-run.
 	if p.task.Evidence != nil {
-		projector := cognition.NewProjector(shape, p.task.Evidence(), facts)
+		evidence := p.task.Evidence()
+		projector := cognition.NewProjector(shape, evidence, facts)
 		projector.Advisor = p.experience.Advisor
 		projector.TaskID = taskID
 		p.loop.SetProjectionHook(projector.Project)
 		p.loop.SetProjectionReportHook(p.task.RecordProjection)
-		// Capture the projection at the turn boundary. The loop runs on its own
-		// goroutine and the task controller is not concurrent; a fixed snapshot
-		// is both true (durable state changes only at checkpoint boundaries) and
-		// race-free. The bounded recent suffix carries anything observed during
-		// this run. A conversational turn carries no task state: rebuilding a
-		// greeting from a paused objective would reintroduce the exact context
-		// the runtime blocks withhold.
+		// The task checkpoint and completion state are captured at the turn
+		// boundary because the task controller is not concurrent with the loop.
+		// The evidence pointer is the one the projector updates in place during
+		// this run, so a mid-turn compaction rebuilds its brief from the
+		// observations already accepted instead of replaying their raw payloads.
+		// A conversational turn carries no task state: rebuilding a greeting
+		// from a paused objective would reintroduce the exact context the
+		// runtime blocks withhold.
 		var taskBlocks []string
 		if !conversationalTurn && p.task.Context != nil {
 			taskBlocks = p.task.Context()
 		}
-		projection := cognition.CompactionProjection(
-			shape, p.task.Evidence().Clone(), taskObjectiveState, "", taskBlocks)
 		baseline := cognition.CompactionProjection(shape, nil, taskObjectiveState, "", taskBlocks)
-		if err := cognition.ValidateCompactionProjection(projection, baseline); err != nil {
+		if err := cognition.ValidateCompactionProjection(
+			cognition.CompactionProjection(shape, evidence.Clone(), taskObjectiveState, "", taskBlocks), baseline); err != nil {
 			p.loop.SetCompactionProjection(nil)
 		} else {
 			p.loop.SetCompactionProjection(func() (agent.ContextProjection, bool) {
+				projection := cognition.CompactionProjection(shape, evidence.Clone(), taskObjectiveState, "", taskBlocks)
+				if err := cognition.ValidateCompactionProjection(projection, baseline); err != nil {
+					return agent.ContextProjection{}, false
+				}
 				return projection, true
 			})
 		}
@@ -6848,7 +6963,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 			// an interruption afterwards recovers the real progress. The todo
 			// tool owns the list; the task layer only records its snapshot.
 			if progress.ToolName == "todo" {
-				p.SyncTask()
+				p.syncTaskForTurn(seq)
 			}
 		case agent.ProgressStarted:
 			// The announcement carries the call's arguments but no outcome
@@ -7177,9 +7292,13 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 		liveSessID = p.session.ID
 	}
 	if liveSessID == turnSessID {
-		// Rebase from the request actually sent: appending to the old history
-		// would reintroduce anything a compaction just removed.
-		p.history = rebase(request, turns)
+		// Rebase from the conversation the loop actually held: appending to the
+		// pre-run request would reintroduce anything a compaction just removed.
+		if history := p.loop.Context(); len(history) > 0 {
+			p.history = history
+		} else {
+			p.history = rebase(request, turns)
+		}
 	}
 	p.mu.Unlock()
 
@@ -7382,18 +7501,18 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 				if hasOpenTaskItems(projection) {
 					reviewNotice = "completion is not proven: work remains in the task plan"
 				}
-				p.PublishTask(projection)
+				p.publishTaskForTurn(seq, projection)
 			default:
 				// The evaluator said complete but the durable task could not
 				// prove or commit it. Review is the truthful non-terminal
 				// transition, and the footer must carry the same verdict.
 				reviewNotice = "completion evidence: " + projection.Err
-				p.PublishTask(p.task.NeedsReview(reviewNotice, nil))
+				p.publishTaskForTurn(seq, p.task.NeedsReview(reviewNotice, nil))
 			}
 			projection = TaskProjection{}
 		}
 		if projection.ID != "" {
-			p.PublishTask(projection)
+			p.publishTaskForTurn(seq, projection)
 		}
 	case taskActionPhaseComplete:
 		// The turn completed the part of the objective the active authority
@@ -7401,7 +7520,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 		// Checkpoint the phase evidence without changing the lifecycle: the
 		// task stays RUNNING with the same identity and contract, and no
 		// completion proof is recorded.
-		p.SyncTask()
+		p.syncTaskForTurn(seq)
 	case taskActionReview:
 		// A terminal or tool-less boundary can end with reasoning only: the
 		// model had no action and produced no visible answer. The user still
@@ -7412,7 +7531,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 			synthesized := runtimeFinalizationConclusion(reason, turns, proof, taskID, p.state.Status.Workspace)
 			conclusion = &synthesized
 		}
-		p.publishReviewBoundary(reason, reviewIssues, conclusion, proof)
+		p.publishReviewBoundary(seq, reason, reviewIssues, conclusion, proof)
 		// A run that could not establish its verification and produced no
 		// committed answer owes the user an outcome, not only a review footer.
 		// The conclusion is runtime-authored and labelled; it is not a model
@@ -7425,11 +7544,11 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int) 
 		reviewNotice = reviewDetail(reason, conclusion)
 	case taskActionPause:
 		if p.task.Pause != nil {
-			p.PublishTask(p.task.Pause(reason))
+			p.publishTaskForTurn(seq, p.task.Pause(reason))
 		}
 	case taskActionFail:
 		if p.task.Fail != nil {
-			p.PublishTask(p.task.Fail(reason))
+			p.publishTaskForTurn(seq, p.task.Fail(reason))
 		}
 	}
 
@@ -7665,22 +7784,22 @@ func runtimeFinalizationConclusion(reason string, turns []agent.Turn, proof agen
 // transition contract, not an optional decoration added later. A rejected
 // answer carries the proof when the host can store it; a conclusion review
 // keeps its UNRESOLVED outcome and never inherits a stale proof.
-func (p *Program) publishReviewBoundary(reason string, issues []contract.GroundingIssue, conclusion *agent.RunConclusion, proof agent.Proof) bool {
+func (p *Program) publishReviewBoundary(seq int, reason string, issues []contract.GroundingIssue, conclusion *agent.RunConclusion, proof agent.Proof) bool {
 	switch {
 	case conclusion != nil && p.task.ReviewUnresolved != nil:
-		p.PublishTask(p.task.ReviewUnresolved(reason, issues, *conclusion))
+		p.publishTaskForTurn(seq, p.task.ReviewUnresolved(reason, issues, *conclusion))
 		return true
 	case p.task.NeedsReviewWithProof != nil && proof.Answer == agent.AnswerRejected:
 		// The work proof is durable evidence, not a second verdict: the task
 		// stays NEEDS_REVIEW, while a resume can still say the fix was verified
 		// and only the answer was withheld.
-		p.PublishTask(p.task.NeedsReviewWithProof(reason, issues, proof))
+		p.publishTaskForTurn(seq, p.task.NeedsReviewWithProof(reason, issues, proof))
 		return true
 	case p.task.NeedsReview != nil:
-		p.PublishTask(p.task.NeedsReview(reason, issues))
+		p.publishTaskForTurn(seq, p.task.NeedsReview(reason, issues))
 		return true
 	case p.task.Pause != nil:
-		p.PublishTask(p.task.Pause(reason))
+		p.publishTaskForTurn(seq, p.task.Pause(reason))
 	}
 	return false
 }

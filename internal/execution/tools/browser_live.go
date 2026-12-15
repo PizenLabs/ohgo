@@ -112,7 +112,7 @@ func NewLiveBrowserTool(cfg LiveBrowserConfig) *LiveBrowserTool {
 	tool := &LiveBrowserTool{Config: cfg.normalized()}
 	tool.provider = newLiveProvider(tool.Config)
 	tool.Base = NewBase("browser_live",
-		"Drive one persistent headless browser page: open a URL, observe bounded page and element facts, click/type/fill, assert an expected state transition, or capture a screenshot for human review. The default target is a loopback dev server (start it with bash, then open http://127.0.0.1:PORT); a public page requires browser.allowedHosts. Use it only when runtime/UI state is the question; for source questions prefer read/grep/structure. A successful act only means input was dispatched — call assert to verify the transition actually happened. Observation returns URL, title, bounded visible text, and per-selector facts; screenshots happen only on capture.",
+		"Drive one persistent headless browser page: open a URL, observe bounded page and element facts, click/type/fill, assert an expected state transition, or capture a screenshot for human review. The default target is a loopback dev server (start it with bash, then open http://127.0.0.1:PORT); a public page requires browser.allowedHosts. Use it only when runtime/UI state is the question; for source questions prefer read/grep/structure. A successful act only means input was dispatched — call assert to verify the transition actually happened. To verify persistence across reload, act, open the same URL again, then observe/assert the restored state. Observation returns URL, title, bounded visible text, and per-selector facts; screenshots happen only on capture.",
 		map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,

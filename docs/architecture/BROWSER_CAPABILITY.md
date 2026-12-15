@@ -256,7 +256,10 @@ control behaves ("interact with important controls", "the menu opens",
 browser assertion whose target modality is `interaction` satisfies it. A
 passing geometry, appearance, motion, or page-render check is behavioural
 evidence but not interaction evidence, and completion reports the missing
-state transition instead of certifying it.
+state transition instead of certifying it. Persistence across a reload is a
+second transition: `open` the same URL again after `act` to load a fresh
+document, then `observe` or `assert` the restored state; a state observed only
+before navigation is not persistence evidence.
 
 ## Fault Classification
 

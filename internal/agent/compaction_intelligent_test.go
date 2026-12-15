@@ -691,6 +691,7 @@ func TestCompactionIsProviderIndependent(t *testing.T) {
 func TestPressureBandsAreDeterministicAndOrdered(t *testing.T) {
 	c := DefaultCompaction()
 	c.ThresholdPercent = 80
+	c.MaxContextTokens = 0 // this test walks the percentage bands themselves
 	c.ExpectedOutputTokens = 8192
 	cases := []struct {
 		context int

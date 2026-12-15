@@ -381,3 +381,28 @@ func TestExactnessIsAdvertised(t *testing.T) {
 		t.Errorf("count = %d, want 1", got)
 	}
 }
+
+// A large-window model must still compact accepted evidence on a bounded
+// working set instead of waiting for a percentage of a million-token window.
+func TestResolveThresholdTokensCapsLargeWindow(t *testing.T) {
+	c := DefaultCompaction()
+	c.ThresholdPercent = 80
+	if got := resolveThresholdTokens(1<<20, c); got != DefaultMaxContextTokens {
+		t.Fatalf("threshold = %d, want the cap %d", got, DefaultMaxContextTokens)
+	}
+	small := c
+	if got := resolveThresholdTokens(1000, small); got != 800 {
+		t.Fatalf("small-window threshold = %d, want the percent trigger 800", got)
+	}
+	fixed := c
+	fixed.ThresholdTokens = 900000
+	if got := resolveThresholdTokens(1<<20, fixed); got != 900000 {
+		t.Fatalf("fixed threshold = %d, want the explicit value to win", got)
+	}
+	uncapped := c
+	uncapped.MaxContextTokens = 0
+	window := 1 << 20
+	if got := resolveThresholdTokens(window, uncapped); got != int(float64(window)*0.8) {
+		t.Fatalf("uncapped threshold = %d, want the percent trigger", got)
+	}
+}

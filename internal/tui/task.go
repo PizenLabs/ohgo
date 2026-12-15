@@ -359,8 +359,16 @@ type TaskHooks struct {
 }
 
 // TaskProjected publishes a task projection into the transcript.
+//
+// Seq ties a projection to the turn that produced it. Zero means the event
+// comes from an out-of-turn owner (a slash command, session boundary, or
+// host hook) and always applies. A turn-attributed projection whose Seq no
+// longer matches the rendered turn is discarded, so a late completion from a
+// previous ASK turn cannot overwrite the task surface while the user is
+// already issuing BUILD prompts.
 type TaskProjected struct {
 	Projection TaskProjection
+	Seq        int
 }
 
 func (TaskProjected) eventKind() string { return "task_projected" }
@@ -377,9 +385,20 @@ func (p *Program) PublishTask(projection TaskProjection) {
 	p.publish(TaskProjected{Projection: projection})
 }
 
+// publishTaskForTurn publishes a task projection attributed to one turn. The
+// reducer drops it if the turn already moved on before the event landed.
+func (p *Program) publishTaskForTurn(seq int, projection TaskProjection) {
+	if projection.ID == "" {
+		return
+	}
+	p.publish(TaskProjected{Projection: projection, Seq: seq})
+}
+
 // TaskCleared removes the sticky task projection at a session boundary. The
 // transcript block remains historical evidence; only the live header clears.
-type TaskCleared struct{}
+type TaskCleared struct {
+	Seq int
+}
 
 func (TaskCleared) eventKind() string { return "task_cleared" }
 
@@ -412,6 +431,15 @@ func (p *Program) SyncTask() {
 		return
 	}
 	p.PublishTask(p.task.Sync())
+}
+
+// syncTaskForTurn checkpoints the current task and attributes the projection
+// to the running turn, so a late event cannot overwrite a newer turn's task.
+func (p *Program) syncTaskForTurn(seq int) {
+	if p.task.Sync == nil {
+		return
+	}
+	p.publishTaskForTurn(seq, p.task.Sync())
 }
 
 // taskListLimit keeps /task list from pushing the working state off screen.
@@ -1715,18 +1743,18 @@ func activeTaskProjection(s *State) *TaskProjection {
 	return task
 }
 
-// ambiguousResumeNotice reports a bare continuation that several resumable
-// tasks could own. Starting a new task from "fix it" or "continue" would
-// guarantee a target-validation review, so the turn is refused with the
-// explicit resume choices instead. A single candidate is selected by the
-// ordinary weak-match rule and never reaches this notice.
-func (p *Program) ambiguousResumeNotice(text, active string) string {
+// ambiguousResumeMatches returns the resumable tasks that several weak
+// continuation rules could claim for one prompt.
+//
+// Only continuation vocabulary participates. An exact objective repeat or a
+// role change is resolved by taskContinuationFor and is never ambiguous here.
+func (p *Program) ambiguousResumeMatches(text, active string) []TaskResume {
 	if p.newTaskBoundaryActive() || p.task.ListResumable == nil {
-		return ""
+		return nil
 	}
 	if !workspace.IsContinuation(text) && !workspace.IsTaskFollowUp(text) &&
 		!workspace.IsVerificationContinuation(text) && !workspace.IsExecutionFollowUp(text) {
-		return ""
+		return nil
 	}
 	next := workspace.BuildIntentContract(text)
 	candidates := p.task.ListResumable()
@@ -1741,6 +1769,40 @@ func (p *Program) ambiguousResumeNotice(text, active string) string {
 		}
 		matches = append(matches, candidate)
 	}
+	return matches
+}
+
+// startsOwnActionObjective reports whether a prompt is a complete execution
+// request on its own, rather than a bare continuation that depends on an
+// existing task.
+//
+// Crossing this boundary is what keeps BUILD usable when old detachable tasks
+// happen to share follow-up wording ("can you run it?"). The stored tasks are
+// not ignored: they stay resumable and the choice remains available through
+// /task list. A targetless mutation ("fix it") is not an action objective —
+// starting a new task from it would guarantee a target-validation review — so
+// it keeps the explicit choice.
+func startsOwnActionObjective(next contract.IntentContract) bool {
+	switch next.Kind {
+	case contract.ObjectiveExecution:
+		return true
+	case contract.ObjectiveMutation:
+		return !next.Ambiguous && len(next.Targets) > 0
+	default:
+		return false
+	}
+}
+
+// ambiguousResumeNotice explains why a bare continuation did not run
+// automatically and names the explicit resume choices. A single candidate is
+// selected by the ordinary weak-match rule and never reaches this notice.
+func (p *Program) ambiguousResumeNotice(text, active string) string {
+	return ambiguousResumeNoticeFor(p.ambiguousResumeMatches(text, active))
+}
+
+// ambiguousResumeNoticeFor formats the refusal for the already-resolved
+// candidate set so the caller that opens the picker does not rescan tasks.
+func ambiguousResumeNoticeFor(matches []TaskResume) string {
 	if len(matches) <= 1 {
 		return ""
 	}
@@ -1756,12 +1818,66 @@ func (p *Program) ambiguousResumeNotice(text, active string) string {
 		}
 		choices = append(choices, "/task resume "+shortTaskID(match.ID)+" ("+objective+")")
 	}
-	notice := fmt.Sprintf("this prompt matches %d resumable tasks; choose %s, or /new starts a fresh task",
+	notice := fmt.Sprintf("detected %d resumable tasks matching this prompt; it was not run automatically because the wording could continue any of them. choose one to resume, or start a new task: %s",
 		len(matches), strings.Join(choices, ", "))
 	if len(matches) > limit {
 		notice += fmt.Sprintf(" · +%d more in /task list", len(matches)-limit)
 	}
 	return notice
+}
+
+// setAmbiguousPrompt remembers the prompt the ambiguous-continuation picker
+// must run. Guarded by mu because the turn goroutine stores it and the update
+// goroutine consumes it.
+func (p *Program) setAmbiguousPrompt(text string) {
+	p.mu.Lock()
+	p.ambiguousPrompt = text
+	p.mu.Unlock()
+}
+
+// takeAmbiguousPrompt consumes the pending prompt. An empty value means no
+// prompt was pending (or a newer turn already cleared it).
+func (p *Program) takeAmbiguousPrompt() string {
+	p.mu.Lock()
+	text := p.ambiguousPrompt
+	p.ambiguousPrompt = ""
+	p.mu.Unlock()
+	return text
+}
+
+// clearAmbiguousPrompt drops a pending prompt when a new turn supersedes the
+// decision it guarded.
+func (p *Program) clearAmbiguousPrompt() {
+	p.mu.Lock()
+	p.ambiguousPrompt = ""
+	p.mu.Unlock()
+}
+
+// ambiguousTaskItems builds the picker choices for an ambiguous continuation:
+// starting a new task first (the direct confirmation path), then every
+// matching resumable task so choosing one resumes and runs the pending prompt
+// without retyping it.
+func ambiguousTaskItems(matches []TaskResume) []PickerItem {
+	items := make([]PickerItem, 0, len(matches)+1)
+	items = append(items, PickerItem{
+		Title:  "Start a new task",
+		Detail: "run this prompt fresh; matched tasks stay resumable under /task list",
+		Value:  ambiguousNewTaskValue,
+	})
+	for _, match := range matches {
+		objective := strings.TrimSpace(sanitizeInline(match.Objective))
+		if objective == "" {
+			objective = "untitled task"
+		}
+		title := shortTaskID(match.ID) + " " + objective
+		detail := strings.ToLower(strings.TrimSpace(match.Status))
+		if detail == "" {
+			detail = "resumable"
+		}
+		detail += " · resume with this prompt"
+		items = append(items, PickerItem{Title: title, Detail: detail, Value: match.ID})
+	}
+	return items
 }
 
 // taskGlyph maps a projection state to its single status marker. One glyph

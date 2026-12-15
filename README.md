@@ -155,7 +155,8 @@ It intentionally avoids:
   cap is constructed without a `task` tool, so it cannot delegate regardless of
   what the prompt says.
 - **Context compaction** — long conversations are compacted under the same
-  budget and persistence rules as the rest of the run.
+  budget and persistence rules as the rest of the run; accepted evidence is
+  rebuilt on a bounded working set even for models with very large windows.
 - **Two interfaces, one backend** — a full-screen terminal workspace and a
   plain line REPL; every slash command means the same thing in both.
 - **A complete provider catalog** — bundled model facts plus live discovery,

@@ -264,6 +264,20 @@ func TestCompactionFromSettingsHonoursOverrides(t *testing.T) {
 	}
 }
 
+func TestCompactionFromSettingsHonoursMaxContextTokens(t *testing.T) {
+	limit := 16384
+	settings := configSettingsWithCompaction(nil, 0, 0)
+	settings.Compaction.MaxContextTokens = &limit
+	if got := compactionFromSettings(settings).MaxContextTokens; got != limit {
+		t.Fatalf("maxContextTokens = %d, want %d", got, limit)
+	}
+	zero := 0
+	settings.Compaction.MaxContextTokens = &zero
+	if got := compactionFromSettings(settings).MaxContextTokens; got != 0 {
+		t.Fatalf("explicit maxContextTokens=0 = %d, want the cap disabled", got)
+	}
+}
+
 func TestCompactionFromSettingsDefaultsWhenUnset(t *testing.T) {
 	c := compactionFromSettings(configSettingsWithCompaction(nil, 0, 0))
 	if !c.Enabled {

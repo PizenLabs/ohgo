@@ -148,7 +148,7 @@ func TestReviewBoundaryUsesTheProofHookOnlyForARejectedAnswer(t *testing.T) {
 	proof := agent.Proof{
 		Tier: agent.ProofBehaviorVerified, Implemented: true, BehaviorVerified: true, Answer: agent.AnswerRejected,
 	}
-	if !p.publishReviewBoundary("the answer was not published", nil, nil, proof) {
+	if !p.publishReviewBoundary(0, "the answer was not published", nil, nil, proof) {
 		t.Fatal("the review boundary reported no transition")
 	}
 	if !proofCalled || plainCalled {
@@ -159,7 +159,7 @@ func TestReviewBoundaryUsesTheProofHookOnlyForARejectedAnswer(t *testing.T) {
 	}
 
 	plainCalled, proofCalled = false, false
-	p.publishReviewBoundary("the repository change was not observed", nil, nil, agent.Proof{Tier: agent.ProofNone})
+	p.publishReviewBoundary(0, "the repository change was not observed", nil, nil, agent.Proof{Tier: agent.ProofNone})
 	if !plainCalled || proofCalled {
 		t.Fatalf("proof hook=%v plain hook=%v, want only the plain hook", proofCalled, plainCalled)
 	}

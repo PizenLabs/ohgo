@@ -541,8 +541,10 @@ func geometryExpression(selectors []string, motion *verifyMotionSpec) string {
 			// The timeline is sampled through the Web Animations API, so the
 			// result does not depend on wall-clock timing or a resize.
 			`var el=document.querySelector(spec.selector);` +
-			`var m={found:false,infinite:false,duration:0,samples:[],coverage:[]};` +
-			`if(!el||!el.getAnimations){return m;}` +
+			`var m={exists:false,found:false,infinite:false,duration:0,samples:[],coverage:[]};` +
+			`if(!el){return m;}` +
+			`m.exists=true;` +
+			`if(!el.getAnimations){return m;}` +
 			`var prop=spec.property||'transform';` +
 			`var camel=prop.replace(/-([a-z])/g,function(_,c){return c.toUpperCase();});` +
 			`var anims=el.getAnimations();` +

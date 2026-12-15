@@ -455,3 +455,107 @@ func TestScaleTransformCountsAsMovement(t *testing.T) {
 		t.Fatalf("a scale pulse was judged stationary: %v", failures)
 	}
 }
+
+func TestParseVerifyPlanMotionExpectAbsent(t *testing.T) {
+	plan, err := parseVerifyPlan(map[string]any{
+		"checks": []any{map[string]any{
+			"kind":   "browser",
+			"url":    "http://127.0.0.1:1/",
+			"motion": map[string]any{"selector": ".work-item", "expect": "absent"},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("parseVerifyPlan: %v", err)
+	}
+	motion := plan.Checks[0].Motion
+	if motion == nil || motion.Expect != MotionExpectAbsent || motion.Selector != ".work-item" {
+		t.Fatalf("motion = %+v, want an absence check on .work-item", motion)
+	}
+	for _, mixed := range []map[string]any{
+		{"selector": ".work-item", "expect": "absent", "samples": float64(5)},
+		{"selector": ".work-item", "expect": "absent", "repeat": ".unit"},
+		{"selector": ".work-item", "expect": "absent", "property": "opacity"},
+		{"selector": ".work-item", "expect": "static"},
+	} {
+		if _, err := parseVerifyPlan(map[string]any{
+			"checks": []any{map[string]any{
+				"kind":   "browser",
+				"url":    "http://127.0.0.1:1/",
+				"motion": mixed,
+			}},
+		}); err == nil {
+			t.Fatalf("motion %#v parsed, want a semantic error", mixed)
+		}
+	}
+}
+
+func TestEvaluateMotionAbsentRequiresObservedStaticElement(t *testing.T) {
+	spec := &verifyMotionSpec{Selector: ".work-item", Expect: MotionExpectAbsent}
+	if failures, _ := evaluateMotion(spec, &verifyMotionObservation{Exists: true}, nil); len(failures) != 0 {
+		t.Fatalf("static existing element failed absence: %v", failures)
+	}
+	failures, _ := evaluateMotion(spec, &verifyMotionObservation{Exists: true, Found: true, Duration: 1200}, nil)
+	if len(failures) == 0 || !strings.Contains(failures[0], "still has an active animation") {
+		t.Fatalf("animated element passed absence: %v", failures)
+	}
+	failures, _ = evaluateMotion(spec, &verifyMotionObservation{Exists: false}, nil)
+	if len(failures) == 0 || !strings.Contains(failures[0], "was not found") {
+		t.Fatalf("missing selector passed absence: %v", failures)
+	}
+}
+
+// Removing an animation must be verifiable as a passing motion check rather
+// than a failing sample attempt.
+func TestVerifyToolMotionAbsentPassesForStaticElement(t *testing.T) {
+	tool := NewVerifyTool(t.TempDir())
+	tool.GeometryProbe = func(_ context.Context, _ string, _ verifyViewport, _ []string, _ *verifyMotionSpec, _ time.Duration) (verifyGeometryProbeResult, error) {
+		return verifyGeometryProbeResult{
+			Rects:  map[string]*verifyRect{".work-item": {Width: 900, Height: 160}},
+			Motion: &verifyMotionObservation{Exists: true},
+		}, nil
+	}
+	complete := tool.Execute(agent.Context{Ctx: context.Background()}, map[string]any{
+		"checks": []any{map[string]any{
+			"kind":   "browser",
+			"url":    "http://127.0.0.1:1/",
+			"motion": map[string]any{"selector": ".work-item", "expect": "absent"},
+		}},
+	})
+	if complete.IsError || !complete.Verifies {
+		t.Fatalf("a static element failed its absence check: %s", complete.Text)
+	}
+	if complete.Verification == nil || complete.Verification.Class != agent.VerificationMotion {
+		t.Fatalf("verification = %+v, want MOTION", complete.Verification)
+	}
+	if !strings.Contains(complete.Text, "motion absent verified") || !strings.Contains(complete.Text, ".work-item has no active animation") {
+		t.Fatalf("text = %q, want the static observation named", complete.Text)
+	}
+	details := verifyDetails(t, complete)
+	evidence := details["evidence"].([]map[string]any)
+	motion := evidence[0]["motion"].([]map[string]any)
+	if exists, _ := motion[0]["exists"].(bool); !exists {
+		t.Fatalf("motion evidence = %#v, want exists=true", motion[0])
+	}
+}
+
+// A selector that disappeared cannot prove an element became static; the
+// failure names the distinction so a typo cannot pass as removal.
+func TestVerifyToolMotionAbsentRejectsMissingSelector(t *testing.T) {
+	tool := NewVerifyTool(t.TempDir())
+	tool.GeometryProbe = func(_ context.Context, _ string, _ verifyViewport, _ []string, _ *verifyMotionSpec, _ time.Duration) (verifyGeometryProbeResult, error) {
+		return verifyGeometryProbeResult{Motion: &verifyMotionObservation{Exists: false}}, nil
+	}
+	result := tool.Execute(agent.Context{Ctx: context.Background()}, map[string]any{
+		"checks": []any{map[string]any{
+			"kind":   "browser",
+			"url":    "http://127.0.0.1:1/",
+			"motion": map[string]any{"selector": ".missing", "expect": "absent"},
+		}},
+	})
+	if !result.IsError || !strings.Contains(result.Text, "was not found") {
+		t.Fatalf("missing selector absence result = %s", result.Text)
+	}
+	if result.Verification != nil && result.Verifies {
+		t.Fatal("a missing selector was credited as motion verification")
+	}
+}

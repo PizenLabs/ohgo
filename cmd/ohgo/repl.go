@@ -520,7 +520,11 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 		// context rather than a stale copy. A reviewable or paused turn is
 		// still real conversation: keeping it lets the next prompt continue
 		// from what the model actually saw.
-		history = rebaseHistory(request, turns)
+		if live := h.loop.Context(); len(live) > 0 {
+			history = live
+		} else {
+			history = rebaseHistory(request, turns)
+		}
 		lastEditDiff = toolDiffs(turns)
 	}
 }

@@ -15,6 +15,13 @@ const (
 	MaxVerifyMotionSamples     = 12
 	DefaultVerifyMotionToler   = 2.0
 	MaxVerifyMotionSelector    = 512
+	// MotionExpectPresent samples an animation and requires movement. It is the
+	// default because a check that names an animation usually asks whether it
+	// runs.
+	MotionExpectPresent = "present"
+	// MotionExpectAbsent asserts the selector exists and has no active
+	// animation. A removed animation is a valid outcome, not a failed sample.
+	MotionExpectAbsent = "absent"
 	// DefaultVerifyGapTolerance is the widest blank span a covered row may
 	// show, in CSS pixels. It is larger than a normal flex gap so subpixel
 	// rounding does not fail a correct page, and far smaller than the empty
@@ -35,6 +42,7 @@ const (
 // markup.
 type verifyMotionSpec struct {
 	Selector  string
+	Expect    string
 	Repeat    string
 	Property  string
 	Samples   int
@@ -73,6 +81,10 @@ type verifyCoverageSample struct {
 
 // verifyMotionObservation is what the page reported for one viewport.
 type verifyMotionObservation struct {
+	// Exists reports whether the selector resolved. Found reports whether an
+	// animation with a positive duration was found on it; the two are separate
+	// so an absence check can fail a typo instead of passing a missing selector.
+	Exists   bool                   `json:"exists"`
 	Found    bool                   `json:"found"`
 	Infinite bool                   `json:"infinite"`
 	Duration float64                `json:"duration"`
@@ -86,18 +98,25 @@ func verifyMotionSchema() map[string]any {
 		"type":                 "object",
 		"additionalProperties": false,
 		"required":             []string{"selector"},
-		"description": "Sample one element's animation across its own timeline after load. " +
-			"A moving element needs this: a static snapshot cannot establish that anything moves. " +
+		"description": "Sample one element's animation across its own timeline after load, or assert that an element is static. " +
+			"A moving element needs expect present (the default): a static snapshot cannot establish that anything moves. " +
 			"Without repeat, the check observes movement only and does not assert a loop seam. " +
 			"Set repeat to the selector of the repeated unit when the animation is a strip or carousel; " +
 			"the cycle advance must then equal that element's size, which is what makes the loop seamless. " +
 			"For a gap or empty-space outcome, also set cover and items: every sampled phase must fill the " +
-			"viewport, so a closed cycle with a visible hole fails.",
+			"viewport, so a closed cycle with a visible hole fails. " +
+			"To verify a removed or disabled animation, set expect to absent: the check requires the selector to exist and " +
+			"have no active animation, so static is the passing outcome rather than \"has no animation to sample\".",
 		"properties": map[string]any{
 			"selector": map[string]any{
 				"type":        "string",
 				"minLength":   1,
-				"description": "CSS selector for the animated element.",
+				"description": "CSS selector for the observed element.",
+			},
+			"expect": map[string]any{
+				"type":        "string",
+				"enum":        []any{MotionExpectPresent, MotionExpectAbsent},
+				"description": "present (default) requires a moving animation timeline; absent requires the selector to exist with no active animation. Absence does not use repeat, cover, items, samples, tolerance, maxGap, or property.",
 			},
 			"repeat": map[string]any{
 				"type": "string",
@@ -148,6 +167,7 @@ func parseMotion(raw any) (*verifyMotionSpec, error) {
 		return nil, fmt.Errorf("motion must be an object")
 	}
 	spec := &verifyMotionSpec{
+		Expect:    MotionExpectPresent,
 		Property:  "transform",
 		Samples:   DefaultVerifyMotionSamples,
 		Tolerance: DefaultVerifyMotionToler,
@@ -160,6 +180,29 @@ func parseMotion(raw any) (*verifyMotionSpec, error) {
 	}
 	if len(spec.Selector) > MaxVerifyMotionSelector {
 		return nil, fmt.Errorf("motion selector exceeds %d characters", MaxVerifyMotionSelector)
+	}
+	if rawExpect, ok := entry["expect"]; ok {
+		expect, isString := rawExpect.(string)
+		if !isString {
+			return nil, fmt.Errorf("motion expect must be %q or %q", MotionExpectPresent, MotionExpectAbsent)
+		}
+		expect = strings.ToLower(strings.TrimSpace(expect))
+		switch expect {
+		case MotionExpectPresent, MotionExpectAbsent:
+			spec.Expect = expect
+		case "":
+			return nil, fmt.Errorf("motion expect must be %q or %q", MotionExpectPresent, MotionExpectAbsent)
+		default:
+			return nil, fmt.Errorf("motion expect must be %q or %q", MotionExpectPresent, MotionExpectAbsent)
+		}
+	}
+	if spec.Expect == MotionExpectAbsent {
+		for _, key := range []string{"repeat", "property", "samples", "tolerance", "cover", "items", "maxGap"} {
+			if _, ok := entry[key]; ok {
+				return nil, fmt.Errorf("motion expect %q does not use %s; name only selector", MotionExpectAbsent, key)
+			}
+		}
+		return spec, nil
 	}
 	if repeat, ok := entry["repeat"].(string); ok {
 		spec.Repeat = strings.TrimSpace(repeat)
@@ -234,6 +277,19 @@ func motionSelectors(spec *verifyMotionSpec) []string {
 // and whether the cycle boundary was actually measured (the loop class).
 func evaluateMotion(spec *verifyMotionSpec, observed *verifyMotionObservation, rects map[string]*verifyRect) ([]string, bool) {
 	if spec == nil {
+		return nil, false
+	}
+	if spec.Expect == MotionExpectAbsent {
+		if observed == nil || !observed.Exists {
+			return []string{fmt.Sprintf("%s was not found; motion absence requires the selector to exist (use browser_live assert absent when the element itself was removed)", spec.Selector)}, false
+		}
+		if observed.Found {
+			duration := ""
+			if observed.Duration > 0 {
+				duration = fmt.Sprintf(" (duration %gms)", observed.Duration)
+			}
+			return []string{fmt.Sprintf("%s still has an active animation%s; expected no animation", spec.Selector, duration)}, false
+		}
 		return nil, false
 	}
 	if observed == nil || !observed.Found {
@@ -326,6 +382,13 @@ func evaluateCoverage(spec *verifyMotionSpec, observed *verifyMotionObservation)
 func motionText(spec *verifyMotionSpec, motion []verifyMotionMeasurement, boxes []verifyGeometryMeasurement) string {
 	if spec == nil || len(motion) == 0 {
 		return ""
+	}
+	if spec.Expect == MotionExpectAbsent {
+		viewports := make([]string, 0, len(motion))
+		for _, measurement := range motion {
+			viewports = append(viewports, measurement.Viewport.String())
+		}
+		return fmt.Sprintf("motion absent: %s has no active animation at %s", spec.Selector, strings.Join(viewports, ", "))
 	}
 	rects := map[string]map[string]verifyRect{}
 	for _, box := range boxes {

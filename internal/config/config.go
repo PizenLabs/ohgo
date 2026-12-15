@@ -460,6 +460,10 @@ type Compaction struct {
 	KeepRecent *int `json:"keepRecent,omitempty"`
 	// ThresholdPercent triggers compaction at this fraction of the window.
 	ThresholdPercent *float64 `json:"thresholdPercent,omitempty"`
+	// MaxContextTokens caps the threshold derived from ThresholdPercent or the
+	// window reserve for large-window models. Zero disables the cap; nil uses
+	// the built-in evidence-compaction cap.
+	MaxContextTokens *int `json:"maxContextTokens,omitempty"`
 	// KeepRecentToolResults is the number of trailing tool results retained
 	// exactly during deterministic trimming.
 	KeepRecentToolResults *int `json:"keepRecentToolResults,omitempty"`
