@@ -124,7 +124,8 @@ func renderStickyTaskRow(state State, pal *Palette, layout Layout) string {
 // renderWorkspaceSidebar paints the fixed right rail: task tracker first,
 // then active integrations, then non-redundant task insights. It returns at
 // most the body height; the frame composer pads the remainder so the divider
-// stays aligned.
+// stays aligned. Todo rows wrap with a hanging indent instead of ellipsizing,
+// so a detailed plan remains readable in the rail's narrow column.
 func renderWorkspaceSidebar(state State, pal *Palette, layout Layout) string {
 	height := layout.Height - layout.HeaderLines
 	if height <= 0 || layout.SidebarWidth <= 0 {
@@ -146,34 +147,70 @@ func renderWorkspaceSidebar(state State, pal *Palette, layout Layout) string {
 		}
 		lines = append(lines, " "+style.Render(text))
 	}
+	addLine := func(text string, style interface{ Render(...string) string }) {
+		if CellWidth(text) > inner {
+			text = TruncateToWidth(text, inner)
+		}
+		lines = append(lines, " "+style.Render(text))
+	}
 	blank := func() { lines = append(lines, "") }
 
 	add("TASK", pal.Notice.Bold(true))
+	var objectiveLines []string
 	if objective := strings.TrimSpace(sanitizeInline(task.Objective)); objective != "" {
-		add(objective, pal.Status)
+		objectiveLines = wrapHanging("", objective, inner, 0)
+		for _, line := range objectiveLines {
+			addLine(line, pal.Status)
+		}
 	}
 	summaryStyle := pal.Status
 	if strings.EqualFold(strings.TrimSpace(task.Status), "NEEDS_REVIEW") {
 		summaryStyle = pal.Warning
 	}
 	add(sidebarTaskSummary(task), summaryStyle)
-	itemBudget := sidebarTaskItemBudget(height, len(task.Items))
-	for i, item := range task.Items {
-		if i >= itemBudget {
-			remaining := len(task.Items) - itemBudget
-			if remaining > 0 {
-				add(fmt.Sprintf("… +%d more", remaining), pal.Muted)
-			}
-			break
+
+	// Measure the tail sections before budgeting the task rows: a long plan
+	// yields to the overflow marker rather than pushing integrations and
+	// insights off the bottom of the rail.
+	shownIntegrations := len(state.Integrations)
+	if shownIntegrations > sidebarMaxIntegrations {
+		shownIntegrations = sidebarMaxIntegrations
+	}
+	integrationRows := 1
+	if len(state.Integrations) > 0 {
+		integrationRows = shownIntegrations
+		if len(state.Integrations) > shownIntegrations {
+			integrationRows++
+		}
+	}
+	insights := sidebarInsights(task)
+	if len(insights) > sidebarMaxInsightRows {
+		insights = insights[:sidebarMaxInsightRows]
+	}
+	insightRows := 1
+	if len(insights) > 0 {
+		insightRows = len(insights)
+	}
+	// Two headings and two blank spacers separate TASK from the tail sections.
+	tailRows := 4 + integrationRows + insightRows
+	headRows := 1 + len(objectiveLines) + 1
+	itemRowBudget := height - headRows - tailRows
+	if itemRowBudget < 1 {
+		itemRowBudget = 1
+	}
+	for _, row := range layoutSidebarTaskItems(task.Items, itemRowBudget, inner) {
+		if row.overflow {
+			addLine(row.text, pal.Muted)
+			continue
 		}
 		style := pal.Status
-		switch item.State {
+		switch row.state {
 		case taskStateDone:
 			style = pal.ToolDone
 		case taskStateActive:
 			style = pal.ToolRun
 		}
-		add(taskGlyph(item.State)+" "+sanitizeInline(item.Label), style)
+		addLine(row.text, style)
 	}
 	currentReview := task.ReviewReason != "" &&
 		strings.EqualFold(strings.TrimSpace(task.Status), "NEEDS_REVIEW")
@@ -186,32 +223,88 @@ func renderWorkspaceSidebar(state State, pal *Palette, layout Layout) string {
 	if len(state.Integrations) == 0 {
 		add("none active", pal.Muted)
 	} else {
-		shown := len(state.Integrations)
-		if shown > sidebarMaxIntegrations {
-			shown = sidebarMaxIntegrations
-		}
-		for _, item := range state.Integrations[:shown] {
+		for _, item := range state.Integrations[:shownIntegrations] {
 			add(sidebarIntegrationLine(item), sidebarIntegrationStyle(item, pal))
 		}
-		if hidden := len(state.Integrations) - shown; hidden > 0 {
+		if hidden := len(state.Integrations) - shownIntegrations; hidden > 0 {
 			add(fmt.Sprintf("… +%d more", hidden), pal.Muted)
 		}
 	}
 
-	insights := sidebarInsights(task)
 	blank()
 	add("INSIGHTS", pal.Notice.Bold(true))
 	if len(insights) == 0 {
 		add("no additional context", pal.Muted)
 	} else {
-		if len(insights) > sidebarMaxInsightRows {
-			insights = insights[:sidebarMaxInsightRows]
-		}
 		for _, insight := range insights {
 			add(insight, pal.Status)
 		}
 	}
 	return fitSidebarLines(lines, height)
+}
+
+// sidebarTaskRow is one rendered rail row: either a wrapped todo line or the
+// single overflow marker that follows a bounded plan.
+type sidebarTaskRow struct {
+	text     string
+	state    string
+	overflow bool
+}
+
+// layoutSidebarTaskItems wraps todo labels under their glyph with a hanging
+// indent and bounds the result to maxRows. When the plan exceeds the row budget
+// (or the sidebar's item cap), one row names how many todos remain.
+func layoutSidebarTaskItems(items []TaskItem, maxRows, width int) []sidebarTaskRow {
+	if len(items) == 0 || maxRows <= 0 {
+		return nil
+	}
+	limit := len(items)
+	if limit > sidebarMaxTaskItems {
+		limit = sidebarMaxTaskItems
+	}
+	wrapped := make([][]string, limit)
+	totalRows := 0
+	for i := range limit {
+		prefix := taskGlyph(items[i].State) + " "
+		lines := wrapHanging(prefix, sanitizeInline(items[i].Label), width, CellWidth(prefix))
+		wrapped[i] = lines
+		totalRows += len(lines)
+	}
+	if len(items) <= limit && totalRows <= maxRows {
+		rows := make([]sidebarTaskRow, 0, totalRows)
+		for i := range limit {
+			for _, text := range wrapped[i] {
+				rows = append(rows, sidebarTaskRow{text: text, state: items[i].State})
+			}
+		}
+		return rows
+	}
+	// Reserve one row for the overflow marker when the budget can hold both an
+	// item and the marker; a one-row budget shows the marker alone.
+	itemBudget := maxRows - 1
+	if itemBudget < 1 {
+		itemBudget = maxRows
+	}
+	rows := make([]sidebarTaskRow, 0, maxRows)
+	used := 0
+	shown := 0
+	for i := range limit {
+		if used+len(wrapped[i]) > itemBudget {
+			break
+		}
+		for _, text := range wrapped[i] {
+			rows = append(rows, sidebarTaskRow{text: text, state: items[i].State})
+		}
+		used += len(wrapped[i])
+		shown++
+	}
+	if remaining := len(items) - shown; remaining > 0 && used < maxRows {
+		rows = append(rows, sidebarTaskRow{
+			text:     fmt.Sprintf("… +%d more", remaining),
+			overflow: true,
+		})
+	}
+	return rows
 }
 
 // sidebarTaskSummary names lifecycle and progress once. The objective is the
@@ -272,22 +365,6 @@ func taskFocusLabel(task *TaskProjection) string {
 		}
 	}
 	return ""
-}
-
-// sidebarTaskItemBudget keeps the tracker visible when the rail is short:
-// the object and lifecycle always win, and the todo list yields first.
-func sidebarTaskItemBudget(height, total int) int {
-	budget := (height - 8) / 2
-	if budget < 1 {
-		budget = 1
-	}
-	if budget > sidebarMaxTaskItems {
-		budget = sidebarMaxTaskItems
-	}
-	if budget > total {
-		budget = total
-	}
-	return budget
 }
 
 // sidebarIntegrationLine keeps kind, name, and truthful state on one row.
