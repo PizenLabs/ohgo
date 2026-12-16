@@ -548,16 +548,24 @@ func TestDisconnectRemovesFileCredentials(t *testing.T) {
 func TestHeaderShowsModelAndConnection(t *testing.T) {
 	s := New()
 	s.Status.Model = "groq/m"
-	out := Render(s)
-	if !strings.Contains(out, "ohgo") || !strings.Contains(out, "groq/m") {
-		t.Errorf("header missing: %q", firstLine(out))
+	header := firstLine(Render(s))
+	if !strings.Contains(header, "ohgo") || !strings.Contains(header, "groq/m") {
+		t.Errorf("header missing: %q", header)
 	}
-	if !strings.Contains(out, "not checked") {
-		t.Errorf("header = %q, want the unknown connection stated", firstLine(out))
+	if strings.Contains(header, "not checked") || strings.Contains(header, "checking") {
+		t.Errorf("header = %q, want an unknown connection hidden", header)
+	}
+	s.Apply(ProbeStarted{})
+	if header := firstLine(Render(s)); !strings.Contains(header, "checking") {
+		t.Errorf("header = %q, want the in-flight probe named", header)
 	}
 	s.Apply(ProbeFinished{OK: true, Detail: "3 models listed"})
-	if out := Render(s); !strings.Contains(out, "3 models listed") {
-		t.Errorf("header = %q, want the probe outcome", firstLine(out))
+	header = firstLine(Render(s))
+	if !strings.Contains(header, "3 models listed") {
+		t.Errorf("header = %q, want the probe outcome", header)
+	}
+	if strings.Contains(header, "checking") {
+		t.Errorf("header = %q, want the finished probe state", header)
 	}
 }
 

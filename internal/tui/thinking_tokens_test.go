@@ -51,8 +51,8 @@ func TestProjectThinkingCarriesStreamTokens(t *testing.T) {
 	}
 	s.Apply(AssistantDelta{Text: "hello world, this is streamed text"})
 	got := ProjectThinking(s)
-	if got.Label != "respond" {
-		t.Fatalf("label = %q, want the respond phase while streaming", got.Label)
+	if got.Label != "verifying evidence" {
+		t.Fatalf("label = %q, want the evidence-review phase while the candidate is buffered", got.Label)
 	}
 	if got.OutputTokens <= 0 {
 		t.Fatalf("streaming tokens = %d, want positive after a delta", got.OutputTokens)

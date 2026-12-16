@@ -554,8 +554,8 @@ func TestProvisionalAnswerIsBufferedWithoutTranscriptLabel(t *testing.T) {
 	if strings.TrimSpace(rendered.String()) != "" {
 		t.Fatalf("buffered candidate painted transcript rows:\n%s", rendered.String())
 	}
-	if status := liveStatusLine(state, PaletteFor(""), Layout{Width: 80, ContentWidth: 80}); !strings.Contains(status, "verifying evidence…") {
-		t.Fatalf("candidate review status missing from the telemetry line: %q", status)
+	if phase := projectLiveTelemetry(state); !phase.Active || phase.Label != "verifying evidence" {
+		t.Fatalf("candidate review phase = %+v, want verifying evidence", phase)
 	}
 	state.Apply(AssistantReconcile{Text: "candidate answer", Answer: agent.AnswerCommitted})
 	entry = state.Entries[len(state.Entries)-1]

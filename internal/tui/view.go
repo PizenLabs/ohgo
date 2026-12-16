@@ -529,8 +529,9 @@ const (
 // (an open review in warning), the check status in amber, and every separator
 // in dim slate. A known newer release appends an update segment last:
 // availability, or the stage of an explicit /update. Phase and connection stay
-// words, never colour alone. An unknown version hides rather than rendering as
-// a placeholder, and the model budget shrinks to pay for the label so the
+// words, never colour alone. An unknown version and an unknown connection hide
+// rather than rendering placeholders; a probe in flight or a finished result
+// owns the check segment. The model budget shrinks to pay for the label so the
 // header stays one row.
 //
 // Width sheds detail, never rows: full terminals show the whole model id and
@@ -623,7 +624,7 @@ func renderHeader(state State, pal *Palette, layout Layout) string {
 	}
 	if showConn {
 		connStyle := chrome.Check
-		if state.ConnDetail != "" {
+		if !state.ConnChecking && state.ConnDetail != "" {
 			if state.ConnOK {
 				connStyle = ExtrasFor(state.Theme).Success
 			} else {
@@ -693,32 +694,33 @@ func headerTier(width int) string {
 
 // headerConn reports the connection text for a tier. Compact hides it: on a
 // narrow terminal the phase and the leaf model id matter, the probe words
-// do not. Full shows the probe detail; medium keeps the state word only.
+// do not. An unknown connection stays absent rather than painting a negative
+// placeholder; a probe in flight says so, and a finished probe shows the
+// detail (full) or state word (medium).
 func headerConn(state State, tier string) (string, bool) {
 	if tier == "compact" {
 		return "", false
 	}
+	if state.ConnChecking {
+		if tier == "medium" {
+			return "checking…", true
+		}
+		return "◌ checking…", true
+	}
+	if state.ConnDetail == "" {
+		return "", false
+	}
 	if tier == "medium" {
-		conn := "not checked"
-		if state.ConnDetail != "" {
-			if state.ConnOK {
-				conn = "connected"
-			} else {
-				conn = "not connected"
-			}
-		}
-		return conn, true
-	}
-	conn := "○ not checked"
-	if state.ConnDetail != "" {
-		detail := sanitizeInline(state.ConnDetail)
 		if state.ConnOK {
-			conn = "● " + detail
-		} else {
-			conn = "○ " + detail
+			return "connected", true
 		}
+		return "not connected", true
 	}
-	return conn, true
+	detail := sanitizeInline(state.ConnDetail)
+	if state.ConnOK {
+		return "● " + detail, true
+	}
+	return "○ " + detail, true
 }
 
 // headerUpdateHint renders the update segment for the current header tier.

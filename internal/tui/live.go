@@ -1006,12 +1006,9 @@ func liveConnectKeyLines(s State, pal *Palette, layout Layout) []string {
 func liveStatusLine(s State, pal *Palette, layout Layout) string {
 	var parts []string
 	width := displayWidth(s, layout)
-	if hasProvisionalAssistant(s) {
-		// The candidate's prose is buffered until the publication decision.
-		// The telemetry line is the one stable place to say what the runtime
-		// is doing, without painting text that may be withdrawn.
-		parts = append(parts, "verifying evidence…")
-	}
+	// The live phase, including a provisional answer's evidence review, is
+	// owned by the intent bar above the composer. This row stays telemetry
+	// only, so phase changes cannot shift its metrics.
 	// Shutting down and an open review are the resting states no active
 	// telemetry row claims: the turn is already settled, so the footer keeps
 	// the phase word. A review must not read as an idle footer after its turn

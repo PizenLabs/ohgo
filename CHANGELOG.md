@@ -25,6 +25,17 @@ immutable.
 
 ### Changed
 
+- The header omits an unknown connection probe instead of rendering a
+  negative `○ not checked` placeholder; it names `checking…` while a probe
+  runs and the resolved outcome after it lands.
+- A provisional answer under evidence review is named `verifying evidence` by
+  the telemetry bar instead of showing a conflicting `formatting response`
+  above a `verifying evidence…` footer item. The footer stays telemetry-only,
+  so phase changes no longer shift token and branch metrics.
+- Sidebar todo rows wrap with a hanging indent under their glyph instead of
+  truncating with an ellipsis; the rail budgets wrapped rows so integrations
+  and insights remain visible, and its width caps at 52 columns so a 200-column
+  terminal does not over-expand the rail.
 - The live browser runs headed in an interactive session, so the human can see
   the real window. The footer names the session (`BROWSER ● LIVE host:port`)
   and `/browser` brings the existing window forward (macOS). A headless session

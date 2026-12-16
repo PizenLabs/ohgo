@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -47,10 +48,21 @@ func TestLiveTelemetryBarNamesEveryRuntimePhase(t *testing.T) {
 			want: "reading a.go",
 		},
 		{
-			name: "streaming answer",
+			name: "provisional answer under review",
 			state: func() State {
 				s := base()
 				s.Apply(AssistantDelta{Text: "hello", At: at.Add(time.Millisecond), Seq: 1})
+				return s
+			},
+			want: "verifying evidence",
+		},
+		{
+			name: "committed answer streaming",
+			state: func() State {
+				s := base()
+				s.Apply(AssistantDelta{Text: "hello", At: at.Add(time.Millisecond), Seq: 1})
+				s.Apply(AssistantReconcile{Text: "hello", Answer: agent.AnswerCommitted, At: at.Add(2 * time.Millisecond), Seq: 1})
+				s.Apply(FrameTick{At: at.Add(2 * time.Second)})
 				return s
 			},
 			want: "formatting response",
@@ -174,8 +186,11 @@ func TestLiveTelemetryRowExistsOnlyWhileTurnRuns(t *testing.T) {
 	if got := composerRow("streaming"); got != want {
 		t.Fatalf("streaming composer row = %d, want the fixed row %d", got, want)
 	}
-	if out := ansi.Strip(Render(s)); !strings.Contains(out, "formatting response") {
-		t.Fatalf("streaming frame lost the telemetry phrase:\n%s", out)
+	if out := ansi.Strip(Render(s)); !strings.Contains(out, "verifying evidence") {
+		t.Fatalf("provisional candidate frame lost the telemetry phrase:\n%s", out)
+	}
+	if out := ansi.Strip(Render(s)); strings.Contains(out, "formatting response") {
+		t.Fatalf("provisional candidate frame claimed response formatting:\n%s", out)
 	}
 
 	s.Apply(AssistantDone{At: at.Add(2 * time.Second), Seq: 1})
@@ -281,7 +296,7 @@ func TestLiveTelemetryBarCarriesIntentOnly(t *testing.T) {
 
 	layout := ComputeLayout(s)
 	bar := ansi.Strip(renderLiveTelemetryBarAt(s, PaletteFor(s.Theme), layout, 0))
-	if got, want := bar, spinnerFrames[0]+" formatting response"; got != want {
+	if got, want := bar, spinnerFrames[0]+" verifying evidence"; got != want {
 		t.Fatalf("live bar = %q, want intent only %q", got, want)
 	}
 	for _, banned := range []string{"⏱", "↓", "tokens", "#", "master"} {
@@ -296,7 +311,7 @@ func TestLiveTelemetryBarCarriesIntentOnly(t *testing.T) {
 		if strings.Contains(frame, "⏱") || strings.Contains(frame, "tokens") {
 			t.Fatalf("tick %d: live bar grew telemetry: %q", tick, frame)
 		}
-		if !strings.HasSuffix(frame, "formatting response") {
+		if !strings.HasSuffix(frame, "verifying evidence") {
 			t.Fatalf("tick %d: live intent moved: %q", tick, frame)
 		}
 	}

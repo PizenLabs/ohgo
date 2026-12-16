@@ -592,21 +592,26 @@ func TestLiveWithdrawnDraftRendersLabel(t *testing.T) {
 }
 
 // The in-flight output-first block is a pure text suffix, so its review state
-// lives in the telemetry line instead of being prepended to the answer.
+// lives in the telemetry bar above the composer instead of being prepended to
+// the answer or repeated in the telemetry footer.
 func TestLiveStatusMarksProvisionalAnswer(t *testing.T) {
 	s := New()
+	s.Apply(TerminalResized{Width: 96, Height: 24})
 	s.Apply(AssistantDelta{Text: "candidate answer"})
-	line := liveStatusLine(s, DarkPalette(), ComputeLayout(s))
-	if !strings.Contains(line, "verifying evidence…") {
-		t.Fatalf("live status does not mark the candidate review: %q", line)
+	if phase := projectLiveTelemetry(s); !phase.Active || phase.Label != "verifying evidence" {
+		t.Fatalf("live telemetry does not mark the candidate review: %+v", phase)
 	}
-	if strings.Contains(line, "candidate answer") {
-		t.Fatalf("live status leaked candidate prose: %q", line)
+	layout := ComputeLayout(s)
+	if bar := ansi.Strip(renderLiveTelemetryBarAt(s, DarkPalette(), layout, 0)); !strings.Contains(bar, "verifying evidence") || strings.Contains(bar, "candidate answer") {
+		t.Fatalf("live telemetry bar = %q, want the review phase without candidate prose", bar)
+	}
+	line := liveStatusLine(s, DarkPalette(), layout)
+	if strings.Contains(line, "verifying evidence") || strings.Contains(line, "candidate answer") {
+		t.Fatalf("live status line repeated the review phase or leaked candidate prose: %q", line)
 	}
 	s.Apply(AssistantReconcile{Text: "candidate answer", Answer: agent.AnswerCommitted})
-	line = liveStatusLine(s, DarkPalette(), ComputeLayout(s))
-	if strings.Contains(line, "verifying evidence…") {
-		t.Fatalf("settled answer still marked as under review: %q", line)
+	if phase := projectLiveTelemetry(s); phase.Label == "verifying evidence" {
+		t.Fatalf("settled answer still marked as under review: %+v", phase)
 	}
 }
 

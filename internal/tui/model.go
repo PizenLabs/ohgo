@@ -944,9 +944,12 @@ type State struct {
 	// transcript, history, or a session.
 	ConnectKey *ConnectKeyView
 	// ConnOK and ConnDetail report the last connection probe. Unknown until
-	// the first probe: the UI never blocks startup on network.
-	ConnOK     bool
-	ConnDetail string
+	// the first probe: the UI never blocks startup on network, and the header
+	// hides an unknown connection rather than rendering a negative placeholder.
+	// ConnChecking marks a probe in flight so the header can name it.
+	ConnChecking bool
+	ConnOK       bool
+	ConnDetail   string
 	// Pending is a non-nil approval prompt.
 	Pending *PendingApproval
 	// Commit is the /commit lifecycle, or nil when idle. It is the single
@@ -2931,7 +2934,11 @@ func (s *State) Apply(event Event) {
 			s.ConnectKey.Error = e.Error
 		}
 
+	case ProbeStarted:
+		s.ConnChecking = true
+
 	case ProbeFinished:
+		s.ConnChecking = false
 		s.ConnOK = e.OK
 		s.ConnDetail = e.Detail
 
@@ -6571,6 +6578,13 @@ type DoctorLine struct {
 	// Raw prints Detail verbatim, used for --json in the notice surfaces.
 	Raw bool
 }
+
+// ProbeStarted records that a background connection probe is in flight. The
+// header names the check only while it is running or after a result lands;
+// before the first probe the connection segment stays absent.
+type ProbeStarted struct{}
+
+func (ProbeStarted) eventKind() string { return "probe_started" }
 
 // ProbeFinished records a background connection probe. Probes run off the
 // update goroutine so a slow endpoint never freezes the UI; the result lands

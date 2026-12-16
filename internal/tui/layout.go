@@ -148,7 +148,7 @@ func ComputeLayout(s State) Layout {
 const (
 	sidebarPercent      = 28
 	sidebarMinWidth     = 26
-	sidebarMaxWidth     = 56
+	sidebarMaxWidth     = 52
 	sidebarMinMain      = 48
 	sidebarMinHeight    = 12
 	sidebarDividerWidth = 1

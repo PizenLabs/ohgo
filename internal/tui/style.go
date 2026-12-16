@@ -395,6 +395,11 @@ func DeriveRuntime(s State) RuntimeState {
 	if hasRunningTool(s) {
 		return RuntimeRunningTool
 	}
+	// A buffered candidate is still awaiting its publication review even if
+	// the turn flag has already cleared; it is active work, not idle.
+	if hasProvisionalAssistant(s) {
+		return RuntimeStreaming
+	}
 	if s.Status.Busy {
 		if hasAssistantText(s) {
 			return RuntimeStreaming
@@ -420,19 +425,16 @@ func hasRunningTool(s State) bool {
 	return latestRunningTool(s) != nil
 }
 
-// hasAssistantText reports that an assistant candidate is streaming. The
-// candidate may be buffered rather than painted, but it is still model output
-// arriving, so the runtime phase is Responding and not Working.
+// hasAssistantText reports that visible assistant text is streaming. A
+// provisional candidate is handled separately by DeriveRuntime and projected
+// as the evidence-review phase.
 func hasAssistantText(s State) bool {
-	if hasProvisionalAssistant(s) {
-		return true
-	}
 	if s.runtimeTracked {
 		return s.assistantText
 	}
 	for i := len(s.Entries) - 1; i >= 0; i-- {
 		if s.Entries[i].Kind == EntryAssistant {
-			return s.Entries[i].AssistantText != ""
+			return s.Entries[i].AssistantText != "" && !s.Entries[i].Provisional
 		}
 	}
 	return false

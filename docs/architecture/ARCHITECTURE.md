@@ -2176,7 +2176,10 @@ approval, shutting down) are computed per render, never stored.
   (`reading retry.go`, `running tests`, `resolving dependencies`), an open
   thought channel contributes its primary action (`inspecting the repository`),
   and only a phase with no concrete evidence falls back to the semantic word
-  (`preparing workspace`, `formatting response`). A provider transport state
+  (`preparing workspace`, `formatting response`). A provisional answer candidate under
+  publication review is named `verifying evidence` rather than `formatting
+  response`; the footer status row stays telemetry-only, so phase changes cannot
+  shift its counters. A provider transport state
   overrides the fallback with the measured status and retry countdown
   (`rate limited · retry 2/6 in 20s`, `credential rejected · stopped`), so a
   429 is never presented as workspace preparation. Phrases are lowercase and
@@ -2247,7 +2250,13 @@ approval, shutting down) are computed per render, never stored.
   with `v`/Space expansion, and a tool-specific session grant; the cap derives
   from the computed chrome, not a constant, and the separator blank yields on
   viewports too short to hold it),
-  pickers, mini-mode notice, overlap-free slicing. The transcript and the
+  pickers, mini-mode notice, overlap-free slicing. The header keeps connection
+  status only while a probe is in flight (`checking…`) or after a result lands;
+  an unknown connection is omitted, and compact widths drop the segment. The
+  wide task rail wraps todo rows with a hanging indent under the glyph and
+  budgets rows so its tail sections stay visible; its proportional split caps
+  at 52 columns on ultrawide terminals so the conversation keeps the rest.
+  The transcript and the
   picker each emit exactly their viewport rows — entry separators live
   inside the budget, and a zero-row transcript yields to modal pressure on
   tiny screens rather than overflowing. The interactive transcript is a

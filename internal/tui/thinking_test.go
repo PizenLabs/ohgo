@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/PizenLabs/ohgo/internal/agent"
 )
 
 // TestProjectThinkingIdleIsInactive: nothing is running, so no activity line
@@ -43,16 +45,22 @@ func TestProjectThinkingModelPhase(t *testing.T) {
 	}
 }
 
-// TestProjectThinkingStreamingIsResponding: once visible text exists the model
-// is responding, not merely thinking. The distinction comes from the existing
+// TestProjectThinkingStreamingIsResponding: a provisional candidate is under
+// evidence review, and once the answer is committed and visible the model is
+// responding rather than thinking. The distinction comes from the existing
 // DeriveRuntime authority, not from reading the prose here.
 func TestProjectThinkingStreamingIsResponding(t *testing.T) {
 	s := New()
 	s.Apply(UserSubmitted{Text: "go"})
 	s.Apply(AssistantDelta{Text: "answer"})
+	review := ProjectThinking(s)
+	if review.Phase != ThinkingVerifying || review.Label != "verifying evidence" {
+		t.Fatalf("provisional answer projected %+v, want the review phase", review)
+	}
+	s.Apply(AssistantReconcile{Text: "answer", Answer: agent.AnswerCommitted, Seq: 1})
 	got := ProjectThinking(s)
 	if got.Phase != ThinkingRespond || got.Label != "respond" {
-		t.Fatalf("streaming projected %+v, want the respond phase", got)
+		t.Fatalf("committed streaming projected %+v, want the respond phase", got)
 	}
 }
 

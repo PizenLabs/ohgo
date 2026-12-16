@@ -313,6 +313,7 @@ func renderUsageArea(sb *strings.Builder, state State, pal *Palette, layout Layo
 func (p *Program) openUsage() {
 	p.state.Apply(UsageModalOpened{View: p.usageView()})
 	if p.probe != nil {
+		p.state.Apply(ProbeStarted{})
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
