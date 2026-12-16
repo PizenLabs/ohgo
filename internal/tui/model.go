@@ -1067,6 +1067,18 @@ type State struct {
 	// an idle 10k-block transcript is not walked on every frame.
 	task      *TaskProjection
 	taskKnown bool
+	// TaskRailObjectiveExpanded is the clicked disclosure state for the TASK
+	// objective in the sidebar. TaskRailExpandedItems is a bitset of clicked
+	// todo disclosures. Both are ephemeral presentation state: the runtime task
+	// keeps the full objective and labels, and a session or task change clears
+	// these so a new task never inherits the prior task's expansion.
+	TaskRailObjectiveExpanded bool
+	TaskRailExpandedItems     uint64
+	// TaskRailHoverObjective and TaskHoverItem hold the transient hover preview
+	// (TaskHoverItem is index+1; zero means no hovered item). Hovering reveals
+	// the same full text as a click without persisting the expansion.
+	TaskRailHoverObjective bool
+	TaskHoverItem          int
 	// Support reports that the ephemeral $sup surface is open. It is UI state
 	// only: the workspace and session authority are unchanged while it is set
 	// (§34). It is derived from SupportPanel: non-nil means open.
@@ -1811,6 +1823,25 @@ func (s *State) Apply(event Event) {
 		// claiming an objective this session does not own.
 		s.task = nil
 		s.taskKnown = true
+		s.TaskRailObjectiveExpanded = false
+		s.TaskRailExpandedItems = 0
+		s.TaskRailHoverObjective = false
+		s.TaskHoverItem = 0
+
+	case TaskSidebarToggled:
+		if e.Item < 0 {
+			s.TaskRailObjectiveExpanded = !s.TaskRailObjectiveExpanded
+		} else if e.Item < 64 {
+			s.TaskRailExpandedItems ^= uint64(1) << uint(e.Item)
+		}
+
+	case TaskSidebarHover:
+		s.TaskRailHoverObjective = e.Target < 0
+		if e.Target > 0 {
+			s.TaskHoverItem = e.Target
+		} else {
+			s.TaskHoverItem = 0
+		}
 
 	case TaskProjected:
 		// A turn-attributed projection from an older turn must not replace the
@@ -1826,6 +1857,12 @@ func (s *State) Apply(event Event) {
 			return
 		}
 		projection := e.Projection
+		if s.task == nil || s.task.ID != projection.ID {
+			s.TaskRailObjectiveExpanded = false
+			s.TaskRailExpandedItems = 0
+			s.TaskRailHoverObjective = false
+			s.TaskHoverItem = 0
+		}
 		s.task = &projection
 		s.taskKnown = true
 		index := -1
@@ -1862,6 +1899,10 @@ func (s *State) Apply(event Event) {
 		s.taskKnown = false
 		s.task = latestTaskProjection(s)
 		s.taskKnown = true
+		s.TaskRailObjectiveExpanded = false
+		s.TaskRailExpandedItems = 0
+		s.TaskRailHoverObjective = false
+		s.TaskHoverItem = 0
 		// A session boundary invalidates the prior session's turn identities:
 		// late events from a turn that belonged to the old session must not
 		// apply to this transcript.
