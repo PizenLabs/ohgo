@@ -539,8 +539,8 @@ The runtime classifies every turn's assistant prose once, as
 
 No answer prose is presented as final before `AnswerCommitted`, and unapproved
 candidate prose is not presented at all. The TUI buffers streamed deltas in
-state while a candidate is under review. Its telemetry line states
-`verifying evidence…`; reasoning and tool activity remain live. A committed
+state while a candidate is under review. Its telemetry bar states
+`verifying evidence`; reasoning and tool activity remain live. A committed
 answer becomes one transcript block with its exact text. The block is revealed
 at a bounded reading pace rather than painted as one wall of text; the reveal
 is a display projection over the already settled text, so copy, persistence,
