@@ -89,6 +89,8 @@ func telemetryIntentLabel(s State, thinking ThinkingState) string {
 		return "executing tools"
 	case ThinkingRespond:
 		return "formatting response"
+	case ThinkingVerifying:
+		return "verifying evidence"
 	case ThinkingCompaction:
 		return "compacting context"
 	case ThinkingCommit:
