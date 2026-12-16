@@ -402,6 +402,23 @@ type TaskCleared struct {
 
 func (TaskCleared) eventKind() string { return "task_cleared" }
 
+// TaskSidebarToggled flips one sidebar disclosure. Item -1 is the TASK
+// objective; a non-negative index is the todo at that position. It changes
+// only presentation state: the runtime task payload is untouched.
+type TaskSidebarToggled struct {
+	Item int
+}
+
+func (TaskSidebarToggled) eventKind() string { return "task_sidebar_toggled" }
+
+// TaskSidebarHover previews one sidebar disclosure while the pointer rests on
+// it. Target is 0 for no hover, -1 for the TASK objective, or todo index+1.
+type TaskSidebarHover struct {
+	Target int
+}
+
+func (TaskSidebarHover) eventKind() string { return "task_sidebar_hover" }
+
 // ClearTask drops the live task projection without claiming the task ended.
 // It is a state correction, so it must land even under event backpressure.
 func (p *Program) ClearTask() { p.publishCritical(TaskCleared{}) }
@@ -1909,11 +1926,13 @@ func taskLines(projection *TaskProjection, pal *Palette, layout Layout) []string
 		if width <= 0 {
 			return s
 		}
-		return TruncateToWidth(s, width)
+		return truncateWordsToWidth(s, width)
 	}
 
 	header := "task"
-	if objective := strings.TrimSpace(projection.Objective); objective != "" {
+	if objective := strings.TrimSpace(projection.Summary()); objective != "" {
+		header += "  " + objective
+	} else if objective := strings.TrimSpace(sanitizeInline(projection.Objective)); objective != "" {
 		header += "  " + objective
 	}
 	if projection.Status != "" {
@@ -1988,7 +2007,11 @@ func taskLines(projection *TaskProjection, pal *Palette, layout Layout) []string
 		if i == 0 {
 			prefix = "⎿ "
 		}
-		text := fit(prefix + taskGlyph(item.State) + " " + item.Label)
+		label := item.Summary()
+		if label == "" {
+			label = sanitizeInline(item.Label)
+		}
+		text := fit(prefix + taskGlyph(item.State) + " " + label)
 		switch item.State {
 		case taskStateDone:
 			text = pal.ToolDone.Render(text)

@@ -212,8 +212,10 @@ func TestSidebarOwnsTaskAndExcludesFooterFacts(t *testing.T) {
 }
 
 // At 200 columns the proportional rail would reach 56 cells; the ceiling keeps
-// it from becoming a second conversation while still wrapping long todo text.
-func TestUltrawideSidebarStaysCappedAndWraps(t *testing.T) {
+// it from becoming a second conversation. Default todo rows stay on one
+// summarized line, and expanding one reveals the full label wrapped with a
+// hanging indent inside the rail.
+func TestUltrawideSidebarStaysCappedAndExpandsTodo(t *testing.T) {
 	const label = "Rewrite index.html (editorial, evidence-led, responsive, accessible)"
 	s := New()
 	s.Apply(TerminalResized{Width: 200, Height: 36})
@@ -239,9 +241,25 @@ func TestUltrawideSidebarStaysCappedAndWraps(t *testing.T) {
 			t.Fatalf("rail row %d is %d cells, want <= %d: %q", i, got, layout.SidebarWidth, line)
 		}
 	}
+	compact := strings.Join(strings.Fields(rail), " ")
+	if !strings.Contains(compact, "Rewrite index.html") {
+		t.Fatalf("200-col rail lost the compact todo summary:\n%s", rail)
+	}
+	if strings.Contains(compact, "editorial") {
+		t.Fatalf("200-col rail dumped the hidden todo detail by default:\n%s", rail)
+	}
+
+	s.Apply(TaskSidebarToggled{Item: 1})
+	rail = ansi.Strip(renderWorkspaceSidebar(s, PaletteFor(s.Theme), layout))
+	lines = strings.Split(rail, "\n")
+	for i, line := range lines {
+		if got := CellWidth(line); got > layout.SidebarWidth {
+			t.Fatalf("expanded rail row %d is %d cells, want <= %d: %q", i, got, layout.SidebarWidth, line)
+		}
+	}
 	flat := strings.Join(strings.Fields(rail), " ")
 	if !strings.Contains(flat, label) {
-		t.Fatalf("200-col rail lost wrapped label text:\n%s", rail)
+		t.Fatalf("expanded 200-col rail lost the full label text:\n%s", rail)
 	}
 	firstIdx := -1
 	for i, line := range lines {
@@ -251,20 +269,20 @@ func TestUltrawideSidebarStaysCappedAndWraps(t *testing.T) {
 		}
 	}
 	if firstIdx < 0 || firstIdx+1 >= len(lines) {
-		t.Fatalf("200-col rail did not wrap the long label:\n%s", rail)
+		t.Fatalf("expanded rail did not wrap the full label:\n%s", rail)
 	}
 	if strings.Contains(lines[firstIdx], label) {
-		t.Fatalf("200-col rail fit the label on one line, fixture too short: %q", lines[firstIdx])
+		t.Fatalf("expanded rail fit the full label on one line, fixture too short: %q", lines[firstIdx])
 	}
-	if !strings.HasPrefix(lines[firstIdx+1], "   ") {
-		t.Fatalf("200-col continuation %q lacks the hanging indent", lines[firstIdx+1])
+	if !strings.HasPrefix(lines[firstIdx+1], "    ") {
+		t.Fatalf("expanded continuation %q lacks the hanging indent", lines[firstIdx+1])
 	}
 }
 
-// A detailed todo label wraps under its glyph with a hanging indent instead
-// of being ellipsized, so the full plan remains readable in the narrow rail
-// while the tail sections keep their place.
-func TestSidebarTaskLabelsWrapWithHangingIndent(t *testing.T) {
+// A detailed todo label stays one summarized line by default; expanding it
+// wraps the full text under a hanging indent so the plan remains readable in
+// the narrow rail without ellipsizing the revealed description.
+func TestSidebarTaskLabelsExpandWithHangingIndent(t *testing.T) {
 	const label = "Rewrite styles.css (quiet tokens, no neon/effects)"
 	s := New()
 	s.Apply(TerminalResized{Width: 120, Height: 28})
@@ -280,6 +298,15 @@ func TestSidebarTaskLabelsWrapWithHangingIndent(t *testing.T) {
 	if !layout.Sidebar {
 		t.Fatalf("layout = %+v, want the wide task rail", layout)
 	}
+	compact := ansi.Strip(renderWorkspaceSidebar(s, PaletteFor(s.Theme), layout))
+	if !strings.Contains(compact, "Rewrite styles.css") || strings.Contains(compact, "quiet tokens") {
+		t.Fatalf("default todo row was not the compact summary:\n%s", compact)
+	}
+	if strings.Contains(compact, "quiet tokens") {
+		t.Fatalf("default todo row revealed hidden detail:\n%s", compact)
+	}
+
+	s.Apply(TaskSidebarToggled{Item: 1})
 	out := ansi.Strip(renderWorkspaceSidebar(s, PaletteFor(s.Theme), layout))
 	var rail []string
 	for _, line := range strings.Split(out, "\n") {
@@ -288,7 +315,7 @@ func TestSidebarTaskLabelsWrapWithHangingIndent(t *testing.T) {
 	joinedRail := strings.Join(rail, "\n")
 	flat := strings.Join(strings.Fields(joinedRail), " ")
 	if !strings.Contains(flat, label) {
-		t.Fatalf("wrapped label lost text in the rail:\n%s", joinedRail)
+		t.Fatalf("expanded label lost text in the rail:\n%s", joinedRail)
 	}
 	firstIdx := -1
 	for i, line := range rail {
@@ -298,26 +325,24 @@ func TestSidebarTaskLabelsWrapWithHangingIndent(t *testing.T) {
 		}
 	}
 	if firstIdx < 0 {
-		t.Fatalf("wrapped label missing from the rail:\n%s", joinedRail)
+		t.Fatalf("expanded label missing from the rail:\n%s", joinedRail)
 	}
 	if strings.Contains(rail[firstIdx], label) {
-		t.Fatalf("fixture did not wrap the label at width 120: %q", rail[firstIdx])
+		t.Fatalf("fixture did not wrap the expanded label at width 120: %q", rail[firstIdx])
 	}
 	contIdx := firstIdx + 1
 	if contIdx >= len(rail) {
-		t.Fatalf("wrapped label has no continuation row:\n%s", joinedRail)
+		t.Fatalf("expanded label has no continuation row:\n%s", joinedRail)
 	}
-	// One cell of rail padding plus the two-cell hanging indent aligns the
-	// continuation with the label text after the glyph.
-	if !strings.HasPrefix(rail[contIdx], "   ") {
+	if !strings.HasPrefix(rail[contIdx], "    ") {
 		t.Fatalf("continuation row %q lacks the hanging indent", rail[contIdx])
 	}
 	if strings.Contains(rail[firstIdx], "…") || strings.Contains(rail[contIdx], "…") {
-		t.Fatalf("wrapped todo was ellipsized: %q / %q", rail[firstIdx], rail[contIdx])
+		t.Fatalf("expanded todo was ellipsized: %q / %q", rail[firstIdx], rail[contIdx])
 	}
 	for _, heading := range []string{"TASK", "ACTIVE INTEGRATIONS", "INSIGHTS"} {
 		if !strings.Contains(joinedRail, heading) {
-			t.Errorf("rail lost %q after wrapping:\n%s", heading, joinedRail)
+			t.Errorf("rail lost %q after expanding:\n%s", heading, joinedRail)
 		}
 	}
 }

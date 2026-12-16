@@ -1371,6 +1371,9 @@ func (p *Program) handleMouse(m tea.MouseMsg) (tea.Model, tea.Cmd) {
 	// Application-owned pointer interaction. Selection mode never receives
 	// these events; reporting mode maps them through the current layout.
 	if m.Button != tea.MouseButtonWheelUp && m.Button != tea.MouseButtonWheelDown {
+		if consumed, cmd := p.handleSidebarMouse(m); consumed {
+			return p, cmd
+		}
 		_, cmd := p.handleTranscriptMouse(m)
 		return p, cmd
 	}

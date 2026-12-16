@@ -2253,9 +2253,17 @@ approval, shutting down) are computed per render, never stored.
   pickers, mini-mode notice, overlap-free slicing. The header keeps connection
   status only while a probe is in flight (`checking…`) or after a result lands;
   an unknown connection is omitted, and compact widths drop the segment. The
-  wide task rail wraps todo rows with a hanging indent under the glyph and
-  budgets rows so its tail sections stay visible; its proportional split caps
-  at 52 columns on ultrawide terminals so the conversation keeps the rest.
+  wide task rail projects each `TASK` objective and todo onto one deterministic
+  summary line by default (first meaningful heading/sentence, markdown markers
+  stripped, word-boundary ellipsis), while the runtime projection keeps the
+  full objective and todo labels. Clicking or hovering the row or its
+  disclosure marker expands the full text and failure/status context wrapped
+  inside the TASK viewport; only the separate retry glyph on an actionable,
+  failed, reviewed, paused, or stalled row triggers retry. Sidebar budgeting is
+  bottom-up: the integrations and insights tail is pinned to its own fixed
+  rows with reserved floors, so expanding or truncating long TASK content never
+  displaces or clips lower sections. Its proportional split caps at 52 columns
+  on ultrawide terminals so the conversation keeps the rest.
   The transcript and the
   picker each emit exactly their viewport rows — entry separators live
   inside the budget, and a zero-row transcript yields to modal pressure on
