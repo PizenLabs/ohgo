@@ -135,8 +135,8 @@ func TestHeaderFitsAcrossWidths(t *testing.T) {
 				if !busy && !strings.Contains(header, "idle") {
 					t.Errorf("width %d: idle header lost the phase: %q", width, header)
 				}
-				if width < 55 && strings.Contains(header, "not checked") {
-					t.Errorf("width %d: compact header kept the probe tag: %q", width, header)
+				if strings.Contains(header, "not checked") {
+					t.Errorf("width %d: header kept an unknown probe placeholder: %q", width, header)
 				}
 				// A leaf that cannot fit hard-truncates, but its head must
 				// survive: the header orients, never invents.
@@ -167,12 +167,55 @@ func leafOf(model string) string {
 	return model
 }
 
+// The connection segment exists only while a probe is in flight or after a
+// result landed; compact terminals shed it entirely rather than wrapping.
+func TestHeaderConnectionVisibilityAcrossTiers(t *testing.T) {
+	for _, tc := range []struct {
+		width  int
+		stage  string
+		apply  Event
+		header string
+	}{
+		{width: 120, stage: "unknown"},
+		{width: 60, stage: "unknown"},
+		{width: 40, stage: "unknown"},
+		{width: 120, stage: "checking", apply: ProbeStarted{}, header: "checking"},
+		{width: 60, stage: "checking", apply: ProbeStarted{}, header: "checking"},
+		{width: 40, stage: "checking"},
+		{width: 120, stage: "connected", apply: ProbeFinished{OK: true, Detail: "api ready"}, header: "api ready"},
+		{width: 60, stage: "connected", apply: ProbeFinished{OK: true, Detail: "api ready"}, header: "connected"},
+		{width: 40, stage: "connected", apply: ProbeFinished{OK: true, Detail: "api ready"}},
+	} {
+		s := New()
+		s.Status.Model = "groq/m"
+		s.Apply(TerminalResized{Width: tc.width, Height: 24})
+		if tc.apply != nil {
+			s.Apply(tc.apply)
+		}
+		header := ansi.Strip(strings.Split(Render(s), "\n")[0])
+		if strings.Contains(header, "not checked") {
+			t.Errorf("width %d stage %s: header = %q, want no unknown placeholder", tc.width, tc.stage, header)
+		}
+		if tc.header == "" {
+			for _, forbidden := range []string{"checking", "api ready", "connected"} {
+				if strings.Contains(header, forbidden) {
+					t.Errorf("width %d stage %s: header = %q, want %q absent", tc.width, tc.stage, header, forbidden)
+				}
+			}
+			continue
+		}
+		if !strings.Contains(header, tc.header) {
+			t.Errorf("width %d stage %s: header = %q, want %q", tc.width, tc.stage, header, tc.header)
+		}
+	}
+}
+
 // The provider prefix sheds only to fit: a wide terminal shows the full id,
 // a medium one keeps the leaf, and a compact one that already fits keeps the
 // full id rather than stripping for show.
 func TestHeaderShortensPrefixOnlyToFit(t *testing.T) {
-	const model = "groq/deepseek-r1-distill-llama-70b"
-	const leaf = "deepseek-r1-distill-llama-70b"
+	const model = "groq/deepseek-r1-distill-llama-70b-context-extended"
+	const leaf = "deepseek-r1-distill-llama-70b-context-extended"
 
 	wide := New()
 	wide.Status.Model = model
