@@ -32,10 +32,16 @@ immutable.
   the telemetry bar instead of showing a conflicting `formatting response`
   above a `verifying evidence…` footer item. The footer stays telemetry-only,
   so phase changes no longer shift token and branch metrics.
-- Sidebar todo rows wrap with a hanging indent under their glyph instead of
-  truncating with an ellipsis; the rail budgets wrapped rows so integrations
-  and insights remain visible, and its width caps at 52 columns so a 200-column
-  terminal does not over-expand the rail.
+- The sidebar projects the `TASK` objective and each todo onto one
+  deterministic summary line by default (first meaningful heading/sentence,
+  markdown markers stripped, word-boundary ellipsis) while the runtime task
+  keeps the full objective and todo descriptions. Clicking or hovering an item
+  expands the full text and failure/status context inside the TASK viewport;
+  actionable rows expose a separate retry glyph whose hit box never overlaps
+  the expand/collapse region. Integrations, insights, header, and telemetry
+  rows are budgeted bottom-up and pinned, so expanding or truncating long TASK
+  content cannot push them off-screen or overwrite them. The rail still caps
+  at 52 columns on ultrawide terminals.
 - The live browser runs headed in an interactive session, so the human can see
   the real window. The footer names the session (`BROWSER ● LIVE host:port`)
   and `/browser` brings the existing window forward (macOS). A headless session
