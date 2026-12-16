@@ -146,11 +146,18 @@ func TestActiveCandidateIsBufferedUntilCommit(t *testing.T) {
 	if got := s.AssistantText(); got != "" {
 		t.Fatalf("AssistantText = %q, want no answer before commit", got)
 	}
-	if status := liveStatusLine(s, PaletteFor(""), Layout{Width: 80, ContentWidth: 80}); !strings.Contains(status, "verifying evidence…") {
-		t.Fatalf("candidate review status missing from the telemetry line: %q", status)
+	if phase := projectLiveTelemetry(s); !phase.Active || phase.Label != "verifying evidence" {
+		t.Fatalf("candidate review phase = %+v, want verifying evidence", phase)
 	}
-	if frame := renderFullSurface(t, s); strings.Contains(frame, candidate) || !strings.Contains(frame, "verifying evidence…") {
+	frame := renderFullSurface(t, s)
+	if strings.Contains(frame, candidate) || !strings.Contains(frame, "verifying evidence") {
 		t.Fatalf("full-screen frame did not buffer the candidate and name the review:\n%s", frame)
+	}
+	if strings.Contains(frame, "formatting response") {
+		t.Fatalf("candidate under review was labelled as formatting a response:\n%s", frame)
+	}
+	if got := strings.Count(frame, "verifying evidence"); got != 1 {
+		t.Fatalf("candidate review phase appeared %d times, want one surface:\n%s", got, frame)
 	}
 	entry := s.Entries[len(s.Entries)-1]
 	if !entry.Provisional || entry.Superseded || entry.Discarded {

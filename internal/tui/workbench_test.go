@@ -199,8 +199,8 @@ func TestBufferedCandidateDoesNotMoveAReaderViewport(t *testing.T) {
 	if out := Render(s); !strings.Contains(out, "lines above") {
 		t.Errorf("render lost the scroll indicator while reviewing: %q", out)
 	}
-	if out := Render(s); !strings.Contains(out, "verifying evidence…") {
-		t.Errorf("render lost the review status: %q", out)
+	if out := Render(s); !strings.Contains(out, "verifying evidence") {
+		t.Errorf("render lost the review phase: %q", out)
 	}
 }
 

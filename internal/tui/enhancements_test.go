@@ -295,7 +295,7 @@ func TestLongTurnReachesTranscriptInOrder(t *testing.T) {
 				if got := p.state.AssistantText(); got != "" {
 					t.Fatalf("uncommitted candidate entered the answer projection: %q", got)
 				}
-				if !strings.Contains(ansi.Strip(Render(p.state)), "verifying evidence…") {
+				if !strings.Contains(ansi.Strip(Render(p.state)), "verifying evidence") {
 					t.Fatal("streamed candidate was not marked as under review")
 				}
 			case AssistantReconcile:

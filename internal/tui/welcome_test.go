@@ -31,8 +31,8 @@ func TestWelcomeShowsOnEmptyTranscriptWithoutPersisting(t *testing.T) {
 			t.Errorf("identity surface lacks %q: %q", want, out)
 		}
 	}
-	if strings.Contains(out, "not checked") && !strings.Contains(out, "ohgo") {
-		t.Fatalf("welcome render lost the header: %q", out)
+	if strings.Contains(out, "not checked") {
+		t.Fatalf("welcome render kept an unknown connection placeholder: %q", out)
 	}
 	// Rendering must not have inserted anything into the conversation.
 	if len(s.Entries) != 0 {

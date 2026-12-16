@@ -211,6 +211,117 @@ func TestSidebarOwnsTaskAndExcludesFooterFacts(t *testing.T) {
 	}
 }
 
+// At 200 columns the proportional rail would reach 56 cells; the ceiling keeps
+// it from becoming a second conversation while still wrapping long todo text.
+func TestUltrawideSidebarStaysCappedAndWraps(t *testing.T) {
+	const label = "Rewrite index.html (editorial, evidence-led, responsive, accessible)"
+	s := New()
+	s.Apply(TerminalResized{Width: 200, Height: 36})
+	s.Apply(TaskProjected{Projection: TaskProjection{
+		ID: "t1", Status: "RUNNING", Objective: "redesign this website help me",
+		Items: []TaskItem{
+			{State: taskStateDone, Label: "Read script.js and remaining index.html"},
+			{State: taskStateActive, Label: label},
+			{State: taskStatePending, Label: "Verify live at desktop + mobile"},
+		},
+	}})
+	layout := ComputeWorkspaceLayout(s)
+	if layout.SidebarWidth != 52 {
+		t.Fatalf("200-col sidebar width = %d, want the 52-cell ceiling", layout.SidebarWidth)
+	}
+	if layout.MainWidth < 140 {
+		t.Fatalf("200-col main width = %d, want the conversation to keep the extra space", layout.MainWidth)
+	}
+	rail := ansi.Strip(renderWorkspaceSidebar(s, PaletteFor(s.Theme), layout))
+	lines := strings.Split(rail, "\n")
+	for i, line := range lines {
+		if got := CellWidth(line); got > layout.SidebarWidth {
+			t.Fatalf("rail row %d is %d cells, want <= %d: %q", i, got, layout.SidebarWidth, line)
+		}
+	}
+	flat := strings.Join(strings.Fields(rail), " ")
+	if !strings.Contains(flat, label) {
+		t.Fatalf("200-col rail lost wrapped label text:\n%s", rail)
+	}
+	firstIdx := -1
+	for i, line := range lines {
+		if strings.Contains(line, "Rewrite index.html") {
+			firstIdx = i
+			break
+		}
+	}
+	if firstIdx < 0 || firstIdx+1 >= len(lines) {
+		t.Fatalf("200-col rail did not wrap the long label:\n%s", rail)
+	}
+	if strings.Contains(lines[firstIdx], label) {
+		t.Fatalf("200-col rail fit the label on one line, fixture too short: %q", lines[firstIdx])
+	}
+	if !strings.HasPrefix(lines[firstIdx+1], "   ") {
+		t.Fatalf("200-col continuation %q lacks the hanging indent", lines[firstIdx+1])
+	}
+}
+
+// A detailed todo label wraps under its glyph with a hanging indent instead
+// of being ellipsized, so the full plan remains readable in the narrow rail
+// while the tail sections keep their place.
+func TestSidebarTaskLabelsWrapWithHangingIndent(t *testing.T) {
+	const label = "Rewrite styles.css (quiet tokens, no neon/effects)"
+	s := New()
+	s.Apply(TerminalResized{Width: 120, Height: 28})
+	s.Apply(TaskProjected{Projection: TaskProjection{
+		ID: "t1", Status: "RUNNING", Objective: "redesign this website help me",
+		Items: []TaskItem{
+			{State: taskStateDone, Label: "Read script.js and remaining index.html"},
+			{State: taskStateActive, Label: label},
+			{State: taskStatePending, Label: "Verify live at desktop + mobile"},
+		},
+	}})
+	layout := ComputeWorkspaceLayout(s)
+	if !layout.Sidebar {
+		t.Fatalf("layout = %+v, want the wide task rail", layout)
+	}
+	out := ansi.Strip(renderWorkspaceSidebar(s, PaletteFor(s.Theme), layout))
+	var rail []string
+	for _, line := range strings.Split(out, "\n") {
+		rail = append(rail, strings.TrimRight(line, " "))
+	}
+	joinedRail := strings.Join(rail, "\n")
+	flat := strings.Join(strings.Fields(joinedRail), " ")
+	if !strings.Contains(flat, label) {
+		t.Fatalf("wrapped label lost text in the rail:\n%s", joinedRail)
+	}
+	firstIdx := -1
+	for i, line := range rail {
+		if strings.Contains(line, "Rewrite styles.css") {
+			firstIdx = i
+			break
+		}
+	}
+	if firstIdx < 0 {
+		t.Fatalf("wrapped label missing from the rail:\n%s", joinedRail)
+	}
+	if strings.Contains(rail[firstIdx], label) {
+		t.Fatalf("fixture did not wrap the label at width 120: %q", rail[firstIdx])
+	}
+	contIdx := firstIdx + 1
+	if contIdx >= len(rail) {
+		t.Fatalf("wrapped label has no continuation row:\n%s", joinedRail)
+	}
+	// One cell of rail padding plus the two-cell hanging indent aligns the
+	// continuation with the label text after the glyph.
+	if !strings.HasPrefix(rail[contIdx], "   ") {
+		t.Fatalf("continuation row %q lacks the hanging indent", rail[contIdx])
+	}
+	if strings.Contains(rail[firstIdx], "…") || strings.Contains(rail[contIdx], "…") {
+		t.Fatalf("wrapped todo was ellipsized: %q / %q", rail[firstIdx], rail[contIdx])
+	}
+	for _, heading := range []string{"TASK", "ACTIVE INTEGRATIONS", "INSIGHTS"} {
+		if !strings.Contains(joinedRail, heading) {
+			t.Errorf("rail lost %q after wrapping:\n%s", heading, joinedRail)
+		}
+	}
+}
+
 // The sticky fallback sits immediately below the title separator and survives
 // a scroll without turning into a second transcript row.
 func TestStickyTaskRowStaysBelowTitleBar(t *testing.T) {
