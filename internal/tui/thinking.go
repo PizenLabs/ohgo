@@ -42,6 +42,10 @@ const (
 	// ThinkingRespond means visible answer text is streaming, so the truthful
 	// phase is responding rather than reasoning.
 	ThinkingRespond ThinkingPhase = "respond"
+	// ThinkingVerifying means a streamed answer candidate is buffered while
+	// the runtime audits its evidence, so no unapproved prose is painted and
+	// the live phase is the review rather than response formatting.
+	ThinkingVerifying ThinkingPhase = "verify"
 	// ThinkingTool means a tool call is executing. The user-facing label is
 	// "execute": the runtime is running an action, not merely "working".
 	ThinkingTool ThinkingPhase = "tool"
@@ -146,6 +150,21 @@ func ProjectThinking(s State) ThinkingState {
 		return ts
 
 	case RuntimeStreaming:
+		if hasProvisionalAssistant(s) {
+			// Streamed deltas are buffered until the publication review
+			// accepts or discards them. The truthful live phase is that
+			// verification, not response formatting for prose the user
+			// cannot see yet.
+			return ThinkingState{
+				Active:        true,
+				Phase:         ThinkingVerifying,
+				Label:         "verifying evidence",
+				StartedAt:     s.TurnStartedAt,
+				TurnStartedAt: s.TurnStartedAt,
+				Interruptible: true,
+				OutputTokens:  s.OutputTokens,
+			}
+		}
 		// Text is already visible, so the truthful phase is responding, not
 		// reasoning. The distinction already exists in DeriveRuntime.
 		// OutputTokens is the running estimate counted from streamed deltas
