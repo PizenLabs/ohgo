@@ -348,7 +348,12 @@ func AssessGroundingWithLimits(intent contract.IntentContract, turns []Turn, ans
 	}
 
 	// Evidence integrity: a negative conclusion must be earned by coverage
-	// that can actually establish absence.
+	// that can actually establish absence. A conductor report summarizes the
+	// delegated child's result; the parent did not inspect the repository and
+	// its own inventory cannot be required to cover the child's findings.
+	if contract.DelegatedExecutionRequested(intent.Objective) {
+		return assessment
+	}
 	if claims := negativeClaims(answer); len(claims) > 0 {
 		coverage := collectGroundingCoverage(turns)
 		// The most specific subject leads. One sentence can produce both a

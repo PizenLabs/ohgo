@@ -112,9 +112,10 @@ const (
 	// facets; version 9 adds the bounded target-acquisition budget and the
 	// verification-gap observation; version 10 adds the verification class and
 	// the explicit open verification conflict; version 11 adds the explicit
-	// rework boundary. Older records stay readable because every new field is
+	// rework boundary; version 12 adds the parent-observed delegation
+	// lifecycle. Older records stay readable because every new field is
 	// optional and additive.
-	EvidenceVersion = 11
+	EvidenceVersion = 12
 )
 
 // Source records where one observation came from.
@@ -684,6 +685,10 @@ type EvidenceState struct {
 	// inputs that produced them can be evicted by later source reads; the
 	// finding is still true and the answer still has to reconcile it.
 	DocumentationConflicts []DocumentationManifestConflict `json:"documentationConflicts,omitempty"`
+	// Delegation is the parent-observed lifecycle of a delegated engineering
+	// child. Launched is independent of Completed so a failed child remains
+	// visible as launched instead of looking unlaunched.
+	Delegation DelegationRecord `json:"delegation,omitempty"`
 	// conclusionMode is the terminal-outcome vocabulary of the current shape.
 	// It is derived state, not a durable fact, so it is rebuilt by
 	// ensureRequirements on every resume and is never serialized.
@@ -746,6 +751,7 @@ func (s *EvidenceState) Clone() *EvidenceState {
 	}
 	out.Failures = append([]FailureRecord(nil), s.Failures...)
 	out.DocumentationConflicts = append([]DocumentationManifestConflict(nil), s.DocumentationConflicts...)
+	out.Delegation.History = append([]DelegationPhase(nil), s.Delegation.History...)
 	if s.VerificationConflict != nil {
 		conflict := *s.VerificationConflict
 		out.VerificationConflict = &conflict
@@ -1459,6 +1465,10 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 			s.Seq++
 			s.recordFailureRefusal(outcome, s.Seq)
 		}
+		// A refused delegation proposal records the failed launch request so
+		// its lifecycle is explicit; Launched stays false because no child
+		// process started.
+		s.recordRefusedDelegation(outcome, s.Seq+1)
 		return false, false
 	}
 	if outcome.Result.Reused {
@@ -1515,7 +1525,10 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 		if !outcome.Result.NegativeObservation() && outcome.Result.Exhausted == nil {
 			s.recordFailure(outcome, seq)
 		}
-		changed := s.addError(outcome, path, seq)
+		changed := s.recordDelegationOutcome(outcome, details, seq)
+		if s.addError(outcome, path, seq) {
+			changed = true
+		}
 		return changed || diagnosed, changed || diagnosed
 	}
 
@@ -1527,6 +1540,7 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 		s.resolveNonFatalFailures()
 	}
 	s.resolveFailure(outcome)
+	delegationChanged := s.recordDelegationOutcome(outcome, details, seq)
 	if outcome.Result.Verifies {
 		// A successful check proves the final state is sound, so every earlier
 		// failure is recovered even when the retry used a different capability
@@ -1565,6 +1579,9 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 		fact, changed = true, s.addMutation(outcome, path, details, seq)
 	case "bash", "check", "verify":
 		fact, changed = true, s.addBash(outcome, details, seq)
+		if detailBool(details, "external_observation") && s.addExternal(outcome, details, seq) {
+			changed = true
+		}
 		// A command that changed the workspace is a mutation even though its
 		// text named no path. The loop attributes an opaque interpreter's
 		// write from the journal's before/after observation, and the
@@ -1597,6 +1614,9 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 	// The limitation described that evidence state, not the repository, so it
 	// must not survive the observation that resolves it.
 	s.clearResolvedFacetLimitations()
+	if delegationChanged {
+		changed = true
+	}
 	return fact, changed
 }
 

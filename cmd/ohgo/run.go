@@ -146,7 +146,7 @@ func runOnce(cmd *cobra.Command, text string) error {
 		// A workspace switch that kept the previous role's model would make the
 		// authority label disagree with the model actually called.
 		model, err := resolveWorkspaceModel(opts.settings, decision.Target,
-			flagValue(cmd, "model"), os.Getenv("OHGO_MODEL"),
+			requestedModel(cmd, opts.delegated), os.Getenv("OHGO_MODEL"),
 			dynamicResolver(context.Background(), registry))
 		if err != nil {
 			return err
@@ -164,7 +164,7 @@ func runOnce(cmd *cobra.Command, text string) error {
 		if decision.Target == workspace.Ask && decision.Requirement.Capability == workspace.CapabilityRead {
 			opts.setAuthority(workspace.Ask)
 			model, err := resolveWorkspaceModel(opts.settings, workspace.Ask,
-				flagValue(cmd, "model"), os.Getenv("OHGO_MODEL"),
+				requestedModel(cmd, opts.delegated), os.Getenv("OHGO_MODEL"),
 				dynamicResolver(context.Background(), registry))
 			if err != nil {
 				return err
@@ -253,7 +253,7 @@ func runOnce(cmd *cobra.Command, text string) error {
 		from := opts.authority()
 		opts.setAuthority(decision.Target)
 		if model, modelErr := resolveWorkspaceModel(opts.settings, decision.Target,
-			flagValue(cmd, "model"), os.Getenv("OHGO_MODEL"),
+			requestedModel(cmd, opts.delegated), os.Getenv("OHGO_MODEL"),
 			dynamicResolver(context.Background(), registry)); modelErr == nil {
 			opts.model = model
 			opts.maxTokens = resolveMaxTokens(opts.settings, model)

@@ -105,12 +105,17 @@ func TestWizardCompleteCreatesGitOnMainAndIgnoresRuntime(t *testing.T) {
 	if branch != vcs.DefaultBranch {
 		t.Errorf("branch = %q, want %q", branch, vcs.DefaultBranch)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, startup.GitignoreName))
+	// Git repositories keep runtime ignore state in .git/info/exclude so the
+	// tracked .gitignore stays untouched and the worktree remains clean.
+	data, err := os.ReadFile(filepath.Join(dir, ".git", "info", "exclude"))
 	if err != nil {
-		t.Fatalf("read .gitignore: %v", err)
+		t.Fatalf("read .git/info/exclude: %v", err)
 	}
 	if !strings.Contains(string(data), startup.GitignoreRule) {
-		t.Errorf(".gitignore = %q, want the .ohgo/ rule", data)
+		t.Errorf(".git/info/exclude = %q, want the .ohgo/ rule", data)
+	}
+	if _, err := os.Stat(filepath.Join(dir, startup.GitignoreName)); !os.IsNotExist(err) {
+		t.Errorf("wizard created tracked .gitignore: %v", err)
 	}
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -667,5 +668,75 @@ func TestAdaptiveMutatingShellCommandsFollowTheTaskScope(t *testing.T) {
 	intent.MutationScope = contract.MutationScope{Kind: contract.MutationScopeWorkspace}
 	if d := g.Evaluate(secBashCall("gofmt -w internal/a.go"), bash); d.Outcome != security.OutcomeAuto {
 		t.Fatalf("workspace-scoped mutating command = %s, want AUTO", d.Outcome)
+	}
+}
+
+// A delegated ohgo child runs in a fresh process and cannot see the parent's
+// --yes/--adaptive flags. The parent must export its approval mode and the
+// shell tool must pass it to the child environment.
+func TestApprovalModePropagatesToDelegatedProcess(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cmd := &cobra.Command{Use: "ohgo"}
+	cmd.Flags().String("workspace", "build", "")
+	cmd.Flags().String("dir", t.TempDir(), "")
+	cmd.Flags().Bool("yes", true, "")
+	cmd.Flags().Bool("adaptive", true, "")
+	opts, _, err := resolveOptions(cmd)
+	if err != nil {
+		t.Fatalf("resolveOptions: %v", err)
+	}
+	toolSet := buildTools(opts, ai.NewRegistry())
+	var bash *tools.BashTool
+	for _, tool := range toolSet {
+		if candidate, ok := tool.(*tools.BashTool); ok {
+			bash = candidate
+			break
+		}
+	}
+	if bash == nil {
+		t.Fatal("buildTools did not include bash")
+	}
+	env := strings.Join(bash.Env, "\n")
+	if !strings.Contains(env, "OHGO_AUTO_APPROVE=1") || !strings.Contains(env, "OHGO_ADAPTIVE=1") {
+		t.Fatalf("bash env = %v, want propagated approval and adaptive flags", bash.Env)
+	}
+	result := bash.Execute(agent.Context{Ctx: context.Background()}, map[string]any{
+		"command": "printf '%s|%s' \"$OHGO_AUTO_APPROVE\" \"$OHGO_ADAPTIVE\"",
+	})
+	if result.IsError || !strings.Contains(result.Text, "1|1") {
+		t.Fatalf("child shell did not inherit approval mode: error=%v text=%q", result.IsError, result.Text)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	if resolved, err := filepath.EvalSymlinks(executable); err == nil {
+		executable = resolved
+	}
+	link := filepath.Join(opts.root, ".ohgo", "bin", "ohgo")
+	if target, err := os.Readlink(link); err != nil || target != executable {
+		t.Fatalf("ohgo shim = %q, %v; want %q", target, err, executable)
+	}
+	if !strings.Contains(env, "PATH="+filepath.Dir(link)+string(os.PathListSeparator)) {
+		t.Fatalf("bash PATH does not resolve ohgo through the shim: %v", bash.Env)
+	}
+}
+
+func TestChildProcessInheritsApprovalThroughEnvironment(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("OHGO_AUTO_APPROVE", "1")
+	t.Setenv("OHGO_ADAPTIVE", "1")
+	cmd := &cobra.Command{Use: "ohgo"}
+	cmd.Flags().String("workspace", "build", "")
+	cmd.Flags().String("dir", t.TempDir(), "")
+	opts, _, err := resolveOptions(cmd)
+	if err != nil {
+		t.Fatalf("resolveOptions: %v", err)
+	}
+	if !opts.autoApprove {
+		t.Fatal("OHGO_AUTO_APPROVE was not honored by resolveOptions")
+	}
+	if !opts.adaptive {
+		t.Fatal("OHGO_ADAPTIVE was not honored by resolveOptions")
 	}
 }

@@ -406,10 +406,11 @@ func TestExplanatoryRequestsStayAsk(t *testing.T) {
 	}
 }
 
-// A leading investigation is the current phase of a composite objective. The
-// later change is a BUILD handoff after the evidence exists, not a reason to
-// start with mutation authority.
-func TestLeadingInvestigationWithLaterMutationStartsInFuzz(t *testing.T) {
+// A composite request that names both investigation and a fix keeps the
+// BUILD authority it already has. Demoting it to FUZZ withheld the only tools
+// that could implement the requested change and left the task unable to move
+// through its second phase.
+func TestLeadingInvestigationWithLaterMutationStaysInBuild(t *testing.T) {
 	const text = "investigate and fix the checkout failure"
 
 	prediction := ClassifyPrediction(text)
@@ -417,12 +418,12 @@ func TestLeadingInvestigationWithLaterMutationStartsInFuzz(t *testing.T) {
 		t.Fatalf("prediction = %+v, want a strong investigation phase", prediction)
 	}
 	first := DecideTransition(Build, ContractFor(Build), AnalyzeRequest(text))
-	if !first.Automatic() || first.Target != Fuzz {
-		t.Fatalf("initial decision = %+v, want an automatic BUILD -> FUZZ handoff", first)
+	if first.Kind != DecisionStay || first.Target != Build {
+		t.Fatalf("initial decision = %+v, want a stay in BUILD", first)
 	}
 
-	// Once FUZZ has the evidence and the user asks for the change itself, the
-	// same objective crosses to the only mutation authority.
+	// A follow-up change under a BUILD-authorized FUZZ task still crosses back
+	// to the only mutation authority automatically.
 	next := DecideTransition(Fuzz, ContractFor(Build), AnalyzeRequest("fix the checkout failure"))
 	if !next.Automatic() || next.Target != Build {
 		t.Fatalf("follow-up decision = %+v, want an automatic FUZZ -> BUILD handoff", next)

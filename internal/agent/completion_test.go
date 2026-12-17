@@ -906,3 +906,78 @@ func TestDiagnosticConclusionSatisfiesAFailedReproduction(t *testing.T) {
 		t.Fatalf("a terminal diagnostic conclusion was withheld: %s", verdict.Reason)
 	}
 }
+
+func TestConductorCompletionAcceptsCompletedDelegationWithoutParentVerification(t *testing.T) {
+	child := ToolOutcome{
+		ToolName: "bash",
+		Args:     map[string]any{"command": "ohgo run --plain --workspace build --yes \"Investigate and fix the bug\""},
+		Result: Result{
+			Executes: true, Finished: true, Text: "COMPLETED\nchild changed database/user.go and reported tests passing",
+			Details: map[string]any{"delegated_result": contract.DelegatedResult{
+				Schema: contract.DelegatedResultSchema, State: "COMPLETED", OK: true, Mutated: true, Verified: true,
+			}},
+		},
+	}
+	intent := contract.IntentContract{
+		Objective: "You are the benchmark conductor. Do NOT solve the task yourself. Use the Ohgo binary as the engineering agent.",
+		Kind:      contract.ObjectiveExecution,
+	}
+	verdict := EvaluateTaskCompletion(CompletionInput{
+		Turns: []Turn{
+			{Results: []ToolOutcome{child}},
+			answerTurn("The child fixed the issue and reported passing tests."),
+		},
+		Contract: intent,
+	})
+	if !verdict.Complete() {
+		t.Fatalf("completed delegation = %s: %s", verdict.State, verdict.Reason)
+	}
+	missingReport := EvaluateTaskCompletion(CompletionInput{
+		Turns: []Turn{
+			{Results: []ToolOutcome{child}},
+			answerTurn(""),
+		},
+		Contract: intent,
+	})
+	if missingReport.Complete() {
+		t.Fatal("conductor completed without a report evaluating the delegated child")
+	}
+}
+
+// An issue-selection task chooses its target during work. One successful test
+// check after the last change satisfies its bounded verification requirement
+// even when the change touches two packages; it must not demand a structured
+// check for every changed directory.
+func TestIssueSelectionCompletionAcceptsOneTestCheckAcrossChangedPackages(t *testing.T) {
+	intent := contract.IntentContract{
+		Objective:           "Identify an appropriate open bug/issue in the repository, implement a minimal fix, add regression coverage, and verify the result with tests.",
+		Kind:                contract.ObjectiveMutation,
+		BehavioralObjective: true,
+		Verification:        []contract.VerificationRequirement{{Kind: contract.VerifyAny, Check: contract.CheckTest}},
+	}
+	turns := []Turn{
+		{Results: []ToolOutcome{
+			toolOutcome("edit", Result{Text: "patched database/user.go", Mutates: true, AffectedPaths: []string{"database/user.go"},
+				Details: map[string]any{"path": "database/user.go"}}),
+			toolOutcome("edit", Result{Text: "added api/user_test.go tests", Mutates: true, AffectedPaths: []string{"api/user_test.go"},
+				Details: map[string]any{"path": "api/user_test.go"}}),
+		}},
+		{Results: []ToolOutcome{{
+			ToolName: "check",
+			Result: Result{
+				Text: "checks: PASS", Executes: true, Finished: true, Verifies: true,
+				Verification: &VerificationEvidence{
+					Command: "go test ./api/...",
+					Check:   contract.CheckTest,
+					Class:   VerificationTest,
+					Scopes:  []VerificationScope{{Path: "api", Recursive: true}},
+				},
+			},
+		}}},
+		answerTurn("Fixed the zero-id user lookup and verified with api tests."),
+	}
+	verdict := EvaluateTaskCompletion(CompletionInput{Turns: turns, Contract: intent})
+	if !verdict.Complete() {
+		t.Fatalf("issue-selection fix with a successful test check = %s: %s", verdict.State, verdict.Reason)
+	}
+}

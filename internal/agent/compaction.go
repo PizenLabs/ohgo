@@ -1282,8 +1282,157 @@ func CompactWith(ctx context.Context, messages []Message, opts CompactOptions) (
 
 // reconstruct builds a context from durable state plus a bounded recent
 // window. It never uses model prose as a state source.
+// compactionHandover extracts a bounded working memory from the messages a
+// compaction is about to discard. The authoritative projection preserves facts
+// and authority, but it cannot know which issue the model selected or what it
+// already inspected; without that memory the model restarts reconnaissance and
+// repeats identical fetches until the turn budget ends. These lines are
+// explicitly model-authored/unverified guidance, never evidence.
+const (
+	compactionHandoverMarker  = "## Working handover (runtime-recorded; model notes are unverified, not evidence)"
+	compactionHandoverActions = 28
+	compactionHandoverNotes   = 4
+	compactionHandoverBytes   = 3200
+)
+
+func compactionHandover(messages []Message) string {
+	actions := make([]string, 0)
+	notes := make([]string, 0)
+	seenAction := make(map[string]bool)
+	seenNote := make(map[string]bool)
+	addAction := func(text string) {
+		text = singleLine(text, 170)
+		if text == "" || seenAction[text] {
+			return
+		}
+		seenAction[text] = true
+		actions = append(actions, text)
+	}
+	addNote := func(text string) {
+		text = truncateHandover(strings.TrimSpace(text), 420)
+		if text == "" || seenNote[text] {
+			return
+		}
+		seenNote[text] = true
+		notes = append(notes, text)
+	}
+	for _, message := range messages {
+		switch m := message.(type) {
+		case UserMessage:
+			if strings.Contains(m.Text, compactionHandoverMarker) {
+				section := ""
+				for _, line := range strings.Split(m.Text, "\n") {
+					line = strings.TrimSpace(line)
+					switch line {
+					case "Progress notes:":
+						section = "notes"
+						continue
+					case "Actions already taken:":
+						section = "actions"
+						continue
+					}
+					if !strings.HasPrefix(line, "- ") {
+						continue
+					}
+					item := strings.TrimPrefix(line, "- ")
+					switch section {
+					case "notes":
+						addNote(strings.TrimPrefix(item, "Note: "))
+					case "actions":
+						addAction(item)
+					}
+				}
+			}
+		case AssistantMessage:
+			if note := compactionNote(m.Message); note != "" {
+				addNote(note)
+			}
+			for _, call := range m.Message.ToolCalls() {
+				if action := compactionToolAction(call); action != "" {
+					addAction(action)
+				}
+			}
+		}
+	}
+	if len(notes) > compactionHandoverNotes {
+		notes = notes[len(notes)-compactionHandoverNotes:]
+	}
+	if len(actions) > compactionHandoverActions {
+		actions = actions[len(actions)-compactionHandoverActions:]
+	}
+	var sb strings.Builder
+	sb.WriteString(compactionHandoverMarker)
+	sb.WriteString("\nContinue from this handover; do not repeat identical reconnaissance that is already listed below.")
+	if len(notes) > 0 {
+		sb.WriteString("\nProgress notes:")
+		for _, note := range notes {
+			sb.WriteString("\n- Note: ")
+			sb.WriteString(note)
+		}
+	}
+	if len(actions) > 0 {
+		sb.WriteString("\nActions already taken:")
+		for _, action := range actions {
+			sb.WriteString("\n- ")
+			sb.WriteString(action)
+		}
+	}
+	if len(notes) == 0 && len(actions) == 0 {
+		return ""
+	}
+	return truncateHandover(strings.TrimSpace(sb.String()), compactionHandoverBytes)
+}
+
+// compactionNote returns the model's visible progress note, excluding the
+// synthetic state/compaction headers and empty tool-only turns.
+func compactionNote(m ai.AssistantMessage) string {
+	text := strings.TrimSpace(m.Text())
+	if text == "" || strings.Contains(text, "# Authoritative task state") {
+		return ""
+	}
+	return text
+}
+
+// compactionToolAction renders one tool invocation as a compact, stable line.
+func compactionToolAction(call ai.ToolCall) string {
+	if call.Name == "" {
+		return ""
+	}
+	parts := []string{call.Name}
+	for _, key := range []string{"path", "file", "command", "query", "url", "pattern", "repo", "issue", "id", "name"} {
+		if value, ok := call.Arguments[key]; ok {
+			if text := singleLine(fmt.Sprint(value), 140); text != "" {
+				parts = append(parts, key+"="+text)
+			}
+			break
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func truncateHandover(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	if limit <= 1 {
+		return text[:limit]
+	}
+	return strings.TrimSpace(text[:limit-1]) + "…"
+}
+
+func singleLine(text string, limit int) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if len(text) <= limit {
+		return text
+	}
+	return truncateHandover(text, limit)
+}
+
 func reconstruct(messages []Message, projection ContextProjection, c Compaction, target int, recall *RecallStore) ([]Message, int, error) {
 	header := projection.Render()
+	if handover := compactionHandover(messages); handover != "" {
+		header += "\n\n" + handover
+	}
 	// The durable projection consumes budget before any recent message does.
 	// Reserve it explicitly instead of guessing a split, so the recent window
 	// is as large as the state leaves room for.
@@ -1395,6 +1544,9 @@ func compactSummary(ctx context.Context, messages []Message, c Compaction, windo
 	summary = tokens.TruncateToBudget(summary, remaining)
 
 	header := "Summary of earlier conversation:\n\n" + summary
+	if handover := compactionHandover(prefix); handover != "" {
+		header += "\n\n" + handover
+	}
 	if ids := archiveHistory(prefix, recall); ids != "" {
 		header += "\n\nHistorical evidence retained: " + ids +
 			". Request an id with the recall tool when the summary is not enough."

@@ -125,6 +125,20 @@ func TestClassifyRunProviderFailureIsRecoverableAfterWork(t *testing.T) {
 	}
 }
 
+// A rate-limited provider is an environment blocker. Before any work exists,
+// the run reports NEEDS_REVIEW with the provider cause instead of a terminal
+// FAILED verdict, and never COMPLETED.
+func TestClassifyRunRateLimitedProviderIsNeedsReview(t *testing.T) {
+	err := fmt.Errorf("%w: ai: provider returned HTTP 429: rate_limit_error", ErrProviderRequest)
+	verdict, reason, _ := ClassifyRun(err, mutationInput(nil), false)
+	if verdict != RunNeedsReview {
+		t.Fatalf("verdict = %v, want RunNeedsReview", verdict)
+	}
+	if !strings.Contains(reason, "429") || !strings.Contains(reason, "rate_limit_error") {
+		t.Fatalf("reason = %q, want the provider cause preserved", reason)
+	}
+}
+
 // Absent a stop, the evidence decides, and an evidence gap is review — not
 // failure and not completion.
 func TestClassifyRunEvidenceDecidesWithoutAStop(t *testing.T) {

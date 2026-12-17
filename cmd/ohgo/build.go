@@ -50,6 +50,35 @@ func buildTools(opts options, registry *ai.Registry) []agent.Tool {
 	// from the same instance: two tables would let bash start jobs no wait
 	// call could ever see.
 	bash := tools.NewBashTool(opts.root)
+	if ref := strings.TrimSpace(opts.model.Ref()); ref != "" {
+		bash.DelegationModel = ref
+	}
+	// A delegated child runs in a fresh process and cannot see the parent's
+	// CLI flags. Propagate the parent's approval policy so a noninteractive
+	// conductor child does not decline its own check/bash calls.
+	if opts.autoApprove {
+		bash.Env = append(bash.Env, "OHGO_AUTO_APPROVE=1")
+	}
+	if opts.adaptive {
+		bash.Env = append(bash.Env, "OHGO_ADAPTIVE=1")
+	}
+	// A delegated child must resolve `ohgo` to this same binary. The running
+	// file may be named ohgo-bench14, so a PATH directory entry for its own
+	// directory is not enough: provide an `ohgo` shim inside the runtime state
+	// directory and prepend that directory.
+	if executable, err := os.Executable(); err == nil {
+		if resolved, err := filepath.EvalSymlinks(executable); err == nil {
+			executable = resolved
+		}
+		dir := filepath.Join(opts.root, ".ohgo", "bin")
+		link := filepath.Join(dir, "ohgo")
+		if err := os.MkdirAll(dir, 0o755); err == nil {
+			_ = os.Remove(link)
+			if err := os.Symlink(executable, link); err == nil {
+				bash.Env = append(bash.Env, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+			}
+		}
+	}
 	// One structural source serves both coordinate and relationship queries.
 	// Constructing it does not parse the repository; the first structural
 	// query does, and every later graph query reads that same snapshot. The
@@ -487,6 +516,9 @@ func buildLoop(opts options, registry *ai.Registry, out io.Writer, store *sessio
 			return opts.benchmarkSystem
 		}
 		var parts []string
+		if opts.delegated {
+			parts = append(parts, prompt.DelegatedExecutorContract())
+		}
 		if contract := prompt.WorkspaceContract(opts.authority().String()); contract != "" {
 			parts = append(parts, contract)
 		}

@@ -70,7 +70,7 @@ func TestDecideTransitionMatrix(t *testing.T) {
 		{"build read-only shell", Build, Build, "cat .gitignore", DecisionStay, Build, false, false},
 		{"build strong question", Build, Build, "Why does this work?", DecisionConfirm, Ask, false, true},
 		{"build investigate", Build, Build, "Reproduce the failure under load.", DecisionAutomatic, Fuzz, true, false},
-		{"build staged", Build, Build, stagedWorkflowPrompt, DecisionAutomatic, Fuzz, true, false},
+		{"build staged", Build, Build, stagedWorkflowPrompt, DecisionStay, Build, false, false},
 
 		{"fuzz investigate", Fuzz, Fuzz, "Reproduce the failure.", DecisionStay, Fuzz, false, false},
 		{"fuzz execute", Fuzz, Fuzz, "Run the tests.", DecisionStay, Fuzz, false, false},

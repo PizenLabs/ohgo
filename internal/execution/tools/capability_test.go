@@ -548,3 +548,14 @@ func TestGitDiscardsWorktree(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandMutatesInRootIgnoresTemporaryCleanup(t *testing.T) {
+	root := t.TempDir()
+	temporary := filepath.Join(os.TempDir(), "ohgo-probe.go")
+	if CommandMutatesInRoot("rm -f "+temporary, root) {
+		t.Fatalf("temporary cleanup classified as workspace mutation")
+	}
+	if !CommandMutatesInRoot("rm -f tracked.go", root) {
+		t.Fatalf("workspace removal was not classified as mutation")
+	}
+}

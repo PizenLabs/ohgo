@@ -1043,3 +1043,41 @@ func TestBuildIntentContractRequiresInteractionObservation(t *testing.T) {
 		t.Fatalf("interaction request lost its state-transition requirement: %+v", contract.Verification)
 	}
 }
+
+func TestGenericBugIssueSlashIsNotAPathTarget(t *testing.T) {
+	text := "Identify an appropriate open bug/issue in the repository and fix it."
+	intent := BuildIntentContract(text)
+	for _, target := range intent.Targets {
+		if target.Kind == TargetPath && target.Value == "bug/issue" {
+			t.Fatalf("generic bug/issue concept became a path target: %+v", intent.Targets)
+		}
+	}
+}
+
+// An issue-selection request names its target through the issue tracker rather
+// than a path. It is a mutation objective with verification, not an ambiguous
+// request that can never complete after a verified fix.
+func TestIssueSelectionRequestIsNotAmbiguous(t *testing.T) {
+	const text = "Investigate this repository. Identify an appropriate open bug/issue in the repository, reproduce the problem, diagnose the root cause, implement a minimal fix, add regression coverage, and verify the result with tests."
+	intent := BuildIntentContract(text)
+	if intent.Kind != ObjectiveMutation {
+		t.Fatalf("kind = %s, want mutation", intent.Kind)
+	}
+	if intent.Ambiguous {
+		t.Fatalf("issue-selection contract is ambiguous: %v", intent.Issues)
+	}
+	if len(intent.Verification) == 0 {
+		t.Fatal("issue-selection contract lost its verification requirement")
+	}
+	if !intent.BehavioralObjective {
+		t.Fatal("issue-selection contract lost its behavioral alignment oracle")
+	}
+	for _, requirement := range intent.Verification {
+		if requirement.Kind == VerifyScope && requirement.Scope == "*" {
+			t.Fatalf("issue-selection verification became a wildcard over every changed package: %+v", intent.Verification)
+		}
+	}
+	if got := intent.Verification[0].EffectiveCheck(); got != CheckTest {
+		t.Fatalf("issue-selection verification check = %s, want test from the request wording", got)
+	}
+}

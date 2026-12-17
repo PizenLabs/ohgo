@@ -185,6 +185,11 @@ func BuildIntentContract(text string) IntentContract {
 	layoutOracle := layoutObjective(objective)
 	contract.BehavioralObjective = contract.Kind == ObjectiveMutation &&
 		(behavioralMutationObjective(objective) || visualOracle || layoutOracle)
+	// An issue-selection task names its target through the repository's issue
+	// tracker, so its verification is bounded by the issue it selected rather
+	// than a wildcard scope over every changed package. Its alignment oracle is
+	// the observed change followed by successful verification.
+	issueSelection := contract.Kind == ObjectiveMutation && issueSelectionObjective(objective)
 
 	// Command arguments are not mutation targets: "./tools" in
 	// "go test ./tools" is the verification scope, not the file to change.
@@ -272,7 +277,7 @@ func BuildIntentContract(text string) IntentContract {
 	// is not a filesystem target, but it is a scope and the named check is the
 	// oracle, so the branch is not unbounded. This must be decided from the
 	// request's own verification, before the mutation default adds VerifyAny.
-	conceptOracle := len(contract.Targets) == 0 && len(contract.Verification) > 0 &&
+	conceptOracle := !issueSelection && len(contract.Targets) == 0 && len(contract.Verification) > 0 &&
 		contract.Grounding.HasConcept()
 	// A request that states the expected outcome ("... so it equals unit price
 	// times quantity") names the oracle even when it names no path. The wrong
@@ -301,12 +306,16 @@ func BuildIntentContract(text string) IntentContract {
 		// Forcing a repo-wide check there would reject a correct local fix
 		// because unrelated packages were not re-tested.
 		if contract.BehavioralObjective && len(contract.Targets) == 0 &&
-			!hasVerificationScope(contract.Verification) && !expectedOracle && !visualOracle && !layoutOracle {
+			!hasVerificationScope(contract.Verification) && !expectedOracle && !visualOracle && !layoutOracle &&
+			!issueSelection {
 			contract.Verification = []VerificationRequirement{{
 				Kind:  VerifyScope,
 				Scope: "*",
 				Check: proseCheck(objective),
 			}}
+		}
+		if issueSelection {
+			contract.BehavioralObjective = true
 		}
 		if len(contract.Targets) == 0 && !contract.BehavioralObjective {
 			contract.Ambiguous = true
@@ -358,7 +367,50 @@ func BuildIntentContract(text string) IntentContract {
 		additiveBehaviorObjective(objective) && behavioralObservationRequired(contract.Verification) {
 		contract.BaselineRequired = true
 	}
-	return contract
+	return normalizeDelegatedContract(contract, noMutation, objective)
+}
+
+// issueSelectionObjective reports a task whose target is deliberately
+// discovered from the repository's reported issues before implementation. The
+// target is not absent from the request: the request names issue selection as
+// the first phase, so the contract is not ambiguous as long as the observed
+// change is followed by verification.
+func issueSelectionObjective(objective string) bool {
+	lower := strings.ToLower(objective)
+	for _, phrase := range []string{
+		"open bug", "open issue", "reported bug", "reported issue",
+		"issue tracker", "issue tracking", "bug tracker",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeDelegatedContract strips nested-task coordinates from a conductor
+// request while preserving its execution objective and no-mutation limit.
+func normalizeDelegatedContract(c IntentContract, noMutation bool, objective string) IntentContract {
+	if !noMutation || !contract.DelegatedExecutionRequested(objective) {
+		return c
+	}
+	c.Kind = ObjectiveExecution
+	c.Targets = nil
+	c.ExpectedChanges = nil
+	c.Verification = nil
+	c.BehavioralObjective = false
+	c.DiagnosisRequired = false
+	c.BaselineRequired = false
+	c.RequiredFacets = nil
+	c.Ambiguous = false
+	c.Issues = removeIssue(c.Issues, "the request does not name a verifiable target or behavioural check")
+	if c.Grounding != nil {
+		c.Grounding.Action = contract.GroundingExecute
+		c.Grounding.Actions = []contract.GroundingAction{contract.GroundingExecute}
+		c.Grounding.Entities = nil
+		c.Grounding.Ambiguities = nil
+	}
+	return c
 }
 
 // uiAdditionSurface reports a named rendered surface for a quantified
@@ -1584,6 +1636,9 @@ func extractPathTargets(text string, commandSpans [][2]int, semantic map[string]
 		if allCapsCompound(value) {
 			continue
 		}
+		if genericSlashConcept(value) {
+			continue
+		}
 		if !literalPathTarget(text, match[0], match[1], value) {
 			continue
 		}
@@ -1596,6 +1651,28 @@ func extractPathTargets(text string, commandSpans [][2]int, semantic map[string]
 		out = appendPathTarget(out, pathTarget{value: value, directory: directory})
 	}
 	return out
+}
+
+// genericSlashConcept reports pairs like "bug/issue" or "feature/request"
+// that name a kind of work, not a repository path. Treating them as target
+// paths made an open-issue task search for a file that cannot exist and then
+// report the task stalled on the fictional coordinate's absence.
+func genericSlashConcept(value string) bool {
+	parts := strings.Split(strings.ToLower(value), "/")
+	if len(parts) < 2 {
+		return false
+	}
+	for _, part := range parts {
+		switch part {
+		case "bug", "bugs", "issue", "issues", "bugfix", "bugfixes",
+			"feature", "features", "request", "requests", "task", "tasks",
+			"problem", "problems", "defect", "defects", "enhancement",
+			"enhancements", "fix", "fixes", "todo", "fixme":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // cssSelectorToken reports a CSS selector, not a repository path. A class

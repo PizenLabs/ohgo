@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"strings"
 	"testing"
 )
@@ -243,7 +244,20 @@ Initial task to Ohgo: Investigate the repository, identify a bug, implement a mi
 	if intent.Grounding.MutationIntent {
 		t.Fatal("grounding still declares mutation intent")
 	}
-	if req := AnalyzeRequest(prompt); req.Capability != CapabilityRead {
-		t.Fatalf("capability=%s, want read", req.Capability)
+	req := AnalyzeRequest(prompt)
+	if req.Capability != CapabilityExecute {
+		t.Fatalf("capability=%s, want execute for delegated conductor work", req.Capability)
+	}
+	if decision := DecideTransition(Build, ExecutionContract{}, req); decision.Target != Build {
+		t.Fatalf("transition target=%s, want BUILD so the delegated command can run", decision.Target)
+	}
+	if intent.Kind != ObjectiveExecution {
+		t.Fatalf("kind=%s, want execution", intent.Kind)
+	}
+	if len(intent.Targets) != 0 || len(intent.ExpectedChanges) != 0 {
+		t.Fatalf("conductor inherited nested task targets: %+v", intent.Targets)
+	}
+	if intent.Grounding == nil || intent.Grounding.Action != contract.GroundingExecute {
+		t.Fatalf("grounding=%+v, want execute", intent.Grounding)
 	}
 }

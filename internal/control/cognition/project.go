@@ -133,6 +133,15 @@ type Projector struct {
 	// after the no-progress bound named a missing pre-change baseline. It is a
 	// bounded recovery window, not a second unlimited survey.
 	baselineRecoveryTurns int
+	// delegationSetupTurns bounds reconnaissance before a conductor request
+	// launches the delegated agent. It prevents successful help/environment
+	// probes from being counted as task progress forever while still giving the
+	// model enough turns to discover the delegation command.
+	delegationSetupTurns int
+	// delegationSeq is the last delegation lifecycle transition already
+	// credited as progress. Repeated views of the same unchanged child state
+	// are not progress.
+	delegationSeq int
 }
 
 // progressTracker is the semantic no-progress circuit breaker.
@@ -285,6 +294,26 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 			if outcome.Result.Mutates || outcome.Result.Verifies {
 				advanced = true
 			}
+		}
+	}
+	if hasConstraint(shape.Constraints, "delegation_required") {
+		if delegationCompleted(p.Evidence) {
+			actionSucceeded = true
+			advanced = true
+		} else if delegationObserved(p.Evidence) {
+			// A launched-but-unfinished or failed child advances the task only
+			// when the lifecycle actually changed. Without this, one launch
+			// kept the breaker disabled for the rest of the run.
+			if seq := p.Evidence.Delegation.Seq; seq > p.delegationSeq {
+				p.delegationSeq = seq
+				advanced = true
+			}
+		} else if (activity.executed || (sawOutcome && allRefused)) && p.delegationSetupTurns < 20 {
+			// Conductor setup includes probes, denied outside-workspace guesses,
+			// and help commands. Keep the delegation window open long enough for
+			// the model to recover from a bad first path and launch the child.
+			p.delegationSetupTurns++
+			advanced = true
 		}
 	}
 	activity.onlyProtocolFailure = len(completed) > 0 && !semantic
@@ -608,6 +637,60 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// produce a listing, and the model must be told which restriction blocks it
 	// rather than being left to discover it one failing call at a time.
 	suff = workspaceUnreadable(p.Facts, suff)
+	// A delegated child that died on a provider failure cannot be repaired by
+	// more parent reconnaissance. Close the action surface and report the real
+	// blocker instead of looping on environment probes until the deadline.
+	if reason := providerFailureBlocker(p.Evidence); reason != "" {
+		suff.State = Blocked
+		suff.Stage = StageBlocked
+		suff.Kind = BlockCapabilityFailure
+		suff.Missing = nil
+		suff.Reasons = append([]string{reason + "; a retry cannot change the provider outage without operator action"}, suff.Reasons...)
+		suff.Next = []string{"report the provider blocker and stop; do not retry the child or probe the environment"}
+		suff.Conclusion = &agent.RunConclusion{
+			Status:  agent.ConclusionUnresolved,
+			Reason:  agent.ConclusionCapabilityUnavailable,
+			Summary: bound("The delegated run failed before completing because the model provider was unavailable. No repository change or verification was produced. Report the provider blocker and stop.", 360),
+		}
+	}
+	// A conductor/delegation contract is not complete just because an
+	// environment probe ran: the deliverable is a launched child agent that
+	// returns a completed result. Keep the execution surface open until a
+	// delegated invocation is observed and do not claim an already-launched
+	// child was never launched.
+	if hasConstraint(shape.Constraints, "delegation_required") && providerFailureBlocker(p.Evidence) == "" {
+		switch {
+		case !delegationObserved(p.Evidence):
+			suff.State = Insufficient
+			suff.Stage = StageExplore
+			suff.Kind = BlockNone
+			suff.Conclusion = nil
+			suff.Missing = []string{"delegation_execution"}
+			reason := "the delegated engineering agent has not been launched yet"
+			if phase := DelegationLifecycle(p.Evidence); phase == DelegationFailed && p.Evidence != nil && p.Evidence.Delegation.Reason != "" {
+				reason = "the delegated engineering agent was not launched: " + p.Evidence.Delegation.Reason
+			}
+			suff.Reasons = []string{reason}
+			suff.Next = []string{"launch the delegated engineering agent as a blocking child process (ohgo run ...), then evaluate its result"}
+		case !delegationCompleted(p.Evidence):
+			phase := DelegationLifecycle(p.Evidence)
+			reason := "the delegated engineering agent was launched but has not completed"
+			next := "wait for the delegated child result, then evaluate it; do not report the child as unlaunched"
+			if p.Evidence != nil && p.Evidence.Delegation.Reason != "" {
+				reason = "the delegated engineering agent was launched but did not complete (" + string(phase) + "): " + p.Evidence.Delegation.Reason
+			}
+			if phase == DelegationFailed {
+				next = "report the child failure or launch a corrected child command; do not claim the child was never launched"
+			}
+			suff.State = Insufficient
+			suff.Stage = StageExplore
+			suff.Kind = BlockNone
+			suff.Conclusion = nil
+			suff.Missing = []string{"delegation_completion"}
+			suff.Reasons = []string{reason}
+			suff.Next = []string{next}
+		}
+	}
 	activity := p.trackProgress(shape, req.Turns, suff, novel)
 	p.stall(&suff, execution)
 	p.blockFailedActions(&suff)

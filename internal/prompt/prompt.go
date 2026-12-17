@@ -323,6 +323,26 @@ Audit reason: {{reason}}`
 // the full answer.
 const CorrectionAnswerRequest = `Runtime answer correction: your earlier candidate answer was withheld and was not shown to the user. It is an internal draft, not a delivered answer. The repair tool allowance is spent. Write the complete final answer now from the evidence already observed. Keep every supported section, finding, and structural detail; qualify or remove only the claims the review named. Do not cite a check from an earlier task as this task's verification. Do not write a completion confirmation, do not refer to "the analysis above" or to a previous answer, and do not assume the user has seen any draft.`
 
+// DelegatedExecutorContract returns the semantic contract for a child process
+// launched to execute delegated engineering work. It is composed beside the
+// workspace contract when the parent marks the child as delegated, so a
+// delegated assignment keeps its implementation responsibility even when its
+// wording begins with "investigate".
+func DelegatedExecutorContract() string {
+	return `You are a delegated engineering executor.
+
+Investigate only as necessary to understand the assigned problem.
+
+You are responsible for:
+1. identifying the appropriate issue/change,
+2. implementing the required fix,
+3. running appropriate verification,
+4. returning truthful evidence.
+
+Do not reinterpret this delegation as an informational investigation.
+Do not stop after investigation when implementation is required.`
+}
+
 // WorkspaceContract returns the semantic contract for a workspace, or "" for
 // an unknown name.
 //

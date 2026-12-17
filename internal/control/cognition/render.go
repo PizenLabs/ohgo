@@ -53,6 +53,12 @@ func renderState(shape TaskShape, evidence *EvidenceState, execution ExecutionSt
 	// state: on turn zero a local model needs the concrete read target before
 	// it has produced any observation to summarize.
 	directive := nextActionDirective(evidence, suff, candidates, shape.RepositoryFacts)
+	if discovery := openIssueDirective(shape); discovery != "" {
+		directive = discovery
+	}
+	if delegation := delegationDirective(shape, evidence); delegation != "" {
+		directive = delegation
+	}
 	if len(evidence.Items) == 0 && execution.ToolCalls == 0 && shape.RepositoryFacts.RootError == "" &&
 		len(suff.Facets) == 0 && directive == "" {
 		return ""
@@ -820,4 +826,40 @@ func joinChoices(values []string) string {
 	default:
 		return strings.Join(values[:len(values)-1], ", ") + ", or " + values[len(values)-1]
 	}
+}
+
+// openIssueDirective keeps an issue-selection task on the repository's
+// reported issues. Local TODO/FIXME comments and pre-existing test failures
+// are not the reported bug the task asks to investigate.
+func openIssueDirective(shape TaskShape) string {
+	lower := strings.ToLower(shape.Objective)
+	if !strings.Contains(lower, "open bug") && !strings.Contains(lower, "open issue") &&
+		!strings.Contains(lower, "reported issue") && !strings.Contains(lower, "issue tracker") {
+		return ""
+	}
+	return "Issue discovery and fix workflow: read the repository's open issue tracker once (use the repository URL with `gh issue list --repo <owner>/<repo>` or the web fetch capability), choose one bounded reported bug, inspect its implementation and existing tests, write a regression test that fails before the fix, implement the minimal fix, and verify with targeted then broader package tests. Do not repeatedly re-fetch the same issue, re-read unchanged files, or substitute local TODO/FIXME comments and pre-existing local test failures; after choosing the issue, move directly to code and verification and finish with a concise report."
+}
+
+// delegationDirective makes an explicit conductor contract actionable. The
+// request forbids this session from editing the repository but assigns the
+// work to another process; reconnaissance alone can never satisfy it.
+func delegationDirective(shape TaskShape, evidence *EvidenceState) string {
+	if !hasConstraint(shape.Constraints, "delegation_required") {
+		return ""
+	}
+	if delegationObserved(evidence) {
+		if delegationCompleted(evidence) {
+			return "Delegated execution completed and observed — evaluate its result and report; do not edit the repository yourself."
+		}
+		phase := DelegationLifecycle(evidence)
+		switch phase {
+		case DelegationFailed:
+			return "Delegated execution was launched but failed — report the child's failure truthfully or retry with a corrected child command; do not claim the child was never launched."
+		case DelegationBlocked:
+			return "Delegated execution was blocked — report the blocker and stop; do not retry the child."
+		default:
+			return "Delegated execution was launched and is not complete yet — wait for the child result and evaluate it; do not stop at launch."
+		}
+	}
+	return "Delegation required: this request forbids direct repository changes but assigns engineering work to another process. Launch the delegated engineering agent now as one blocking child command with the `ohgo` binary (for example `ohgo run --plain --workspace build --yes \"<task>\"`), passing the full assignment and the repository/context the child needs. Invoke `ohgo` directly (it is on PATH), do not background it, and do not stop at reconnaissance or edit the repository yourself. When the child finishes, evaluate its reported result and evidence before answering."
 }

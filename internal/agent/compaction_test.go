@@ -406,3 +406,75 @@ func TestResolveThresholdTokensCapsLargeWindow(t *testing.T) {
 		t.Fatalf("uncapped threshold = %d, want the percent trigger", got)
 	}
 }
+
+// After compaction the child must still know which issue it selected and what
+// it already inspected. Without this handover the model restarts
+// reconnaissance and repeats identical fetches and file reads until the turn
+// budget ends.
+func TestCompactionHandoverPreservesProgressAndActionsAcrossRecompaction(t *testing.T) {
+	messages := []Message{
+		UserMessage{Text: "Investigate the repository and fix an open issue."},
+		AssistantMessage{Message: ai.AssistantMessage{Content: []ai.ContentBlock{
+			ai.TextContent{Text: "Selected issue #1117; next step is patching database/user.go."},
+			ai.ToolCall{ID: "c1", Name: "read", Arguments: map[string]any{"path": "database/user.go"}},
+			ai.ToolCall{ID: "c2", Name: "bash", Arguments: map[string]any{"command": "gh issue view 1117 --repo gotify/server"}},
+		}}},
+		ToolResultMessage{ToolCallID: "c1", ToolName: "read", Content: []ai.ContentBlock{ai.TextContent{Text: "package database"}}},
+		ToolResultMessage{ToolCallID: "c2", ToolName: "bash", Content: []ai.ContentBlock{ai.TextContent{Text: "issue body"}}},
+	}
+	first := compactionHandover(messages)
+	for _, want := range []string{
+		"Selected issue #1117",
+		"read path=database/user.go",
+		"bash command=gh issue view 1117",
+		"do not repeat identical reconnaissance",
+	} {
+		if !strings.Contains(first, want) {
+			t.Fatalf("first handover missing %q:\n%s", want, first)
+		}
+	}
+
+	// A second compaction discards the first handover header with the prefix;
+	// the earlier actions and notes must survive instead of resetting.
+	secondMessages := []Message{
+		UserMessage{Text: first},
+		AssistantMessage{Message: ai.AssistantMessage{Content: []ai.ContentBlock{
+			ai.ToolCall{ID: "c3", Name: "read", Arguments: map[string]any{"path": "api/user.go"}},
+		}}},
+	}
+	second := compactionHandover(secondMessages)
+	for _, want := range []string{"Selected issue #1117", "database/user.go", "api/user.go"} {
+		if !strings.Contains(second, want) {
+			t.Fatalf("second handover lost %q:\n%s", want, second)
+		}
+	}
+	if strings.Count(second, "- read path=database/user.go") != 1 {
+		t.Fatalf("handover duplicated repeated actions:\n%s", second)
+	}
+}
+
+func TestCompactionReconstructionIncludesHandover(t *testing.T) {
+	messages := []Message{
+		UserMessage{Text: "fix an open issue"},
+		AssistantMessage{Message: ai.AssistantMessage{Content: []ai.ContentBlock{
+			ai.TextContent{Text: "Chose issue #1117."},
+			ai.ToolCall{ID: "c1", Name: "read", Arguments: map[string]any{"path": "database/user.go"}},
+		}}},
+		ToolResultMessage{ToolCallID: "c1", ToolName: "read", Content: []ai.ContentBlock{ai.TextContent{Text: "package database"}}},
+	}
+	projection := ContextProjection{
+		Authority: "BUILD · mutation permitted",
+		Objective: "fix an open issue",
+		Blocks:    []string{"Task shape: fix", "Next action: implement the fix"},
+	}
+	rebuilt, _, err := reconstruct(messages, projection, DefaultCompaction(), 4096, nil)
+	if err != nil {
+		t.Fatalf("reconstruct: %v", err)
+	}
+	header := rebuilt[0].(UserMessage).Text
+	for _, want := range []string{"Chose issue #1117", "read path=database/user.go", "Authoritative task state"} {
+		if !strings.Contains(header, want) {
+			t.Fatalf("reconstructed header missing %q:\n%s", want, header)
+		}
+	}
+}

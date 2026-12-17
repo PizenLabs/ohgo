@@ -88,6 +88,9 @@ func compactionBlocks(shape TaskShape, evidence *EvidenceState, nextAction strin
 	if shape.RequestedAction != "" {
 		fmt.Fprintf(&contract, "\nRequested action: %s", shape.RequestedAction)
 	}
+	if directive := delegationDirective(shape, evidence); directive != "" {
+		fmt.Fprintf(&contract, "\n%s", directive)
+	}
 	if len(shape.Ambiguities) > 0 {
 		fmt.Fprintf(&contract, "\nUnresolved: %s", strings.Join(shape.Ambiguities, "; "))
 	}

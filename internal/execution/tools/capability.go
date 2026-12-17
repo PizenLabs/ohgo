@@ -1169,7 +1169,24 @@ func mutatingProgramInRoot(program string, args []string, root string) bool {
 	case "rm", "rmdir", "mv", "cp", "install", "touch", "truncate", "dd",
 		"mkdir", "chmod", "chown", "chgrp", "ln", "shred", "rsync",
 		"unlink", "mknod", "setfacl":
-		return true
+		if root == "" {
+			return true
+		}
+		// A program whose only effect is writing the path it names is not a
+		// repository mutation when every named path is outside the workspace
+		// (for example cleaning up a temporary probe under /tmp). Keep the
+		// conservative true result when no target can be parsed.
+		targets := writeProgramArgs(program, args)
+		if len(targets) == 0 {
+			return true
+		}
+		resolvedRoot := resolveCommandPath(root)
+		for _, raw := range targets {
+			if target, ok := resolveShellPath(raw, root); ok && pathWithinRoot(resolvedRoot, target) {
+				return true
+			}
+		}
+		return false
 	case "tee":
 		// tee writes to its targets, but a target that is a character device
 		// (/dev/null) is not a repository mutation. An absolute target outside

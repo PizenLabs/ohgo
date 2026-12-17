@@ -13,6 +13,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/config"
 	"github.com/PizenLabs/ohgo/internal/continuity/session"
 	"github.com/PizenLabs/ohgo/internal/control/budget"
+	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/project"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
@@ -78,6 +79,11 @@ type options struct {
 	// without a prompt while everything outside the envelope still asks. It
 	// never widens workspace authority.
 	adaptive bool
+	// delegated reports that this process was launched by a parent as
+	// delegated engineering work. It composes the delegated execution
+	// contract into the system prompt so the assignment's implementation
+	// responsibility survives "investigate" wording.
+	delegated bool
 	// reasoning enables extended thinking.
 	reasoning bool
 	// effort is the resolved starting reasoning effort level.
@@ -160,7 +166,14 @@ func resolveOptions(cmd *cobra.Command) (options, *ai.Registry, error) {
 
 	opts.noTools, _ = cmd.Flags().GetBool("no-tools")
 	opts.autoApprove, _ = cmd.Flags().GetBool("yes")
+	if !opts.autoApprove {
+		opts.autoApprove = envSwitch("OHGO_AUTO_APPROVE")
+	}
 	opts.adaptive, _ = cmd.Flags().GetBool("adaptive")
+	if !opts.adaptive {
+		opts.adaptive = envSwitch("OHGO_ADAPTIVE")
+	}
+	opts.delegated = envSwitch(contract.DelegationEnv)
 	opts.reasoning, _ = cmd.Flags().GetBool("reasoning")
 	opts.effort, _ = cmd.Flags().GetString("effort")
 	opts.reasoningFlag = opts.reasoning
@@ -200,7 +213,7 @@ func resolveOptions(cmd *cobra.Command) (options, *ai.Registry, error) {
 	for _, warning := range registerEndpoints(registry, opts.settings) {
 		fmt.Fprintf(os.Stderr, "ohgo: %s\n", warning)
 	}
-	model, modelErr := resolveWorkspaceModel(opts.settings, opts.workspace, flagValue(cmd, "model"), os.Getenv("OHGO_MODEL"),
+	model, modelErr := resolveWorkspaceModel(opts.settings, opts.workspace, requestedModel(cmd, opts.delegated), os.Getenv("OHGO_MODEL"),
 		dynamicResolver(context.Background(), registry))
 	if modelErr != nil {
 		return opts, nil, modelErr
@@ -347,6 +360,20 @@ func (o options) ensureBudget() *budget.Holder {
 		return o.budget
 	}
 	return budget.NewHolder(o.newBudget())
+}
+
+// requestedModel returns the model a one-shot invocation explicitly selected.
+// A delegated child inherits the parent's resolved model unless its own
+// command line passes --model, so it does not silently run a different role
+// model from the parent that launched it.
+func requestedModel(cmd *cobra.Command, delegated bool) string {
+	if flag := flagValue(cmd, "model"); flag != "" {
+		return flag
+	}
+	if delegated {
+		return strings.TrimSpace(os.Getenv(contract.DelegationModelEnv))
+	}
+	return ""
 }
 
 // resolveModel picks the model for a run from the highest-precedence source,

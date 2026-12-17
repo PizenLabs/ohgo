@@ -477,7 +477,8 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 		code := "unsupported_behavioral_claim"
 		switch {
 		case testPass:
-			if !checkKindAfter(evidence, evidence.lastPotentialMutation, contract.CheckTest) {
+			if !checkKindAfter(evidence, evidence.lastPotentialMutation, contract.CheckTest) &&
+				!evidence.delegatedCheckCovers(contract.CheckTest) {
 				code = "unsupported_test_claim"
 				requirement = "a test run"
 				action = "run the repository's tests, or state that they were not run"
@@ -487,7 +488,8 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 				continue
 			}
 		case buildPass:
-			if !checkKindAfter(evidence, evidence.lastPotentialMutation, contract.CheckBuild) {
+			if !checkKindAfter(evidence, evidence.lastPotentialMutation, contract.CheckBuild) &&
+				!evidence.delegatedCheckCovers(contract.CheckBuild) {
 				code = "unsupported_check_claim"
 				requirement = "a build, lint, or test run"
 				action = "run the repository's check command, or state that it was not run"
@@ -496,7 +498,7 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 				continue
 			}
 		case checkPass:
-			if evidence.lastVerification < evidence.lastPotentialMutation {
+			if evidence.lastVerification < evidence.lastPotentialMutation && !evidence.delegatedVerified() {
 				code = "unsupported_check_claim"
 				requirement = "a successful check"
 				action = "run the check, or state that it was not run"
@@ -512,7 +514,8 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 			detail = "the answer claims timing or performance (%q) that no verification class measures; " +
 				"a geometry sample and a rendered snapshot cannot establish it"
 		case coverage:
-			if !classedVerificationAfter(evidence, evidence.lastPotentialMutation, VerificationCoverage) {
+			if !classedVerificationAfter(evidence, evidence.lastPotentialMutation, VerificationCoverage) &&
+				!evidence.delegatedClassCovers(VerificationCoverage) {
 				requirement = "sampled coverage of the moving row"
 				action = "add cover and items to a browser verify motion check and sample the whole cycle, " +
 					"or state the claim as unverified"
@@ -522,7 +525,8 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 				continue
 			}
 		case loop:
-			if !classedVerificationAfter(evidence, evidence.lastPotentialMutation, VerificationLoop) {
+			if !classedVerificationAfter(evidence, evidence.lastPotentialMutation, VerificationLoop) &&
+				!evidence.delegatedClassCovers(VerificationLoop) {
 				requirement = "a full motion cycle measured at its seam"
 				action = "add motion sampling to a browser verify check with repeat set to the repeated unit, " +
 					"or state the claim as unverified"
@@ -532,7 +536,8 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 				continue
 			}
 		case motion:
-			if !classedVerificationAfter(evidence, evidence.lastPotentialMutation, VerificationMotion) {
+			if !classedVerificationAfter(evidence, evidence.lastPotentialMutation, VerificationMotion) &&
+				!evidence.delegatedClassCovers(VerificationMotion) {
 				requirement = "a sampled animation timeline"
 				action = "add motion sampling to a browser verify check (`motion.selector`) that runs the animation, " +
 					"or state the claim as unverified"
@@ -549,7 +554,8 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 				continue
 			}
 		case visual:
-			if !classedVerificationAfter(evidence, evidence.lastPotentialMutation, VerificationVisual) {
+			if !classedVerificationAfter(evidence, evidence.lastPotentialMutation, VerificationVisual) &&
+				!evidence.delegatedClassCovers(VerificationVisual) {
 				code = "unsupported_visual_claim"
 				requirement = "a rendered appearance observation"
 				action = "run a browser verify appearance check on the changed surface, " +
@@ -567,9 +573,10 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 				continue
 			}
 		default:
-			if behavioralVerificationAfter(evidence, evidence.lastPotentialMutation) {
+			if behavioralVerificationAfter(evidence, evidence.lastPotentialMutation) ||
+				evidence.delegatedClassCovers(VerificationBehavioral) {
 				// The rendering claim is exactly what the behavioral check
-				// observed.
+				// observed, including a delegated child's reported check.
 				continue
 			}
 		}
@@ -596,6 +603,40 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 		assessment.Verdict = contract.GroundingReview
 	}
 	return assessment
+}
+
+// delegatedVerified reports whether a completed delegated child returned
+// successful verification evidence the parent can cite.
+func (e completionEvidence) delegatedVerified() bool {
+	return e.delegated && (len(e.delegationChecks) > 0 || len(e.delegationClasses) > 0)
+}
+
+// delegatedCheckCovers reports whether a completed delegated child's
+// structured verification evidence supports the claimed check kind.
+func (e completionEvidence) delegatedCheckCovers(required contract.VerificationCheck) bool {
+	if !e.delegated {
+		return false
+	}
+	for _, raw := range e.delegationChecks {
+		if checkCovers(contract.VerificationCheck(strings.ToLower(strings.TrimSpace(raw))), required) {
+			return true
+		}
+	}
+	return false
+}
+
+// delegatedClassCovers reports whether a completed delegated child's
+// structured verification evidence reached the required observation class.
+func (e completionEvidence) delegatedClassCovers(required VerificationClass) bool {
+	if !e.delegated {
+		return false
+	}
+	for _, raw := range e.delegationClasses {
+		if VerificationClass(strings.ToUpper(strings.TrimSpace(raw))).CoversClass(required) {
+			return true
+		}
+	}
+	return false
 }
 
 // behavioralVerificationAfter reports whether a live/browser check followed

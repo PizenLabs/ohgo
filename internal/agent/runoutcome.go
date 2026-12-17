@@ -187,12 +187,18 @@ func ClassifyRunOutcome(err error, input CompletionInput, deadlineExpired bool) 
 			Reason:  strings.TrimPrefix(err.Error(), "agent: "),
 		}
 	case errors.Is(err, ErrProviderRequest), errors.Is(err, ErrProviderStream):
-		// A provider failure before any turn completed is the same terminal
-		// run failure the headless runner has always reported. After at least
-		// one completed turn, the task is not failed: real work and possibly
-		// a mutation exist, and marking them FAILED would make a resumable
-		// interruption look unrecoverable. Review preserves the checkpoint
-		// and the truthful reason.
+		// A rate-limited or unavailable provider is an environmental blocker,
+		// not a task/program defect: report review so the operator sees the
+		// real cause instead of a terminal failure. Other provider transport
+		// failures before any turn completed keep the historical FAILED
+		// classification.
+		if reason := contract.ProviderFailureReason(err.Error()); reason == "provider rate limited" || reason == "provider model unavailable" {
+			return RunClassification{Verdict: RunNeedsReview, Reason: strings.TrimPrefix(err.Error(), "agent: ")}
+		}
+		// After at least one completed turn, the task is not failed: real work
+		// and possibly a mutation exist, and marking them FAILED would make a
+		// resumable interruption look unrecoverable. Review preserves the
+		// checkpoint and the truthful reason.
 		if len(input.Turns) > 0 || input.Mutations.Captured {
 			return RunClassification{Verdict: RunNeedsReview, Reason: strings.TrimPrefix(err.Error(), "agent: ")}
 		}

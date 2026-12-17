@@ -22,6 +22,31 @@ func NoMutationRequested(text string) bool {
 	return false
 }
 
+// DelegatedExecutionRequested reports whether a request assigns execution to
+// another process or agent instead of asking this session to solve the task
+// itself. It is paired with NoMutationRequested: the conductor forbids direct
+// repository changes but still needs the shell to launch the delegated agent.
+//
+// The vocabulary is deliberately narrow. A plain "do not change anything" is
+// read-only; only a request that names a conductor/delegation role or the
+// runtime binary asks this session to delegate execution.
+func DelegatedExecutionRequested(text string) bool {
+	normalized := " " + normalizeConstraintText(text) + " "
+	for _, phrase := range delegatedExecutionPhrases {
+		if strings.Contains(normalized, " "+phrase+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+var delegatedExecutionPhrases = []string{
+	"benchmark conductor", "as the engineering agent", "as an engineering agent",
+	"ohgo binary", "launch and steer ohgo", "launch ohgo",
+	"delegate", "delegated execution", "subagent", "sub-agent",
+	"child agent", "another agent",
+}
+
 // noMutationPhrases are whole-change prohibitions, normalized without
 // punctuation. Apostrophes become spaces, so "don't" is matched as "don t"
 // and the contraction cannot silently bypass the limit.
