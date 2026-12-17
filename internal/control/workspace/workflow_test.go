@@ -224,3 +224,26 @@ func TestNegatedMutationClauseDoesNotRequestMutation(t *testing.T) {
 		}
 	}
 }
+
+// A conductor prompt that forbids solving the task itself must not acquire
+// direct mutation authority from the nested task text naming a fix.
+func TestBuildIntentContractDoesNotGrantMutationToDelegatedConductorPrompt(t *testing.T) {
+	const prompt = `You are the benchmark conductor. Do NOT solve the task yourself. Use the Ohgo binary as the engineering agent and evaluate it.
+Initial task to Ohgo: Investigate the repository, identify a bug, implement a minimal fix, add regression coverage, and verify it.`
+	intent := BuildIntentContract(prompt)
+	if intent.Kind == ObjectiveMutation || intent.ConditionalMutation {
+		t.Fatalf("kind=%s conditional=%v, want non-mutation", intent.Kind, intent.ConditionalMutation)
+	}
+	if RequestsMutation(prompt) {
+		t.Fatal("nested task text acquired direct mutation authority")
+	}
+	if intent.Grounding == nil || !containsString(intent.Grounding.Constraints, "no_mutation") {
+		t.Fatal("missing no_mutation constraint")
+	}
+	if intent.Grounding.MutationIntent {
+		t.Fatal("grounding still declares mutation intent")
+	}
+	if req := AnalyzeRequest(prompt); req.Capability != CapabilityRead {
+		t.Fatalf("capability=%s, want read", req.Capability)
+	}
+}

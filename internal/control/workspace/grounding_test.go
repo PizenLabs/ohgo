@@ -238,6 +238,24 @@ func TestGroundingPreservesUnresolvedAlternative(t *testing.T) {
 	}
 }
 
+// A comparison in a heading or a one-word contrast is not a choice between
+// implementation approaches. The Gotify benchmark prompt's "success vs
+// optimality" heading must not make the report unanswerable.
+func TestGroundingIgnoresComparisonsAsAlternatives(t *testing.T) {
+	for _, request := range []string{
+		"# 13. Important distinction: success vs optimality",
+		"Report the difference: success vs optimality.",
+		"Summarize whether the result is complete versus partial.",
+	} {
+		intent := BuildIntentContract(request)
+		for _, ambiguity := range intent.Grounding.Ambiguities {
+			if ambiguity.Kind == "unresolved_alternative" {
+				t.Fatalf("%q produced unresolved_alternative: %+v", request, ambiguity)
+			}
+		}
+	}
+}
+
 // "Cite only files and lines you inspected" is an instruction, not a list of
 // named projects. Requiring the answer to preserve "lines you inspected" as an
 // entity turned a citation directive into an entity-loss review.

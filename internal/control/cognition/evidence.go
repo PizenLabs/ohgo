@@ -2926,6 +2926,46 @@ func (s *EvidenceState) hasExplicitMutation(path string) bool {
 	return false
 }
 
+// retireRestoredMutations reconciles current mutation evidence with the
+// journal's restored set. The path was touched earlier in the run, but its
+// final state equals baseline; keeping a KNOWN mutation item would make every
+// prefix-based consumer treat it as a current change. History is preserved as
+// a restoration observation instead of a mutation.
+func (s *EvidenceState) retireRestoredMutations(provenance agent.MutationProvenance, position int) {
+	restored := provenance.RestoredPaths()
+	if len(restored) == 0 {
+		return
+	}
+	kept := s.Items[:0]
+	for _, item := range s.Items {
+		if strings.HasPrefix(item.ID, "mutation:") {
+			path := cleanPath(item.Source.Path)
+			if path == "" {
+				path = strings.TrimPrefix(item.ID, "mutation:")
+				path = strings.TrimPrefix(path, "journal:")
+			}
+			path = strings.TrimPrefix(path, "./")
+			if restored[path] {
+				delete(s.LastMutationSeq, path)
+				continue
+			}
+		}
+		kept = append(kept, item)
+	}
+	s.Items = kept
+	for path := range restored {
+		s.upsert(EvidenceItem{
+			ID:         "restored:" + path,
+			Status:     StatusKnown,
+			Retention:  RetentionExact,
+			Provenance: ProvenanceObservation,
+			Summary:    "restored " + path + " to baseline",
+			Source:     Source{Tool: "edit-journal", Path: path},
+			Seq:        position,
+		})
+	}
+}
+
 // ObserveJournal records the host edit journal's workspace diff as mutation
 // evidence.
 //
@@ -2948,6 +2988,9 @@ func (s *EvidenceState) ObserveJournal(provenance agent.MutationProvenance, posi
 	position = s.journalOrder(position)
 	if position > s.Seq {
 		s.Seq = position
+	}
+	if len(provenance.Restored) > 0 {
+		s.retireRestoredMutations(provenance, position)
 	}
 	for _, change := range provenance.Changes {
 		path := cleanPath(change.Path)
@@ -3042,8 +3085,15 @@ func (s *EvidenceState) addDiagnosis(outcome agent.ToolOutcome, seq int) bool {
 	}
 	class := string(diagnosis.Class.EffectiveClass())
 	target := diagnosis.Target.Key()
-	summary := bound("diagnosis "+class+" "+diagnosis.Target.Label()+": "+
-		bound(outcome.Result.Text, 160), MaxEvidenceSummaryBytes)
+	exit := detailInt(details, "exitCode")
+	context := "diagnosis " + class + " " + diagnosis.Target.Label()
+	if command != "" {
+		context += " [" + bound(command, 120) + "]"
+	}
+	if exit != 0 {
+		context += fmt.Sprintf(" exit %d", exit)
+	}
+	summary := bound(context+": "+bound(outcome.Result.Text, 160), MaxEvidenceSummaryBytes)
 	return s.upsert(EvidenceItem{
 		ID:         "diagnosis:" + digest(idKey+"|"+target+"|"+class),
 		Status:     StatusKnown,
@@ -3443,6 +3493,15 @@ func (i EvidenceItem) retainedBytes() int {
 	return total
 }
 
+// isProofItem reports evidence that carries a verification result or a
+// pre-change diagnosis. Proof must outlive ordinary reads/refetches during
+// compaction: losing it forced the model to rediscover whether the fix was
+// actually demonstrated.
+func isProofItem(item EvidenceItem) bool {
+	return strings.HasPrefix(item.ID, "diagnosis:") ||
+		strings.HasPrefix(item.ID, "verification:")
+}
+
 // trim bounds the state by item count and payload bytes, dropping low-value
 // evidence first.
 func (s *EvidenceState) trim() {
@@ -3452,7 +3511,7 @@ func (s *EvidenceState) trim() {
 	// repository knowable. Within one priority the oldest observation goes
 	// first, so the newest content survives when the byte bound is tight.
 	priority := func(item EvidenceItem) int {
-		if item.Status == StatusConflicting {
+		if item.Status == StatusConflicting || isProofItem(item) {
 			return 0
 		}
 		switch {

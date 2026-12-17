@@ -186,6 +186,10 @@ type editTransaction struct {
 	// diff from the checkpoint.
 	content      map[string]string
 	contentBytes int
+	// touched records every path an observation saw change during this
+	// transaction, so a path whose final state equals before can be reported
+	// as restored instead of remaining a current mutation.
+	touched map[string]bool
 }
 
 // Commit observes the post-mutation workspace and publishes the checkpoint.
@@ -228,6 +232,15 @@ func (t *editTransaction) Mutation() (agent.MutationProvenance, bool) {
 			Status: string(change.Status),
 		})
 	}
+	restored := make([]string, 0)
+	for path := range t.touched {
+		beforeEntry, beforeOK := t.before.Lookup(path)
+		afterEntry, afterOK := t.after.Lookup(path)
+		if beforeOK == afterOK && (!beforeOK || beforeEntry == afterEntry) {
+			restored = append(restored, path)
+		}
+	}
+	sort.Strings(restored)
 	return agent.MutationProvenance{
 		CheckpointID:    t.id,
 		Turn:            t.turn,
@@ -237,6 +250,7 @@ func (t *editTransaction) Mutation() (agent.MutationProvenance, bool) {
 		Captured:        true,
 		FinalTree:       t.after.Hash(),
 		Changes:         changes,
+		Restored:        restored,
 	}, true
 }
 
@@ -274,6 +288,16 @@ func (t *editTransaction) Observe(ctx context.Context) (agent.WorkspaceObservati
 	}
 	changes := definitionStableDiff(baseline, current)
 	t.observed = current
+	if len(changes) > 0 {
+		if t.touched == nil {
+			t.touched = map[string]bool{}
+		}
+		for _, change := range changes {
+			if change.Path != "" {
+				t.touched[change.Path] = true
+			}
+		}
+	}
 	if len(changes) == 0 {
 		return agent.WorkspaceObservation{}, nil
 	}

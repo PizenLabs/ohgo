@@ -143,6 +143,22 @@ type MutationProvenance struct {
 	// Changes are the paths that differ between the pre-mutation capture and
 	// the end of the run.
 	Changes []MutationChange
+	// Restored names paths this run touched whose final state equals the
+	// pre-mutation baseline. They are absent from Changes but must not remain
+	// current mutations merely because an earlier batch changed them.
+	Restored []string
+}
+
+// RestoredPaths returns the deduplicated set of paths restored to baseline.
+func (p MutationProvenance) RestoredPaths() map[string]bool {
+	out := make(map[string]bool, len(p.Restored))
+	for _, path := range p.Restored {
+		path = strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(path)), "./")
+		if path != "" {
+			out[path] = true
+		}
+	}
+	return out
 }
 
 // isRuntimeArtifactPath reports state the runtime owns rather than the user's

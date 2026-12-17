@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/control/contract"
 )
 
 // Workspace transition policy.
@@ -80,6 +81,18 @@ func AnalyzeRequest(text string) Requirement {
 			Intent:     IntentInvestigate,
 			Strength:   StrengthStrong,
 			Reason:     "the request starts by investigating before any conditional change",
+		}
+	}
+	// A whole-change prohibition (including "do not solve the task yourself"
+	// for a delegated/conductor request) is an authority limit even when the
+	// text contains nested task instructions that name a fix. Routing it to
+	// READ keeps the nested imperative from acquiring direct mutation authority.
+	if contract.NoMutationRequested(text) {
+		return Requirement{
+			Capability: CapabilityRead,
+			Intent:     IntentRead,
+			Strength:   StrengthStrong,
+			Reason:     "the request forbids direct action or repository changes; nested work is not this turn's objective",
 		}
 	}
 	// A command line whose own syntax only observes the repository is a read

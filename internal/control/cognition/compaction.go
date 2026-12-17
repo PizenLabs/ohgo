@@ -130,8 +130,21 @@ func compactionEvidenceBlock(evidence *EvidenceState) string {
 	if evidence == nil {
 		return ""
 	}
-	items := append([]EvidenceItem(nil), evidence.Items...)
-	sort.SliceStable(items, func(i, j int) bool { return items[i].Seq < items[j].Seq })
+	// Proof (verifications and pre-change diagnoses) is projected first and
+	// newest-first, so the byte/item bound can never drop the evidence that
+	// demonstrated the fix behind later file reads or external refetches.
+	proof := make([]EvidenceItem, 0)
+	rest := make([]EvidenceItem, 0, len(evidence.Items))
+	for _, item := range evidence.Items {
+		if isProofItem(item) {
+			proof = append(proof, item)
+		} else {
+			rest = append(rest, item)
+		}
+	}
+	sort.SliceStable(proof, func(i, j int) bool { return proof[i].Seq > proof[j].Seq })
+	sort.SliceStable(rest, func(i, j int) bool { return rest[i].Seq < rest[j].Seq })
+	items := append(proof, rest...)
 	var facts strings.Builder
 	shown := 0
 	for _, item := range items {

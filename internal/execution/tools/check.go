@@ -1150,6 +1150,11 @@ func checkRunResult(plan checkPlan, results []checkResult) agent.Result {
 	if overall == "FAIL" {
 		result.IsError = true
 		result.FailureClass = agent.ToolFailureExecutionFailed
+		if diagnosis != nil {
+			// A check that actually executed and observed a failure is a
+			// verification failure, matching bash's recognized-check class.
+			result.FailureClass = agent.ToolFailureVerification
+		}
 	}
 	if overall == "NOT_RUN" {
 		result.Useless = true

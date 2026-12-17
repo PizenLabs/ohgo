@@ -120,6 +120,9 @@ func TestCheckToolFailingTestIsAnObservedFailure(t *testing.T) {
 	if !result.IsError {
 		t.Fatal("failing test was not an error result")
 	}
+	if result.FailureClass != agent.ToolFailureVerification {
+		t.Fatalf("failure class = %q, want verification_failed", result.FailureClass)
+	}
 	if result.Verifies || result.Verification != nil {
 		t.Fatal("failing test produced verification evidence")
 	}

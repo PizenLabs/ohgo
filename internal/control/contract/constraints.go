@@ -36,6 +36,20 @@ var noMutationPhrases = []string{
 	"without changing anything", "without modifying anything",
 	"do not create a fix", "do not implement a fix", "do not apply a fix",
 	"do not create the fix", "do not implement the fix",
+	// A conductor/meta request assigns the work to another agent and forbids
+	// this session from solving it directly. The nested task text still names
+	// a fix, so without this the whole request acquired BUILD mutation
+	// authority and edited the repository itself.
+	"do not solve the task yourself", "do not solve this task yourself",
+	"do not solve it yourself", "do not do the task yourself",
+	"do not do this yourself", "do not do the work yourself",
+	"do not perform the task yourself", "do not perform this task yourself",
+	"do not execute the task yourself", "do not implement it yourself",
+	"do not implement this yourself", "do not implement the fix yourself",
+	"do not fix it yourself", "do not make the change yourself",
+	"don t solve the task yourself", "don t solve it yourself",
+	"don t do the task yourself", "don t implement it yourself",
+	"dont solve the task yourself", "dont do the task yourself",
 	"investigation only", "investigation only benchmark",
 	"leave it alone", "leave the code alone", "leave the file alone",
 	"leave the repository alone",

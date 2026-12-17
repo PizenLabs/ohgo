@@ -826,9 +826,18 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	}
 	evidence := scanCompletionEvidence(input.Turns, intent.Kind == contract.ObjectiveMutation, input.Mutations.Captured)
 	applyMutationProvenance(&evidence, input.Turns, input.Mutations)
-	if len(evidence.pendingFailures) > 0 && pendingFailureVetoes(evidence, input.EvidenceReview, input.Contract) {
-		return needsReview("a tool call failed and no later success or verification recovered it: %s",
-			pendingFailureNames(evidence.pendingFailures, evidence.pendingFailureClasses))
+	suppressedUnrelatedFailure := false
+	if len(evidence.pendingFailures) > 0 {
+		root := input.Root
+		if input.Snapshot != nil && input.Snapshot.Root != "" {
+			root = input.Snapshot.Root
+		}
+		if unrelatedCheckFailure(root, input.Turns, input.Snapshot, input.Mutations, evidence) {
+			suppressedUnrelatedFailure = true
+		} else if pendingFailureVetoes(evidence, input.EvidenceReview, input.Contract) {
+			return needsReview("a tool call failed and no later success or verification recovered it: %s",
+				pendingFailureNames(evidence.pendingFailures, evidence.pendingFailureClasses))
+		}
 	}
 	// A conditional mutation starts in the investigation phase. Until a change
 	// is actually observed (or a durable prior change exists), the turn is
@@ -1106,10 +1115,13 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 			return needsReview("%s", detail)
 		}
 	}
-	if review := strings.TrimSpace(input.EvidenceReview); review != "" {
+	if review := strings.TrimSpace(input.EvidenceReview); review != "" &&
+		(!suppressedUnrelatedFailure || !behavioral.Satisfied) {
 		// The cognitive layer is authoritative about what evidence it has.
 		// A model answering while the runtime still reports missing evidence
-		// is a guess, not a proven completion.
+		// is a guess, not a proven completion. The one exception is a review
+		// caused solely by a failed check in untouched packages after an
+		// affected-scope proof already satisfied the contract.
 		verdict := needsReview("%s", review)
 		verdict.Proof = proof
 		return verdict

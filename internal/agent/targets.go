@@ -1033,7 +1033,11 @@ func ClassifyMutations(root string, turns []Turn, intent contract.IntentContract
 			journalPaths[rel] = true
 		}
 	}
+	restoredPaths := provenance.RestoredPaths()
 	transient := func(rel string) bool {
+		if provenance.Captured && restoredPaths[rel] {
+			return true
+		}
 		if !provenance.Captured || journalPaths[rel] {
 			return false
 		}
@@ -1111,9 +1115,10 @@ func ObservedMutationPaths(root string, turns []Turn, snapshot *TargetSnapshot) 
 func ObservedMutationPathsWithProvenance(root string, turns []Turn, snapshot *TargetSnapshot, provenance MutationProvenance) []string {
 	allowedFiles, allowedDirs := allowedTargetScope(snapshot)
 	seen := map[string]bool{}
+	restored := provenance.RestoredPaths()
 	var out []string
 	add := func(path string) {
-		if path != "" && !seen[path] {
+		if path != "" && !restored[path] && !seen[path] {
 			seen[path] = true
 			out = append(out, path)
 		}

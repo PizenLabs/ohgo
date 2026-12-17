@@ -136,3 +136,44 @@ func TestExecutionFromEvidenceIgnoresStaleJournalBesideExplicitMutation(t *testi
 		t.Fatalf("stale journal moved the mutation before the baseline: %+v", execution)
 	}
 }
+
+// A path changed and then restored to its baseline must not remain a current
+// mutation in durable evidence: sufficiency and resume would otherwise keep
+// demanding verification for a change that no longer exists.
+func TestJournalRestoredPathRetiresCurrentMutation(t *testing.T) {
+	state := NewEvidenceState()
+	state.ObserveOutcome(agent.ToolOutcome{
+		ToolName: "edit",
+		Args:     map[string]any{"path": ".gitignore"},
+		Result:   agent.Result{Mutates: true, AffectedPaths: []string{".gitignore"}},
+	})
+	state.ObserveJournal(agent.MutationProvenance{
+		Captured: true,
+		Changes:  []agent.MutationChange{{Path: ".gitignore", Status: "M"}},
+	}, 2)
+	state.ObserveJournal(agent.MutationProvenance{
+		Captured: true,
+		Restored: []string{".gitignore"},
+	}, 4)
+	for _, item := range state.Items {
+		if item.ID == "mutation:.gitignore" || item.ID == "mutation:journal:.gitignore" {
+			t.Fatalf("restored path remains a current mutation: %+v", item)
+		}
+	}
+	found := false
+	for _, item := range state.Items {
+		if item.ID == "restored:.gitignore" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("restoration was not recorded as evidence")
+	}
+	exec := ExecutionFromEvidence(state)
+	if exec.Mutated || len(exec.MutatedPaths) != 0 {
+		t.Fatalf("execution still reports restored path as mutated: %+v", exec)
+	}
+	if state.LastMutationSeq[".gitignore"] != 0 {
+		t.Fatal("stale mutation clock survived restoration")
+	}
+}
