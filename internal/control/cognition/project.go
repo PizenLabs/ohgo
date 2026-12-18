@@ -1091,6 +1091,9 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	report.Terminal = terminalNow
 	report.ObjectiveComplete = suff.Stage == StageComplete
 	report.Missing = append([]string(nil), suff.Missing...)
+	for _, criterion := range suff.Acceptance {
+		report.Acceptance = append(report.Acceptance, criterion.Line())
+	}
 	report.Unresolved = append([]string(nil), suff.Unresolved...)
 	report.VerificationLimited = suff.VerificationLimited
 	if suff.Conclusion != nil {

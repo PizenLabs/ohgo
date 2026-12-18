@@ -99,7 +99,9 @@ func verifyViewportsSchema() map[string]any {
 		"type":     "array",
 		"maxItems": float64(MaxVerifyViewports),
 		"description": "Layout viewports to measure geometry at, as CSS pixel sizes. " +
-			"Every geometry assertion runs at every viewport. Defaults to one 1280x800 viewport.",
+			"Every geometry assertion runs at every viewport. Defaults to one 1280x800 viewport. " +
+			"Viewports only choose sizes: pair them with geometry, motion, measure, or appearance " +
+			"on the same browser check; viewports alone is rejected.",
 		"items": map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,

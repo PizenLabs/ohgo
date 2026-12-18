@@ -929,6 +929,10 @@ type Sufficiency struct {
 	Conclusion *agent.RunConclusion
 	// Next names the highest-value evidence to acquire next, when insufficient.
 	Next []string
+	// Acceptance is the derived proof ledger: every completion criterion with
+	// its evidence or the exact proof still missing. It is briefing data, never
+	// authority: completion still evaluates the observed evidence.
+	Acceptance []ProofCriterion
 	// VerificationConflict reports that an open user-reported contradiction of
 	// the last verification bounds the next action. The missing requirement is
 	// behavioral verification, not another change.
@@ -947,6 +951,15 @@ type Sufficiency struct {
 // required fact is acquired before acting, a change is verified before it is
 // called complete, and a resource stop is reported rather than hidden.
 func EvaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution ExecutionState, budgetExhausted bool) Sufficiency {
+	result := evaluateSufficiency(shape, evidence, execution, budgetExhausted)
+	result.Acceptance = AcceptanceLedger(shape, execution, evidence)
+	return result
+}
+
+// evaluateSufficiency is the verdict computation. The exported wrapper adds
+// the acceptance ledger after every terminal and non-terminal path so the
+// briefing always maps current evidence to the completion criteria.
+func evaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution ExecutionState, budgetExhausted bool) Sufficiency {
 	result := Sufficiency{State: Sufficient}
 	if budgetExhausted {
 		result.State = Blocked
@@ -1173,7 +1186,7 @@ func EvaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 				result.Stage = StageVerify
 				key := "verification:" + string(required)
 				result.Missing = append(result.Missing, key)
-				result.Next = append(result.Next, nextEvidenceFor(execution, key))
+				result.Next = append(result.Next, nextVerificationEvidence(evidence, execution, key))
 				if execution.VerifiedAfterMutation {
 					result.Reasons = append(result.Reasons,
 						"the successful check did not observe the requested "+string(required)+" result")
@@ -1207,7 +1220,7 @@ func EvaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 				result.State = Insufficient
 				result.Stage = StageVerify
 				result.Missing = append(result.Missing, "verification")
-				result.Next = append(result.Next, nextEvidence("verification"))
+				result.Next = append(result.Next, nextVerificationEvidence(evidence, execution, "verification"))
 				result.Reasons = append(result.Reasons, "a change was observed but no successful check followed it")
 				return result
 			}
@@ -1294,7 +1307,7 @@ func EvaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 			result.Stage = StageVerify
 			key := "verification:" + string(required)
 			result.Missing = append(result.Missing, key)
-			result.Next = append(result.Next, nextEvidenceFor(execution, key))
+			result.Next = append(result.Next, nextVerificationEvidence(evidence, execution, key))
 			if execution.VerifiedAfterExecution {
 				result.Reasons = append(result.Reasons,
 					"the successful check did not observe the requested "+string(required)+" result")
@@ -1321,7 +1334,7 @@ func EvaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 			result.State = Insufficient
 			result.Stage = StageVerify
 			result.Missing = append(result.Missing, "verification")
-			result.Next = append(result.Next, nextEvidence("verification"))
+			result.Next = append(result.Next, nextVerificationEvidence(evidence, execution, "verification"))
 			result.Reasons = append(result.Reasons, "the requested check has not run successfully")
 			return result
 		}

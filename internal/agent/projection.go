@@ -190,6 +190,10 @@ type ProjectionReport struct {
 	// action for. It is audit data and the correction request's vocabulary:
 	// a premature answer must name the evidence frontier it did not close.
 	Missing []string `json:"missing,omitempty"`
+	// Acceptance is the proof ledger mapping contract criteria to current
+	// evidence or the exact remaining proof. It is audit and model-facing
+	// briefing data, never a completion claim.
+	Acceptance []string `json:"acceptance,omitempty"`
 	// Unresolved names requirements the runtime checked and established
 	// cannot be satisfied by this repository. They are reported limitations,
 	// not reasons for another search.

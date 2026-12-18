@@ -571,7 +571,7 @@ func behavioralObservationRequired(requirements []VerificationRequirement) bool 
 // introduced. "Fix" and "change" are excluded: they already state a defect or
 // an existing property and are governed by their own causal rules.
 var additiveBehaviorPattern = regexp.MustCompile(
-	`(?i)\b(?:add|adding|create|creating|implement|implementing|introduce|introducing|apply|applying|enable|enabling)\b`)
+	`(?i)\b(?:add|adding|create|creating|implement|implementing|introduce|introducing|apply|applying|enable|enabling|support|supporting)\b`)
 
 // greenfieldObjective names a build that starts with no implementation to
 // observe. A pre-change baseline of a brand-new app is empty by construction;

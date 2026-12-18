@@ -1113,7 +1113,7 @@ func pluralHeadForm(heads map[string]bool, token string) bool {
 // BUILD semantics.
 var executeHeads = map[string]bool{
 	"implement": true, "fix": true, "modify": true, "change": true,
-	"refactor": true, "restructure": true, "create": true, "add": true,
+	"support": true, "refactor": true, "restructure": true, "create": true, "add": true,
 	"remove": true, "delete": true, "rename": true, "move": true,
 	"apply": true, "run": true, "execute": true, "write": true,
 	"patch": true, "edit": true, "update": true, "upgrade": true,
@@ -1175,7 +1175,7 @@ var executePhrases = []string{
 	"fix it", "fix this", "fix that", "fix the", "fix a", "fix my",
 	"implement the", "implement a", "implement it", "implement this",
 	"refactor the", "refactor this",
-	"add a", "add the", "add it", "add support",
+	"add a", "add the", "add it", "add support", "support for",
 	"remove the", "remove it", "delete the", "delete it",
 	"rename the", "move the", "apply the", "apply it", "apply this",
 	"write the", "write a", "write it", "create a", "create the", "create it",
@@ -1218,7 +1218,7 @@ var executePhrases = []string{
 // "fix the tests" is both.
 var mutationHeads = map[string]bool{
 	"implement": true, "fix": true, "modify": true, "change": true,
-	"refactor": true, "restructure": true, "create": true, "add": true,
+	"support": true, "refactor": true, "restructure": true, "create": true, "add": true,
 	"remove": true, "delete": true, "rename": true, "move": true,
 	"apply": true, "write": true, "patch": true, "edit": true,
 	"update": true, "upgrade": true, "install": true, "uninstall": true,
@@ -1255,7 +1255,7 @@ var mutationPhrases = []string{
 	"fix it", "fix this", "fix that", "fix the", "fix a", "fix my",
 	"implement the", "implement a", "implement it", "implement this",
 	"refactor the", "refactor this",
-	"add a", "add the", "add it", "add support",
+	"add a", "add the", "add it", "add support", "support for",
 	"remove the", "remove it", "delete the", "delete it",
 	"rename the", "move the", "apply the", "apply it", "apply this",
 	"write the", "write a", "write it", "create a", "create the", "create it",
