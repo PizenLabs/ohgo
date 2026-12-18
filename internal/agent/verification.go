@@ -350,12 +350,12 @@ func (v *VerificationEvidence) EffectiveCheck() contract.VerificationCheck {
 	return v.Check
 }
 
-// checkCovers reports whether a provided check kind satisfies a requirement.
+// CheckCovers reports whether a provided check kind satisfies a requirement.
 //
 // A passing test is also evidence that the package builds, so it covers a build
 // requirement. A build is not evidence that tests pass. Vet and test are
 // different checks and do not substitute for each other.
-func checkCovers(provided, required contract.VerificationCheck) bool {
+func CheckCovers(provided, required contract.VerificationCheck) bool {
 	if provided == "" {
 		provided = contract.CheckAny
 	}

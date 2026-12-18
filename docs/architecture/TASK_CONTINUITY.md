@@ -1183,6 +1183,19 @@ conclusion as one runtime-authored final explanation (labelled, and never sent
 to the provider as conversation) when the model produced no committed answer,
 so a stalled run ends with an outcome rather than only a footer.
 
+`NEEDS_REVIEW` is the lifecycle position (the task is resumable and no
+completion is claimed), while `UNRESOLVED` is the semantic conclusion for this
+run: the conclusion record carries a stable reason such as
+`verification_not_established`, `progress_stalled`, `change_not_applied`, or
+`capability_unavailable`. The two are orthogonal, not two names for the same
+state: a reviewed task may have no terminal conclusion (a plain review clarified
+by the next turn) or carry one describing why this run could not establish its
+objective. An ambiguous request whose contract names no verifiable target or
+behavioural check appears in the same review boundary as an explicit
+`acceptance_contract` criterion: the runtime asks the human for the acceptance
+condition and never treats an invented check or a passing browser interaction
+as satisfying it.
+
 #### Phase completion under a lower authority
 
 A turn may run under an authority that cannot perform the persisted contract

@@ -1404,6 +1404,23 @@ the model said. Two properties keep the loop honest and small:
   no following check, the state block names the missing verification and its
   next evidence. A successful check advances the stage; a corrective change is
   also progress. New observations alone cannot close that obligation.
+- **Acceptance criteria are a proof ledger, not prose.** `cognition.AcceptanceLedger`
+  maps the task shape's completion conditions to current execution evidence:
+  each criterion is satisfied with the observation that closed it, pending with
+  the exact next proof, or unmeasurable with the limitation. The runtime state
+  block renders this ledger after the contract, so the model sees which
+  criterion existing evidence satisfies before choosing another action. A
+  satisfied criterion is not re-proved; a pending verification criterion names
+  the check; after a dispatched `browser_live act` without a passing assert it
+  names the exact `browser_live assert` still owed instead of repeating the
+  generic browser workflow. The ledger is briefing evidence only: completion
+  still evaluates the immutable observations and remains the authority.
+  `TaskShape.ContractAmbiguous` carries the contract's acceptance gap into the
+  ledger as an explicit `acceptance_contract` criterion, so an ambiguous
+  request such as a feature request that names no target or check tells the
+  model to ask the user for the observable acceptance condition instead of
+  inventing scope; no mutation or passing check marks that criterion
+  satisfied.
 - **A verification PASS is classed by what it observed.** Every
   `agent.VerificationEvidence` carries `STATIC`, `TEST`, `BEHAVIORAL`,
   `VISUAL`, `MOTION`, `LOOP`, or `PERFORMANCE`. Builds, static analysis, and
@@ -1772,7 +1789,12 @@ A browser check may also assert DOM bounding boxes. `viewports` names up to six
 CSS pixel sizes, and `geometry` names up to sixteen assertions evaluated at every
 viewport: same-edge comparison with another selector, whole-rect containment
 (`within`), and inclusive numeric `min`/`max` bounds, each with a pixel
-tolerance. The headless CLI refuses widths below 500 CSS pixels, so geometry
+tolerance. `viewports` only chooses viewport sizes: the plan must pair it with
+`geometry`, `motion`, `measure`, or `appearance` on the same browser check. The
+schema states that requirement and a viewports-only plan is rejected before a
+service or browser starts with the pairing guidance, instead of costing a turn
+to discover the accepted plan shape. The headless CLI refuses widths below 500
+CSS pixels, so geometry
 emulates the requested viewport through the DevTools protocol, then evaluates a
 probe that waits for fonts and two animation frames. The verdict names the
 failing viewport and measured pixels, and every rect is retained in the check

@@ -53,3 +53,40 @@ func TestInteractionRequirementRejectsRenderingOnlyProof(t *testing.T) {
 		t.Fatalf("a real state transition did not satisfy the interaction requirement: %+v", got)
 	}
 }
+
+// A dispatched browser act only proves input was sent. The same objective must
+// stay unverified until an assertion observes the resulting state, then close
+// on that interaction proof. This is the search-clear loop in miniature: the
+// runtime neither accepts the act as verification nor demands another survey
+// after the real assert has passed.
+func TestDispatchedActAloneDoesNotCompleteInteractionObjective(t *testing.T) {
+	intent := interactionIntent()
+	// The recorded search task named no path target; the contract's success
+	// condition is the interaction itself.
+	intent.Targets = nil
+	intent.BehavioralObjective = true
+	act := Turn{Results: []ToolOutcome{{
+		ToolName: "browser_live",
+		Result: Result{
+			Text: "act click on #search-clear dispatched (before text=\"old\"; after text=\"old\"). Dispatch is not proof the transition happened: assert the expected state.",
+			Details: map[string]any{
+				"operation": "act", "action": "click", "selector": "#search-clear", "dispatched": true,
+			},
+		},
+	}}}
+	answer := answerTurn("Search filters the posts live and clear restores them.")
+	before := EvaluateTaskCompletion(CompletionInput{
+		Turns:    []Turn{mutationTurn(), act, answer},
+		Contract: intent,
+	})
+	if before.Complete() {
+		t.Fatalf("a dispatched act alone completed an interaction objective: %+v", before)
+	}
+	after := EvaluateTaskCompletion(CompletionInput{
+		Turns:    []Turn{mutationTurn(), act, proofTurn("interaction"), answer},
+		Contract: intent,
+	})
+	if !after.Complete() {
+		t.Fatalf("a passing interaction assertion did not close the same objective: %+v", after)
+	}
+}

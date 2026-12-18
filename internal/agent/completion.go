@@ -1670,7 +1670,7 @@ func AssessBehavior(intent contract.IntentContract, snapshot *TargetSnapshot, ev
 		for _, scope := range scopes {
 			covered := false
 			for _, record := range after {
-				if !checkCovers(record.evidence.EffectiveCheck(), need.check) {
+				if !CheckCovers(record.evidence.EffectiveCheck(), need.check) {
 					continue
 				}
 				// The check must have observed the property the contract
@@ -1797,7 +1797,7 @@ func assessDiagnosis(intent contract.IntentContract, evidence completionEvidence
 			continue
 		}
 		for _, need := range needs {
-			if !checkCovers(record.evidence.EffectiveCheck(), need.check) {
+			if !CheckCovers(record.evidence.EffectiveCheck(), need.check) {
 				continue
 			}
 			if need.class != VerificationStatic && !record.evidence.EffectiveClass().CoversClass(need.class) {

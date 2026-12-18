@@ -2214,7 +2214,7 @@ func parseCheckPlan(raw map[string]any) (verifyCheckPlan, error) {
 	plan.Appearance = appearance
 	if len(plan.Viewports) > 0 && len(plan.Geometry) == 0 && plan.Motion == nil &&
 		len(plan.Measure) == 0 && len(plan.Appearance) == 0 {
-		return plan, fmt.Errorf("viewports requires at least one geometry assertion, motion sample, measured selector, or appearance assertion")
+		return plan, fmt.Errorf("viewports requires at least one geometry assertion, motion sample, measured selector, or appearance assertion on the same check; viewports alone only selects sizes")
 	}
 	if (len(plan.Geometry) > 0 || plan.Motion != nil || len(plan.Measure) > 0 || len(plan.Appearance) > 0) && plan.Kind != "browser" {
 		return plan, fmt.Errorf("geometry, motion, measure, and appearance require the browser check kind")

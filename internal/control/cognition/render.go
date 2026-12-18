@@ -333,6 +333,19 @@ func renderState(shape TaskShape, evidence *EvidenceState, execution ExecutionSt
 			strings.Join(external, "\n")+"\n")
 	}
 
+	acceptance := suff.Acceptance
+	if acceptance == nil {
+		acceptance = AcceptanceLedger(shape, execution, evidence)
+	}
+	if len(acceptance) > 0 {
+		var sb strings.Builder
+		sb.WriteString("Acceptance criteria (proof ledger):\n")
+		for _, criterion := range acceptance {
+			fmt.Fprintf(&sb, "- %s\n", criterion.Line())
+		}
+		sections = append(sections, sb.String())
+	}
+
 	// Evidence summaries are the first thing sacrificed when the briefing does
 	// not fit. The exact observations remain in the live transcript and the
 	// durable evidence state; the model can re-read them.
@@ -675,6 +688,12 @@ func RenderAudit(report agent.ProjectionReport) string {
 	}
 	if len(report.Missing) > 0 {
 		fmt.Fprintf(&sb, "missing: %s\n", strings.Join(report.Missing, ", "))
+	}
+	if len(report.Acceptance) > 0 {
+		sb.WriteString("acceptance:\n")
+		for _, line := range report.Acceptance {
+			fmt.Fprintf(&sb, "  - %s\n", line)
+		}
 	}
 	if len(report.Unresolved) > 0 {
 		fmt.Fprintf(&sb, "unresolved (not applicable): %s\n", strings.Join(report.Unresolved, "; "))

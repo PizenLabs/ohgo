@@ -54,6 +54,13 @@ type TaskShape struct {
 	Objective string `json:"objective"`
 	// Kind is the completion objective from the contract.
 	Kind contract.ObjectiveKind `json:"kind"`
+	// ContractAmbiguous reports that the request names no verifiable target or
+	// behavioural check, so completion cannot invent acceptance criteria.
+	ContractAmbiguous bool `json:"contractAmbiguous,omitempty"`
+	// ContractIssues are the reasons the contract could not name verifiable
+	// completion. They are shown before the model acts so ambiguity is not
+	// discovered only when a valid change is reviewed.
+	ContractIssues []string `json:"contractIssues,omitempty"`
 	// StructuralDepth is the selected project-understanding depth.
 	StructuralDepth StructuralDepth `json:"structuralDepth,omitempty"`
 	// ExecutionMode refines an execution objective: a one-shot command or the
@@ -517,6 +524,8 @@ func BuildShape(intent contract.IntentContract, params ShapeParams) TaskShape {
 		Version:           ShapeVersion,
 		Objective:         strings.TrimSpace(intent.Objective),
 		Kind:              intent.Kind,
+		ContractAmbiguous: intent.Ambiguous,
+		ContractIssues:    append([]string(nil), intent.Issues...),
 		ExecutionMode:     intent.ExecutionMode,
 		DiagnosisRequired: intent.DiagnosisRequired,
 		BaselineRequired:  intent.BaselineRequired,

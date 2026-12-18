@@ -618,7 +618,7 @@ func (e completionEvidence) delegatedCheckCovers(required contract.VerificationC
 		return false
 	}
 	for _, raw := range e.delegationChecks {
-		if checkCovers(contract.VerificationCheck(strings.ToLower(strings.TrimSpace(raw))), required) {
+		if CheckCovers(contract.VerificationCheck(strings.ToLower(strings.TrimSpace(raw))), required) {
 			return true
 		}
 	}
@@ -675,7 +675,7 @@ func checkKindAfter(evidence completionEvidence, after int, required contract.Ve
 		if record.evidence == nil {
 			continue
 		}
-		if checkCovers(record.evidence.EffectiveCheck(), required) {
+		if CheckCovers(record.evidence.EffectiveCheck(), required) {
 			return true
 		}
 	}
