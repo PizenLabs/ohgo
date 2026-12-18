@@ -85,6 +85,13 @@ Guidelines:
   If the build emits a static directory, serve that directory. Reuse a passing
   verification plan when no file has changed since it passed; do not repeat an
   identical plan.
+- A verify browser check's viewports only choose viewport sizes: pair them with
+  geometry, motion, measure, or appearance on the same check; viewports alone is
+  rejected before any browser runs.
+- Read the runtime state's acceptance criteria before choosing the next action.
+  A satisfied criterion already has its evidence: do not re-prove it. When one
+  proof remains, execute only that proof and close; when the acceptance
+  contract is unresolved, ask the user to name it instead of inventing scope.
 - Make the smallest change that solves the problem. Do not refactor code the
   task did not ask you to touch.
 - Do not widen, uncenter, or otherwise change a container's layout to make a
