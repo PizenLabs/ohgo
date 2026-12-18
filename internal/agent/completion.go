@@ -55,7 +55,9 @@ var actionAnnouncementAfterStatusPattern = regexp.MustCompile(
 // gerund-only announcement patterns must not withhold such a result.
 var resultCuePattern = regexp.MustCompile(
 	`(?i)\b(?:passed|passes|failed|fails|confirmed|verified|shows?|renders?|` +
-		`returns?|completed|fixed|applied|updated|changed)\b`)
+		`returns?|completed|fixed|applied|updated|changed|blocked|blocker|` +
+		`unavailable|rate[- ]?limit(?:ed)?|cannot|can't|unable|refused|denied|` +
+		`error|errors|missing)\b`)
 
 // answerSentenceBoundary splits an answer into the clauses that must each be
 // substantive. The separator requires whitespace so a period inside a path or
@@ -239,6 +241,30 @@ func CompletionEvidence(turns []Turn, mutationIntent bool) (mutated, verifiedAft
 	return true, evidence.lastVerification >= evidence.lastPotentialMutation
 }
 
+// CompletionVerificationKinds reports the check kinds and observation classes
+// of successful checks after the run's last potential mutation. A delegated
+// child publishes them so its parent can report the child's verified outcome
+// truthfully without re-running the same work.
+func CompletionVerificationKinds(turns []Turn, mutationIntent bool) (checks, classes []string) {
+	evidence := scanCompletionEvidence(turns, mutationIntent, false)
+	seenCheck := map[string]bool{}
+	seenClass := map[string]bool{}
+	for _, record := range evidence.verificationsAfter(evidence.lastPotentialMutation) {
+		if record.evidence == nil {
+			continue
+		}
+		if check := string(record.evidence.EffectiveCheck()); check != "" && !seenCheck[check] {
+			seenCheck[check] = true
+			checks = append(checks, check)
+		}
+		if class := string(record.evidence.EffectiveClass()); class != "" && !seenClass[class] {
+			seenClass[class] = true
+			classes = append(classes, class)
+		}
+	}
+	return checks, classes
+}
+
 type completionEvidence struct {
 	// executed is a process that reached a successful terminal state, or a
 	// successful verification (which is itself execution evidence). A started
@@ -295,6 +321,23 @@ type completionEvidence struct {
 	// candidates records the enumerated components a reference-bound task can
 	// select. The list is an observation, never a selection.
 	candidates []TargetCandidate
+	// delegated records a completed child-agent command with structured
+	// completion evidence. A conductor delegates both repository mutation and
+	// verification to that child; the parent must not require its own mutation
+	// authority or verification after the child's change.
+	delegated bool
+	// delegationAttempted records any delegation command or background wait
+	// the parent proposed, even a refused or failed launch.
+	delegationAttempted bool
+	// delegationProviderFailure and delegationFailure name the reason a child
+	// did not complete. Provider failure is separate so a shell wrapper exit
+	// zero cannot be mistaken for task success.
+	delegationProviderFailure string
+	delegationFailure         string
+	// delegationChecks and delegationClasses are the child's successful
+	// post-change verification kinds/classes from its structured result.
+	delegationChecks  []string
+	delegationClasses []string
 }
 
 // diagnosisRecord is one failed observation of a target at a run position.
@@ -335,6 +378,9 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 	position := 0
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
+			if command := delegationCommandForOutcome(outcome); command != "" {
+				evidence.observeDelegationOutcome(outcome, command)
+			}
 			if len(outcome.Result.Candidates) > 0 {
 				for _, candidate := range outcome.Result.Candidates {
 					duplicate := false
@@ -443,6 +489,116 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 		}
 	}
 	return evidence
+}
+
+// delegationCommandForOutcome returns the delegation command a bash, check,
+// verify, or wait outcome belongs to, or "" for ordinary calls.
+func delegationCommandForOutcome(outcome ToolOutcome) string {
+	switch outcome.ToolName {
+	case "bash", "check", "verify":
+		command := detailString(outcome.Args, "command")
+		if command == "" {
+			command = detailString(outcome.Result.Details, "command")
+		}
+		if contract.DelegationCommand(command) {
+			return command
+		}
+	case "wait":
+		command := detailString(outcome.Result.Details, "command")
+		if contract.DelegationCommand(command) {
+			return command
+		}
+	}
+	return ""
+}
+
+// observeDelegationOutcome records the child's structured or textual result
+// independent of the shell wrapper's exit status. A fresh delegation attempt
+// supersedes the prior one; only a completed structured verdict sets delegated.
+func (e *completionEvidence) observeDelegationOutcome(outcome ToolOutcome, command string) {
+	e.delegationAttempted = true
+	e.delegated = false
+	e.delegationProviderFailure = ""
+	e.delegationFailure = ""
+	e.delegationChecks = nil
+	e.delegationClasses = nil
+	if outcome.Refused() || outcome.Result.Rejected() {
+		e.delegationFailure = "the delegated child launch was refused"
+		return
+	}
+	if reason := contract.ProviderFailureReason(outcome.Result.Text); reason != "" {
+		e.delegationProviderFailure = reason
+		e.delegationFailure = "provider failure: " + reason
+	}
+	if result, ok := contract.DelegatedResultFromDetails(outcome.Result.Details); ok {
+		if result.ProviderFailure {
+			reason := result.ProviderFailureReason
+			if reason == "" {
+				reason = "provider unavailable"
+			}
+			e.delegationProviderFailure = reason
+			e.delegationFailure = "provider failure: " + reason
+			return
+		}
+		if !result.OK || !strings.EqualFold(result.State, "COMPLETED") {
+			reason := strings.TrimSpace(result.Reason)
+			if reason == "" {
+				reason = strings.TrimSpace(result.State)
+			}
+			if reason == "" {
+				reason = "child reported no completion"
+			}
+			e.delegationFailure = reason
+			return
+		}
+		if outcome.Result.IsError {
+			e.delegationFailure = "child reported completion but the command exited failed"
+			return
+		}
+		if outcome.Result.Executes && !outcome.Result.Finished {
+			e.delegationFailure = "the delegated child was launched but has not completed"
+			return
+		}
+		if result.Mutated && !result.Verified {
+			e.delegationFailure = "the delegated child reported a change without successful verification"
+			return
+		}
+		if e.delegationProviderFailure != "" {
+			return
+		}
+		e.delegated = true
+		e.delegationChecks = append([]string(nil), result.VerificationChecks...)
+		e.delegationClasses = append([]string(nil), result.VerificationClasses...)
+		return
+	}
+	if outcome.Result.IsError {
+		reason := strings.TrimSpace(firstLineText(outcome.Result.Text))
+		if reason == "" {
+			reason = "child command failed"
+		}
+		e.delegationFailure = reason
+		return
+	}
+	if outcome.Result.Executes && !outcome.Result.Finished {
+		e.delegationFailure = "the delegated child was launched but has not completed"
+		return
+	}
+	// No structured child verdict: a shell exit zero is not completion
+	// evidence for delegated engineering work.
+	e.delegationFailure = "the delegated child finished without structured completion evidence"
+}
+
+// firstLineText returns the first non-empty line, bounded for the reason.
+func firstLineText(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			if len(trimmed) > 200 {
+				trimmed = trimmed[:200]
+			}
+			return trimmed
+		}
+	}
+	return ""
 }
 
 // applyMutationProvenance merges the host's journal evidence into the turn
@@ -826,9 +982,18 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	}
 	evidence := scanCompletionEvidence(input.Turns, intent.Kind == contract.ObjectiveMutation, input.Mutations.Captured)
 	applyMutationProvenance(&evidence, input.Turns, input.Mutations)
-	if len(evidence.pendingFailures) > 0 && pendingFailureVetoes(evidence, input.EvidenceReview, input.Contract) {
-		return needsReview("a tool call failed and no later success or verification recovered it: %s",
-			pendingFailureNames(evidence.pendingFailures, evidence.pendingFailureClasses))
+	suppressedUnrelatedFailure := false
+	if len(evidence.pendingFailures) > 0 {
+		root := input.Root
+		if input.Snapshot != nil && input.Snapshot.Root != "" {
+			root = input.Snapshot.Root
+		}
+		if unrelatedCheckFailure(root, input.Turns, input.Snapshot, input.Mutations, evidence) {
+			suppressedUnrelatedFailure = true
+		} else if pendingFailureVetoes(evidence, input.EvidenceReview, input.Contract) {
+			return needsReview("a tool call failed and no later success or verification recovered it: %s",
+				pendingFailureNames(evidence.pendingFailures, evidence.pendingFailureClasses))
+		}
 	}
 	// A conditional mutation starts in the investigation phase. Until a change
 	// is actually observed (or a durable prior change exists), the turn is
@@ -840,6 +1005,19 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	effective := intent
 	if deferredPhase {
 		effective = intent.InformationalPhase()
+	}
+	delegatedRun := contract.DelegatedExecutionRequested(effective.Objective)
+	if delegatedRun {
+		switch {
+		case !evidence.delegationAttempted:
+			return needsReview("the delegated engineering agent was not launched")
+		case evidence.delegationProviderFailure != "":
+			return needsReview("the delegated run was blocked by a provider failure: %s", evidence.delegationProviderFailure)
+		case evidence.delegationFailure != "":
+			return needsReview("the delegated run did not complete: %s", evidence.delegationFailure)
+		case !evidence.delegated:
+			return needsReview("the delegated run ended without required child completion evidence")
+		}
 	}
 	if effective.Kind == contract.ObjectiveMutation && !evidence.mutated && !input.PriorChange {
 		return needsReview("the request asked for a repository change but no change was observed")
@@ -894,9 +1072,13 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	// command as part of the change itself, so a NOT_RUN observed before the
 	// change is not proof that the final state cannot be checked.
 	diagnosticConclusion := effective.Kind == contract.ObjectiveExecution && evidence.terminalConclusion
+	delegated := evidence.delegated && delegatedRun
+	if delegated && strings.TrimSpace(answer) == "" {
+		return needsReview("the delegated run ended without a report; evaluate the child result before completing")
+	}
 	verificationOutstanding := (evidence.lastVerification < evidence.lastPotentialMutation ||
 		(effective.Kind == contract.ObjectiveExecution && len(effective.Verification) > 0 &&
-			evidence.lastVerification < 0)) && !diagnosticConclusion
+			evidence.lastVerification < 0)) && !diagnosticConclusion && !delegated
 	if verificationOutstanding {
 		if limited == "" {
 			after := evidence.lastPotentialMutation
@@ -920,7 +1102,7 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	} else {
 		limited = ""
 	}
-	if input.Mutations.Captured && evidence.lastVerification >= 0 &&
+	if input.Mutations.Captured && evidence.lastVerification >= 0 && !delegated &&
 		evidence.lastAmbiguousExecution > evidence.lastVerification {
 		// A write-capable execution ran after the check. The journal's net diff
 		// cannot order a change against the check, so the only proof is the
@@ -931,7 +1113,7 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 			return needsReview("a write-capable execution ran after the last successful check and the workspace is not the checked state; run the check again")
 		}
 	}
-	if effective.Kind != contract.ObjectiveMutation && evidence.mutated {
+	if effective.Kind != contract.ObjectiveMutation && evidence.mutated && !delegated {
 		// The phase contract must not hide a change the request did not ask
 		// for. A conditional contract still names the mutation, so this only
 		// fires for a genuinely informational/execution objective.
@@ -956,7 +1138,10 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 		}
 		structural = dropUnresolvedSemanticTargets(structural, unresolvedTargets(input, effective))
 	}
-	classified := ClassifyMutations(root, input.Turns, scoped, input.Snapshot, input.Mutations)
+	var classified []ClassifiedMutation
+	if !delegated {
+		classified = ClassifyMutations(root, input.Turns, scoped, input.Snapshot, input.Mutations)
+	}
 	for _, mutation := range classified {
 		switch mutation.Class {
 		case MutationUnexpected, MutationOutsideWorkspace:
@@ -1106,10 +1291,13 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 			return needsReview("%s", detail)
 		}
 	}
-	if review := strings.TrimSpace(input.EvidenceReview); review != "" {
+	if review := strings.TrimSpace(input.EvidenceReview); review != "" &&
+		(!suppressedUnrelatedFailure || !behavioral.Satisfied) {
 		// The cognitive layer is authoritative about what evidence it has.
 		// A model answering while the runtime still reports missing evidence
-		// is a guess, not a proven completion.
+		// is a guess, not a proven completion. The one exception is a review
+		// caused solely by a failed check in untouched packages after an
+		// affected-scope proof already satisfied the contract.
 		verdict := needsReview("%s", review)
 		verdict.Proof = proof
 		return verdict

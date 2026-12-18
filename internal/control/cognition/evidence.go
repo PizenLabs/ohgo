@@ -112,9 +112,10 @@ const (
 	// facets; version 9 adds the bounded target-acquisition budget and the
 	// verification-gap observation; version 10 adds the verification class and
 	// the explicit open verification conflict; version 11 adds the explicit
-	// rework boundary. Older records stay readable because every new field is
+	// rework boundary; version 12 adds the parent-observed delegation
+	// lifecycle. Older records stay readable because every new field is
 	// optional and additive.
-	EvidenceVersion = 11
+	EvidenceVersion = 12
 )
 
 // Source records where one observation came from.
@@ -684,6 +685,10 @@ type EvidenceState struct {
 	// inputs that produced them can be evicted by later source reads; the
 	// finding is still true and the answer still has to reconcile it.
 	DocumentationConflicts []DocumentationManifestConflict `json:"documentationConflicts,omitempty"`
+	// Delegation is the parent-observed lifecycle of a delegated engineering
+	// child. Launched is independent of Completed so a failed child remains
+	// visible as launched instead of looking unlaunched.
+	Delegation DelegationRecord `json:"delegation,omitempty"`
 	// conclusionMode is the terminal-outcome vocabulary of the current shape.
 	// It is derived state, not a durable fact, so it is rebuilt by
 	// ensureRequirements on every resume and is never serialized.
@@ -746,6 +751,7 @@ func (s *EvidenceState) Clone() *EvidenceState {
 	}
 	out.Failures = append([]FailureRecord(nil), s.Failures...)
 	out.DocumentationConflicts = append([]DocumentationManifestConflict(nil), s.DocumentationConflicts...)
+	out.Delegation.History = append([]DelegationPhase(nil), s.Delegation.History...)
 	if s.VerificationConflict != nil {
 		conflict := *s.VerificationConflict
 		out.VerificationConflict = &conflict
@@ -1459,6 +1465,10 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 			s.Seq++
 			s.recordFailureRefusal(outcome, s.Seq)
 		}
+		// A refused delegation proposal records the failed launch request so
+		// its lifecycle is explicit; Launched stays false because no child
+		// process started.
+		s.recordRefusedDelegation(outcome, s.Seq+1)
 		return false, false
 	}
 	if outcome.Result.Reused {
@@ -1515,7 +1525,10 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 		if !outcome.Result.NegativeObservation() && outcome.Result.Exhausted == nil {
 			s.recordFailure(outcome, seq)
 		}
-		changed := s.addError(outcome, path, seq)
+		changed := s.recordDelegationOutcome(outcome, details, seq)
+		if s.addError(outcome, path, seq) {
+			changed = true
+		}
 		return changed || diagnosed, changed || diagnosed
 	}
 
@@ -1527,6 +1540,7 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 		s.resolveNonFatalFailures()
 	}
 	s.resolveFailure(outcome)
+	delegationChanged := s.recordDelegationOutcome(outcome, details, seq)
 	if outcome.Result.Verifies {
 		// A successful check proves the final state is sound, so every earlier
 		// failure is recovered even when the retry used a different capability
@@ -1565,6 +1579,9 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 		fact, changed = true, s.addMutation(outcome, path, details, seq)
 	case "bash", "check", "verify":
 		fact, changed = true, s.addBash(outcome, details, seq)
+		if detailBool(details, "external_observation") && s.addExternal(outcome, details, seq) {
+			changed = true
+		}
 		// A command that changed the workspace is a mutation even though its
 		// text named no path. The loop attributes an opaque interpreter's
 		// write from the journal's before/after observation, and the
@@ -1597,6 +1614,9 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 	// The limitation described that evidence state, not the repository, so it
 	// must not survive the observation that resolves it.
 	s.clearResolvedFacetLimitations()
+	if delegationChanged {
+		changed = true
+	}
 	return fact, changed
 }
 
@@ -2926,6 +2946,46 @@ func (s *EvidenceState) hasExplicitMutation(path string) bool {
 	return false
 }
 
+// retireRestoredMutations reconciles current mutation evidence with the
+// journal's restored set. The path was touched earlier in the run, but its
+// final state equals baseline; keeping a KNOWN mutation item would make every
+// prefix-based consumer treat it as a current change. History is preserved as
+// a restoration observation instead of a mutation.
+func (s *EvidenceState) retireRestoredMutations(provenance agent.MutationProvenance, position int) {
+	restored := provenance.RestoredPaths()
+	if len(restored) == 0 {
+		return
+	}
+	kept := s.Items[:0]
+	for _, item := range s.Items {
+		if strings.HasPrefix(item.ID, "mutation:") {
+			path := cleanPath(item.Source.Path)
+			if path == "" {
+				path = strings.TrimPrefix(item.ID, "mutation:")
+				path = strings.TrimPrefix(path, "journal:")
+			}
+			path = strings.TrimPrefix(path, "./")
+			if restored[path] {
+				delete(s.LastMutationSeq, path)
+				continue
+			}
+		}
+		kept = append(kept, item)
+	}
+	s.Items = kept
+	for path := range restored {
+		s.upsert(EvidenceItem{
+			ID:         "restored:" + path,
+			Status:     StatusKnown,
+			Retention:  RetentionExact,
+			Provenance: ProvenanceObservation,
+			Summary:    "restored " + path + " to baseline",
+			Source:     Source{Tool: "edit-journal", Path: path},
+			Seq:        position,
+		})
+	}
+}
+
 // ObserveJournal records the host edit journal's workspace diff as mutation
 // evidence.
 //
@@ -2948,6 +3008,9 @@ func (s *EvidenceState) ObserveJournal(provenance agent.MutationProvenance, posi
 	position = s.journalOrder(position)
 	if position > s.Seq {
 		s.Seq = position
+	}
+	if len(provenance.Restored) > 0 {
+		s.retireRestoredMutations(provenance, position)
 	}
 	for _, change := range provenance.Changes {
 		path := cleanPath(change.Path)
@@ -3042,8 +3105,15 @@ func (s *EvidenceState) addDiagnosis(outcome agent.ToolOutcome, seq int) bool {
 	}
 	class := string(diagnosis.Class.EffectiveClass())
 	target := diagnosis.Target.Key()
-	summary := bound("diagnosis "+class+" "+diagnosis.Target.Label()+": "+
-		bound(outcome.Result.Text, 160), MaxEvidenceSummaryBytes)
+	exit := detailInt(details, "exitCode")
+	context := "diagnosis " + class + " " + diagnosis.Target.Label()
+	if command != "" {
+		context += " [" + bound(command, 120) + "]"
+	}
+	if exit != 0 {
+		context += fmt.Sprintf(" exit %d", exit)
+	}
+	summary := bound(context+": "+bound(outcome.Result.Text, 160), MaxEvidenceSummaryBytes)
 	return s.upsert(EvidenceItem{
 		ID:         "diagnosis:" + digest(idKey+"|"+target+"|"+class),
 		Status:     StatusKnown,
@@ -3443,6 +3513,15 @@ func (i EvidenceItem) retainedBytes() int {
 	return total
 }
 
+// isProofItem reports evidence that carries a verification result or a
+// pre-change diagnosis. Proof must outlive ordinary reads/refetches during
+// compaction: losing it forced the model to rediscover whether the fix was
+// actually demonstrated.
+func isProofItem(item EvidenceItem) bool {
+	return strings.HasPrefix(item.ID, "diagnosis:") ||
+		strings.HasPrefix(item.ID, "verification:")
+}
+
 // trim bounds the state by item count and payload bytes, dropping low-value
 // evidence first.
 func (s *EvidenceState) trim() {
@@ -3452,7 +3531,7 @@ func (s *EvidenceState) trim() {
 	// repository knowable. Within one priority the oldest observation goes
 	// first, so the newest content survives when the byte bound is tight.
 	priority := func(item EvidenceItem) int {
-		if item.Status == StatusConflicting {
+		if item.Status == StatusConflicting || isProofItem(item) {
 			return 0
 		}
 		switch {

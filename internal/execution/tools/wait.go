@@ -161,26 +161,36 @@ func (t *WaitTool) onTimeout(jobID string) agent.Result {
 		}
 		return agent.Result{
 			Text: fmt.Sprintf("Job %s still running, no new output yet — wait again to keep waiting.", jobID),
+			Details: map[string]any{
+				"job":     jobID,
+				"done":    false,
+				"command": snap.command,
+			},
 		}
 	}
-	any := t.jobs.consumeAny()
-	if any.empty || (any.drained && any.text == "") {
+	entry := t.jobs.consumeAny()
+	if entry.empty || (entry.drained && entry.text == "") {
 		return agent.Result{
 			Text:    "All background jobs finished, no new output.",
 			Useless: true,
 		}
 	}
-	if any.id == "" {
+	if entry.id == "" {
 		return agent.Result{
 			Text:    "All background jobs finished, no new output.",
 			Useless: true,
 		}
 	}
-	if any.text != "" || any.done {
-		return renderFinished(any.id, any.jobSnapshot)
+	if entry.text != "" || entry.done {
+		return renderFinished(entry.id, entry.jobSnapshot)
 	}
 	return agent.Result{
-		Text: fmt.Sprintf("Job %s still running, no new output yet — wait again to keep waiting.", any.id),
+		Text: fmt.Sprintf("Job %s still running, no new output yet — wait again to keep waiting.", entry.id),
+		Details: map[string]any{
+			"job":     entry.id,
+			"done":    false,
+			"command": entry.command,
+		},
 	}
 }
 
@@ -255,6 +265,7 @@ func renderFinished(id string, snap jobSnapshot) agent.Result {
 				"done":     true,
 				"exitCode": snap.exitCode,
 				"timedOut": snap.timedOut,
+				"command":  snap.command,
 			},
 		}
 		if !failed {
@@ -278,8 +289,9 @@ func renderFinished(id string, snap jobSnapshot) agent.Result {
 	return agent.Result{
 		Text: sb.String(),
 		Details: map[string]any{
-			"job":  id,
-			"done": false,
+			"job":     id,
+			"done":    false,
+			"command": snap.command,
 		},
 	}
 }

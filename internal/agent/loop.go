@@ -2905,39 +2905,52 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// closed.
 			if fingerprint := statusTextFingerprint(assistant.Text()); fingerprint != "" {
 				statusLike := statusLikeProse(assistant.Text())
-				if statusLike && lastProseStatusLike && similarStatusText(fingerprint, lastProseFingerprint) {
-					repeatedProseTurns++
+				// Only status/filler prose is a repetition loop. A substantive
+				// tool-free turn is an answer candidate (including a blocker report
+				// that says what failed and what to do next); the answer gate and
+				// its bounded correction window own that turn, not the repetition
+				// guard. Counting every tool-free turn here killed legitimate
+				// blocker reports before they could be published.
+				if !statusLike {
+					proseOnlyTurns = 0
+					repeatedProseTurns = 0
+					lastProseStatusLike = false
+					lastProseFingerprint = ""
 				} else {
-					repeatedProseTurns = 1
-					lastProseFingerprint = fingerprint
-				}
-				lastProseStatusLike = statusLike
-				proseOnlyTurns++
-				// Before the terminal bound, one bounded directive asks for the
-				// action the repeated status text is avoiding. It rides the next
-				// request only; after it, another repeat is the same loop and the
-				// run stops. This gives a model stuck on a failed verification a
-				// concrete way out without widening the repetition budget.
-				repeatedBound := statusLike && repeatedProseTurns == MaxRepeatedProseTurns-1
-				proseBound := proseOnlyTurns == MaxConsecutiveProseTurns-1
-				if (repeatedBound || proseBound) && proseActionNudges < 1 &&
-					len(turns) < l.cfg.MaxTurns &&
-					strings.TrimSpace(l.cfg.ProseActionRequest) != "" {
-					proseActionNudges++
-					proseActionPending = true
-					turns[len(turns)-1].Answer = AnswerNarration
-					reportTurn()
-					continue
-				}
-				if (statusLike && repeatedProseTurns >= MaxRepeatedProseTurns) ||
-					proseOnlyTurns >= MaxConsecutiveProseTurns {
-					// The turn is already appended; classify the appended copy
-					// so the host never publishes repeated filler as a candidate.
-					turns[len(turns)-1].Answer = AnswerNarration
-					reportTurn()
-					return turns, fmt.Errorf(
-						"%w: the model repeated status text across %d tool-free turns without taking an action",
-						ErrRepetitiveOutput, proseOnlyTurns)
+					if lastProseStatusLike && similarStatusText(fingerprint, lastProseFingerprint) {
+						repeatedProseTurns++
+					} else {
+						repeatedProseTurns = 1
+						lastProseFingerprint = fingerprint
+					}
+					lastProseStatusLike = statusLike
+					proseOnlyTurns++
+					// Before the terminal bound, one bounded directive asks for the
+					// action the repeated status text is avoiding. It rides the next
+					// request only; after it, another repeat is the same loop and the
+					// run stops. This gives a model stuck on a failed verification a
+					// concrete way out without widening the repetition budget.
+					repeatedBound := repeatedProseTurns == MaxRepeatedProseTurns-1
+					proseBound := proseOnlyTurns == MaxConsecutiveProseTurns-1
+					if (repeatedBound || proseBound) && proseActionNudges < 1 &&
+						len(turns) < l.cfg.MaxTurns &&
+						strings.TrimSpace(l.cfg.ProseActionRequest) != "" {
+						proseActionNudges++
+						proseActionPending = true
+						turns[len(turns)-1].Answer = AnswerNarration
+						reportTurn()
+						continue
+					}
+					if repeatedProseTurns >= MaxRepeatedProseTurns ||
+						proseOnlyTurns >= MaxConsecutiveProseTurns {
+						// The turn is already appended; classify the appended copy
+						// so the host never publishes repeated filler as a candidate.
+						turns[len(turns)-1].Answer = AnswerNarration
+						reportTurn()
+						return turns, fmt.Errorf(
+							"%w: the model repeated status text across %d tool-free turns without taking an action",
+							ErrRepetitiveOutput, proseOnlyTurns)
+					}
 				}
 			}
 			// A mutation-intent request whose model has not changed anything and

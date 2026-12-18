@@ -248,3 +248,45 @@ func messageText(message ai.Message) string {
 	}
 	return ""
 }
+
+// A substantive blocker report is an answer candidate, even when it repeats
+// across tool-free turns while the answer gate asks for correction. It must
+// reach the publication gate instead of being misclassified as status filler
+// and cancelled as REPETITIVE_OUTPUT.
+func TestSubstantiveBlockerReportIsNotRepetitiveOutput(t *testing.T) {
+	const report = "The delegated provider is rate limited and unavailable. Next step: wait for the limit to reset."
+	var requests, reviews int32
+	loop, err := agent.New(agent.Config{
+		Model: ai.Model{ID: "m", Provider: "p"},
+		Stream: func(context.Context, ai.Request) (*ai.Stream, error) {
+			atomic.AddInt32(&requests, 1)
+			return ai.NewCompletedStream(ai.AssistantMessage{
+				Content:    []ai.ContentBlock{ai.TextContent{Text: report}},
+				StopReason: ai.StopEndTurn,
+			}), nil
+		},
+		AnswerReview: func([]agent.Turn, string) string {
+			if atomic.AddInt32(&reviews, 1) < 2 {
+				return "the report is not publishable yet"
+			}
+			return ""
+		},
+		CompletionReviewRequest:  "Fix the report: {{reason}}",
+		ExecutionRecoveryRequest: "Emit the actual tool call now.",
+		ProseActionRequest:       "Runtime action continuation: emit the next concrete call now.",
+		MaxTurns:                 12,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	turns, err := loop.Run(context.Background(), []agent.Message{agent.UserMessage{Text: "report the blocker"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := atomic.LoadInt32(&requests); got != 2 {
+		t.Fatalf("requests = %d, want 2; the blocker report must reach the answer gate", got)
+	}
+	if len(turns) == 0 || !strings.Contains(turns[len(turns)-1].Assistant.Text(), "rate limited") {
+		t.Fatalf("turns = %+v, want the blocker report retained", turns)
+	}
+}

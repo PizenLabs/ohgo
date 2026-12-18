@@ -396,3 +396,18 @@ func TestBashReportsGitWritesAsMutationAndGitReadsAsExecution(t *testing.T) {
 		t.Fatalf("a read-only git inspection = error %v, mutates %v: %s", read.IsError, read.Mutates, read.Text)
 	}
 }
+
+// The parent exports PATH/OHGO_* overrides for delegated commands. A duplicate
+// inherited entry would keep the old value first for POSIX getenv and for
+// shell PATH lookup, so overrides must replace inherited keys.
+func TestBashEnvOverridesInheritedEntry(t *testing.T) {
+	t.Setenv("OHGO_ENV_OVERRIDE_TEST", "inherited")
+	tool := NewBashTool(t.TempDir())
+	tool.Env = []string{"OHGO_ENV_OVERRIDE_TEST=overridden"}
+	result := tool.Execute(agent.Context{Ctx: context.Background()}, map[string]any{
+		"command": "printf '%s' \"$OHGO_ENV_OVERRIDE_TEST\"",
+	})
+	if result.IsError || !strings.Contains(result.Text, "overridden") || strings.Contains(result.Text, "inherited") {
+		t.Fatalf("env override did not replace inherited entry: error=%v text=%q", result.IsError, result.Text)
+	}
+}

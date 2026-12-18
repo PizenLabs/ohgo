@@ -16,21 +16,31 @@ import (
 )
 
 func main() {
-	if err := rootCmd().Execute(); err != nil {
-		var exit *headlessExit
-		if errors.As(err, &exit) {
-			// The verdict line already reached stdout. Only the process status
-			// is left to communicate.
-			os.Exit(exit.outcome.exitCode())
-		}
-		var reported *reportedExit
-		if errors.As(err, &reported) {
-			// The command already printed a complete explanation.
-			os.Exit(reported.code)
-		}
-		fmt.Fprintf(os.Stderr, "ohgo: %v\n", err)
-		os.Exit(1)
+	os.Exit(executeCLI())
+}
+
+// executeCLI runs the command and maps its error to the process status. The
+// test-only delegated-child helper reuses this path so its structured result
+// and exit code match production.
+func executeCLI() int {
+	err := rootCmd().Execute()
+	persistDelegationFallback(err)
+	if err == nil {
+		return 0
 	}
+	var exit *headlessExit
+	if errors.As(err, &exit) {
+		// The verdict line already reached stdout. Only the process status
+		// is left to communicate.
+		return exit.outcome.exitCode()
+	}
+	var reported *reportedExit
+	if errors.As(err, &reported) {
+		// The command already printed a complete explanation.
+		return reported.code
+	}
+	fmt.Fprintf(os.Stderr, "ohgo: %v\n", err)
+	return 1
 }
 
 func rootCmd() *cobra.Command {

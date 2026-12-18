@@ -23,9 +23,9 @@ func TestTurnTransitionDoesNotInterruptForCapabilityCompatibleRequests(t *testin
 	}
 }
 
-// A staged conditional request starts in investigation, not in the mutation
-// branch its future clause describes. Under BUILD that is an automatic FUZZ
-// handoff; under ASK it crosses the human boundary.
+// A staged conditional request under ASK crosses the human boundary to begin
+// investigation. Under BUILD the task already has mutation authority and must
+// keep its mutation tools while investigating the branch.
 func TestTurnTransitionRoutesStagedConditionalByItsCurrentPhase(t *testing.T) {
 	const request = "Investigate the project first. If you confirm a concrete issue, fix it. Otherwise explain what you found."
 
@@ -37,8 +37,8 @@ func TestTurnTransitionRoutesStagedConditionalByItsCurrentPhase(t *testing.T) {
 
 	build := routedHarness(newAuthorityGate(workspace.Build), nil, "BUILD")
 	proposal, ok = turnTransition(build, workspace.ContractFor(workspace.Build), request)
-	if !ok || proposal.Proposed != "FUZZ" || !proposal.Automatic {
-		t.Fatalf("BUILD staged request = %+v, %v; want an automatic FUZZ handoff", proposal, ok)
+	if ok && proposal.Automatic {
+		t.Fatalf("BUILD staged request = %+v, %v; want no demotion from BUILD", proposal, ok)
 	}
 }
 

@@ -2,6 +2,7 @@ package task
 
 import (
 	"errors"
+	"sort"
 	"strings"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
@@ -47,6 +48,27 @@ func (c *Controller) ObserveJournal(provenance agent.MutationProvenance, positio
 		c.evidence = cognition.NewEvidenceState()
 	}
 	c.evidence.ObserveJournal(provenance, position)
+	if len(provenance.Restored) == 0 {
+		return
+	}
+	restored := provenance.RestoredPaths()
+	var invalid []string
+	for _, record := range c.task.Context.Evidence {
+		if record.Validity != EvidenceCurrent {
+			continue
+		}
+		for path := range restored {
+			if record.Artifact == "cognition:mutation:"+path ||
+				record.Artifact == "cognition:mutation:journal:"+path {
+				invalid = append(invalid, record.ID)
+				break
+			}
+		}
+	}
+	sort.Strings(invalid)
+	for _, id := range invalid {
+		_, _ = c.InvalidateEvidence(id, "workspace restored to baseline")
+	}
 }
 
 // projectTaskContext turns the runtime's material observations into durable,

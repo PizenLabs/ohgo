@@ -70,6 +70,21 @@ func buildGrounding(text string, intent contract.IntentContract) *contract.Inten
 	grounding.Entities = groundingEntities(text, intent)
 	grounding.Scope = groundingScope(text, grounding.Entities)
 	grounding.Constraints = groundingConstraints(text)
+	if !intent.ConditionalMutation && containsConstraint(grounding.Constraints, "no_mutation") {
+		// A whole-change prohibition can contain a nested task description
+		// naming mutation verbs ("the engineering agent should fix..."). Those
+		// clauses describe work this session must not perform, so they cannot
+		// ground a direct mutate action.
+		filtered := actions[:0]
+		for _, action := range actions {
+			if action != contract.GroundingMutate {
+				filtered = append(filtered, action)
+			}
+		}
+		actions = filtered
+		grounding.Actions = actions
+		grounding.Action = primaryGroundingAction(actions, false, false)
+	}
 	if intent.ConditionalMutation {
 		// "Investigate without changing anything; if the issue is confirmed,
 		// fix it" scopes the no-change limit to the investigation phase. The
@@ -99,10 +114,11 @@ func buildGrounding(text string, intent contract.IntentContract) *contract.Inten
 			Material: true,
 		})
 	}
-	lowerText := strings.ToLower(text)
-	alternative := (strings.Contains(lowerText, " either ") || strings.HasPrefix(lowerText, "either ")) &&
-		strings.Contains(lowerText, " or ")
-	if alternative || strings.Contains(lowerText, " vs ") || strings.Contains(lowerText, " versus ") {
+	// An unresolved alternative is a choice between two actionable approaches,
+	// not any "vs"/"either" occurrence. A titled comparison ("success vs
+	// optimality") or a one-word contrast is prose, not a decision left to the
+	// user, and treating it as an ambiguity refuses a valid report.
+	if _, _, ok := splitAlternatives(text); ok {
 		grounding.Ambiguities = append(grounding.Ambiguities, contract.Ambiguity{
 			Kind:     "unresolved_alternative",
 			Detail:   "the request names competing approaches without choosing",
@@ -239,6 +255,11 @@ func primaryGroundingAction(actions []contract.GroundingAction, mutation, staged
 	}
 	for _, action := range actions {
 		if action == contract.GroundingMutate {
+			// A non-mutation contract cannot select a direct mutation action;
+			// the nested verb belongs to delegated work, not this turn.
+			continue
+		}
+		if action == contract.GroundingInvestigate {
 			return action
 		}
 	}
@@ -618,6 +639,16 @@ func groundingConstraints(text string) []string {
 		"do not create any file", "do not create files", "do not create new files")
 	add("no_external", "do not use the web", "do not browse", "no external")
 	return out
+}
+
+// containsConstraint reports whether a constraint key is present.
+func containsConstraint(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }
 
 // withoutConstraints removes named constraints from a list, preserving order.

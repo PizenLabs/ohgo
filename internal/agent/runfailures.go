@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
 
@@ -129,6 +130,28 @@ const (
 	// the task before this can happen for a *required* capability.
 	ToolFailureCapabilityUnavailable = "tool_capability_unavailable"
 )
+
+// ProviderFailureReason classifies an error chain as a provider availability
+// or transport failure. It returns "" for task, tool, and authority failures.
+// The child writes this classification into its structured result so the
+// parent does not have to infer a provider outage from prose.
+func ProviderFailureReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	if reason := contract.ProviderFailureReason(err.Error()); reason != "" {
+		return reason
+	}
+	switch {
+	case errors.Is(err, ErrProviderRequest):
+		return "provider request failed"
+	case errors.Is(err, ErrProviderStream):
+		return "provider stream failed"
+	case errors.Is(err, ErrProviderStalled):
+		return "provider stalled"
+	}
+	return ""
+}
 
 // normalizationFailureReason renders structured normalization evidence without
 // exposing the raw provider payload in an error string.

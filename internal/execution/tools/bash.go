@@ -3,6 +3,7 @@ package tools
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -22,7 +23,7 @@ const (
 	// BashDefaultTimeout is the timeout when the model does not pick one.
 	BashDefaultTimeout = 2 * time.Minute
 	// BashMaxTimeout is the largest timeout a call may request.
-	BashMaxTimeout = 10 * time.Minute
+	BashMaxTimeout = 60 * time.Minute
 	// BashMaxOutput caps the captured output, in bytes.
 	BashMaxOutput = 30_000
 )
@@ -37,6 +38,10 @@ type BashTool struct {
 	// Env carries extra environment variables applied on top of the process
 	// environment.
 	Env []string
+	// DelegationModel is the parent's resolved model reference, passed to a
+	// delegated ohgo child so it runs the same model unless its own command
+	// line overrides it.
+	DelegationModel string
 	// jobs is the background job table. It is created with the tool and
 	// shared with the wait tool, so both observe the same jobs.
 	jobs *BackgroundJobs
@@ -154,6 +159,59 @@ func (t *BashTool) Capability(args map[string]any) agent.Tier {
 	return commandCapabilityInRoot(command, t.Root)
 }
 
+// mergeEnv overrides existing environment keys instead of appending duplicate
+// entries. POSIX lookups such as shell PATH resolution read the first matching
+// entry; appending a new PATH/PYTHONPATH leaves the inherited value active.
+func mergeEnv(base, overrides []string) []string {
+	overrideByKey := make(map[string]string, len(overrides))
+	order := make([]string, 0, len(overrides))
+	for _, entry := range overrides {
+		key, _, _ := strings.Cut(entry, "=")
+		if _, seen := overrideByKey[key]; !seen {
+			order = append(order, key)
+		}
+		overrideByKey[key] = entry
+	}
+	out := make([]string, 0, len(base)+len(order))
+	for _, entry := range base {
+		key, _, _ := strings.Cut(entry, "=")
+		if _, replaced := overrideByKey[key]; replaced {
+			continue
+		}
+		out = append(out, entry)
+	}
+	for _, key := range order {
+		out = append(out, overrideByKey[key])
+	}
+	return out
+}
+
+// readDelegatedResult parses the child's structured completion verdict. A
+// missing, empty, malformed, or oversized file is no evidence; the parent then
+// treats the delegated run as lacking completion evidence instead of guessing
+// from stdout.
+func readDelegatedResult(path string) (contract.DelegatedResult, bool) {
+	if path == "" {
+		return contract.DelegatedResult{}, false
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Size() == 0 || info.Size() > 64*1024 {
+		return contract.DelegatedResult{}, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return contract.DelegatedResult{}, false
+	}
+	var result contract.DelegatedResult
+	if err := json.Unmarshal(data, &result); err != nil {
+		return contract.DelegatedResult{}, false
+	}
+	if result.Schema != contract.DelegatedResultSchema || strings.TrimSpace(result.State) == "" {
+		return contract.DelegatedResult{}, false
+	}
+	return result, true
+}
+
 // Execute implements agent.Tool.
 func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result {
 	if err := checkCancelled(ctx.Ctx); err != nil {
@@ -243,6 +301,25 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		}
 		timeout = requested
 	}
+	// A delegated child agent is a full engineering run, not an ordinary
+	// shell probe. The two-minute default killed a healthy child mid-run
+	// when the caller did not pass an explicit timeout.
+	delegated := contract.DelegationCommand(command)
+	if delegated && timeout < BashMaxTimeout {
+		timeout = BashMaxTimeout
+	}
+
+	// The child needs the delegated execution contract and, for a blocking
+	// launch, a structured result path. The parent reads that verdict from
+	// the tool details after the command returns, so a shell wrapper that
+	// appends `; echo DONE` cannot turn a failed child into a success.
+	baseEnv := append([]string(nil), t.Env...)
+	if delegated {
+		baseEnv = append(baseEnv, contract.DelegationEnv+"=1")
+		if model := strings.TrimSpace(t.DelegationModel); model != "" {
+			baseEnv = append(baseEnv, contract.DelegationModelEnv+"="+model)
+		}
+	}
 
 	mutates := t.Capability(args) == agent.TierWrite && !ctx.ReadOnly
 	mutationAttempt := mutates || CommandMayRewriteWorkspace(command, t.Root)
@@ -267,7 +344,23 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	if background, err := boolArg(args, "background", false); err != nil {
 		return agent.ErrorResult("%v", err)
 	} else if background {
-		return t.spawnBackground(ctx, command, dir, timeout, ctx.ReadOnly, mutates)
+		return t.spawnBackground(ctx, command, dir, timeout, ctx.ReadOnly, mutates, baseEnv)
+	}
+
+	// A blocking delegated launch gets a temporary result path. The empty
+	// file is created here so the child can overwrite it; an unwritten file
+	// means the child produced no completion evidence and the parent does not
+	// complete on the shell wrapper's exit status alone.
+	resultFile := ""
+	if delegated {
+		if file, tempErr := os.CreateTemp("", "ohgo-delegated-*.json"); tempErr == nil {
+			resultFile = file.Name()
+			_ = file.Close()
+		}
+	}
+	if resultFile != "" {
+		baseEnv = append(baseEnv, contract.DelegationResultEnv+"="+resultFile)
+		defer func() { _ = os.Remove(resultFile) }()
 	}
 
 	// The request context is the parent so a run-level abort still kills the
@@ -287,8 +380,8 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		return agent.ErrorResult("command refused: %v", err)
 	}
 	sandbox.Configure(cmd)
-	if len(t.Env) > 0 {
-		cmd.Env = append(os.Environ(), t.Env...)
+	if len(baseEnv) > 0 {
+		cmd.Env = mergeEnv(os.Environ(), baseEnv)
 	}
 
 	// Output flows through a sink that reports progress, so a long command
@@ -302,6 +395,7 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	start := time.Now()
 	runErr := cmd.Run()
 	elapsed := time.Since(start)
+	delegatedResult, haveDelegatedResult := readDelegatedResult(resultFile)
 	// Read the buffers only after Run returns: Wait joins the copy
 	// goroutines, so no further writes can land once we are here.
 	sink.mu.Lock()
@@ -365,6 +459,12 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		"exitCode": exitCode,
 		"duration": elapsed.String(),
 	}
+	if CommandNetwork(command) && !mutates {
+		// A read-only network command (for example `gh issue view` or
+		// `curl`) observes external state. Mark it so the evidence ledger can
+		// record external coverage without requiring a separate fetch tool.
+		details["external_observation"] = true
+	}
 	// A complete VCS enumeration, or an output that names an absence outright,
 	// is evidence the completion gate can trust. It is published from the
 	// observation rather than inferred later from the model's prose.
@@ -379,6 +479,9 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	if exitCode != 0 {
 		absence := CommandAbsence(command, exitCode)
 		text += shellRewriteHint(mutationAttempt, exitCode)
+		if haveDelegatedResult {
+			details["delegated_result"] = delegatedResult
+		}
 		result := agent.Result{
 			Text: text,
 			// A command that reported a proven empty namespace established an
@@ -418,6 +521,9 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		return result
 	}
 	verification := VerificationForIn(t.Root, command)
+	if haveDelegatedResult {
+		details["delegated_result"] = delegatedResult
+	}
 	return agent.Result{
 		Text:            text,
 		Mutates:         mutates,
@@ -463,7 +569,7 @@ func effectiveDeadline(ctx agent.Context) time.Time {
 // context on purpose — binding it would kill the job when the turn ends,
 // which is exactly when background work must survive — so jobs live until
 // they exit, are killed by their timeout, or the ohgo process ends.
-func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeout time.Duration, readOnly, mutates bool) agent.Result {
+func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeout time.Duration, readOnly, mutates bool, env []string) agent.Result {
 	// A detached job is still part of the root execution tree. Its wall-clock
 	// bound is the stricter of the per-job timeout and the root deadline, so a
 	// child cannot outlive the tree by asking for a long timeout. The budget's
@@ -510,8 +616,8 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 		return agent.ErrorResult("command refused: %v", err)
 	}
 	sandbox.Configure(cmd)
-	if len(t.Env) > 0 {
-		cmd.Env = append(os.Environ(), t.Env...)
+	if len(env) > 0 {
+		cmd.Env = mergeEnv(os.Environ(), env)
 	}
 	cmd.Stdout = &jobWriter{jobs: jobs, id: id}
 	cmd.Stderr = &jobWriter{jobs: jobs, id: id}

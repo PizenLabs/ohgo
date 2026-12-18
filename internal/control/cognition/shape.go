@@ -581,6 +581,20 @@ func BuildShape(intent contract.IntentContract, params ShapeParams) TaskShape {
 			}
 		}
 	}
+	if hasConstraint(shape.Constraints, "delegation_required") {
+		shape.NeedsExecution = true
+		shape.Intent = "execute"
+		shape.RequestedAction = string(contract.GroundingExecute)
+		// A repository URL in the conductor assignment is the delegated
+		// agent's input, not an external observation this session must make.
+		// Requiring web access here capped a run before it launched the child.
+		shape.External.Required = false
+		shape.External.Reason = "the delegated agent acquires any external context"
+		// Verification belongs to the delegated agent's report. Requiring a
+		// parent-side check moved the conductor to StageVerify after any
+		// command and closed the run before the child finished.
+		shape.Verification = nil
+	}
 
 	shape.Mutation = MutationScope{
 		Allowed:   authority == "build" && shape.Kind == contract.ObjectiveMutation,
@@ -718,6 +732,9 @@ func (s TaskShape) Summary() string {
 	}
 	if s.NeedsExecution {
 		parts = append(parts, "execution=yes")
+	}
+	if hasConstraint(s.Constraints, "delegation_required") {
+		parts = append(parts, "delegation=required")
 	}
 	if s.ExecutionMode == contract.ExecutionRuntime {
 		parts = append(parts, "runtime=required")
@@ -1092,6 +1109,9 @@ func constraintVocabulary(objective string) []string {
 	}
 	if contract.NoMutationRequested(objective) {
 		out = append(out, "no_mutation")
+		if contract.DelegatedExecutionRequested(objective) {
+			out = append(out, "delegation_required")
+		}
 	}
 	add("unrelated_mutation_forbidden", "do not modify any other file", "do not change any other file", "no other file")
 	add("no_creation", "do not create it", "do not create the file", "do not create any file",

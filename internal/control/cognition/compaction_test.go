@@ -123,3 +123,49 @@ func TestCompactionProjectionIncludesAcceptedEvidenceWithTaskBlocks(t *testing.T
 		t.Fatalf("caller blocks mutated: %#v", blocks)
 	}
 }
+
+// A failing diagnosis and a passing verification are proof. They must survive
+// trim pressure from ordinary file reads and appear before those reads in the
+// compaction projection with their command and exit status intact.
+func TestCompactionRetainsProofBeforeOrdinaryEvidence(t *testing.T) {
+	state := NewEvidenceState()
+	state.ObserveOutcome(agent.ToolOutcome{
+		ToolName: "check",
+		Result: agent.Result{
+			Text:    "--- FAIL: TestZero (0.00s)\nFAIL\tgithub.com/gotify/server/v3/database 0.01s",
+			IsError: true, FailureClass: agent.ToolFailureVerification,
+			Details: map[string]any{"command": "go test ./database/...", "exitCode": 1},
+			Diagnosis: &agent.VerificationEvidence{Class: agent.VerificationTest,
+				Target: agent.TargetIdentity{Kind: "command", Primary: "go test ./database/..."}},
+		},
+	})
+	for i := 0; i < 40; i++ {
+		state.ObserveOutcome(agent.ToolOutcome{
+			ToolName: "read", Args: map[string]any{"path": "pkg/file" + string(rune('a'+i%26)) + ".go"},
+			Result: agent.Result{Text: strings.Repeat("x", 3000), Details: map[string]any{"path": "pkg/file.go"}},
+		})
+	}
+	var diagnosis EvidenceItem
+	found := false
+	for _, item := range state.Items {
+		if strings.HasPrefix(item.ID, "diagnosis:") {
+			diagnosis, found = item, true
+		}
+	}
+	if !found {
+		t.Fatal("diagnosis proof was evicted by file reads")
+	}
+	if !strings.Contains(diagnosis.Summary, "go test ./database/...") || !strings.Contains(diagnosis.Summary, "exit 1") {
+		t.Fatalf("diagnosis summary lost command/exit: %q", diagnosis.Summary)
+	}
+	shape := TaskShape{Objective: "fix database", Kind: contract.ObjectiveMutation,
+		Authority: Authority{Workspace: "build", MutationAllowed: true, ExecutionAllowed: true}}
+	projection := CompactionProjection(shape, state, "IN_PROGRESS", "", nil)
+	joined := strings.Join(projection.Blocks, "\n")
+	if !strings.Contains(joined, "diagnosis ") {
+		t.Fatalf("compaction projection dropped proof:\n%s", joined)
+	}
+	if strings.Index(joined, "diagnosis ") > strings.Index(joined, "file:pkg/") {
+		t.Fatalf("proof was projected after ordinary file evidence:\n%s", joined)
+	}
+}

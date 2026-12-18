@@ -1358,6 +1358,12 @@ func RequestsMutation(text string) bool {
 	if request == "" {
 		return false
 	}
+	// A whole-change prohibition is an authority limit on this turn. It must
+	// also suppress mutation extraction from any nested task text, or routing
+	// would still classify the same request as a direct mutation.
+	if contract.NoMutationRequested(text) && !ConditionalWorkflow(text) {
+		return false
+	}
 	for _, entry := range requestClauses(request) {
 		if clauseRequestsMutation(entry) {
 			return true

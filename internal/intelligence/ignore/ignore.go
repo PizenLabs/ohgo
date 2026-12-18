@@ -81,6 +81,18 @@ func New(root string, enabled bool) *Matcher {
 	}
 	m.loadTracked()
 
+	// .git/info/exclude is repository-local ignore state. Git applies it to
+	// untracked paths, and ohgo keeps its runtime rule there so it never dirties
+	// a tracked .gitignore. Load it before .gitignore files so the normal
+	// precedence (a tracked rule wins) is preserved.
+	if data, err := os.ReadFile(filepath.Join(root, ".git", "info", "exclude")); err == nil {
+		before := len(m.rules)
+		m.Append("", string(data))
+		for i := before; i < len(m.rules); i++ {
+			m.rules[i].source = ".git/info/exclude"
+		}
+	}
+
 	// Load outermost-first so a deeper file's rules are appended later and
 	// therefore evaluated last.
 	_ = filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {

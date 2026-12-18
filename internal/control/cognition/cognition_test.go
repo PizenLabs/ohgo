@@ -2,6 +2,7 @@ package cognition
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -1910,5 +1911,109 @@ func TestConclusionWindowLeavesAnswerTurns(t *testing.T) {
 	})
 	if projected.ToolChoice.ToolName != "conclude" {
 		t.Fatalf("tool choice = %+v, want the conclusion forced with three turns remaining", projected.ToolChoice)
+	}
+}
+
+// A conductor request forbids direct mutation but delegates engineering to
+// another process. Its shape must keep execution and the shell available while
+// withholding direct write tools, so the delegated command can run.
+func TestConductorShapeOffersExecutionWithoutDirectMutation(t *testing.T) {
+	const prompt = `You are the benchmark conductor. Do NOT solve the task yourself. Use the Ohgo binary as the engineering agent.
+Initial task to Ohgo: investigate, fix the bug, and verify the fix.`
+	intent := workspace.BuildIntentContract(prompt)
+	shape := BuildShape(intent, ShapeParams{Authority: "build"})
+	if shape.Mutation.Allowed || shape.Authority.MutationAllowed {
+		t.Fatalf("conductor shape permits direct mutation: %+v", shape.Mutation)
+	}
+	if !shape.NeedsExecution || !shape.Authority.ExecutionAllowed {
+		t.Fatalf("conductor shape lost execution: needs=%v allowed=%v", shape.NeedsExecution, shape.Authority.ExecutionAllowed)
+	}
+	if !hasConstraint(shape.Constraints, "delegation_required") {
+		t.Fatalf("constraints=%v, want delegation_required", shape.Constraints)
+	}
+	if shape.External.Required {
+		t.Fatal("conductor assignment URL became an external requirement on the parent")
+	}
+	tools := []agent.Tool{
+		testTool{name: "read", tier: agent.TierRead},
+		testTool{name: "write", tier: agent.TierWrite, classes: []agent.ActionClass{agent.ActionMutate}},
+		testTool{name: "bash", tier: agent.TierExec, classes: []agent.ActionClass{agent.ActionExecute, agent.ActionMutate}},
+	}
+	if state := RenderState(shape, NewEvidenceState(), ExecutionState{}, EvaluateSufficiency(shape, NewEvidenceState(), ExecutionState{}, false), CandidateSet{Tools: tools}, 0, 0); !strings.Contains(state, "Delegation required") {
+		t.Fatalf("runtime state does not direct delegation: %s", state)
+	}
+	// Shell reconnaissance before delegation is bounded, not an immediate
+	// no-progress stop: the model gets a setup window to launch the child.
+	projector := NewProjector(shape, NewEvidenceState(), RepositoryFacts{})
+	var turns []agent.Turn
+	for i := 0; i < 4; i++ {
+		turns = append(turns, agent.Turn{Results: []agent.ToolOutcome{{
+			CallID: fmt.Sprintf("probe-%d", i), ToolName: "bash",
+			Args:   map[string]any{"command": "ohgo --help"},
+			Result: agent.Result{Executes: true, Finished: true, Text: "help"},
+		}}})
+		projected := projector.Project(agent.ProjectionRequest{Turns: turns, Tools: tools})
+		if strings.Contains(projected.Report.StopReason, "no meaningful task progress") {
+			t.Fatalf("turn %d stopped before delegation: %s", i, projected.Report.StopReason)
+		}
+	}
+	before := projector.Project(agent.ProjectionRequest{Turns: turns, Tools: tools})
+	if !containsString(before.Report.Missing, "delegation_execution") {
+		t.Fatalf("conductor projection did not require delegation before launch: missing=%v", before.Report.Missing)
+	}
+	turns = append(turns, agent.Turn{Results: []agent.ToolOutcome{{
+		CallID: "delegate-1", ToolName: "bash",
+		Args: map[string]any{"command": "ohgo run --plain 'front door task'"},
+		Result: agent.Result{
+			Executes: true, Finished: true, Text: "COMPLETED\nchild finished",
+			Details: map[string]any{"delegated_result": contract.DelegatedResult{
+				Schema: contract.DelegatedResultSchema, State: "COMPLETED", OK: true, Mutated: true, Verified: true,
+			}},
+		},
+	}}})
+	projected := projector.Project(agent.ProjectionRequest{Turns: turns, Tools: tools})
+	if strings.Contains(projected.Report.StopReason, "no meaningful task progress") {
+		t.Fatalf("delegated run still reported no progress: %s", projected.Report.StopReason)
+	}
+	if !delegationObserved(projector.Evidence) {
+		t.Fatal("delegated run was not recorded as a delegation observation")
+	}
+	if containsString(projected.Report.Missing, "delegation_execution") || containsString(projected.Report.Missing, "delegation_completion") {
+		t.Fatalf("completed delegated projection still requires delegation: missing=%v", projected.Report.Missing)
+	}
+	// A detached shell launch returns before the child finishes and must not
+	// satisfy the delegation requirement.
+	bgEvidence := NewEvidenceState()
+	bgObserved, _ := bgEvidence.ObserveTurns(shape, []agent.Turn{{Results: []agent.ToolOutcome{{
+		CallID: "bg-1", ToolName: "bash",
+		Args:   map[string]any{"command": "ohgo run --plain 'task' > /tmp/child.log 2>&1 & echo $!"},
+		Result: agent.Result{Executes: true, Finished: true, Text: "started"},
+	}}}})
+	_ = bgObserved
+	if delegationObserved(bgEvidence) {
+		t.Fatal("background delegation launch counted as a completed delegation")
+	}
+	execution := ExecutionFromEvidence(projector.Evidence)
+	state := RenderState(shape, projector.Evidence, execution,
+		EvaluateSufficiency(shape, projector.Evidence, execution, false), CandidateSet{Tools: tools}, 0, 0)
+	if !strings.Contains(state, "Delegated execution completed and observed") {
+		t.Fatalf("runtime state did not acknowledge delegation: %s", state)
+	}
+	suff := EvaluateSufficiency(shape, NewEvidenceState(), ExecutionState{}, false)
+	set := Candidates(shape, NewEvidenceState(), ExecutionState{}, tools, RepositoryFacts{}, suff)
+	var names []string
+	for _, tool := range set.Tools {
+		names = append(names, tool.Name())
+	}
+	if strings.Join(names, ",") != "read,bash" {
+		t.Fatalf("candidates = %v, want read,bash (shell execution without write tool)", names)
+	}
+}
+
+func TestOpenIssueDiscoveryDirectiveRedirectsLocalNoiseToTracker(t *testing.T) {
+	shape := TaskShape{Objective: "Identify an appropriate open bug/issue in the repository and fix it."}
+	state := RenderState(shape, NewEvidenceState(), ExecutionState{}, Sufficiency{}, CandidateSet{}, 0, 0)
+	if !strings.Contains(state, "open issue tracker") {
+		t.Fatalf("issue-selection state does not direct tracker discovery: %s", state)
 	}
 }

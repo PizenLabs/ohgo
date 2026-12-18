@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/control/contract"
 )
 
 // Workspace transition policy.
@@ -53,6 +54,10 @@ type Requirement struct {
 	Inspection bool
 	// Reason explains the requirement in user-facing terms.
 	Reason string
+	// Conditional marks an investigation whose request also names an
+	// authorized mutation branch. BUILD can investigate and retain its mutation
+	// surface without losing mutation tools in a bidirectional workspace cycle.
+	Conditional bool
 }
 
 // AnalyzeRequest derives the workspace requirement for one request.
@@ -76,10 +81,34 @@ func AnalyzeRequest(text string) Requirement {
 	}
 	if ConditionalWorkflow(text) {
 		return Requirement{
-			Capability: CapabilityInvestigate,
-			Intent:     IntentInvestigate,
+			Capability:  CapabilityInvestigate,
+			Intent:      IntentInvestigate,
+			Strength:    StrengthStrong,
+			Conditional: true,
+			Reason:      "the request starts by investigating before any conditional change",
+		}
+	}
+	// A whole-change prohibition (including "do not solve the task yourself"
+	// for a delegated/conductor request) is an authority limit even when the
+	// text contains nested task instructions that name a fix. Direct mutation
+	// remains forbidden, but a conductor request explicitly delegates the work
+	// to another process/agent; routing that to ASK would hold the shell the
+	// delegation needs. EXECUTE keeps execution available while the no_mutation
+	// shape and grounding still reject direct edits.
+	if contract.NoMutationRequested(text) {
+		if contract.DelegatedExecutionRequested(text) {
+			return Requirement{
+				Capability: CapabilityExecute,
+				Intent:     IntentExecute,
+				Strength:   StrengthStrong,
+				Reason:     "the request forbids direct repository changes but delegates execution to another process or agent",
+			}
+		}
+		return Requirement{
+			Capability: CapabilityRead,
+			Intent:     IntentRead,
 			Strength:   StrengthStrong,
-			Reason:     "the request starts by investigating before any conditional change",
+			Reason:     "the request forbids direct action or repository changes; nested work is not this turn's objective",
 		}
 	}
 	// A command line whose own syntax only observes the repository is a read
@@ -100,10 +129,11 @@ func AnalyzeRequest(text string) Requirement {
 	switch prediction.Intent {
 	case IntentInvestigate:
 		return Requirement{
-			Capability: CapabilityInvestigate,
-			Intent:     IntentInvestigate,
-			Strength:   prediction.Strength,
-			Reason:     "the request needs autonomous investigation",
+			Capability:  CapabilityInvestigate,
+			Intent:      IntentInvestigate,
+			Strength:    prediction.Strength,
+			Conditional: RequestsMutation(text),
+			Reason:      "the request needs autonomous investigation",
 		}
 	case IntentExecute:
 		if RequestsMutation(text) {
@@ -293,7 +323,7 @@ func DecideTransition(active Workspace, contract ExecutionContract, requirement 
 		return confirmDecision(active, Build, requirement,
 			"This task has no repository mutation authority; approve BUILD to make the change.")
 	case requirement.Capability == CapabilityInvestigate && active == Build &&
-		requirement.Strength == StrengthStrong:
+		requirement.Strength == StrengthStrong && !requirement.Conditional:
 		if CanAutoTransition(active, Fuzz, contract) {
 			return automaticDecision(active, Fuzz, requirement,
 				"The request needs autonomous investigation; FUZZ can reproduce and execute without changing source.")

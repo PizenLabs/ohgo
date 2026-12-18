@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"strings"
 	"testing"
 )
@@ -222,5 +223,41 @@ func TestNegatedMutationClauseDoesNotRequestMutation(t *testing.T) {
 		if RequestsMutation(text) {
 			t.Errorf("RequestsMutation(%q) = true, want false", text)
 		}
+	}
+}
+
+// A conductor prompt that forbids solving the task itself must not acquire
+// direct mutation authority from the nested task text naming a fix.
+func TestBuildIntentContractDoesNotGrantMutationToDelegatedConductorPrompt(t *testing.T) {
+	const prompt = `You are the benchmark conductor. Do NOT solve the task yourself. Use the Ohgo binary as the engineering agent and evaluate it.
+Initial task to Ohgo: Investigate the repository, identify a bug, implement a minimal fix, add regression coverage, and verify it.`
+	intent := BuildIntentContract(prompt)
+	if intent.Kind == ObjectiveMutation || intent.ConditionalMutation {
+		t.Fatalf("kind=%s conditional=%v, want non-mutation", intent.Kind, intent.ConditionalMutation)
+	}
+	if RequestsMutation(prompt) {
+		t.Fatal("nested task text acquired direct mutation authority")
+	}
+	if intent.Grounding == nil || !containsString(intent.Grounding.Constraints, "no_mutation") {
+		t.Fatal("missing no_mutation constraint")
+	}
+	if intent.Grounding.MutationIntent {
+		t.Fatal("grounding still declares mutation intent")
+	}
+	req := AnalyzeRequest(prompt)
+	if req.Capability != CapabilityExecute {
+		t.Fatalf("capability=%s, want execute for delegated conductor work", req.Capability)
+	}
+	if decision := DecideTransition(Build, ExecutionContract{}, req); decision.Target != Build {
+		t.Fatalf("transition target=%s, want BUILD so the delegated command can run", decision.Target)
+	}
+	if intent.Kind != ObjectiveExecution {
+		t.Fatalf("kind=%s, want execution", intent.Kind)
+	}
+	if len(intent.Targets) != 0 || len(intent.ExpectedChanges) != 0 {
+		t.Fatalf("conductor inherited nested task targets: %+v", intent.Targets)
+	}
+	if intent.Grounding == nil || intent.Grounding.Action != contract.GroundingExecute {
+		t.Fatalf("grounding=%+v, want execute", intent.Grounding)
 	}
 }

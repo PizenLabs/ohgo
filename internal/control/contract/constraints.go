@@ -22,6 +22,31 @@ func NoMutationRequested(text string) bool {
 	return false
 }
 
+// DelegatedExecutionRequested reports whether a request assigns execution to
+// another process or agent instead of asking this session to solve the task
+// itself. It is paired with NoMutationRequested: the conductor forbids direct
+// repository changes but still needs the shell to launch the delegated agent.
+//
+// The vocabulary is deliberately narrow. A plain "do not change anything" is
+// read-only; only a request that names a conductor/delegation role or the
+// runtime binary asks this session to delegate execution.
+func DelegatedExecutionRequested(text string) bool {
+	normalized := " " + normalizeConstraintText(text) + " "
+	for _, phrase := range delegatedExecutionPhrases {
+		if strings.Contains(normalized, " "+phrase+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+var delegatedExecutionPhrases = []string{
+	"benchmark conductor", "as the engineering agent", "as an engineering agent",
+	"ohgo binary", "launch and steer ohgo", "launch ohgo",
+	"delegate", "delegated execution", "subagent", "sub-agent",
+	"child agent", "another agent",
+}
+
 // noMutationPhrases are whole-change prohibitions, normalized without
 // punctuation. Apostrophes become spaces, so "don't" is matched as "don t"
 // and the contraction cannot silently bypass the limit.
@@ -36,6 +61,20 @@ var noMutationPhrases = []string{
 	"without changing anything", "without modifying anything",
 	"do not create a fix", "do not implement a fix", "do not apply a fix",
 	"do not create the fix", "do not implement the fix",
+	// A conductor/meta request assigns the work to another agent and forbids
+	// this session from solving it directly. The nested task text still names
+	// a fix, so without this the whole request acquired BUILD mutation
+	// authority and edited the repository itself.
+	"do not solve the task yourself", "do not solve this task yourself",
+	"do not solve it yourself", "do not do the task yourself",
+	"do not do this yourself", "do not do the work yourself",
+	"do not perform the task yourself", "do not perform this task yourself",
+	"do not execute the task yourself", "do not implement it yourself",
+	"do not implement this yourself", "do not implement the fix yourself",
+	"do not fix it yourself", "do not make the change yourself",
+	"don t solve the task yourself", "don t solve it yourself",
+	"don t do the task yourself", "don t implement it yourself",
+	"dont solve the task yourself", "dont do the task yourself",
 	"investigation only", "investigation only benchmark",
 	"leave it alone", "leave the code alone", "leave the file alone",
 	"leave the repository alone",

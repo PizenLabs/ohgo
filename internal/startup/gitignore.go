@@ -36,12 +36,52 @@ type GitignoreState struct {
 // initialization flow then offers the rule and surfaces the write failure
 // truthfully instead of quietly treating the directory as covered.
 func InspectGitignore(root string) GitignoreState {
-	path := filepath.Join(project.Root(root), GitignoreName)
+	root = project.Root(root)
+	path := filepath.Join(root, GitignoreName)
 	data, err := os.ReadFile(path)
+	state := GitignoreState{}
 	if err != nil {
-		return GitignoreState{Exists: !errors.Is(err, os.ErrNotExist)}
+		state.Exists = !errors.Is(err, os.ErrNotExist)
+	} else {
+		state.Exists = true
+		state.IgnoresOhgo = IgnoresOhgo(data)
 	}
-	return GitignoreState{Exists: true, IgnoresOhgo: IgnoresOhgo(data)}
+	if state.IgnoresOhgo {
+		return state
+	}
+	if exclude := gitExcludePath(root); exclude != "" {
+		if excludeData, readErr := os.ReadFile(exclude); readErr == nil {
+			state.IgnoresOhgo = IgnoresOhgo(excludeData)
+		}
+	}
+	return state
+}
+
+// gitExcludePath returns the repository-local exclude file when root is a Git
+// worktree. It is empty for ordinary directories, which keeps the historical
+// .gitignore fallback for onboarding outside Git.
+func gitExcludePath(root string) string {
+	git := filepath.Join(root, ".git")
+	info, err := os.Stat(git)
+	if err == nil && info.IsDir() {
+		return filepath.Join(git, "info", "exclude")
+	}
+	if err == nil && !info.IsDir() {
+		data, readErr := os.ReadFile(git)
+		if readErr == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				fields := strings.Fields(line)
+				if len(fields) == 2 && fields[0] == "gitdir:" {
+					gitDir := fields[1]
+					if !filepath.IsAbs(gitDir) {
+						gitDir = filepath.Join(root, gitDir)
+					}
+					return filepath.Join(gitDir, "info", "exclude")
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // NeedsIgnore reports whether onboarding must propose the .ohgo/ ignore rule.
@@ -98,11 +138,28 @@ func patternCoversOhgo(pattern string) bool {
 // never written through a generated template, and an already-ignored directory
 // produces no write at all. changed reports whether the file was modified.
 func EnsureGitignore(root string) (changed bool, err error) {
-	path := filepath.Join(project.Root(root), GitignoreName)
+	root = project.Root(root)
+	// In a Git worktree the tracked .gitignore is user content. Appending a
+	// runtime rule there dirties a clean checkout before the first tool call,
+	// so local state belongs in .git/info/exclude instead: Git honors it and
+	// the working tree stays exactly as the user left it.
+	path := gitExcludePath(root)
+	if path == "" {
+		path = filepath.Join(root, GitignoreName)
+	} else if state := InspectGitignore(root); state.IgnoresOhgo {
+		return false, nil
+	}
+	return ensureIgnoreRule(path)
+}
+
+func ensureIgnoreRule(path string) (changed bool, err error) {
 	data, readErr := os.ReadFile(path)
 	if readErr != nil {
 		if !errors.Is(readErr, os.ErrNotExist) {
 			return false, fmt.Errorf("startup: read %s: %w", path, readErr)
+		}
+		if mkdirErr := os.MkdirAll(filepath.Dir(path), 0o755); mkdirErr != nil {
+			return false, fmt.Errorf("startup: create %s: %w", filepath.Dir(path), mkdirErr)
 		}
 		block := GitignoreHeader + "\n" + GitignoreRule + "\n"
 		if werr := os.WriteFile(path, []byte(block), 0o644); werr != nil {

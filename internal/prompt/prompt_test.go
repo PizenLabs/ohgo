@@ -257,3 +257,25 @@ func TestInvestigationHintOnlyForStructuralQuestions(t *testing.T) {
 		}
 	}
 }
+
+// A delegated child receives an execution contract even when its assignment
+// starts with "investigate". The contract names implementation and
+// verification as responsibilities so the child cannot treat delegated
+// engineering as an informational survey.
+func TestDelegatedExecutorContractPreservesImplementationResponsibility(t *testing.T) {
+	contract := DelegatedExecutorContract()
+	for _, want := range []string{
+		"You are a delegated engineering executor.",
+		"Investigate only as necessary to understand the assigned problem.",
+		"identifying the appropriate issue/change",
+		"implementing the required fix",
+		"running appropriate verification",
+		"returning truthful evidence",
+		"Do not reinterpret this delegation as an informational investigation.",
+		"Do not stop after investigation when implementation is required.",
+	} {
+		if !strings.Contains(contract, want) {
+			t.Fatalf("delegated executor contract missing %q:\n%s", want, contract)
+		}
+	}
+}

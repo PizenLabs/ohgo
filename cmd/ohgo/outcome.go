@@ -113,6 +113,13 @@ func responseAuditEnabled() bool {
 }
 
 func debugSwitch(name string) bool {
+	return envSwitch(name)
+}
+
+// envSwitch parses a boolean environment flag. It also carries approval-policy
+// propagation to a child ohgo process: a delegated run must inherit the
+// parent's approval mode or a noninteractive child declines every prompt.
+func envSwitch(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
 	case "1", "true", "yes", "on":
 		return true
@@ -376,6 +383,7 @@ func runHeadlessTurnAs(ctx context.Context, loop *agent.Loop, root string, out i
 	if out != nil {
 		_, _ = fmt.Fprintln(out, outcome.line())
 	}
+	recordDelegatedRunResult(outcome, turns, intent, err)
 	return outcome, turns
 }
 

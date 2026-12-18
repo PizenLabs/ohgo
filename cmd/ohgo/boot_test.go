@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -108,5 +109,42 @@ func TestRunCommandRefusesUninitializedProject(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(root, project.DirName)); !os.IsNotExist(statErr) {
 		t.Errorf("ohgo run created .ohgo: %v", statErr)
+	}
+}
+
+// In a Git repository, initProject must keep the runtime ignore rule out of
+// the tracked .gitignore: appending it there dirtied a clean checkout before
+// the first turn and left a stale mutation in the run evidence.
+func TestInitProjectDoesNotDirtyGitignoreInGitRepo(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	root := t.TempDir()
+	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+		t.Skipf("git init: %v %s", err, out)
+	}
+	original := "*.log\n"
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := initProject(root, config.Settings{}); err != nil {
+		t.Fatalf("initProject: %v", err)
+	}
+	after, err := os.ReadFile(filepath.Join(root, ".gitignore"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != original {
+		t.Fatalf(".gitignore mutated:\n%s", after)
+	}
+	exclude, err := os.ReadFile(filepath.Join(root, ".git", "info", "exclude"))
+	if err != nil {
+		t.Fatalf("read local exclude: %v", err)
+	}
+	if !strings.Contains(string(exclude), ".ohgo/") {
+		t.Fatalf(".git/info/exclude = %q, want .ohgo/ rule", exclude)
+	}
+	if d := startup.Discover(root); !d.OhgoIgnored {
+		t.Fatal("discovery did not report .ohgo/ ignored through local exclude")
 	}
 }
