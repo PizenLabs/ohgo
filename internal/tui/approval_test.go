@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -347,6 +348,123 @@ func TestToolActionForCallNamesTheEffect(t *testing.T) {
 		if got := ToolActionForCall(tc.name, tc.args); got != tc.want {
 			t.Errorf("%s action = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// A batch of concurrent tool calls can each block on approval. Each request
+// must wait its turn, and answering one must reach its own caller; replacing
+// the visible request strands the earlier tool forever and hangs the turn.
+func TestConcurrentApprovalsQueueWithoutLosingAnAnswer(t *testing.T) {
+	p := NewProgram(nil, "test", 0)
+	approve := p.ApprovalFunc()
+
+	type outcome struct {
+		tool   string
+		ok     bool
+		reason string
+	}
+	results := make(chan outcome, 2)
+	for _, name := range []string{"mcp_read", "mcp_list"} {
+		name := name
+		go func() {
+			ok, reason := approve(
+				ai.ToolCall{ID: name, Name: name},
+				agent.Approval{Tier: agent.TierExec, Reason: "needs " + name},
+			)
+			results <- outcome{tool: name, ok: ok, reason: reason}
+		}()
+	}
+	pull := func() approvalRequest {
+		t.Helper()
+		select {
+		case req := <-p.approvals:
+			return req
+		case <-time.After(2 * time.Second):
+			t.Fatal("approval request never reached the UI")
+			return approvalRequest{}
+		}
+	}
+	await := func() outcome {
+		t.Helper()
+		select {
+		case got := <-results:
+			return got
+		case <-time.After(2 * time.Second):
+			t.Fatal("blocked tool never received its answer")
+			return outcome{}
+		}
+	}
+
+	first := pull()
+	p.update(approvalPrompt{request: first})
+	if p.pending == nil || p.pending.toolName != first.toolName {
+		t.Fatalf("first approval was not presented: pending=%v", p.pending)
+	}
+
+	second := pull()
+	p.update(approvalPrompt{request: second})
+	if p.pending == nil || p.pending.toolName != first.toolName {
+		t.Fatalf("second approval replaced the displayed one: pending=%+v", p.pending)
+	}
+
+	p.answer(true, "")
+	if got := await(); got.tool != first.toolName || !got.ok {
+		t.Fatalf("first tool outcome = %+v, want approved answer for %s", got, first.toolName)
+	}
+	if p.pending == nil || p.pending.toolName != second.toolName {
+		t.Fatalf("queued approval was not presented after the first answer: pending=%+v", p.pending)
+	}
+
+	p.answer(false, "denied by user")
+	if got := await(); got.tool != second.toolName || got.ok {
+		t.Fatalf("second tool outcome = %+v, want denial for %s", got, second.toolName)
+	}
+	if p.pending != nil {
+		t.Fatalf("pending approval survived the answer: %+v", p.pending)
+	}
+}
+
+// Ctrl+C / Esc cancels the turn context. A tool blocked on approval must
+// unblock from that cancellation even when the UI never presented or answered
+// its specific request.
+func TestCancelledTurnReleasesBlockedApproval(t *testing.T) {
+	p := NewProgram(nil, "test", 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	p.mu.Lock()
+	p.cancelTurn = cancel
+	p.turnCtx = ctx
+	p.mu.Unlock()
+
+	approve := p.ApprovalFunc()
+	done := make(chan approvalAnswer, 1)
+	go func() {
+		ok, reason := approve(
+			ai.ToolCall{ID: "c1", Name: "mcp_read"},
+			agent.Approval{Tier: agent.TierExec, Reason: "reads external data"},
+		)
+		done <- approvalAnswer{approved: ok, reason: reason}
+	}()
+
+	// The request reaches the queue but is deliberately not shown or answered.
+	select {
+	case <-p.approvals:
+	case <-time.After(2 * time.Second):
+		t.Fatal("approval request never reached the queue")
+	}
+
+	p.turnTerminal.Store(turnTerminalOpen)
+	p.cancelTurnNow()
+
+	select {
+	case reply := <-done:
+		if reply.approved {
+			t.Fatal("a cancelled turn approved the blocked tool")
+		}
+		if !strings.Contains(reply.reason, "cancel") {
+			t.Fatalf("release reason = %q, want cancellation", reply.reason)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelled turn left the tool blocked on approval")
 	}
 }
 
