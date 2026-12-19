@@ -105,6 +105,9 @@ type Projector struct {
 	// progress tracks consecutive completed turns that did not advance the
 	// task. It is runtime-only state for one run; a new run starts fresh.
 	progress progressTracker
+	// liveness is the graduated trajectory-liveness state derived from the
+	// same completed turns. It is runtime-only control-plane state.
+	liveness livenessTracker
 	// preActionTurns counts projections spent observing before the requested
 	// change or execution is applied. It is a semantic bound, separate from the
 	// generic no-progress counter: novelty does not satisfy an action, so a
@@ -197,12 +200,14 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 		tracker.stage = suff.Stage
 		tracker.missing = strings.Join(suff.Missing, "\x00")
 		tracker.kind = suff.Kind
+		p.liveness.seed(len(turns))
 		activity.seeded = true
 		return activity
 	}
 	if len(turns) <= tracker.lastTurn {
 		return activity
 	}
+	startTurn := tracker.lastTurn
 	completed := turns[tracker.lastTurn:]
 	advanced := false
 	// A command that finished is the action this boundary asked for. Its exit
@@ -336,9 +341,9 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 			tracker.lastActionFailure = ""
 		}
 	}
-	if suff.Stage != tracker.stage || strings.Join(suff.Missing, "\x00") != tracker.missing ||
-		suff.Kind != tracker.kind ||
-		(suff.Stage != StageVerify && novel > 0) {
+	changedBoundary := suff.Stage != tracker.stage || strings.Join(suff.Missing, "\x00") != tracker.missing ||
+		suff.Kind != tracker.kind
+	if changedBoundary || (suff.Stage != StageVerify && novel > 0) {
 		advanced = true
 	}
 	if advanced || suff.Stage == StageVerify {
@@ -350,6 +355,7 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 	tracker.stage = suff.Stage
 	tracker.missing = strings.Join(suff.Missing, "\x00")
 	tracker.kind = suff.Kind
+	p.liveness.observe(shape, completed, startTurn, novel, changedBoundary, suff.Stage, len(turns)-1)
 	return activity
 }
 
@@ -843,6 +849,11 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	} else {
 		p.verificationActionTurns = 0
 	}
+	// Liveness is evaluated after every stage-specific window so a verification
+	// wait, failed-action block, capability failure, or baseline limitation
+	// keeps its own truthful classification. Only a confirmed failure-backed
+	// repeated strategy/oscillation/no-progress trajectory is stopped here.
+	liveness := p.resolveLiveness(&suff, execution)
 	failures := p.Evidence.FailureState()
 	// The pre-prose plan is a control observation, not evidence. Remove it
 	// from the set handed to the evidence-complete closure and add it back
@@ -1071,6 +1082,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		report.Progress = "stalled"
 	}
 	report.NoProgressTurns = p.progress.stalled
+	report.TrajectoryLiveness = liveness
 	report.ExplorationTurns = p.preActionTurns
 	report.VerificationTurns = p.verifyTurns
 	report.VerificationActionTurns = p.verificationActionTurns

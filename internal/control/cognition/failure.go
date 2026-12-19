@@ -119,7 +119,7 @@ func (r FailureRecord) Refuses() bool {
 // viability is decided by the acquisition reconciliation, which can still see
 // every independent provider.
 func (r FailureRecord) Blocks() bool {
-	if r.Resolved || r.RequestLevel() {
+	if r.Resolved || r.RequestLevel() || isVerificationFailureClass(r.Class) {
 		return false
 	}
 	if r.Fatal() {
@@ -129,6 +129,15 @@ func (r FailureRecord) Blocks() bool {
 		return r.Refusals > 0 || r.Failures > MaxRetryableFailureAttempts
 	}
 	return r.Refusals > 0
+}
+
+// isVerificationFailureClass reports a failed check observation. The check
+// capability ran and observed a failing result; that is not a broken
+// capability, so the failure ledger refuses an identical repeat until the
+// implementation changes but never blocks the task as a capability outage.
+// Repeated failed checks are contained by trajectory liveness instead.
+func isVerificationFailureClass(class knowledge.FailureClass) bool {
+	return string(class) == agent.ToolFailureVerification
 }
 
 // FailureState is the ledger's current verdict for one projection.
@@ -190,6 +199,15 @@ func failureRefusalText(record FailureRecord) string {
 		return fmt.Sprintf(
 			"The identical %s invocation was already rejected as %s: %s Nothing executed. The capability remains available; submit corrected arguments or use another authorized observation.",
 			record.Tool, class, ensureSentence(detail))
+	}
+	if isVerificationFailureClass(record.Class) {
+		detail := strings.TrimSpace(record.Summary)
+		if detail == "" {
+			detail = "the previous check failed against the current state"
+		}
+		return fmt.Sprintf(
+			"The identical %s check already failed against the current state: %s Nothing executed. Change the implementation or the check arguments; the capability remains available.",
+			record.Tool, ensureSentence(detail))
 	}
 	if record.Fatal() {
 		return fmt.Sprintf(
