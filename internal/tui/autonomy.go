@@ -151,7 +151,15 @@ func (p *Program) toggleAutonomy() {
 // PublishAutonomy records the policy in force for chrome (status bar and
 // settings snapshot) without touching the transcript. Safe before Run.
 func (p *Program) PublishAutonomy(mode string) {
-	p.state.Apply(AutonomyUpdated{Mode: normalizeAutonomyLabel(mode)})
+	if p == nil {
+		return
+	}
+	normalized := normalizeAutonomyLabel(mode)
+	if p.started.Load() {
+		p.publish(AutonomyUpdated{Mode: normalized})
+		return
+	}
+	p.state.Apply(AutonomyUpdated{Mode: normalized})
 }
 
 // learningCommand handles the hidden /learn compatibility alias.
