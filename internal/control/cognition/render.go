@@ -683,6 +683,15 @@ func RenderAudit(report agent.ProjectionReport) string {
 			report.Progress, report.NoProgressTurns, report.ExplorationTurns,
 			report.VerificationTurns, report.VerificationActionTurns)
 	}
+	if liveness := report.TrajectoryLiveness; liveness != nil &&
+		(liveness.Status != agent.TrajectoryNormal || liveness.StopReason != "") {
+		fmt.Fprintf(&sb,
+			"trajectory_liveness: status=%s repeated_strategy=%t repeated_failure=%t oscillating=%t meaningful_progress=%t attempts=%d last_progress_turn=%d stop_reason=%s strategy=%q failure_class=%q\n",
+			liveness.Status, liveness.RepeatedStrategy, liveness.RepeatedFailure,
+			liveness.Oscillating, liveness.MeaningfulProgress, liveness.Attempts,
+			liveness.LastProgressTurn, liveness.StopReason,
+			bound(liveness.Strategy, 120), bound(liveness.FailureClass, 60))
+	}
 	if report.Terminal {
 		fmt.Fprintf(&sb, "terminal: %s\n", report.StopReason)
 	}

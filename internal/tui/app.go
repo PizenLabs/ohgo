@@ -7743,6 +7743,11 @@ func runtimeFinalizationConclusion(reason string, turns []agent.Turn, proof agen
 		} else {
 			next = "Take the offered edit or verify action instead of restating the plan; no result was recorded."
 		}
+	case strings.Contains(lower, "model loop") || strings.Contains(lower, "model_loop") ||
+		strings.Contains(lower, "repeated strategy") || strings.Contains(lower, "repeated a strategy") ||
+		strings.Contains(lower, "no meaningful task progress"):
+		state = agent.ConclusionModelLoop
+		next = "Change strategy or report the specific blocker; do not repeat the failing approach. Resume the task after resolving it."
 	case strings.Contains(lower, "not applied") || strings.Contains(lower, "approval rejected") ||
 		strings.Contains(lower, "edit was refused") || strings.Contains(lower, "consecutive turns of edit"):
 		state = agent.ConclusionChangeNotApplied

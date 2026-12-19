@@ -52,6 +52,12 @@ const (
 	// instead of taking the offered action. The run stopped before spending
 	// more requests on text that cannot change the task.
 	ConclusionRepetitionStalled = "repetition_stalled"
+	// ConclusionModelLoop means the trajectory repeatedly pursued the same
+	// normalized action strategy or oscillating strategies without meaningful
+	// progress, and the control plane stopped autonomous continuation. It is a
+	// no-progress subtype, deliberately distinct from a capability or provider
+	// outage and from prose-only repetition.
+	ConclusionModelLoop = "model_loop"
 	// ConclusionCapabilityUnavailable means the runtime cannot perform a
 	// capability the objective requires.
 	ConclusionCapabilityUnavailable = "capability_unavailable"

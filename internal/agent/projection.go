@@ -147,6 +147,11 @@ type ProjectionReport struct {
 	// Waiting at the verification boundary is counted by VerificationTurns
 	// instead, so this counter does not close that wait first.
 	NoProgressTurns int `json:"no_progress_turns,omitempty"`
+	// TrajectoryLiveness is the graduated liveness verdict derived from the
+	// same completed turns, normalized strategy identities, repeated failures,
+	// and state/evidence transitions. It is audit/telemetry evidence, never a
+	// second authority path.
+	TrajectoryLiveness *TrajectoryLiveness `json:"trajectory_liveness,omitempty"`
 	// ExplorationTurns is the number of projections spent acquiring pre-action
 	// evidence for a change or execution, across the explore and act stages. It
 	// is the semantic budget that bounds a search which keeps finding something
