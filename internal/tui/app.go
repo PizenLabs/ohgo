@@ -71,6 +71,9 @@ type approvalRequest struct {
 	// destructive boundary differently from a read one.
 	mutating bool
 	answer   chan approvalAnswer
+	// turnDone closes when the turn that asked is cancelled or ends. A queued
+	// request from an ended turn is stale and never shown.
+	turnDone <-chan struct{}
 }
 
 // teaEvent wraps a state-machine event for the Bubble Tea runtime.
@@ -139,6 +142,11 @@ type Program struct {
 	// goroutine and is never touched from the loop goroutines.
 	state State
 
+	// started reports that Bubble Tea owns the state reducer. Chrome
+	// publications from tool and turn goroutines then travel the event
+	// channel instead of mutating state concurrently with Update.
+	started atomic.Bool
+
 	// events carries state-machine events from the loop into the UI.
 	events chan Event
 	// approvals carries approval questions from blocked tools.
@@ -147,6 +155,11 @@ type Program struct {
 	// pending is the approval currently being shown. It is nil when no tool is
 	// blocked, and it is only ever written from the update goroutine.
 	pending *approvalRequest
+	// approvalQueue holds further blocked questions in arrival order. Several
+	// tool calls in one batch request approval concurrently; showing the latest
+	// over the current one would strand the earlier call on an answer channel
+	// no one reads. Owned by the update goroutine like pending.
+	approvalQueue []approvalRequest
 
 	// sessionAllowed records tools the user approved for the whole session
 	// ("Allow for entire session"). It is written from the update goroutine
@@ -251,6 +264,10 @@ type Program struct {
 	// cancelTurn aborts the in-flight turn, if any. Set when a turn starts,
 	// cleared when it ends, guarded by mu for the same reason as history.
 	cancelTurn context.CancelFunc
+	// turnCtx is the context cancelled with cancelTurn. ApprovalFunc selects on
+	// its Done channel so a turn interruption releases a tool blocked on an
+	// approval the UI will no longer answer. Guarded by mu.
+	turnCtx context.Context
 	// turnTerminal is the turn's terminal-transition linearization point.
 	// Cancellation stores CANCELLED; the post-run transition claims OPEN with
 	// a compare-and-swap before it persists COMPLETED. Whichever operation
@@ -1124,19 +1141,20 @@ func (p *Program) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case approvalPrompt:
 		// A tool is now blocked. Record which one so the answer can be routed.
+		// Concurrent tool calls in one batch can each block on approval, so a
+		// question that arrives while another is displayed waits its turn.
 		request := m.request
-		p.pending = &request
-		p.state.Apply(ApprovalAsked{
-			ToolName:        request.toolName,
-			Reason:          request.reason,
-			Capability:      request.capability,
-			Risk:            request.risk,
-			Summary:         request.summary,
-			Action:          request.action,
-			MutationPreview: request.preview,
-			Mutating:        request.mutating,
-			Choices:         approvalChoicesFor(request.toolName),
-		})
+		if approvalStale(request) {
+			return p, p.waitForApproval()
+		}
+		if p.pending != nil {
+			p.approvalQueue = append(p.approvalQueue, request)
+			return p, p.waitForApproval()
+		}
+		if p.answerRemembered(request) {
+			return p, p.waitForApproval()
+		}
+		p.presentApproval(request)
 		return p, p.waitForApproval()
 
 	case tickMsg:
@@ -3115,8 +3133,8 @@ func (p *Program) cancelTurnNow() {
 	cancel := p.cancelTurn
 	p.mu.Unlock()
 
-	if p.pending != nil {
-		p.answer(false, "cancelled")
+	if p.pending != nil || len(p.approvalQueue) > 0 {
+		p.denyApprovals("cancelled")
 	}
 	if cancel != nil {
 		cancel()
@@ -4642,8 +4660,8 @@ func (p *Program) adoptSession(sess *session.Session, opened OpenedSession) {
 	// surface in the session the user just adopted.
 	p.cancelSuggestion()
 	p.state.Apply(SuggestionCleared{})
-	if p.pending != nil {
-		p.answer(false, "superseded by a new session")
+	if p.pending != nil || len(p.approvalQueue) > 0 {
+		p.denyApprovals("superseded by a new session")
 	}
 	p.pendingEscape = ""
 	p.mu.Lock()
@@ -4917,12 +4935,26 @@ func (p *Program) SetAppearanceDetector(detect func() (theme string, ok bool)) {
 // touching the transcript. Safe before Run (applies directly) and usable as
 // documentation for the event path used live.
 func (p *Program) PublishWorkspace(meta WorkspaceUpdated) {
+	if p == nil {
+		return
+	}
+	if p.started.Load() {
+		p.publish(meta)
+		return
+	}
 	p.state.Apply(meta)
 }
 
 // PublishIdentity records the runtime identity facts (user, greeting, git,
 // readiness) without touching the transcript. Safe before Run.
 func (p *Program) PublishIdentity(facts IdentityUpdated) {
+	if p == nil {
+		return
+	}
+	if p.started.Load() {
+		p.publish(facts)
+		return
+	}
 	p.state.Apply(facts)
 }
 
@@ -4954,7 +4986,9 @@ func (p *Program) quitNow() tea.Cmd {
 	p.commitEditing = false
 	p.clearCommitPlan()
 	p.stopCommitRequest(commit.ErrSessionClosed)
-	if p.state.Pending != nil {
+	if p.pending != nil || len(p.approvalQueue) > 0 {
+		p.denyApprovals("denied by user")
+	} else if p.state.Pending != nil {
 		p.answer(false, "denied by user")
 	}
 	// A running escape must not outlive the UI: cancelling the context kills
@@ -5021,6 +5055,7 @@ func (p *Program) answer(approved bool, reason string) (tea.Model, tea.Cmd) {
 		p.pending.answer <- approvalAnswer{approved: approved, reason: reason}
 		p.pending = nil
 		p.state.Apply(ApprovalAnswered{})
+		p.presentNextApproval()
 		return p, nil
 	}
 	// A shell escape awaiting confirmation carries no tool: on approval it
@@ -5127,6 +5162,8 @@ func (p *Program) enterAlternateScroll() func() {
 // terminal's own selection.
 func (p *Program) Run() error {
 	defer p.closeDone()
+	p.started.Store(true)
+	defer p.started.Store(false)
 	release := p.enterAlternateScroll()
 	defer release()
 
@@ -5163,6 +5200,8 @@ func (p *Program) Run() error {
 // is rewritten.
 func (p *Program) RunLive() error {
 	defer p.closeDone()
+	p.started.Store(true)
+	defer p.started.Store(false)
 
 	painter := newLivePainter()
 	p.live = painter
@@ -6293,6 +6332,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 		p.publishCritical(AssistantDone{Seq: seq})
 		p.mu.Lock()
 		p.cancelTurn = nil
+		p.turnCtx = nil
 		p.mu.Unlock()
 	}
 
@@ -6449,6 +6489,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	p.turnTerminal.Store(turnTerminalOpen)
 	p.mu.Lock()
 	p.cancelTurn = cancel
+	p.turnCtx = ctx
 	history := append([]agent.Message(nil), p.history...)
 	// Capture the session this turn belongs to: a /new during the turn must
 	// not let this turn's history or transcript leak into the new session.
@@ -7290,6 +7331,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	// already persisted to that session above.
 	p.mu.Lock()
 	p.cancelTurn = nil
+	p.turnCtx = nil
 	var liveSessID int64
 	if p.session != nil {
 		liveSessID = p.session.ID
@@ -7531,7 +7573,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 		// what the run observed instead of showing only a hard-stop footer.
 		if conclusion == nil && strings.TrimSpace(committedAnswer) == "" &&
 			strings.TrimSpace(rejectedReason) == "" {
-			synthesized := runtimeFinalizationConclusion(reason, turns, proof, taskID, p.state.Status.Workspace)
+			synthesized := runtimeFinalizationConclusion(reason, turns, proof, taskID, activeAuthority)
 			conclusion = &synthesized
 		}
 		p.publishReviewBoundary(seq, reason, reviewIssues, conclusion, proof)
@@ -8427,6 +8469,14 @@ func (p *Program) ApprovalFunc() func(call ai.ToolCall, approval agent.Approval)
 		if p.sessionAllowedFor(call.Name) {
 			return true, ""
 		}
+		// Bind the question to the turn it belongs to. A queued or in-flight
+		// approval must release when the turn is cancelled, even if the UI
+		// never presents or answers this specific request.
+		turnCtx := p.currentTurnCtx()
+		var turnDone <-chan struct{}
+		if turnCtx != nil {
+			turnDone = turnCtx.Done()
+		}
 		answer := make(chan approvalAnswer, 1)
 		mutating := approval.Tier != agent.TierRead
 		capability := strings.TrimSpace(string(approval.Tier))
@@ -8449,18 +8499,117 @@ func (p *Program) ApprovalFunc() func(call ai.ToolCall, approval agent.Approval)
 			// an undeclared tier must never look harmless in the dialog.
 			mutating: mutating,
 			answer:   answer,
+			turnDone: turnDone,
 		}
 		select {
 		case p.approvals <- request:
 		case <-p.done:
 			return false, "session ended"
+		case <-turnDone:
+			return false, "turn cancelled"
 		}
 		select {
 		case reply := <-answer:
 			return reply.approved, reply.reason
 		case <-p.done:
 			return false, "session ended"
+		case <-turnDone:
+			return false, "turn cancelled"
 		}
+	}
+}
+
+// currentTurnCtx returns the in-flight turn context, or nil outside a turn.
+func (p *Program) currentTurnCtx() context.Context {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.turnCtx
+}
+
+// approvalStale reports whether a queued question belongs to an ended turn.
+func approvalStale(request approvalRequest) bool {
+	if request.turnDone == nil {
+		return false
+	}
+	select {
+	case <-request.turnDone:
+		return true
+	default:
+		return false
+	}
+}
+
+// answerRemembered satisfies a queued question whose tool the human already
+// approved for the session, so answering one prompt never re-asks its siblings.
+func (p *Program) answerRemembered(request approvalRequest) bool {
+	if !p.sessionAllowedFor(request.toolName) {
+		return false
+	}
+	deliverApproval(request, true, "")
+	return true
+}
+
+// presentApproval displays one question and records it as the pending answer
+// target. Only the update goroutine calls this.
+func (p *Program) presentApproval(request approvalRequest) {
+	p.pending = &request
+	p.state.Apply(ApprovalAsked{
+		ToolName:        request.toolName,
+		Reason:          request.reason,
+		Capability:      request.capability,
+		Risk:            request.risk,
+		Summary:         request.summary,
+		Action:          request.action,
+		MutationPreview: request.preview,
+		Mutating:        request.mutating,
+		Choices:         approvalChoicesFor(request.toolName),
+	})
+}
+
+// presentNextApproval shows the oldest live queued question, skipping ones
+// whose turn ended or whose tool is already session-approved.
+func (p *Program) presentNextApproval() {
+	for len(p.approvalQueue) > 0 {
+		next := p.approvalQueue[0]
+		p.approvalQueue = p.approvalQueue[1:]
+		if approvalStale(next) {
+			continue
+		}
+		if p.answerRemembered(next) {
+			continue
+		}
+		p.presentApproval(next)
+		return
+	}
+	p.approvalQueue = nil
+}
+
+// denyApprovals refuses the displayed question and every queued sibling.
+// Buffered reply channels mean this never blocks the update goroutine.
+func (p *Program) denyApprovals(reason string) {
+	if p.pending != nil {
+		deliverApproval(*p.pending, false, reason)
+		p.pending = nil
+	}
+	for _, request := range p.approvalQueue {
+		deliverApproval(request, false, reason)
+	}
+	p.approvalQueue = nil
+	p.state.Apply(ApprovalAnswered{})
+}
+
+// deliverApproval sends one decision without blocking the UI when the tool
+// already gave up on its buffered reply channel.
+func deliverApproval(request approvalRequest, approved bool, reason string) {
+	if request.answer == nil {
+		return
+	}
+	select {
+	case request.answer <- approvalAnswer{approved: approved, reason: reason}:
+	default:
 	}
 }
 
