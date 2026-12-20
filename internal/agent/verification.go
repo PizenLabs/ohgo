@@ -332,6 +332,12 @@ type VerificationEvidence struct {
 	CandidateID string `json:"candidateId,omitempty"`
 	// Reference is the reference artifact the binding was made against.
 	Reference string `json:"reference,omitempty"`
+	// SourceHash is the source-workspace identity the runtime captured when
+	// the check passed, when a journal provided one. It is the verification
+	// receipt: a later state with the same source hash is still the state this
+	// check observed, even if an arbitrary execution or build output changed
+	// in between.
+	SourceHash string `json:"sourceHash,omitempty"`
 }
 
 // EffectiveClass returns Class, or VerificationStatic when the field is unset.

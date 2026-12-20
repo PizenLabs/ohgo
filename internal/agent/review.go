@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"sort"
@@ -178,12 +179,18 @@ func (l *Loop) answerReviewReason(turns []Turn) string {
 // verificationOutstandingReason reports a repository change the last successful
 // check did not cover. It is empty for an informational run, when nothing
 // changed, or when a later check established the changed tree.
-func (l *Loop) verificationOutstandingReason(turns []Turn) string {
+func (l *Loop) verificationOutstandingReason(ctx context.Context, turns []Turn) string {
 	if l == nil || l.cfg.Grounding == nil || !l.cfg.Grounding.MutationIntent {
 		return ""
 	}
 	mutated, verified := CompletionEvidence(turns, true)
 	if !mutated || verified {
+		return ""
+	}
+	if l.receiptCurrent(ctx, turns) {
+		// The last passing check observed this exact source state. A trailing
+		// arbitrary execution or a build output rewrite changed no source file,
+		// so re-running the check would repeat work without adding proof.
 		return ""
 	}
 	reason := "a repository change followed the last successful verification"
@@ -201,14 +208,49 @@ func (l *Loop) verificationOutstandingReason(turns []Turn) string {
 	return reason + "; re-run the check that covers the changed target"
 }
 
+// receiptCurrent reports that the last passing check recorded a source
+// receipt equal to the workspace's current source identity.
+//
+// It is the receipt half of verification invalidation: position alone cannot
+// tell whether an unrecognized execution changed the source files, so the
+// review asks the journal for the current identity. Equality proves the check
+// still covers the state; a failed or absent identity falls back to the
+// conservative positional rule.
+func (l *Loop) receiptCurrent(ctx context.Context, turns []Turn) bool {
+	if l == nil || l.cfg.Journal == nil {
+		return false
+	}
+	identifier, ok := l.cfg.Journal.(SourceIdentifier)
+	if !ok {
+		return false
+	}
+	receipt := ""
+	for _, record := range scanCompletionEvidence(turns, true, false).verifications {
+		if record.evidence != nil && record.evidence.SourceHash != "" {
+			receipt = record.evidence.SourceHash
+		}
+	}
+	if receipt == "" {
+		receipt = l.VerifiedTree()
+	}
+	if receipt == "" {
+		return false
+	}
+	current, err := identifier.SourceIdentity(ctx)
+	if err != nil || current == "" {
+		return false
+	}
+	return current == receipt
+}
+
 // verificationContinuationDirective renders the one bounded re-verification
 // request. An empty host directive disables the nudge rather than inventing
 // wording at the call site.
-func (l *Loop) verificationContinuationDirective(turns []Turn) string {
+func (l *Loop) verificationContinuationDirective(ctx context.Context, turns []Turn) string {
 	if l == nil {
 		return ""
 	}
-	reason := l.verificationOutstandingReason(turns)
+	reason := l.verificationOutstandingReason(ctx, turns)
 	if reason == "" {
 		return ""
 	}

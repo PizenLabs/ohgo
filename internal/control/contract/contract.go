@@ -8,6 +8,8 @@
 // whether an action is permitted.
 package contract
 
+import "strings"
+
 // ObjectiveKind is the completion contract a request implies.
 //
 // It is deliberately coarser than routing intent: routing asks which authority
@@ -343,6 +345,47 @@ type VerificationRequirement struct {
 	Observation Observation `json:"observation,omitempty"`
 }
 
+// AcceptanceKind names how an inferred acceptance condition is proved.
+type AcceptanceKind string
+
+// Inferred acceptance condition kinds.
+const (
+	// AcceptanceContains requires the named literal value to appear in at
+	// least one source file the run changed.
+	AcceptanceContains AcceptanceKind = "contains"
+)
+
+// AcceptanceRequirement is one concrete acceptance condition inferred from a
+// well-defined request that named no file target or behavioural check.
+//
+// It is the minimal default contract: completion must observe the artifact the
+// user supplied (for example the exact link URL) in the changed source, in
+// addition to a successful check after the change. It never names a path or
+// grants authority; a truly ambiguous request still leaves Ambiguous set.
+type AcceptanceRequirement struct {
+	// Kind is how the value is proved.
+	Kind AcceptanceKind `json:"kind,omitempty"`
+	// Value is the exact literal from the request.
+	Value string `json:"value,omitempty"`
+	// Label is the user's name for the artifact ("discord"), used in review
+	// and acceptance-ledger wording. It is descriptive, never a target.
+	Label string `json:"label,omitempty"`
+}
+
+// Describe names the requirement in user-facing evidence terms.
+func (r AcceptanceRequirement) Describe() string {
+	label := strings.TrimSpace(r.Label)
+	value := strings.TrimSpace(r.Value)
+	switch {
+	case label != "" && value != "":
+		return label + " (" + value + ")"
+	case value != "":
+		return value
+	default:
+		return label
+	}
+}
+
 // EffectiveCheck returns Check, or CheckAny when the field is unset.
 func (r VerificationRequirement) EffectiveCheck() VerificationCheck {
 	if r.Check == "" {
@@ -383,6 +426,13 @@ type IntentContract struct {
 	// a named check ("fix the failing tests"), so no explicit target is needed
 	// to assess alignment.
 	BehavioralObjective bool
+	// Acceptance lists the minimal concrete acceptance conditions inferred from
+	// a well-defined request that named no file target or behavioural check
+	// (for example "add discord with link: https://…": the changed source must
+	// contain that URL). It is populated only together with BehavioralObjective
+	// and never replaces a named check or target. Empty means no inference
+	// applied.
+	Acceptance []AcceptanceRequirement `json:"acceptance,omitempty"`
 	// Ambiguous reports that a mutation objective has no verifiable target and
 	// no behavioural success condition. It is the only field that downgrades a
 	// run before any execution happens; it never grants anything.
@@ -504,6 +554,7 @@ func (c IntentContract) InformationalPhase() IntentContract {
 	phase.ExecutionMode = ExecutionCommand
 	phase.Verification = nil
 	phase.BehavioralObjective = false
+	phase.Acceptance = nil
 	phase.Ambiguous = false
 	phase.DiagnosisRequired = false
 	phase.BaselineRequired = false

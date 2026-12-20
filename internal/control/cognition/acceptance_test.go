@@ -177,3 +177,113 @@ func TestRuntimeStateNamesThePendingBrowserAssertion(t *testing.T) {
 		}
 	}
 }
+
+// A well-defined link addition gets a concrete acceptance criterion from the
+// inferred contract. The ledger names the exact artifact still missing instead
+// of asking the user to invent an observable behavior.
+func TestAcceptanceLedgerNamesInferredLinkArtifact(t *testing.T) {
+	const link = "https://discord.gg/7T9tG2RF9"
+	shape := BuildShape(workspace.BuildIntentContract("add discord with link: "+link), ShapeParams{Authority: "build"})
+	if shape.ContractAmbiguous {
+		t.Fatalf("shape = ambiguous, want an inferred acceptance contract: %+v", shape.ContractIssues)
+	}
+	if len(shape.Acceptance) != 1 {
+		t.Fatalf("shape acceptance = %+v, want one inferred requirement", shape.Acceptance)
+	}
+	key := "acceptance:" + string(contract.AcceptanceContains) + ":" + link
+	execution := ExecutionState{
+		Mutated:          true,
+		LastMutation:     2,
+		FirstMutation:    2,
+		LastVerification: 3,
+		LastExecution:    -1,
+		MutatedPaths:     []string{"components/SiteChrome.tsx"},
+	}
+
+	pending := AcceptanceLedger(shape, execution, NewEvidenceState())
+	criterion, ok := criterionByKey(pending, key)
+	if !ok {
+		t.Fatalf("ledger has no inferred acceptance criterion: %+v", pending)
+	}
+	if criterion.Status != ProofPending || !strings.Contains(criterion.Next, "include") {
+		t.Fatalf("pending acceptance criterion = %+v, want the missing artifact named", criterion)
+	}
+	if strings.Contains(criterion.Next, "ask the user") {
+		t.Fatalf("inferred acceptance criterion asks the user: %+v", criterion)
+	}
+
+	evidence := NewEvidenceState()
+	evidence.Items = append(evidence.Items, EvidenceItem{
+		ID:         "mutation:components/SiteChrome.tsx",
+		Status:     StatusKnown,
+		Provenance: ProvenanceObservation,
+		Summary:    "changed components/SiteChrome.tsx",
+		Value:      "+<a href=\"" + link + "\">Discord</a>",
+		Source:     Source{Tool: "edit", Path: "components/SiteChrome.tsx"},
+		Seq:        2,
+	})
+	satisfied := AcceptanceLedger(shape, execution, evidence)
+	criterion, ok = criterionByKey(satisfied, key)
+	if !ok || criterion.Status != ProofSatisfied {
+		t.Fatalf("satisfied acceptance criterion = %+v, want the mutation diff to close it", criterion)
+	}
+	if !strings.Contains(criterion.Evidence, "components/SiteChrome.tsx") || !strings.Contains(criterion.Evidence, link) {
+		t.Fatalf("acceptance evidence = %q, want the changed path and link", criterion.Evidence)
+	}
+}
+
+// A link supplied as the artifact to add is input data, not an external
+// observation requirement. Requiring web_fetch for it blocked the change when
+// the fetch returned nothing and spent tokens fetching content the request
+// already supplied.
+func TestInferredAcceptanceURLIsInputArtifactNotExternalKnowledge(t *testing.T) {
+	const link = "https://discord.gg/7T9tG2RF9"
+	intent := workspace.BuildIntentContract("add discord with link: " + link)
+	if len(intent.Acceptance) != 1 || intent.Acceptance[0].Value != link {
+		t.Fatalf("contract = %+v, want an inferred link acceptance", intent)
+	}
+	shape := BuildShape(intent, ShapeParams{Authority: "build"})
+	if shape.External.Required {
+		t.Fatalf("external = %+v, want the supplied link treated as an input artifact", shape.External)
+	}
+	for _, need := range shape.RequiredKnowledge {
+		if need.Key == "external_observation" {
+			t.Fatalf("required knowledge = %+v, want no external observation for an input artifact", shape.RequiredKnowledge)
+		}
+	}
+}
+
+// An observation cue before the URL still asks for external knowledge even
+// when the URL is also embedded in the change. The two requirements are
+// separate: the artifact is known, the page content is not.
+func TestObservationCueBeforeAcceptedLinkStillRequiresExternalKnowledge(t *testing.T) {
+	const link = "https://example.com/status"
+	intent := workspace.BuildIntentContract("read " + link + " and add a link to it in the footer")
+	if len(intent.Acceptance) == 0 {
+		t.Fatalf("contract = %+v, want the link artifact inferred", intent)
+	}
+	shape := BuildShape(intent, ShapeParams{Authority: "build"})
+	if !shape.External.Required {
+		t.Fatal("a URL under an observation cue must still require external knowledge")
+	}
+}
+
+// A link supplied as the artifact is input data even when the request names
+// its target file, which is exactly when inferred acceptance is not created.
+func TestTargetedLinkAdditionDoesNotRequireExternalKnowledge(t *testing.T) {
+	intent := workspace.BuildIntentContract("add discord link to README.md: https://discord.gg/7T9tG2RF9")
+	shape := BuildShape(intent, ShapeParams{Authority: "build"})
+	if shape.External.Required {
+		t.Fatalf("external = %+v, want the supplied link treated as an input artifact for a targeted addition", shape.External)
+	}
+}
+
+// A URL with no artifact vocabulary remains external knowledge even when it
+// appears inside a mutation request.
+func TestReferenceOnlyURLStillRequiresExternalKnowledge(t *testing.T) {
+	intent := workspace.BuildIntentContract("fix the bug mentioned at https://example.com/issue/12")
+	shape := BuildShape(intent, ShapeParams{Authority: "build"})
+	if !shape.External.Required {
+		t.Fatalf("external = %+v, want a reference-only URL to remain an external requirement", shape.External)
+	}
+}

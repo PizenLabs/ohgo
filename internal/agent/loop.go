@@ -918,6 +918,13 @@ func (l *Loop) markVerification(ctx context.Context, edit *runEdit, outcomes []T
 	l.mutationMu.Lock()
 	l.lastVerifiedTree = identity
 	l.mutationMu.Unlock()
+	// Carry the receipt on the verification evidence so a later observation
+	// can prove this check still covers the source state. The evidence is a
+	// pointer shared with the recorded turn outcome, so the stamp survives
+	// history compaction that keeps the turn's verification record.
+	if evidence := outcomes[lastCheck].Result.Verification; evidence != nil {
+		evidence.SourceHash = identity
+	}
 }
 
 // LastMutation returns the mutation evidence published by the most recent run.
@@ -1880,7 +1887,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// cannot be published as complete. A second trailing edit is not
 		// nudged again.
 		if verificationNudges < maxVerificationNudges && len(turns) < l.cfg.MaxTurns {
-			if directive := l.verificationContinuationDirective(turns); directive != "" {
+			if directive := l.verificationContinuationDirective(ctx, turns); directive != "" {
 				verificationNudges++
 				if haveDraft {
 					draft.State = AnswerDraftSuperseded

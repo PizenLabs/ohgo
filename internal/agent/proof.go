@@ -122,6 +122,25 @@ func unattributedBehaviorProof(proof Proof) Proof {
 	return proof
 }
 
+// unverifiedAcceptanceProof downgrades a proof whose inferred acceptance
+// artifact was not observed in the changed source. The change is still
+// implemented, but the check did not establish the artifact the request
+// supplied, so the behavior-verified claim is unavailable.
+func unverifiedAcceptanceProof(proof Proof) Proof {
+	if proof.Tier == ProofBehaviorVerified || proof.Tier == ProofVisualVerified {
+		proof.Tier = ProofImplemented
+	}
+	proof.BehaviorVerified = false
+	proof.VisualVerified = false
+	for _, item := range proof.Missing {
+		if item == "requested artifact" {
+			return proof
+		}
+	}
+	proof.Missing = append(proof.Missing, "requested artifact")
+	return proof
+}
+
 // assessProof derives the proof tier from the same evidence scan completion
 // uses. It reads observations, never model prose.
 func assessProof(intent contract.IntentContract, turns []Turn, evidence completionEvidence, answer string, priorChange bool) Proof {

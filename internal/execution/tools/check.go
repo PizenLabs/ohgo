@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
@@ -39,6 +40,14 @@ type CheckTool struct {
 	Now func() time.Time
 
 	run checkRunner
+
+	// mu guards brokenScripts. A package script that failed because the
+	// installed tool rejected its command line is remembered for this
+	// workspace so later plans skip it instead of re-running a futile command
+	// on every check. The key includes the script body, so editing the
+	// manifest re-enables it.
+	mu            sync.Mutex
+	brokenScripts map[string]string
 }
 
 // Check bounds.
@@ -131,9 +140,12 @@ func NewCheckTool(source *StructuralSource) *CheckTool {
 		"Discover and run the repository's own checks: tests, static analysis, "+
 			"and build. mode=discover (default) reads manifests and test inventory "+
 			"and returns the exact commands without executing anything. mode=run "+
-			"executes only the selected checks (default test) and returns their "+
+			"executes only the selected checks (default test; when no test command "+
+			"exists it falls back to the static-plus-build tier) and returns their "+
 			"status, exit code, parsed counts, bounded output, and verification "+
-			"evidence. Commands come from go.mod, package.json, Cargo.toml, "+
+			"evidence. A package script that failed because the installed tool "+
+			"rejected its command line is skipped in later plans until the script "+
+			"changes. Commands come from go.mod, package.json, Cargo.toml, "+
 			"pyproject/requirements, Maven/Gradle, Gemfile, or dotnet manifests; "+
 			"the tool never guesses a whole-suite run for an unknown ecosystem. "+
 			"A failed check is an observed failure, not a missing observation. "+
@@ -195,7 +207,7 @@ func (t *CheckTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 		return requestError(agent.ToolFailureInvalidArgument,
 			"unsupported mode %q; nothing executed. Valid modes: discover, run.", mode)
 	}
-	kinds, err := checkKindsArg(args, mode)
+	kinds, explicit, err := checkKindsArg(args, mode)
 	if err != nil {
 		return requestError(agent.ToolFailureInvalidArgument, "%v; nothing executed.", err)
 	}
@@ -231,6 +243,21 @@ func (t *CheckTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 			FailureClass: agent.ToolFailureExecutionFailed}
 	}
 	plan := buildCheckPlan(t.Root, inventory, scope, kinds)
+	plan = t.applyBrokenScripts(plan)
+	if mode == "run" && !explicit && len(plan.Commands) == 0 {
+		// Tiered default: the test tier is the strongest automatic check. A
+		// repository without a usable test command falls back to the cheap
+		// static-plus-build tier (a typecheck/lint and a build) instead of
+		// returning NOT_RUN while a supported check exists.
+		fallback := buildCheckPlan(t.Root, inventory, scope, map[checkKind]bool{
+			checkStatic: true, checkBuild: true,
+		})
+		fallback = t.applyBrokenScripts(fallback)
+		if len(fallback.Commands) > 0 {
+			fallback.Notes = append([]string{"test tier unavailable; static and build checks selected"}, fallback.Notes...)
+			plan = fallback
+		}
+	}
 	if mode == "discover" {
 		return checkDiscoveryResult(plan)
 	}
@@ -251,11 +278,12 @@ func (t *CheckTool) inventory(ctx context.Context) (ast.Inventory, error) {
 
 // checkKindsArg resolves the selected check kinds. Discovery defaults to all;
 // execution defaults to test only, because a routine question must not pay for
-// a full build and static-analysis sweep.
-func checkKindsArg(args map[string]any, mode string) (map[checkKind]bool, error) {
+// a full build and static-analysis sweep. explicit reports whether the caller
+// named the kinds, so default execution can use the tiered fallback.
+func checkKindsArg(args map[string]any, mode string) (map[checkKind]bool, bool, error) {
 	values, err := stringSliceArg(args, "checks")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	out := map[checkKind]bool{}
 	if len(values) == 0 {
@@ -264,10 +292,10 @@ func checkKindsArg(args map[string]any, mode string) (map[checkKind]bool, error)
 		} else {
 			out[checkTest] = true
 		}
-		return out, nil
+		return out, false, nil
 	}
 	if len(values) > 3 {
-		return nil, fmt.Errorf("argument \"checks\" has %d entries, maximum 3", len(values))
+		return nil, false, fmt.Errorf("argument \"checks\" has %d entries, maximum 3", len(values))
 	}
 	for _, value := range values {
 		switch checkKind(strings.ToLower(strings.TrimSpace(value))) {
@@ -278,10 +306,10 @@ func checkKindsArg(args map[string]any, mode string) (map[checkKind]bool, error)
 		case checkBuild:
 			out[checkBuild] = true
 		default:
-			return nil, fmt.Errorf("unsupported check %q; use test, static, or build", value)
+			return nil, false, fmt.Errorf("unsupported check %q; use test, static, or build", value)
 		}
 	}
-	return out, nil
+	return out, true, nil
 }
 
 // checkScope is the validated path selector.
@@ -573,17 +601,96 @@ func nodeCheckCommands(root string, paths, dirs map[string]bool, scope *checkSco
 		notes = append(notes, "package.json has no test script and no known test runner dependency")
 	}
 	addScript(checkBuild, "node build", "build")
-	if _, ok := manifest.Scripts["lint"]; ok {
-		addScript(checkStatic, "node lint", "lint")
-	} else if _, ok := manifest.Scripts["typecheck"]; ok {
+	_, hasLint := manifest.Scripts["lint"]
+	if _, hasTypecheck := manifest.Scripts["typecheck"]; hasTypecheck {
 		addScript(checkStatic, "node typecheck", "typecheck")
-	} else if paths["tsconfig.json"] {
+	} else if paths["tsconfig.json"] &&
+		(!hasLint || manifest.Dependencies["typescript"] != "" || manifest.DevDependencies["typescript"] != "") {
+		// A TypeScript project gets the compiler's own check in every plan:
+		// typecheck and lint observe different failures, and a lint script the
+		// installed tool cannot run must not leave the project with no static
+		// check. Requiring a declared TypeScript dependency when lint exists
+		// avoids a package-manager fetch for a project that did not install it.
 		out = append(out, checkCommand{kind: checkStatic, name: "tsc", argv: nodeExecArgv(manager, "tsc", "--noEmit"), dir: root, scope: "workspace"})
+	}
+	if hasLint {
+		addScript(checkStatic, "node lint", "lint")
 	}
 	if usedScript {
 		notes = append(notes, "package.json may run pre/post lifecycle scripts; only the named script was inspected")
 	}
 	return out, notes
+}
+
+// brokenScriptPatterns identify a package script whose own command line the
+// installed tool cannot interpret, as opposed to the project's code failing a
+// check. Matching is anchored to a line start so a test printing the phrase
+// cannot mark its suite broken; kind test is excluded by the caller for the
+// same reason.
+var brokenScriptPatterns = []struct {
+	pattern *regexp.Regexp
+	reason  string
+}{
+	{regexp.MustCompile(`(?im)^\s*(?:error:\s*)?invalid project directory provided`), "the tool rejected an argument as a project directory"},
+	{regexp.MustCompile(`(?im)^\s*(?:error:\s*)?unknown (?:command|subcommand)\b`), "the installed tool does not support the script's subcommand"},
+	{regexp.MustCompile(`(?im)^\s*missing script:\s*\S+`), "the package manager has no such script"},
+}
+
+// brokenScriptReason reports why a failed command means its package script is
+// broken under the installed tool. An empty result is an ordinary failing
+// check.
+func brokenScriptReason(command checkCommand, output string) string {
+	if command.script == "" || command.kind == checkTest {
+		return ""
+	}
+	for _, marker := range brokenScriptPatterns {
+		if marker.pattern.MatchString(output) {
+			return marker.reason
+		}
+	}
+	return ""
+}
+
+// scriptKey identifies a package-manager script by working directory, command
+// line, and disclosed script body. Editing the manifest script changes the
+// key and re-enables it.
+func scriptKey(command checkCommand) string {
+	return command.dir + "\x00" + strings.Join(command.argv, "\x00") + "\x00" + command.script
+}
+
+// noteBrokenScript records a package script whose invocation failed as a
+// broken command, so later plans skip it.
+func (t *CheckTool) noteBrokenScript(command checkCommand, reason string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.brokenScripts == nil {
+		t.brokenScripts = map[string]string{}
+	}
+	t.brokenScripts[scriptKey(command)] = reason
+}
+
+// applyBrokenScripts removes commands whose package script previously failed
+// as a broken invocation and records why they were skipped.
+func (t *CheckTool) applyBrokenScripts(plan checkPlan) checkPlan {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.brokenScripts) == 0 || len(plan.Commands) == 0 {
+		return plan
+	}
+	kept := plan.Commands[:0]
+	for _, command := range plan.Commands {
+		if command.script != "" {
+			if reason, broken := t.brokenScripts[scriptKey(command)]; broken {
+				plan.Notes = appendUnique(plan.Notes,
+					fmt.Sprintf("%s %s was skipped: the script failed earlier as a broken invocation (%s); change the package.json script to re-enable it",
+						command.kind, command.String(), reason))
+				continue
+			}
+		}
+		kept = append(kept, command)
+	}
+	plan.Commands = kept
+	return plan
 }
 
 // nodeScriptUnsafe lists command shapes that must not run as an unreviewed
@@ -819,8 +926,12 @@ func checkDiscoveryResult(plan checkPlan) agent.Result {
 
 func (t *CheckTool) runPlan(ctx agent.Context, plan checkPlan, timeout time.Duration) agent.Result {
 	if len(plan.Commands) == 0 {
+		text := "checks: NOT_RUN (no supported command was discovered)"
+		for _, note := range plan.Notes {
+			text += "\nnote: " + note
+		}
 		return agent.Result{
-			Text:    "checks: NOT_RUN (no supported command was discovered)",
+			Text:    text,
 			Details: map[string]any{"status": "NOT_RUN", "mode": "run", "ecosystems": plan.Ecosystems, "notes": plan.Notes},
 			Useless: true,
 		}
@@ -884,6 +995,11 @@ func (t *CheckTool) runPlan(ctx agent.Context, plan checkPlan, timeout time.Dura
 			result.Status, result.Counts = classifyCheck(command.kind, execution.exitCode, execution.output)
 		}
 		result.Output, result.Truncated = tailCheckOutput(execution.output, checkDisplayBytes)
+		if result.Status == "FAIL" && result.Executed && !result.TimedOut {
+			if reason := brokenScriptReason(command, result.Output); reason != "" {
+				t.noteBrokenScript(command, reason)
+			}
+		}
 		if result.Status == "PASS" ||
 			(result.Status == "FAIL" && result.Executed && !result.TimedOut && result.ExitCode > 0) {
 			// A failing check is a diagnosis of the command's target, not a

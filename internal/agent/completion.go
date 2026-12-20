@@ -1076,9 +1076,17 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	if delegated && strings.TrimSpace(answer) == "" {
 		return needsReview("the delegated run ended without a report; evaluate the child result before completing")
 	}
+	// A journal receipt proves the final source state is the one a passing
+	// check observed: VerifiedTree is the source identity captured at that
+	// check and FinalTree the run-end source identity. Equality is state
+	// evidence, so an opaque execution or a build-output rewrite after the
+	// check does not reopen the verification obligation.
+	receiptCurrent := input.Mutations.Captured && input.Mutations.VerifiedTree != "" &&
+		input.Mutations.VerifiedTree == input.Mutations.FinalTree
 	verificationOutstanding := (evidence.lastVerification < evidence.lastPotentialMutation ||
 		(effective.Kind == contract.ObjectiveExecution && len(effective.Verification) > 0 &&
-			evidence.lastVerification < 0)) && !diagnosticConclusion && !delegated
+			evidence.lastVerification < 0)) && !diagnosticConclusion && !delegated &&
+		!receiptCurrent
 	if verificationOutstanding {
 		if limited == "" {
 			after := evidence.lastPotentialMutation
@@ -1103,15 +1111,12 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 		limited = ""
 	}
 	if input.Mutations.Captured && evidence.lastVerification >= 0 && !delegated &&
-		evidence.lastAmbiguousExecution > evidence.lastVerification {
-		// A write-capable execution ran after the check. The journal's net diff
-		// cannot order a change against the check, so the only proof is the
-		// workspace identity: the run must have ended in exactly the state the
-		// check observed. An unpinned identity is not that proof.
-		if input.Mutations.VerifiedTree == "" ||
-			input.Mutations.VerifiedTree != input.Mutations.FinalTree {
-			return needsReview("a write-capable execution ran after the last successful check and the workspace is not the checked state; run the check again")
-		}
+		evidence.lastAmbiguousExecution > evidence.lastVerification &&
+		!receiptCurrent {
+		// A write-capable execution ran after the check and its source receipt
+		// does not match the run-end state. An unpinned identity is not proof
+		// that the source files are still the checked state.
+		return needsReview("a write-capable execution ran after the last successful check and the workspace is not the checked state; run the check again")
 	}
 	if effective.Kind != contract.ObjectiveMutation && evidence.mutated && !delegated {
 		// The phase contract must not hide a change the request did not ask
@@ -1127,6 +1132,7 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	observedPaths := ObservedMutationPathsWithProvenance(root, input.Turns, input.Snapshot, input.Mutations)
 	resolvedTargets := ResolveAbsentNamedTargets(input.Snapshot, observedPaths)
 	scoped := WithResolvedTargetScope(effective, resolvedTargets)
+	acceptance := AssessAcceptance(scoped.Acceptance, root, observedPaths)
 
 	var structural StructuralEvidence
 	if effective.Kind == contract.ObjectiveMutation && len(effective.Targets) > 0 {
@@ -1199,6 +1205,9 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	if !behavioral.Satisfied && limited == "" {
 		reasons = append(reasons, behavioral.Detail)
 	}
+	if !acceptance.Satisfied {
+		reasons = append(reasons, acceptance.Detail)
+	}
 	if effective.Ambiguous && limited == "" {
 		detail := "the request does not name a verifiable target or behavioural check"
 		if len(effective.Issues) > 0 {
@@ -1232,6 +1241,13 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 		// exact contradiction the completion verdict refuses: a check that
 		// proves some behavior ran, presented as proof of the change.
 		proof = unattributedBehaviorProof(proof)
+	}
+	if !acceptance.Satisfied {
+		// The requested concrete artifact (for example the exact link URL) was
+		// not observed in the changed source. The change may be implemented,
+		// but the check that ran did not confirm the artifact the request
+		// supplied.
+		proof = unverifiedAcceptanceProof(proof)
 	}
 	if last.Answer == AnswerRejected {
 		// The publication gate refused the final candidate. A completed

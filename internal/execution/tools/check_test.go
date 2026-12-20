@@ -413,3 +413,130 @@ func TestCheckToolPlansPytestForPythonTestDirectory(t *testing.T) {
 		}
 	}
 }
+
+// A package script the installed tool rejects as a broken command is
+// remembered at the workspace level: the first run executes and reports the
+// failure, later plans skip it instead of re-running a futile command on every
+// check.
+func TestCheckToolSkipsBrokenScriptAfterFirstFailure(t *testing.T) {
+	root := symbolsFixture(t, map[string]string{
+		"package.json": `{"scripts": {"lint": "next lint", "build": "next build"}}`,
+		"src/app.ts":   "export const app = 1;\n",
+	})
+	tool := NewCheckTool(NewStructuralSource(root))
+	var ran []string
+	tool.run = func(_ context.Context, command checkCommand, _ time.Duration) checkExecution {
+		ran = append(ran, command.name)
+		if command.kind == checkStatic {
+			return checkExecution{
+				exitCode: 1,
+				output:   "> ohgo-agent@1.0.0 lint\n> next lint\n\nInvalid project directory provided, no such directory: /tmp/site/lint\n",
+			}
+		}
+		return checkExecution{exitCode: 0}
+	}
+	args := map[string]any{"mode": "run", "checks": []any{"static", "build"}}
+	first := tool.Execute(testContext(), args)
+	if !first.IsError {
+		t.Fatalf("first run = %s, want the observed broken-script failure", first.Text)
+	}
+	if len(ran) != 2 {
+		t.Fatalf("first run executed %v, want both the lint script and the build", ran)
+	}
+
+	ran = ran[:0]
+	second := tool.Execute(testContext(), args)
+	if second.IsError {
+		t.Fatalf("second run = %s, want PASS after skipping the broken lint script", second.Text)
+	}
+	if len(ran) != 1 || ran[0] != "node build" {
+		t.Fatalf("second run executed %v, want only node build", ran)
+	}
+	if !strings.Contains(second.Text, "was skipped") || !strings.Contains(second.Text, "broken invocation") {
+		t.Fatalf("second run did not disclose the skipped broken script:\n%s", second.Text)
+	}
+}
+
+// A failed test suite that merely prints "unknown command" is a project
+// failure, not a broken package script; the test kind must never be cached as
+// broken.
+func TestCheckToolDoesNotCacheFailingTestScriptAsBroken(t *testing.T) {
+	root := symbolsFixture(t, map[string]string{
+		"package.json": `{"scripts": {"test": "vitest run"}}`,
+		"src/app.ts":   "export const app = 1;\n",
+	})
+	tool := NewCheckTool(NewStructuralSource(root))
+	calls := 0
+	tool.run = func(context.Context, checkCommand, time.Duration) checkExecution {
+		calls++
+		return checkExecution{exitCode: 1, output: "FAIL src/cli.test.ts\nunknown command: frobnicate\n"}
+	}
+	args := map[string]any{"mode": "run", "checks": []any{"test"}}
+	tool.Execute(testContext(), args)
+	tool.Execute(testContext(), args)
+	if calls != 2 {
+		t.Fatalf("test script ran %d times, want 2: a failing suite is not a broken script", calls)
+	}
+}
+
+// A TypeScript project plans the compiler's own check alongside a lint script.
+// Lint and typecheck observe different failures, and a broken lint script must
+// not leave the change with no static check.
+func TestCheckToolPlansTypecheckBesideLintScript(t *testing.T) {
+	root := symbolsFixture(t, map[string]string{
+		"package.json":  `{"scripts": {"lint": "eslint ."}, "devDependencies": {"typescript": "^5.0.0"}}`,
+		"tsconfig.json": `{"compilerOptions": {}}`,
+		"src/app.ts":    "export const app = 1;\n",
+	})
+	tool := NewCheckTool(NewStructuralSource(root))
+	result := tool.Execute(testContext(), map[string]any{"mode": "discover"})
+	if result.IsError {
+		t.Fatalf("discover: %s", result.Text)
+	}
+	for _, want := range []string{"npm run lint", "npm exec -- tsc --noEmit"} {
+		if !strings.Contains(result.Text, want) {
+			t.Fatalf("plan = %s\nmissing %q", result.Text, want)
+		}
+	}
+}
+
+// Without explicit checks, run mode defaults to the test tier. A repository
+// without a usable test command falls back to the static-plus-build tier
+// instead of reporting NOT_RUN while supported checks exist.
+func TestCheckToolDefaultRunFallsBackToStaticAndBuildTier(t *testing.T) {
+	root := symbolsFixture(t, map[string]string{
+		"package.json":  `{"scripts": {"lint": "eslint .", "build": "vite build"}, "devDependencies": {"typescript": "^5.0.0"}}`,
+		"tsconfig.json": `{"compilerOptions": {}}`,
+		"src/app.ts":    "export const app = 1;\n",
+	})
+	tool := NewCheckTool(NewStructuralSource(root))
+	var ran []checkKind
+	tool.run = func(_ context.Context, command checkCommand, _ time.Duration) checkExecution {
+		ran = append(ran, command.kind)
+		return checkExecution{exitCode: 0}
+	}
+	result := tool.Execute(testContext(), map[string]any{"mode": "run"})
+	if result.IsError {
+		t.Fatalf("run: %s", result.Text)
+	}
+	if !result.Verifies {
+		t.Fatalf("a passing tiered check produced no verification evidence:\n%s", result.Text)
+	}
+	var sawStatic, sawBuild, sawTest bool
+	for _, kind := range ran {
+		switch kind {
+		case checkStatic:
+			sawStatic = true
+		case checkBuild:
+			sawBuild = true
+		case checkTest:
+			sawTest = true
+		}
+	}
+	if !sawStatic || !sawBuild || sawTest {
+		t.Fatalf("default run executed kinds %v, want the static+build fallback tier", ran)
+	}
+	if !strings.Contains(result.Text, "test tier unavailable") {
+		t.Fatalf("tier fallback was not disclosed:\n%s", result.Text)
+	}
+}
