@@ -32,6 +32,9 @@ Two rules frame everything below:
 | `credentials.json` | provider API keys, `0600`, atomic write | `creds` | machine; authoritative; never in git |
 | `sessions.db` (+ `-wal`, `-shm`) | SQLite session store: sessions, messages, artifacts | `session` | machine; authoritative; survives every project |
 | `cache/<provider>-models.json` | provider/model discovery rosters, `schema_version`-stamped | `catalog` | machine; **derived**, rebuildable |
+| `cache/structural/` | structural analysis result cache keyed by schema, analyzer, snapshot, and request | `structural` | machine; **derived**, disposable |
+| `cache/retrieval/retrieval-index.gob` | persisted Okapi BM25 index stamped with schema, root, and options | `retrieval` | machine; **derived**, disposable; reconciled against the snapshot |
+| `recovery/<hash>/recovery.db` | per-repository undo/redo edit history (SQLite), keyed by repository identity | `recovery` | machine; authoritative for edit history; survives project deletion |
 | `history` | prompt history (project and machine scopes), commands excluded; holds the full text of every submitted prompt, including offloaded ones | `history` | machine; durable recall, best-effort writes |
 | `experience/global.json` | cross-project execution experience, versioned and bounded; written only by an explicit validated `PromoteToGlobal` | `experience` | machine; advisory; never authority or evidence |
 | `update.json` | latest observed release, provenance, ETag, last error, TTL timestamps; `0600`, atomic | `update` | machine; **derived**, rebuildable, never authority |
@@ -53,6 +56,7 @@ function.
 | `task.md` | human- and model-readable task projection | `task` | project; projection only; never authoritative over `progress.json` |
 | `tasks/<id>.json` | detached task archive, including its context | `task` | project; durable until resumed, cancelled, or deleted by the human |
 | `experience.json` | bounded, versioned execution experience: incidents, lessons, candidates, validation, promotion, contradiction, retirement | `experience` | project; advisory; deleting it is a safe cold start |
+| `ledger.jsonl` | bounded append-only action ledger: authorization decisions and observed results; compacts above 4 MiB or 4000 records | `ledger` | project; operational evidence, fail-soft; not authority |
 | `scratch/prompt_<session>_<timestamp>.md` | compressed oversized master prompt (≥50 lines or ≥4000 runes; conversational filler removed, code and identifiers preserved), `0600` | `history` | ephemeral; removed on session close/switch, process exit, or startup sweep after 24h; durable raw copy lives in prompt history |
 
 The project root is the Git worktree root when the directory is inside a repo,
@@ -110,11 +114,13 @@ name rather than being dropped.
 There is no LLM-authored durable project knowledge anywhere in the codebase.
 The only durable knowledge about a project is a file a human wrote.
 
-### Derived code intelligence — in-memory today
+### Derived code intelligence — snapshot in process, caches on disk
 
 | Structure | Status |
 | --- | --- |
-| `ast` package | an **in-process, rebuildable** structural snapshot (`ast.Index`): native Go parsing plus pinned tree-sitter adapters; no persisted graph, no storage — derived state only, source tree stays authoritative |
+| `ast` package | an **in-process, rebuildable** structural snapshot (`ast.Index`): native Go parsing plus pinned tree-sitter adapters; no persisted graph, source tree stays authoritative |
+| `~/.ohgo/cache/structural/` | versioned structural-analysis result cache; derived, disposable, rebuildable |
+| `~/.ohgo/cache/retrieval/retrieval-index.gob` | persisted BM25 index stamped with schema, root, and options; derived, disposable, reconciled against the snapshot |
 | `graph.db` | **does not exist**; the lifecycle is defined below, the store is deferred |
 
 ### Runtime scope
@@ -160,8 +166,8 @@ model output into durable state because no such path exists.
    PROJECT MEMORY (AGENTS.md, human-authored)
      promotion seam: `memory` (no store)
                   │
-   DERIVED CODE INTELLIGENCE (ast, in-memory)
-     future graph.db: deferred, disposable
+   DERIVED CODE INTELLIGENCE (ast in-process; cache/structural,
+     cache/retrieval on disk) — future graph.db: deferred, disposable
                   │
                RUNTIME
                   │
@@ -172,11 +178,14 @@ model output into durable state because no such path exists.
 ~/.ohgo/                          <project>/.ohgo/
 ├── settings.json   (global)      ├── project.yml   (project identity +
 ├── credentials.json              │                  project worker identity)
-├── sessions.db      (session)    └── [graph.db]    (future; derived; disposable)
-├── cache/           (derived)       [memory.db]    (only if ever justified)
-├── history          (audit)
-├── update.json      (derived)       [update.lock]  (transient install claim)
-└── update-transition.json (lifecycle)
+├── sessions.db      (session)    ├── progress.json (durable task checkpoint)
+├── recovery/        (edit DB)    ├── task.md       (task projection)
+├── cache/           (derived)    ├── tasks/        (detached task archives)
+├── history          (audit)      ├── experience.json (advisory)
+├── update.json      (derived)    ├── ledger.jsonl  (action ledger)
+└── update-transition.json        ├── history       (project prompt history)
+    (lifecycle)                   ├── scratch/      (ephemeral prompts)
+                                  └── [graph.db]    (future; derived; disposable)
 ```
 
 The self-update slice adds `update.json`, `update-transition.json`, and
@@ -253,12 +262,14 @@ never let global state become an accidental authority for project-local state.**
 | credentials | `creds` | `~/.ohgo/credentials.json` (`0600`) | authoritative | machine | re-enter |
 | session history | `session` | `~/.ohgo/sessions.db` | authoritative | machine | backup DB |
 | session artifacts | `session` | `~/.ohgo/sessions.db` | authoritative | session | backup DB |
+| edit history (undo/redo) | `recovery` | `~/.ohgo/recovery/<hash>/recovery.db` | authoritative for edit history | machine | backup DB |
 | task identity and lifecycle | `task` | `<project>/.ohgo/progress.json` | authoritative | task | resume or archive |
 | task shared context (facts, hypotheses, evidence, questions) | `task` | `<project>/.ohgo/progress.json` (`context`) | authoritative | task | resume or archive |
 | role execution context (ASK/FUZZ/BUILD) | `task` | `<project>/.ohgo/progress.json` (`context.roles`) | authoritative for continuity; never authority | task | resume or archive |
 | role handoff (source/target, disposition, carried references) | `task` | `<project>/.ohgo/progress.json` (`handoff`) | authoritative for recovery; never authority | task | resume or archive |
 | task execution contract (origin + human-authorized capabilities) | `task` | `<project>/.ohgo/progress.json` (`executionContract`) | authoritative for the transition policy; never the live gate | task | resume or archive |
 | detached task | `task` | `<project>/.ohgo/tasks/<id>.json` | authoritative until closed | task | `/task resume` |
+| action ledger | `ledger` | `<project>/.ohgo/ledger.jsonl` | operational evidence; not authority | project | fail-soft; compacts on size |
 | verified execution experience | `experience` | `<project>/.ohgo/experience.json` | advisory only; never authority, evidence, or completion | project | delete = cold start |
 | global execution experience | `experience` | `~/.ohgo/experience/global.json` | advisory only; explicit validated promotion only | machine | delete = cold start |
 | project identity (`id`) | `project` | `<project>/.ohgo/project.yml` | authoritative | project | re-mint |
@@ -267,9 +278,11 @@ never let global state become an accidental authority for project-local state.**
 | project durability (human knowledge) | `prompt` (reader) | `AGENTS.md` in git | authoritative | project (versioned) | `git` |
 | promotion trust boundary | `memory` | **none** (seam) | authoritative decision | process | n/a |
 | project memory store | — | **not implemented** | — | — | — |
-| code intelligence | `ast` | **none** (in-memory) | derived from source | process | n/a |
+| code intelligence snapshot | `ast` | **none** (in-process) | derived from source | process | n/a |
+| structural analysis cache | `structural` | `~/.ohgo/cache/structural/` | derived | machine | delete + rebuild |
+| retrieval index cache | `retrieval` | `~/.ohgo/cache/retrieval/retrieval-index.gob` | derived | machine | delete + rebuild |
 | code graph | — | `<project>/.ohgo/graph.db` (reserved) | derived; source wins | derived | delete + rebuild |
-| model cache | `catalog` | `~/.ohgo/cache/*.json` | derived | machine | delete + refetch |
+| model cache | `catalog` | `~/.ohgo/cache/<provider>-models.json` | derived | machine | delete + refetch |
 | prompt history | `history` | `~/.ohgo/history`, `<project>/.ohgo/history` | derived | machine + project | delete |
 | oversized prompt scratch | `history` | `<project>/.ohgo/scratch/` | disposable compressed copy; history is authoritative | session | session close, exit, or 24h sweep |
 | runtime (loop, turn, stream, jobs) | runtime | none | authoritative while live | process | n/a |
@@ -401,6 +414,11 @@ and source parsing happens only when a targeted/impact query asks for it.
 Startup runs only the cheap bounded `ProbeFacts` marker probe. `.gitignore`
 membership is injected from `intelligence/ignore` through the index's `Scope`
 seam, so there is one repository-scope matcher rather than two.
+
+Structural analysis results and the retrieval index are persisted only as
+machine-scoped caches under `~/.ohgo/cache/`; they are derived, disposable, and
+validated against the snapshot before reuse. They are not project memory or a
+graph database, and the `ast` snapshot itself remains in-process.
 
 **No `graph.db` exists in the MVP.** The number of source files, one parser pass,
 the incremental update, and the model-facing query bounds do not yet justify a
@@ -665,8 +683,9 @@ metadata is supplied fails `TestEnsureWithPreservesIDAndCompletes`,
 session memory  ≠ project memory   sessions.db has no knowledge table;
                                    project memory is AGENTS.md (human-authored)
 project memory  ≠ graph            memory is durable human knowledge (seam);
-                                   graph is derived, in-process structure,
-                                   rebuilt from source and never persisted today
+                                   graph is derived structure; the ast snapshot
+                                   is in-process and analysis/retrieval caches
+                                   under ~/.ohgo/cache are disposable
 graph           ≠ source authority source is authoritative; ast writes nothing,
                                    and the deferred graph.db is disposable
 runtime state   ≠ durable state    TUI/loop run without a session store
@@ -730,8 +749,9 @@ isolated `HOME` and temporary Git projects (never the user's real `~/.ohgo`):
 17. Root `<project>/AGENTS.md` is the primary project instruction source and is
     read first; `<project>/.ohgo/AGENTS.md` is optional supplementary
     OHGO-local instruction, appended after it and never replacing it.
-18. Project discovery is read-only; only the explicit initialization gate may
-    create `<project>/.ohgo`.
+18. Project discovery is read-only; only an explicit initialization path (the
+    interactive gate, the TUI wizard, or `ohgo run --init`) may create
+    `<project>/.ohgo`.
 19. Initialization requires explicit user commitment; a cancelled
     initialization leaves no partial project state.
 20. A task identity is independent of the active session and execution role.
@@ -791,10 +811,11 @@ isolated `HOME` and temporary Git projects (never the user's real `~/.ohgo`):
 29. Session protection is a retention tag, not an access control. Automatic
     pruning must never consider a protected session; explicit human deletion
     still may.
-30. Execution experience is advisory. It may reorder already-offered tools and
-    add bounded hints, but it can never grant authority, bypass evidence, change
-    completion, alter a budget, or write task state. A project record becomes
-    global only through an explicit validated promotion.
+30. Execution experience is advisory. It may name already-offered preferred
+    tools and add bounded hints, but it can never reorder tool definitions,
+    grant authority, bypass evidence, change completion, alter a budget, or
+    write task state. A project record becomes global only through an explicit
+    validated promotion.
 31. A task-owned turn runs under the task's persisted authority, not the ambient
     session. `task.Task.TurnRole` derives the role from `ExecutionContract` and
     `activeRole`; the workspace owner applies it before the model is asked, and

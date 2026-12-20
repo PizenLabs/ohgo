@@ -236,11 +236,12 @@ where this behavior comes from" are investigations, while "analyze what this
 project is about" remains READ.
 
 A leading investigation is also the current phase of a composite objective.
-"Investigate and fix the checkout failure" starts in FUZZ and hands the
-confirmed change to BUILD; the leading investigation is not weakened by the
-later mutation. The reverse order, "fix it and then try to break it", remains
-ambiguous because the change is the leading objective and the investigation may
-be its verification.
+"Investigate and fix the checkout failure" requires a confirmed switch to FUZZ
+when the session is ASK, stays in BUILD when the session already holds BUILD
+authority, and hands the later mutation to the authority that permits it; the
+leading investigation is not weakened by the later mutation. The reverse order,
+"fix it and then try to break it", remains ambiguous because the change is the
+leading objective and the investigation may be its verification.
 
 `Classify` returns the intent alone. `ClassifyPrediction` returns it with an
 **evidence level**, because routing may want to know how well the request was
@@ -989,11 +990,11 @@ that a classifier returned a string.
 | Classifier contract | `workspace.TestClassifyReadsCapabilityNotGrammar`, `TestClassifyFallsBackToTheLowerAuthority` |
 | Investigation survives an explanatory clause | `workspace.TestInvestigativeObjectiveSurvivesAnExplanatoryClause`, `cmd/ohgo.TestTurnTransitionRoutesInvestigativeAnalysisToFuzz`, `tui.TestInvestigativeRequestAutomaticallyStartsInFuzz` |
 | Explanation does not widen to investigation | `workspace.TestExplanatoryRequestsStayAsk` |
-| Composite investigation starts in FUZZ | `workspace.TestLeadingInvestigationWithLaterMutationStartsInFuzz` |
+| Composite investigation keeps BUILD when it starts there | `workspace.TestLeadingInvestigationWithLaterMutationStaysInBuild` |
 | Explicit BUILD choice is not reclassified | `tui.TestAmbiguousWorkspaceChoiceRunsOnlyAfterHumanSelection`, `tui.TestExplicitBuildChoiceRunsInvestigationWithoutDowngrade` |
-| UI consults the router | `tui.TestRunTurnRefusesBlockedIntentBeforeTheModel`, `tui.TestRunTurnProjectsDelegatedRouteTruthfully` |
-| UI never moves the workspace | `tui.TestDelegatedTurnNeverSwitchesWorkspace`, `tui.TestRenderShowsTurnSemanticsWithoutMovingTheWorkspace` |
-| Turn state is ephemeral | `tui.TestTurnSemanticsAreClearedOnCompletion`, `cmd/ohgo.TestDelegatedTurnDoesNotLeakIntoTheNextRoute` |
+| UI consults the router | `tui.TestRunTurnRefusesBlockedIntentBeforeTheModel`, `tui.TestRunTurnProjectsTheSelectedWorkspace` |
+| UI never moves the workspace | `tui.TestRunTurnProjectsTheSelectedWorkspace`, `tui.TestRenderShowsTheSelectedWorkspaceDuringSupportingReads` |
+| Transient proposal state is cleared | `tui.TestStaleProposalCannotSurviveALifecycleEvent`, `tui.TestNewSessionDropsStandingProposal` |
 | A resumed task's repeated objective is routed | `tui.TestRepeatedInvestigationObjectiveRoutesOpenBuildTaskToFuzz` |
 | Task continuation keeps the active authority | `workspace.TestRouteTurnKeepsTaskContinuationInTheActiveWorkspace`, `workspace.TestVerificationContinuationIsAboutExistingWork`, `cmd/ohgo.TestTurnTransitionDoesNotAskWorkspaceForTaskContinuation`, `tui.TestVerificationContinuationRunsUnderBuildAndProves`, `tui.TestVerificationQuestionContinuationKeepsTaskIdentityAndProves`, `tui.TestOpenFuzzTaskContinueStaysInFuzz`, `tui.TestLifecycleUnderstandInvestigateImplementThenVerify` |
 | An implementation refinement keeps BUILD mutation | `tui.TestContinuationAuthorityPreservationKeepsBuildMutationAuthority`, `tui.TestTaskTurnDecisionNamesImplementationRefinement` |
@@ -1004,14 +1005,14 @@ that a classifier returned a string.
 | Continuation grants no authority | `tui.TestVerificationContinuationUnderAskCannotExecute` |
 | Failed verification stays unproven | `tui.TestFailingVerificationContinuationDoesNotProve` |
 | Proven objectives terminate | `tui.TestProvenTaskRejectsRedundantContinuation` |
-| Effective authority is bounded | `workspace.TestRouteEffectiveAuthorityNeverExceedsTheWorkspace`, `cmd/ohgo.TestRefusedRouteLeavesAuthorityUntouched` |
+| Effective authority is bounded | `workspace.TestRouteKeepsSelectedWorkspaceAndRefusesOnlyEscalation`, `cmd/ohgo.TestRefusedRouteLeavesAuthorityUntouched` |
 | Cross-workspace scenario | `cmd/ohgo.TestCrossWorkspaceSessionKeepsAuthority` |
 | Classifier evidence levels | `workspace.TestClassifyPredictionReportsStrength`, `TestClassifyPredictionMarksContestedPredictionsAmbiguous` |
 | Policy matrix | `workspace.TestDecideTransitionMatrix`, `workspace.TestTransitionDecisionIsDataOnly` |
 | Automatic only on the execution side | `workspace.TestDecideTransitionMatrix`, `cmd/ohgo.TestWideningFromAskIsOnlyAHandoff` |
 | Prediction moves nothing | `cmd/ohgo.TestTurnTransitionPredictsWithoutMovingAuthority` |
 | Acceptance uses the owner | `tui.TestAcceptedProposalSwitchesThroughTheOwner`, `cmd/ohgo.TestAcceptedTransitionUsesTheAuthoritativeSwitch` |
-| Rejection cannot escalate | `tui.TestRejectedProposalKeepsAuthorityAndRunsTheTurn`, `TestEscRejectsWithoutSwitching`, `cmd/ohgo.TestRejectedTransitionLeavesAuthorityUntouched` |
+| Rejection cannot escalate | `tui.TestRejectedWorkspaceMoveCancelsTheTurn`, `TestEscRejectsWithoutSwitching`, `cmd/ohgo.TestRejectedTransitionLeavesAuthorityUntouched` |
 | No execution while pending | `tui.TestProposalBlocksTheTurnUntilDecided`, `TestAcceptedSwitchFailureDoesNotRunTheTurn` |
 | Same session across a switch | `cmd/ohgo.TestTransitionKeepsTheSameSession` |
 | Ephemeral proposal state | `tui.TestStaleProposalCannotSurviveALifecycleEvent`, `TestProposalNavigationClampsAtTheEnds` |

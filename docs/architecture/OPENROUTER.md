@@ -32,10 +32,10 @@ or custom endpoint.
 
 ## Website metadata is separate
 
-The website's Next.js metadata (`../ohgo-agent/app/layout.tsx`) controls the
-HTML title and description. It does not configure OpenRouter. In particular,
-`category: "agent-runtime"` is website metadata, not an OpenRouter category.
-OpenRouter receives only the request headers above.
+The website's Next.js metadata (the sibling `ohgo-agent` repository's
+`app/layout.tsx`) controls the HTML title and description. It does not configure
+OpenRouter. In particular, `category: "agent-runtime"` is website metadata, not
+an OpenRouter category. OpenRouter receives only the request headers above.
 
 OpenRouter's documentation exposes no header or public API for registering an
 application description: the app record's description is set outside the
@@ -90,7 +90,6 @@ be retired, restricted, or unavailable at request time. OHGO does not treat
 catalog presence as proof of availability, and it does not maintain a
 hard-coded per-model eligibility table.
 
-For `thinkingmachines/inkling-2-small:free`, OpenRouter documents the endpoint
-as available only to agentic harnesses. The paid
-`thinkingmachines/inkling-2-small` variant is a distinct endpoint and is never
-selected automatically.
+A `:free` endpoint can be restricted to recognized agentic harnesses. A paid
+variant of the same model is a distinct endpoint and is never selected
+automatically.

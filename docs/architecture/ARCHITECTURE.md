@@ -8,11 +8,26 @@
 > is the single source for packages, domains, ownership, and dependency
 > direction.
 > **Permanent rules:** [`OHGO_ARCHITECTURE_RULES.md`](../migration/OHGO_ARCHITECTURE_RULES.md).
+> **Narrower canonical contracts:** authority and transitions in
+> [`WORKSPACE_AUTHORITY.md`](WORKSPACE_AUTHORITY.md); task continuity, handoff,
+> and proven completion in [`TASK_CONTINUITY.md`](TASK_CONTINUITY.md); unified
+> intelligence and the answer transaction in
+> [`UNIFIED_INTELLIGENCE.md`](UNIFIED_INTELLIGENCE.md); persisted state and
+> ownership in [`STATE_AND_PERSISTENCE.md`](STATE_AND_PERSISTENCE.md); the
+> Ohgo–gry boundary in
+> [`BOUNDARY_SPECIFICATION.md`](BOUNDARY_SPECIFICATION.md); grounding rules in
+> [`INTENT_GROUNDING.md`](INTENT_GROUNDING.md); structural analysis and language
+> coverage in [`STRUCTURAL_INTELLIGENCE.md`](STRUCTURAL_INTELLIGENCE.md) and
+> [`STRUCTURAL_LANGUAGES.md`](STRUCTURAL_LANGUAGES.md); external and visual
+> contracts in [`MCP.md`](MCP.md), [`BROWSER_CAPABILITY.md`](BROWSER_CAPABILITY.md),
+> and [`VISUALIZATION.md`](VISUALIZATION.md).
 
 This document explains how the current runtime behaves. It does not restate the
 package map; when a package or dependency question arises, the map and the
 executable governance in `internal/architecture` decide. A dependency cycle or
-an upward edge is a bug, not a shortcut.
+an upward edge is a bug, not a shortcut. Where a subject has a narrower
+canonical contract above, this file summarizes the runtime integration and
+links to that owner instead of redefining its rules.
 
 ## Repository intelligence
 
@@ -22,7 +37,11 @@ produces canonical declarations, package/namespace facts, imports, references,
 calls, explicit inheritance/implementation clauses, test declarations, and
 entrypoints; Go keeps its native `go/ast` backend and every other configured
 language uses a pinned tree-sitter adapter. There is no second parser, index,
-daemon, graph database, or evidence path.
+daemon, graph database, or evidence path. The unified providers, evidence
+engine, planner, and answer transaction are canonical in
+[`UNIFIED_INTELLIGENCE.md`](UNIFIED_INTELLIGENCE.md); the optional external
+structural provider boundary is canonical in
+[`BOUNDARY_SPECIFICATION.md`](BOUNDARY_SPECIFICATION.md).
 
 - `symbols` returns exact declaration coordinates across Go, TypeScript/TSX,
   JavaScript/JSX, Java, C#, Rust, Kotlin, Ruby, Python, C, and C++. A language filter is
@@ -291,82 +310,39 @@ execution`:
 
 ### Intent-aware turns
 
-Authority is a runtime property, not a construction-time constant. Each turn
-is classified by a deterministic, model-free classifier
-(`workspace.Classify` → `READ` / `EXECUTE` / `INVESTIGATE`) and analysed for the
-capability it needs (`workspace.AnalyzeRequest` → `READ` / `EXECUTE` /
-`INVESTIGATE` / `MUTATE`). A single-line shell command is classified
-`EXECUTE` even when it opens with a program name rather than a verb; its URL
-and path arguments are program inputs, not external knowledge or repository
-targets the answer must inspect. `workspace.RouteTurn` is the capability guard and
-`workspace.DecideTransition` is the transition policy. The `authorityGate` in
-`cmd/ohgo` is the single live authority that both the loop's admission hook
-and any subagent read at call time:
-
-- ASK can READ. EXECUTE and MUTATE require a confirmed BUILD switch;
-  INVESTIGATE requires a confirmed FUZZ switch.
-- BUILD can READ, EXECUTE, and INVESTIGATE. A strong human-facing question
-  offers a confirmed ASK switch; a strong investigation moves to FUZZ
-  automatically.
-- FUZZ can READ, EXECUTE, and INVESTIGATE. A repository-change request moves to
-  BUILD automatically only when the task's persistent execution contract already
-  authorizes mutation; a standalone FUZZ task asks first. Mutation is still
-  denied inside FUZZ by the per-call gate.
-- Every automatic transition is limited to BUILD ↔ FUZZ. Crossing ASK is always
-  a human decision. Removing or changing the mode prompt does not widen
-  authority — the gate denies the call regardless.
-- The task's origin and authorized capabilities are persisted with the task and
-  survive role changes and resumes. The current role is never used as a
-  substitute for that history.
-- A staged request ("investigate first; if confirmed, implement") starts in
-  investigation. Its conditional mutation is retained for the later branch but
-  does not make the current turn a mutation objective.
-- A staged task also moves phase at the tool boundary. `workspace.ToolCallTransition`
-  reads a concrete call — a finding or change artifact, or a call that mutates
-  this invocation — and applies the same policy before execution. The loop asks
-  after semantic grounding, the host applies the target through the single
-  switch owner and records it on the same task, and the loop re-authorizes the
-  call under the new live gate. A plan artifact under FUZZ would cross ASK and is
-  therefore not automatic.
+Authority is a runtime property, not a construction-time constant. Each turn is
+classified deterministically (`workspace.Classify`) and analysed for capability
+(`workspace.AnalyzeRequest`); `workspace.RouteTurn` is the capability guard,
+`workspace.DecideTransition` is the transition policy, and the `authorityGate`
+in `cmd/ohgo` is the single live authority that both loop admission and
+subagents read at call time. Every automatic transition is limited to
+BUILD ↔ FUZZ; crossing ASK is always a human decision, and removing the mode
+prompt does not widen authority. A staged task also moves phase at the tool
+boundary (`workspace.ToolCallTransition`), which re-authorizes the concrete call
+under the new live gate before execution. Task origin and authorized
+capabilities persist in `workspace.ExecutionContract`, so a resumed task never
+substitutes the current role for its history.
 
 The full matrix, state model, and invariants are in
-[`WORKSPACE_AUTHORITY.md`](WORKSPACE_AUTHORITY.md).
-
-Semantic identity (`workspace.Style`) is teal/violet/blue for ASK/FUZZ/BUILD.
-The hue is fixed across themes while its depth adapts for contrast on dark and
-light terminals; it never participates in an authority decision.
+[`WORKSPACE_AUTHORITY.md`](WORKSPACE_AUTHORITY.md). Semantic identity
+(`workspace.Style`) is teal/violet/blue for ASK/FUZZ/BUILD; the hue is fixed
+across themes while its depth adapts for contrast on dark and light terminals,
+and it never participates in an authority decision.
 
 ### Intent grounding
 
-Before a turn executes, `workspace.BuildIntentContract` attaches a
-deterministic `contract.IntentGrounding` to the completion contract: action,
-named entities, scope, expected outcome, constraints, assumptions, and
-ambiguities. It is built from the user's text, never from model output, and it
-grants nothing.
-
-The same contract is consumed at three seams:
-
-- `agent.Loop` semantic admission refuses a mutating call when the request did
-  not ground a mutation, before the security gate is consulted. A read may
-  proceed as bounded observation; it cannot turn into the objective.
-- `cognition` projects the entities, ambiguity, and the evidence-derived claim
-  classes into the runtime state block so the model sees what it must preserve
-  and which observations support which claim before it writes.
-- `agent.EvaluateTaskCompletion` calls `AssessGrounding` after structural
-  evidence and before `COMPLETED`. Dropped entities, an invented action
-  narrative, narrowed scope, unresolved references, unsupported negative
-  conclusions, and an unsupported claim scope (configuration or documentation
-  promoted to implementation, behavior, or runtime state; a documentation-only
-  implementation status; an unobserved capability, test count, or structural
-  relationship; an unmeasured metric; independent deployment; or path-scoped
-  speculation) downgrade the result to `NEEDS_REVIEW`. Recovery only updates
-  evidence; it never bypasses this audit or the completion evaluator.
-
-Task persistence carries the grounding inside the existing `IntentContract`, so
-a resumed task keeps the same semantic boundary. `$sup` is deliberately not
-automatically invoked: it has no repository evidence, and a second model call
-on the common path would add cost without replacing the deterministic checks.
-The full contract is in [`INTENT_GROUNDING.md`](INTENT_GROUNDING.md).
+Before a turn executes, `workspace.BuildIntentContract` attaches a deterministic
+`contract.IntentGrounding` to the completion contract: action, named entities,
+scope, expected outcome, constraints, assumptions, and ambiguities. It is built
+from the user's text, never from model output, and grants nothing. The contract
+is consumed at three seams: `agent.Loop` semantic admission refuses an
+ungrounded mutating call before the security gate; `cognition` projects the
+entities, ambiguity, and evidence-derived claim classes into the runtime state
+block; and `agent.EvaluateTaskCompletion` calls `AssessGrounding` before
+returning `COMPLETED`. Task persistence carries the grounding inside the
+existing `IntentContract`. The validation rules and evidence facets are
+canonical in [`INTENT_GROUNDING.md`](INTENT_GROUNDING.md); `$sup` is not invoked
+automatically on the common path.
 
 ## The turn
 
@@ -897,111 +873,42 @@ user's request before execution and the evidence the runtime observed.
   so it cannot prove the objective. The only accepted observation is the
   `Runtime` evidence a successful `verify` plan reports: the service reached
   readiness, at least one check passed against it while it was alive, and it
-  did not exit mid-verification. An informational objective needs
-  non-empty visible assistant text in the final turn, and that text must pass
-  the claim/evidence audit before publication. The audit removes or repairs
-  only the refused claim while preserving the independently supported claims
-  around it; a draft is never the user-visible answer. Empty or whitespace
-  text is `NEEDS_REVIEW`. Every turn's prose carries one runtime disposition
-  (`UNIFIED_INTELLIGENCE.md` §12.7):
-  narration is withheld, a superseded candidate is withdrawn when the
-  correction starts and never becomes a transcript artifact
-  (`UNIFIED_INTELLIGENCE.md` §12.7), a terminal refusal leaves one labelled
-  draft with the control-plane reason, and only a committed answer is the
-  answer. A provisional preview is never promoted by a turn
-  boundary; an interrupted preview is labelled as interrupted, not published.
-  The TUI may show streamed answer deltas only as a labelled provisional
-  preview. The committed disposition replaces that preview with the exact
-  answer or withdraws it; committed text is never withdrawn. A request that
-  explicitly required external knowledge also needs
-  a successful external observation; a local answer does not satisfy it.
-  A broad repository account keeps documentation claims distinguishable from
-  observed implementation facts: a term that appears only in README/docs, never
-  in a source or structural observation, must be attributed ("the README
-  describes ...") or the verdict is `NEEDS_REVIEW`. It also keeps evidence
-  classes distinguishable: a manifest declares a dependency, Compose declares
-  topology, a glob names a source path, and only source content or execution
-  establishes behavior. Dependency wording is checked against its own strength
-  ladder (`DECLARED`/`IMPORTED`/`INITIALIZED`/`USED_IN_SOURCE`/runtime) and is
-  bound to the component the evidence came from. A concept absence ("JWT is not
-  implemented") remains bounded to the inspected scope unless a scoped proof is
-  available; a complete file inventory is not a semantic absence proof. An
-  absence claim the run can *refute* is reported as the contradiction it is:
-  `ls` and `glob` publish the names they observed, and a claim whose subject
-  matches one — preferring the specific subject over the bare noun a pattern
-  matched — names that observation instead of asking for coverage the run
-  already has. An executed check that ran and failed is the opposite kind of
-  coverage: it is an observation of the target falling short, so an answer that
-  explicitly reports the failed check and the missing behavior on that
-  selector/modality may use it as a negative limitation. It never satisfies a
-  positive claim ("verified", "passes", "smoothly animates"); those still need
-  a successful check after the change. A
-  concrete line count needs the read's measurement — a named file, or a
-  whole-file read under a named brace-expanded component set — an
-  independent-deployment conclusion needs a deployment artifact, and a
-  path-scoped inference needs an observation of that path. The evaluator does not judge answer relevance beyond
-  these deterministic provenance and claim-scope boundaries.
+  did not exit mid-verification. An informational objective needs non-empty
+  visible assistant text in the final turn that passes the claim/evidence
+  audit; empty or whitespace text is
+  `NEEDS_REVIEW`. The evidence-integrity, claim-scope, and claim-audit rules are
+  canonical in [`INTENT_GROUNDING.md`](INTENT_GROUNDING.md) §4.5–§4.6, and the
+  per-turn answer disposition and publication transaction are canonical in
+  [`UNIFIED_INTELLIGENCE.md`](UNIFIED_INTELLIGENCE.md) §12.7. A request that
+  explicitly required external knowledge also needs a successful external
+  observation; a local answer does not satisfy it.
 - **TUI task path.** `task.Begin` persists the contract, the pre-run target
-  snapshot, and later the review reason. `NEEDS_REVIEW` is non-terminal. A
-  continuation reuses the persisted contract and snapshot; a materially
-  different prompt is refused until the human runs `/task cancel` or
-  `/task accept`. Both close the task as `CANCELLED`; neither claims the old
-  objective completed, and the next prompt starts a new identity. An
-  implementation refinement of the open mutation contract is a continuation,
-  not a new informational task: it keeps the task, its evidence, and the write
-  surface when the live authority is BUILD. A read or investigation request, an
-  explicit no-mutation limit, or an explicit mutation prompt remains a new
-  objective; see [`WORKSPACE_AUTHORITY.md`](WORKSPACE_AUTHORITY.md).
-- **Limited verification is a completed state, not a review.** When the run
-  observed the requested change and the check capability reports `NOT_RUN`
-  because the workspace has no supported command, or when a requested
-  appearance was not directly observed but the implementation and behavior
-  check passed, the evaluator returns `CompletionCompletedLimited` /
-  `RunCompletedLimited`, and the durable proof records `Limitation` with no
-  `Verified` entries. `Task.ObjectiveState` reports
-  `COMPLETED_LIMITED_VERIFICATION`. The headless verdict stays `COMPLETED` and
-  its reason names the limitation; the exit status is still `0`. A failing
-  check is not this state: it remains an observed failure and a review
-  boundary. See
+  snapshot, and later the review reason; `NEEDS_REVIEW` is non-terminal.
+  Continuation, rework, and `/task cancel`/`/task accept` semantics are canonical
+  in [`TASK_CONTINUITY.md`](TASK_CONTINUITY.md) §1.1–§1.2 and
+  [`WORKSPACE_AUTHORITY.md`](WORKSPACE_AUTHORITY.md).
+- **Limited verification is a completed state, not a review.** A recorded
+  `Limitation` with no `Verified` entries leaves the headless verdict
+  `COMPLETED` and exit status `0` while `Task.ObjectiveState` reports
+  `COMPLETED_LIMITED_VERIFICATION`; a failing check remains a review boundary.
+  Contract details are canonical in [`TASK_CONTINUITY.md`](TASK_CONTINUITY.md)
+  §9.5; the runtime projection is in
   [the sufficiency section](#evidence-sufficiency-and-the-exploration-stop).
 - **Fix status and proof status are separate.** `agent.Proof` records what the
-  runtime actually established (`IMPLEMENTED`, `BEHAVIOR_VERIFIED`, or
-  `VISUAL_VERIFIED`) while `Completion.State` records whether the objective is
-  satisfied. `Proof.Answer` records the answer lifecycle (committed, rejected,
-  superseded, narration) and is not a proof tier; an informational objective has
-  `Tier: NONE` and proves its answer through that lifecycle. A request that only
-  asks for a visual result ("make the edge soft") is behaviorally verified
-  without a visual observation: that is an implemented, behaviorally verified
-  fix whose proof names `visual appearance` as missing, not `NEEDS_REVIEW`. Only
-  an explicit request to verify the appearance ("verify visually", "check the
-  appearance") makes the visual observation a required class; a behavioral check
-  then cannot satisfy it. The visual class is observed by the `verify` tool's
-  browser `appearance` assertion, which reads the resolved mask/opacity the
-  browser will paint and measures the left/right fade width, centre opacity,
-  and symmetry. The same boundary governs the answer: a claim to have observed
-  the rendered appearance needs the `VISUAL` class, and an aesthetic judgement
-  ("polished", "beautiful") exceeds what resolved-style geometry can establish.
-  See [`TASK_CONTINUITY.md`](TASK_CONTINUITY.md) §9.5.
-- **Phase completion.** A turn can run under ASK or FUZZ while the persisted
-  contract needs BUILD, or under BUILD before a conditional mutation branch is
-  entered. `workspace.PhaseContract` and `contract.IntentContract.
-  InformationalPhase` narrow that turn to an informational phase; a substantive
-  answer leaves the task `RUNNING` (`ACTIVE`) with the same identity and no
-  proof. It is not `NEEDS_REVIEW` for a change the authority never permitted or
-  the branch has not reached. The projector builds its task shape from that
-  phase contract too, so it does not ask the model for evidence the authority
-  can never acquire; a phase that still permits execution keeps its execution
-  surface until its own evidence boundary. A staged conditional mutation
-  defers its literal target-state requirement to the change branch: the
-  investigation is not a failed read of a future target. The next turn under
-  the required authority continues the same task. See
+  runtime established (`IMPLEMENTED`, `BEHAVIOR_VERIFIED`, `VISUAL_VERIFIED`)
+  while `Completion.State` records whether the objective is satisfied; an
+  informational objective proves its answer through `Proof.Answer` rather than a
+  change tier. The proof and visual-verification boundary is canonical in
+  [`TASK_CONTINUITY.md`](TASK_CONTINUITY.md) §9.5.
+- **Phase completion.** A turn under ASK/FUZZ may complete only the
+  informational phase of a contract that needs BUILD, leaving the task
+  `RUNNING` (`ACTIVE`) with no proof rather than `NEEDS_REVIEW`. Phase contracts
+  and continuation are canonical in
   [`WORKSPACE_AUTHORITY.md`](WORKSPACE_AUTHORITY.md) and
-  [`TASK_CONTINUITY.md`](TASK_CONTINUITY.md).
-- **Task context.** The same checkpoint carries structured, role-independent
-  context: evidence-backed facts, hypotheses and dispositions, task-linked
-  evidence, outstanding questions, and isolated ASK/FUZZ/BUILD execution
-  contexts. Context is assembled for the active role only, never grants
-  authority, and never completes a task. See [`TASK_CONTINUITY.md`](TASK_CONTINUITY.md).
+  [`TASK_CONTINUITY.md`](TASK_CONTINUITY.md) §9.5.
+- **Task context.** Structured role-independent context is persisted in the
+  checkpoint, assembled for the active role only, and never grants authority or
+  completes a task; see [`TASK_CONTINUITY.md`](TASK_CONTINUITY.md).
 - **Stateless paths.** `ohgo run` and the plain REPL use the same evaluator and
   print one verdict: `COMPLETED`, `NEEDS_REVIEW: reason`, `PAUSED: reason`,
   `FAILED: reason`, or `CANCELLED: reason`. They do not create a durable task.
@@ -1661,42 +1568,18 @@ truth for success.
 
 ## Execution experience (AES)
 
-The runtime may learn **execution strategy** from completed turns. It may never
-learn authority, evidence requirements, or completion. The learning layer is
-`internal/experience`; its full contract is
-[`ADAPTIVE_EXPERIENCE.md`](ADAPTIVE_EXPERIENCE.md).
-
-The turn boundary supplies a structured observation: completed `agent.Turn`s,
-the completion contract, the last `agent.ProjectionReport`, the durable
-`cognition.EvidenceState`, the workspace label, the prior task status/review and
-the evaluator's outcome. No transcript is replayed. A deterministic extractor
-recognizes repeated probes, recoverable and material failures, successful
-low-cost and expensive paths, evidence gaps, stale review boundaries, handoff
-redundancy, authority refusals, and context growth.
-
-An incident becomes a lesson and a candidate, not a policy. A candidate becomes
-`Validated` after repeated matching success (or an explicit regression check)
-and only then `Promoted`; contradiction can reject it or retire an active
-record. Records are scoped to task, project, runtime, or global. The project
-store is `<project>/.ohgo/experience.json`; it is versioned, bounded,
-temp-then-rename atomic, and safe to delete. Project experience becomes global
-only through an explicit `PromoteToGlobal` after three independent observations,
-zero contradictions, and a passed regression check.
-
-Application is a narrow advisory seam. `cognition.Projector.Advisor` appends at
-most three bounded hints to the runtime state block, plus one advisory line
-naming tools that are already offered. It cannot add, remove, or reorder a tool
-— the tool definitions precede the conversation on the wire, so a per-turn
-reorder would cost the provider's cached prefix to convey a preference the
-guidance line states for free. It cannot grant a capability, bypass the security
-gate, change evidence/sufficiency, or mark a task complete. The model still chooses the action; the control plane still
-decides; the safety boundary is unchanged. `/settings → Experience` is the
-user-facing projection (useful, under review, dismissed); the hidden
-`/experience` alias remains a read-only diagnostic view except for explicit
-human `retire`/`reject` commands.
-
-Cold start is a no-op: an empty store and a nil advisor preserve the previous
-behaviour exactly.
+The runtime may learn **execution strategy** from completed turns, never
+authority, evidence requirements, or completion. `internal/experience` consumes
+the turn boundary's structured observation (completed `agent.Turn`s, contract,
+projection report, durable `EvidenceState`, workspace label, prior task/review,
+and evaluator outcome), extracts deterministic incidents and candidates, and
+exposes an advisory seam to `cognition.Projector.Advisor` that may only append
+bounded hints to the runtime state block and name already-offered tools. It
+cannot add, remove, or reorder tools, grant authority, bypass the security gate,
+change evidence/sufficiency, or mark a task complete. The full record model,
+promotion rules, persistence, and inspection surfaces are canonical in
+[`ADAPTIVE_EXPERIENCE.md`](ADAPTIVE_EXPERIENCE.md). Cold start is a no-op: an
+empty store and a nil advisor preserve the previous behaviour exactly.
 
 ## Subagents
 
@@ -1711,8 +1594,9 @@ is structural, not advisory (`internal/agent/subagent.go`,
   system prompt (inheriting the parent's is an identity leak), an empty task,
   a write tool under a read-only request.
 - The depth bound is baked into the tool set: a subagent at the cap is
-  built without a task tool, so it cannot delegate however prompted.
-  Default `--max-depth 1` means the top level may delegate once.
+  built without a task tool, so it cannot delegate however prompted. The
+  default `--max-depth 1` adds no `task` tool at all, so delegation is disabled;
+  a value above 1 enables it with that nesting cap.
 - The task tool is omitted entirely when `maxDepth <= 1` or `--no-tools`.
 
 ## Background jobs
@@ -1970,51 +1854,52 @@ connection and one transaction per append (WAL on), which is what keeps
 `modernc.org/sqlite` from reporting "database is locked" under its default
 pool. A store that will not open degrades to running without persistence;
 a resume id that does not exist is fatal, because an empty session would
-look like wiped history.
+look like wiped history. The full machine, project, session, derived, and
+runtime ownership contract is
+[`STATE_AND_PERSISTENCE.md`](STATE_AND_PERSISTENCE.md).
 
 ## Startup and project creation authority
 
-`<root>/.ohgo/` is created by exactly one function, `startup.Ensure`, and only
-after the initialization gate has collected its decisions. The gate is
-explicit; no startup, discovery, option-resolution, runtime, or TUI path may
-create project-local state as a side effect.
+There is no implicit project creation. `startup.Discover` and `resolveOptions`
+are read-only; no discovery, option-resolution, runtime, or TUI path creates
+`<root>/.ohgo/` as a side effect. Explicit creation paths are the interactive
+stdin gate (`startup.Ensure`), the TUI wizard (`cmd/ohgo/wizard.go`), and
+`ohgo run --init` (`cmd/ohgo/run.go`); all collect or supply decisions first and
+commit through `project.EnsureWith` (atomic, id preserving). A cancelled
+interactive gate leaves the directory exactly as it was found.
 
-- `startup.Discover` is **read-only** and safe to call repeatedly. It reports
-  the project root, whether `.ohgo/` exists, whether `project.yml` is valid and
-  complete, whether the directory is a Git worktree, whether `.gitignore` exists
-  and already ignores `.ohgo/`, and a `State` of `Uninitialized` or
-  `Initialized` (`Invalid` distinguishes a broken `.ohgo/` from a missing one).
-  A valid-but-incomplete `project.yml` — an id/root-only file from an earlier
-  build — is `Uninitialized`: the gate owns completing it.
 - `startup.Ensure` fast-paths when `State == Initialized`; otherwise it enters
   `Initializing`, prompts for the Git decision, the `.ohgo/` ignore decision
   (skipped when already satisfied), the project worker name, and the project
-  name, and only then commits: `git init -b main` (if confirmed), the
-  confirmed `.gitignore` rule, and the project-local metadata to
-  `<root>/.ohgo/project.yml` through `project.EnsureWith` (atomic, id
-  preserving). Decisions come first so a cancel (`ErrCanceled`) leaves the
-  directory exactly as it was found. A new repository therefore starts on
+  name, and only then commits `git init -b main` (if confirmed), the confirmed
+  ignore rule, and `<root>/.ohgo/project.yml`. A new repository starts on
   `main`; an existing repository keeps its branch, and neither discovery nor
   the fast path rewrites `.gitignore`.
 - `resolveOptions` resolves project identity with `project.Load` (read-only),
-  never `project.Ensure`. `ohgo` runs the gate before constructing the runtime;
-  `ohgo run` cannot show the gate, so it discovers read-only and refuses an
-  uninitialized project rather than creating one.
-- The project worker identity and project name are project-local
+  never `project.Ensure`. Interactive `ohgo` runs the gate before constructing
+  the runtime. `ohgo run` discovers read-only and refuses an uninitialized
+  project; `--init` fills missing metadata with the same deterministic
+  suggestions (project name from the directory, worker from settings or the OS
+  account) and records the ignore rule.
+- The worker identity and project name are project-local
   (`<root>/.ohgo/project.yml`); Project A can name Alice while Project B on the
-  same machine names Bob. A machine-global `settings.json` `identity.name` is
-  only a suggested default for the gate's prompt and is never written by it.
-  Existing project ids are never regenerated on a normal restart, and changing
-  the name or worker never changes the id.
+  same machine names Bob. A machine-global `settings.json` `identity.name` only
+  seeds the prompt and is never written by it. Existing project ids are never
+  regenerated on a normal restart, and changing the name or worker never
+  changes the id. The complete state ownership contract is
+  [`STATE_AND_PERSISTENCE.md`](STATE_AND_PERSISTENCE.md).
 
 ## Transports
 
-Four protocols, not one:
+Five protocols, not one:
 
 - **Anthropic Messages** finalises tool calls inline (`content_block_stop`,
   explicit `message_stop`).
 - **OpenAI Chat Completions** finalises after `[DONE]`/EOF because argument
   fragments have no terminator.
+- **OpenAI Responses** (`openai-responses`) streams `/responses` for catalog or
+  gateway rows whose effective route is that native protocol; bundled OpenAI
+  chat rows declare a Chat Completions `route` and use the transport above.
 - **Ollama native** (`ollama-chat`: NDJSON `POST {base}/api/chat`, tool
   calls reassembled per message, `done_reason` mapped with load-as-error).
 - **Bedrock Converse** (`bedrock-converse`: `POST
@@ -2040,16 +1925,22 @@ and an API-key environment variable; context/output ceilings default to labeled
 conservative fallbacks. `ai.ProbeProvider` checks reachability, authentication,
 and model discovery without spending a completion or writing configuration; it
 backs `/connect` validation, `/usage`, `/status`, endpoint probing, and the TUI
-probe view. A Responses-declared model is admitted only when its provider
-exposes the native endpoint; Azure model lines remain excluded on purpose.
+probe view. A catalog row's effective wire API is its `route` when set, else
+its `api`; gateway discovery selects `openai-responses` only when the provider
+declares a supported native `responses` endpoint. Azure is not a bundled
+provider, and a custom OpenAI-compatible endpoint covers it.
 
 ## CLI and harness (`cmd/ohgo`)
 
-Root runs the interactive session; subcommands: `run`, `sessions` (+
-`show`), `models [provider]`, `doctor`, `init`, `docs`, `version`. Flags:
-`--model`, `--workspace` (ask|fuzz|build), `--resume`, `--dir`, `--no-tui`,
-`--plain`, `--no-tools`, `--yes`, `--reasoning`/`--effort`, `--max-depth`,
-`--deadline`.
+Root runs the interactive session; subcommands: `run` (`--init`), `sessions`
+(+ `show`), `models [provider]`, `clean [--keep n]`, `doctor`
+(`--tools`/`--intelligence`/`--verbose`/`--json`), `init`
+(`--model`/`--theme`/`--force`), `docs --dir`, `update [--check]`, `version`,
+and cobra's `completion`. Persistent flags: `-m/--model`, `--workspace`
+(ask|fuzz|build), `--resume`, `-d/--dir`, `--no-tui`, `--plain`, `--no-tools`,
+`-y/--yes`, `--adaptive`, `--reasoning`/`--effort`, `--max-depth`,
+`--max-turns`, `--max-model-calls`, `--max-tool-calls`, `--max-children`,
+`--max-background-jobs`, `--deadline`, `--mouse`, `--live`.
 
 Both interactive paths share one backend (`harness.go`): the full-screen
 UI and the plain REPL call the same code for `/model` (static then live
@@ -2441,6 +2332,13 @@ CapabilityRequest → admission → root budget → bounded execution
   private, link-local, and metadata addresses are blocked; HTTPS-to-HTTP
   redirects are refused. There is no JavaScript, form, click, or mutation
   surface.
+- **Live browser** (`browser_live`, `internal/execution/tools/browser_live.go`)
+  is execution-class rather than external knowledge: one persistent Chromium
+  session (loopback default; public hosts require `browser.allowedHosts`) with
+  `open`/`observe`/`act`/`assert`/`capture`/`close`; `act` is
+  `external.browser.execute` (FUZZ/BUILD, never ASK), and only a passing
+  `assert` is a behaviour check. Contract:
+  [`BROWSER_CAPABILITY.md`](BROWSER_CAPABILITY.md).
 - **Budget** adds `external_calls` and `external_bytes` to the existing
   root-owned grant. Per-request caps bound one response; the root grant bounds
   the tree. A refused admission consumes nothing.

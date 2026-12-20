@@ -18,7 +18,7 @@ import (
 // This file is the deterministic layer of the Task Continuity product-readiness
 // suite. It exercises the task controller and its persistence boundary directly;
 // runtime integration and process-boundary coverage lives in internal/tui and
-// cmd/ohgo. Test IDs match docs/testing/TASK_CONTINUITY_TEST_CATALOG.md.
+// cmd/ohgo. Test IDs are stable across the readiness suite.
 
 const readinessObjective = "Fix GrepTool in tools/grep.go and run go test ./tools"
 
