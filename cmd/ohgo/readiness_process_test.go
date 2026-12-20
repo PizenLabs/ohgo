@@ -22,7 +22,7 @@ import (
 // a real process boundary. The helper process runs the production composition
 // (installTaskContinuity, the authority gate, the session store) and exits at a
 // controlled point; the parent starts a fresh process and judges the restored
-// state. Test IDs match docs/testing/TASK_CONTINUITY_TEST_CATALOG.md.
+// state. Test IDs are stable across the readiness suite.
 
 const (
 	readinessScenarioEnv = "OHGO_READINESS_SCENARIO"

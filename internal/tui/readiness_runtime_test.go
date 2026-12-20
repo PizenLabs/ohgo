@@ -17,8 +17,8 @@ import (
 
 // Level B of the Task Continuity product-readiness suite: the real turn
 // entrypoint, the real workspace policy, the real task controller, and real
-// file/command tools against temporary projects. Test IDs match
-// docs/testing/TASK_CONTINUITY_TEST_CATALOG.md.
+// file/command tools against temporary projects. Test IDs are stable across
+// the readiness suite.
 
 type readinessRuntime struct {
 	t          *testing.T
