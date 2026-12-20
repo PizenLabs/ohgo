@@ -602,9 +602,13 @@ The diagnostic, the eligibility states, and the model-switching boundary are in
 
 The catalog ships bundled model facts for its hosted providers and discovers
 local Ollama models live. Model facts are data: `catalog.Resolve(provider/id)`
-is the only source, and no code branches on a model id string. An unknown model
-name is an error everywhere — a silent fallback would send your conversation to
-a provider you never chose.
+is the only source, and no code branches on a model id string. An explicit
+unknown model name (flag, environment, or static provider typo) is an error —
+a silent fallback would send your conversation to a provider you never chose.
+A persisted settings model that its dynamic provider no longer lists is the
+exception: startup warns (stderr and an in-session notice), falls back to an
+available replacement (same-provider verified-free alternatives first), and
+starts instead of locking the user out until `~/.ohgo/settings.json` is edited.
 The OpenCode Zen roster omits free-tier models: Console only serves those to
 the OpenCode client, so they fail from another harness even with a valid API
 key. Go's free models remain because Go serves them externally.
@@ -791,8 +795,10 @@ while Tab stays the local-completion key.
 
 Precedence for the model: `--model` flag, then the active workspace role or
 global settings, then `OHGO_MODEL`, then the catalog default
-(`anthropic/claude-sonnet-4-5`). An unknown name is an error everywhere — a
-silent fallback would send your conversation to a provider you never chose.
+(`anthropic/claude-sonnet-4-5`). Explicit flags, environment overrides, and
+static unknown names are errors. A persisted model that disappeared from its
+dynamic provider's live roster falls back with a warning instead of blocking
+startup.
 
 `OHGO_HISTORY_FILE` overrides the plain-REPL history location
 (`~/.ohgo/history` by default; empty disables it).

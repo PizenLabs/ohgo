@@ -349,11 +349,15 @@ automatically on the common path.
 One `Loop.Run` call is one turn:
 
 1. Resolve the model once at startup (`resolveModel`: flag → settings →
-   env → catalog default; unknown is an error, never a fallback). The
-   completion budget is the model's own ceiling, clamped, never a flat
-   constant. Compaction runs first when the *projected* request (messages,
-   system blocks, tool definitions, durable projection, expected output, and a
-   safety margin) crosses the policy band.
+   env → catalog default). Explicit flag/env names and static unknown models
+   are errors, never silent fallbacks. A persisted settings model that a
+   dynamic provider no longer lists was valid when saved and has since
+   retired: startup reports the cause, falls back to a credential-backed
+   replacement (same-provider verified-free alternatives first), and
+   continues. The completion budget is the model's own ceiling, clamped,
+   never a flat constant. Compaction runs first when the *projected* request
+   (messages, system blocks, tool definitions, durable projection, expected
+   output, and a safety margin) crosses the policy band.
 2. Stream the assistant message; reassemble tool calls in emission order. The
    request context carries the run deadline, so a provider that accepts the
    connection and never answers is cancelled at the same wall-clock bound.
