@@ -25,6 +25,20 @@ immutable.
 
 ### Changed
 
+- A well-defined mutation that supplies a concrete artifact but names no file
+  target or behavioural check (for example "add discord with link:
+  https://…") now infers a minimal acceptance contract instead of reporting
+  `NEEDS_REVIEW` and asking the user to invent one. Completion requires the
+  exact value in the changed source read from disk alongside the ordinary
+  post-change check, with bounded equivalent source spellings (trailing slash,
+  HTML/JSX or JS escaping, percent-encoded non-ASCII, adjacent concatenated
+  literals); a tool payload is not accepted when no changed file can be
+  inspected. The acceptance ledger names the missing artifact as a concrete
+  criterion; competing links or alternatives the request itself names stay a
+  clarification boundary. A link supplied as the artifact to add or change is
+  input data, not an external observation requirement, so adding it no longer
+  depends on a `web_fetch`; an observation cue before the link still requires
+  external knowledge.
 - The header omits an unknown connection probe instead of rendering a
   negative `○ not checked` placeholder; it names `checking…` while a probe
   runs and the resolved outcome after it lands.
