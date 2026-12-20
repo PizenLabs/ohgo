@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -42,6 +43,11 @@ type options struct {
 	projectID string
 	// model is the model to call.
 	model ai.Model
+	// modelNotice records a persisted model substitution warning from option
+	// resolution or session restore. It is printed on stderr for headless
+	// paths and rendered inside the TUI/REPL so the user can see why the
+	// session is not using the model their settings named.
+	modelNotice string
 	// maxTokens is the completion budget, already clamped to the model's
 	// ceiling. Zero means "use the model's own default".
 	maxTokens int
@@ -213,8 +219,12 @@ func resolveOptions(cmd *cobra.Command) (options, *ai.Registry, error) {
 	for _, warning := range registerEndpoints(registry, opts.settings) {
 		fmt.Fprintf(os.Stderr, "ohgo: %s\n", warning)
 	}
-	model, modelErr := resolveWorkspaceModel(opts.settings, opts.workspace, requestedModel(cmd, opts.delegated), os.Getenv("OHGO_MODEL"),
-		dynamicResolver(context.Background(), registry))
+	model, modelWarning, modelErr := resolveWorkspaceModelForRun(opts.settings, opts.workspace,
+		requestedModel(cmd, opts.delegated), os.Getenv("OHGO_MODEL"), registry)
+	if modelWarning != "" {
+		opts.addModelNotice(modelWarning)
+		reportModelWarning(modelWarning)
+	}
 	if modelErr != nil {
 		return opts, nil, modelErr
 	}
@@ -376,30 +386,52 @@ func requestedModel(cmd *cobra.Command, delegated bool) string {
 	return ""
 }
 
+// modelFallback resolves an alternative for a configured model that has left
+// its dynamic provider's live roster. It is never consulted for an explicit
+// flag or environment override, or for a static typo: those remain errors.
+type modelFallback func(failedRef string) (ai.Model, bool)
+
 // resolveModel picks the model for a run from the highest-precedence source,
 // using the global default model from settings.
 //
 // Precedence is flag, then settings, then environment, then the catalog default.
-// Every source but the default must name a model the catalog knows: a silent
-// fallback would send the user's conversation to a provider they never chose,
-// with nothing on screen to say so. An unknown name is therefore an error, and
-// the message names the offending source so the user knows which file to fix.
+// A model name the user typed (flag or environment) must resolve: silently
+// substituting it would send the conversation to a provider they never chose.
+// A persisted settings model that a dynamic provider has since removed is
+// different: it was valid when saved, so startup falls back to an available
+// model with a visible warning instead of locking the user out of their own
+// configuration. A static settings typo is still an error.
 //
 // resolve looks references up; production passes a wrapper that falls back to
 // live discovery for dynamic providers, while tests pass catalog.Resolve to
 // stay offline and deterministic.
 func resolveModel(settings config.Settings, flagModel, envModel string, resolve func(string) (ai.Model, error)) (ai.Model, error) {
-	return resolveModelRef(settings.ModelID, flagModel, envModel, resolve)
+	model, _, err := resolveModelWithFallback(settings, flagModel, envModel, resolve, defaultModelFallback(resolve))
+	return model, err
+}
+
+// resolveModelWithFallback is resolveModel returning the user-visible notice
+// when a persisted model was replaced. fallback may be nil to disable
+// substitution.
+func resolveModelWithFallback(settings config.Settings, flagModel, envModel string, resolve func(string) (ai.Model, error), fallback modelFallback) (ai.Model, string, error) {
+	return resolveModelRefWithFallback(settings.ModelID, flagModel, envModel, resolve, fallback)
 }
 
 // resolveWorkspaceModel is resolveModel with workspace-specific settings.
 //
 // The settings source is the workspace's effective model, which falls back to
 // the global default when the workspace has no override (§12, I7). Everything
-// else — flag and environment precedence, unknown-name refusal — is shared
+// else — flag and environment precedence, unknown-name handling — is shared
 // with resolveModel through resolveModelRef.
 func resolveWorkspaceModel(settings config.Settings, ws workspace.Workspace, flagModel, envModel string, resolve func(string) (ai.Model, error)) (ai.Model, error) {
-	return resolveModelRef(func() (string, string, bool) {
+	model, _, err := resolveWorkspaceModelWithFallback(settings, ws, flagModel, envModel, resolve, defaultModelFallback(resolve))
+	return model, err
+}
+
+// resolveWorkspaceModelWithFallback is resolveWorkspaceModel returning the
+// warning when a stale persisted role model was replaced.
+func resolveWorkspaceModelWithFallback(settings config.Settings, ws workspace.Workspace, flagModel, envModel string, resolve func(string) (ai.Model, error), fallback modelFallback) (ai.Model, string, error) {
+	return resolveModelRefWithFallback(func() (string, string, bool) {
 		ref, _, _ := settings.RoleModel(ws.String())
 		if ref == "" {
 			return "", "", false
@@ -409,41 +441,228 @@ func resolveWorkspaceModel(settings config.Settings, ws workspace.Workspace, fla
 			return "", "", false
 		}
 		return provider, id, true
-	}, flagModel, envModel, resolve)
+	}, flagModel, envModel, resolve, fallback)
 }
 
-// resolveModelRef resolves the model from the highest-precedence source.
+// addModelNotice appends a user-visible model fallback warning. Multiple
+// warnings (startup plus session restore) stay as separate lines so the
+// interactive surface can render one notice without losing either cause.
+func (o *options) addModelNotice(notice string) {
+	notice = strings.TrimSpace(notice)
+	if notice == "" {
+		return
+	}
+	if o.modelNotice == "" {
+		o.modelNotice = notice
+		return
+	}
+	o.modelNotice += "\n" + notice
+}
+
+// reportModelWarning prints a substitution warning for headless paths. The
+// interactive surfaces show the same text inside their transcript, where the
+// alt-screen cannot erase it.
+func reportModelWarning(warning string) {
+	if strings.TrimSpace(warning) == "" {
+		return
+	}
+	fmt.Fprintf(os.Stderr, "ohgo: %s\n", warning)
+}
+
+// resolveWorkspaceModelForRun resolves a workspace role for a live run,
+// using credential-aware alternatives for retired dynamic models and returning
+// the substitution notice for the caller to surface.
+func resolveWorkspaceModelForRun(settings config.Settings, ws workspace.Workspace, flagModel, envModel string, registry *ai.Registry) (ai.Model, string, error) {
+	return resolveWorkspaceModelWithFallback(settings, ws, flagModel, envModel,
+		dynamicResolver(context.Background(), registry), credentialedModelFallback(registry))
+}
+
+// resolveModelRefWithFallback resolves the model from the highest-precedence
+// source.
 //
 // settingsModel is the configuration layer's contribution: the global default
-// for resolveModel, or a workspace override for resolveWorkspaceModel.
-func resolveModelRef(settingsModel func() (provider, id string, ok bool), flagModel, envModel string, resolve func(string) (ai.Model, error)) (ai.Model, error) {
-	model := catalog.Default()
-
-	if override := strings.TrimSpace(envModel); override != "" {
-		resolved, err := resolve(override)
-		if err != nil {
-			return ai.Model{}, fmt.Errorf("OHGO_MODEL: %w", err)
-		}
-		model = resolved
-	}
-
-	if provider, id, ok := settingsModel(); ok {
-		resolved, err := resolve(ai.Ref(provider, id))
-		if err != nil {
-			return ai.Model{}, fmt.Errorf("settings model: %w\nrun `ohgo models` to list them", err)
-		}
-		model = resolved
-	}
-
+// for resolveModel, or a workspace override for resolveWorkspaceModel. The
+// returned warning is non-empty only when a persisted model that its dynamic
+// provider no longer lists was replaced; the caller must surface it.
+func resolveModelRefWithFallback(settingsModel func() (provider, id string, ok bool), flagModel, envModel string, resolve func(string) (ai.Model, error), fallback modelFallback) (ai.Model, string, error) {
+	// A flag is the user's explicit choice for this invocation, so it wins
+	// before any persisted configuration is consulted: a stale settings model
+	// must not stop `ohgo --model <working-model>`.
 	if override := strings.TrimSpace(flagModel); override != "" {
 		resolved, err := resolve(override)
 		if err != nil {
-			return ai.Model{}, fmt.Errorf("%w\nrun `ohgo models` to list them", err)
+			return ai.Model{}, "", fmt.Errorf("%w\nrun `ohgo models` to list them", err)
 		}
-		model = resolved
+		return resolved, "", nil
 	}
 
-	return model, nil
+	var envResolved ai.Model
+	var envSet bool
+	if override := strings.TrimSpace(envModel); override != "" {
+		resolved, err := resolve(override)
+		if err != nil {
+			return ai.Model{}, "", fmt.Errorf("OHGO_MODEL: %w", err)
+		}
+		envResolved, envSet = resolved, true
+	}
+
+	if provider, id, ok := settingsModel(); ok {
+		ref := ai.Ref(provider, id)
+		effective := fallback
+		if envSet {
+			// OHGO_MODEL is an explicit override; prefer it over a generic
+			// alternative when the persisted model has retired.
+			effective = func(failedRef string) (ai.Model, bool) {
+				if envResolved.Ref() == failedRef {
+					return ai.Model{}, false
+				}
+				return envResolved, true
+			}
+		}
+		resolved, warning, err := resolveConfiguredModel(ref, resolve, effective)
+		if err != nil {
+			return ai.Model{}, "", fmt.Errorf("settings model: %w\nrun `ohgo models` to list them", err)
+		}
+		return resolved, warning, nil
+	}
+
+	if envSet {
+		return envResolved, "", nil
+	}
+	return catalog.Default(), "", nil
+}
+
+// resolveConfiguredModel resolves a persisted reference and, when its dynamic
+// provider no longer lists that model, asks fallback for a replacement. Static
+// unknown references and non-roster failures remain errors.
+func resolveConfiguredModel(ref string, resolve func(string) (ai.Model, error), fallback modelFallback) (ai.Model, string, error) {
+	model, err := resolve(ref)
+	if err == nil {
+		return model, "", nil
+	}
+	if fallback == nil || !retiredDynamicModel(ref, err) {
+		return ai.Model{}, "", err
+	}
+	replacement, ok := fallback(ref)
+	if !ok || replacement.Ref() == "" || replacement.Ref() == ref {
+		return ai.Model{}, "", err
+	}
+	return replacement, modelSubstitutionWarning(ref, err, replacement), nil
+}
+
+// retiredDynamicModel reports whether ref named a model that was valid for a
+// dynamic provider whose live roster no longer carries it. Static providers
+// and malformed references keep failing loudly.
+func retiredDynamicModel(ref string, err error) bool {
+	if !errors.Is(err, catalog.ErrUnknownModel) {
+		return false
+	}
+	provider, _, ok := strings.Cut(strings.TrimSpace(ref), "/")
+	return ok && catalog.DynamicProvider(provider)
+}
+
+// modelSubstitutionWarning describes a fallback in one line. The old and new
+// references and the cause all appear, because a silent substitution would
+// leave the user talking to a model they never picked.
+func modelSubstitutionWarning(failedRef string, cause error, replacement ai.Model) string {
+	return fmt.Sprintf("configured model %s is no longer available (%v); falling back to %s; run /model to choose another",
+		failedRef, cause, replacement.Ref())
+}
+
+// defaultModelFallback uses the catalog default when the injected resolver
+// knows it. Unit tests and offline paths use this deterministic substitute.
+func defaultModelFallback(resolve func(string) (ai.Model, error)) modelFallback {
+	if resolve == nil {
+		return nil
+	}
+	return func(failedRef string) (ai.Model, bool) {
+		model, err := resolve(catalog.DefaultRef)
+		if err != nil || model.Ref() == "" || model.Ref() == failedRef {
+			return ai.Model{}, false
+		}
+		return model, true
+	}
+}
+
+// credentialedModelFallback selects a usable replacement after a dynamic model
+// disappeared. It prefers a model on the same provider (verified-free
+// alternatives first, so a free workflow does not silently become billable),
+// then the catalog default, then any other provider with a credential. The
+// merged snapshot supplies bundled and live/cached dynamic rows; configured
+// endpoints are included because they are callable through the same registry.
+func credentialedModelFallback(registry *ai.Registry) modelFallback {
+	return func(failedRef string) (ai.Model, bool) {
+		failedProvider, _, _ := strings.Cut(strings.TrimSpace(failedRef), "/")
+		entries, _ := catalog.SnapshotAll()
+
+		type candidate struct {
+			model ai.Model
+			free  bool
+		}
+		var sameProviderFree, sameProvider, others []candidate
+		seen := map[string]bool{}
+		usable := map[string]bool{}
+		canUse := func(provider string) bool {
+			if registry == nil {
+				return true
+			}
+			if ok, tested := usable[provider]; tested {
+				return ok
+			}
+			_, err := registry.ResolveAPIKey(provider)
+			ok := err == nil
+			usable[provider] = ok
+			return ok
+		}
+		consider := func(model ai.Model, free bool) {
+			ref := model.Ref()
+			if ref == "" || ref == failedRef || seen[ref] {
+				return
+			}
+			if !canUse(model.Provider) {
+				return
+			}
+			seen[ref] = true
+			entry := candidate{model: model, free: free}
+			switch {
+			case model.Provider == failedProvider && free:
+				sameProviderFree = append(sameProviderFree, entry)
+			case model.Provider == failedProvider:
+				sameProvider = append(sameProvider, entry)
+			default:
+				others = append(others, entry)
+			}
+		}
+		for _, entry := range entries {
+			consider(entry.Model, entry.PriceKnown && entry.Free)
+		}
+		if registry != nil {
+			for _, model := range registry.EndpointModels() {
+				consider(model, false)
+			}
+		}
+		if len(sameProviderFree) > 0 {
+			return sameProviderFree[0].model, true
+		}
+		if len(sameProvider) > 0 {
+			return sameProvider[0].model, true
+		}
+		for _, entry := range others {
+			if entry.model.Ref() == catalog.DefaultRef {
+				return entry.model, true
+			}
+		}
+		if len(others) > 0 {
+			return others[0].model, true
+		}
+		// No credential-backed candidate: still return the catalog default so
+		// startup reaches the normal credential diagnostic instead of refusing
+		// to launch over a retired model.
+		if model, err := catalog.Resolve(catalog.DefaultRef); err == nil && model.Ref() != failedRef {
+			return model, true
+		}
+		return ai.Model{}, false
+	}
 }
 
 // dynamicResolver wraps static resolution with live discovery for dynamic

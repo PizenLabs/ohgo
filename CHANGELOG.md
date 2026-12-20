@@ -99,6 +99,16 @@ immutable.
 
 ### Fixed
 
+- Startup no longer fails when `~/.ohgo/settings.json` (or a role binding) names
+  an OpenRouter or OpenCode model that its provider has since removed from the
+  live roster. The expired persisted model falls back to an available
+  credential-backed replacement — verified-free same-provider alternatives
+  first, then the catalog default, then another credentialed provider — and
+  reports a one-line notice naming the old model, the cause, and the replacement
+  both on stderr and inside the interactive session (full-screen transcript or
+  plain-REPL banner). Explicit `--model`/`OHGO_MODEL` selections and static
+  unknown names still fail loudly; `ohgo doctor` reports the fallback without
+  treating it as fatal.
 - A passing `browser_live assert` is now the runtime's post-change check. It
   carried no verification evidence, so a BUILD → browser-verify cycle that
   observed the expected transition still stopped with “a change was observed

@@ -90,6 +90,12 @@ be retired, restricted, or unavailable at request time. OHGO does not treat
 catalog presence as proof of availability, and it does not maintain a
 hard-coded per-model eligibility table.
 
+A persisted settings model that disappeared from a dynamic provider's live
+roster is replaced at startup with a warning and an available alternative
+(verified-free same-provider models are preferred); explicit `--model` or
+`OHGO_MODEL` selections never fall back. Request-time refusals such as the
+agentic-harness 403 below still never substitute a model.
+
 A `:free` endpoint can be restricted to recognized agentic harnesses. A paid
 variant of the same model is a distinct endpoint and is never selected
 automatically.

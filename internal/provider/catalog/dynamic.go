@@ -1458,8 +1458,8 @@ func ResolveDynamic(ctx context.Context, client *http.Client, ref, baseURL, apiK
 			return model, nil
 		}
 	}
-	return ai.Model{}, fmt.Errorf("catalog: unknown model: %s (not in the live %s roster of %d models)",
-		ref, provider, len(models))
+	return ai.Model{}, fmt.Errorf("%w: %s (not in the live %s roster of %d models)",
+		ErrUnknownModel, ref, provider, len(models))
 }
 
 // Small JSON helpers for discovery payloads, which mix strings and numbers.

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/config"
+	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 	"github.com/PizenLabs/ohgo/internal/provider/catalog"
 )
@@ -444,5 +447,118 @@ func TestResolveModelKeepsStaticErrorsOffline(t *testing.T) {
 		dynamicResolver(context.Background(), ai.NewRegistry()))
 	if err == nil || !strings.Contains(err.Error(), "no-such-model") {
 		t.Errorf("err = %v, want it to name the unknown id", err)
+	}
+}
+
+// TestREPLHeaderShowsModelFallbackNotice proves the fallback warning survives
+// into the interactive line session rather than existing only as a pre-TUI
+// stderr line.
+func TestREPLHeaderShowsModelFallbackNotice(t *testing.T) {
+	opts := options{
+		root:        t.TempDir(),
+		workspace:   workspace.Build,
+		model:       catalog.MustResolve("anthropic/claude-haiku-4-5"),
+		modelNotice: "configured model openrouter/gone:free is no longer available; falling back to anthropic/claude-haiku-4-5",
+	}
+	var out strings.Builder
+	writeREPLHeader(&out, opts, "Good evening.")
+	text := out.String()
+	if !strings.Contains(text, "falling back to anthropic/claude-haiku-4-5") {
+		t.Errorf("REPL header omitted the fallback notice:\n%s", text)
+	}
+	if !strings.Contains(text, "Type your request") {
+		t.Errorf("REPL header lost its ordinary content:\n%s", text)
+	}
+}
+
+// TestRetiredDynamicSettingsModelFallsBack is the reported failure: a free
+// OpenRouter model saved in ~/.ohgo disappeared from the live roster, and
+// startup must choose another usable model instead of refusing to run.
+func TestRetiredDynamicSettingsModelFallsBack(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	clearProviderKeys(t)
+	server := discoveryScript(t, `{"data":[
+		{"id":"alt/paid-model","name":"Paid","context_length":128000,
+		 "top_provider":{"max_completion_tokens":8192},
+		 "pricing":{"prompt":"0.000001","completion":"0.000002"},
+		 "architecture":{"input_modalities":["text"]},
+		 "supported_parameters":["tools"]},
+		{"id":"alt/free-model","name":"Free","context_length":128000,
+		 "top_provider":{"max_completion_tokens":8192},
+		 "pricing":{"prompt":"0","completion":"0"},
+		 "architecture":{"input_modalities":["text"]},
+		 "supported_parameters":["tools"]}
+	]}`)
+
+	registry := ai.NewRegistry()
+	registry.SetBaseURL("openrouter", server.URL)
+	registry.SetAPIKey("openrouter", "test-key")
+
+	settings := config.Settings{Model: "openrouter/gone/expired:free"}
+	got, warning, err := resolveWorkspaceModelForRun(settings, workspace.Build, "", "", registry)
+	if err != nil {
+		t.Fatalf("retired settings model blocked startup: %v", err)
+	}
+	if got.Provider != "openrouter" || got.ID != "alt/free-model" {
+		t.Errorf("fallback = %s/%s, want the verified-free same-provider alternative",
+			got.Provider, got.ID)
+	}
+	if !strings.Contains(warning, "openrouter/gone/expired:free") ||
+		!strings.Contains(warning, "openrouter/alt/free-model") {
+		t.Errorf("warning = %q, want old and replacement references", warning)
+	}
+}
+
+// TestFlagOverridesRetiredSettingsModel proves an explicit working model wins
+// before persisted configuration is resolved, so stale settings cannot block
+// a command the user explicitly fixed.
+func TestFlagOverridesRetiredSettingsModel(t *testing.T) {
+	settings := config.Settings{Model: "openrouter/gone/expired:free"}
+	got, warning, err := resolveModelWithFallback(settings, "anthropic/claude-haiku-4-5", "",
+		catalog.Resolve, nil)
+	if err != nil {
+		t.Fatalf("flag did not override stale settings: %v", err)
+	}
+	if got.Provider != "anthropic" || got.ID != "claude-haiku-4-5" {
+		t.Errorf("model = %s/%s, want the explicit flag model", got.Provider, got.ID)
+	}
+	if warning != "" {
+		t.Errorf("warning = %q, want none when the flag bypassed stale settings", warning)
+	}
+}
+
+// TestRetiredSettingsModelPrefersEnvOverride proves OHGO_MODEL wins over a
+// generic fallback when the saved model has retired, while still surfacing
+// the substitution.
+func TestRetiredSettingsModelPrefersEnvOverride(t *testing.T) {
+	resolve := func(ref string) (ai.Model, error) {
+		if ref == "openrouter/gone/expired:free" {
+			return ai.Model{}, fmt.Errorf("%w: %s (not in the live openrouter roster)", catalog.ErrUnknownModel, ref)
+		}
+		return catalog.Resolve(ref)
+	}
+	got, warning, err := resolveModelWithFallback(config.Settings{Model: "openrouter/gone/expired:free"},
+		"", "anthropic/claude-haiku-4-5", resolve, nil)
+	if err != nil {
+		t.Fatalf("env fallback failed: %v", err)
+	}
+	if got.ID != "claude-haiku-4-5" {
+		t.Errorf("model = %s, want the OHGO_MODEL override", got.ID)
+	}
+	if !strings.Contains(warning, "claude-haiku-4-5") {
+		t.Errorf("warning = %q, want the replacement named", warning)
+	}
+}
+
+// TestRetiredSettingsModelDoesNotMaskNetworkFailure keeps the fallback narrow:
+// a discovery outage is not a removed model, so it must still be reported.
+func TestRetiredSettingsModelDoesNotMaskNetworkFailure(t *testing.T) {
+	resolve := func(string) (ai.Model, error) {
+		return ai.Model{}, errors.New("catalog: get https://openrouter.ai/api/v1/models: connection refused")
+	}
+	fallback := func(string) (ai.Model, bool) { return catalog.MustResolve(catalog.DefaultRef), true }
+	_, _, err := resolveModelWithFallback(config.Settings{Model: "openrouter/any:free"}, "", "", resolve, fallback)
+	if err == nil || !strings.Contains(err.Error(), "settings model") {
+		t.Errorf("err = %v, want the network failure surfaced", err)
 	}
 }

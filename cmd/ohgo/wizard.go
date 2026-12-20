@@ -349,6 +349,13 @@ func wizardComplete(cmd *cobra.Command, opts *options, registry *ai.Registry, d 
 			}
 		}
 
+		// The model fallback warning belongs in the completion notice too:
+		// the stderr line predates the full-screen wizard and would be hidden
+		// behind it.
+		if opts.modelNotice != "" {
+			notes = append(notes, opts.modelNotice)
+		}
+
 		// Onboarding has finished, so the program is now the interactive
 		// session /update belongs to. Wiring the lifecycle here keeps the
 		// wizard from hiding a pending post-update acknowledgement behind its
@@ -383,7 +390,8 @@ func attachWizardSession(cmd *cobra.Command, opts *options, registry *ai.Registr
 		if err != nil {
 			return err
 		}
-		if err := applySessionAuthority(cmd, opts, dynamicResolver(context.Background(), registry), store, &sess); err != nil {
+		if err := applySessionAuthorityWithFallback(cmd, opts, dynamicResolver(context.Background(), registry),
+			credentialedModelFallback(registry), store, &sess); err != nil {
 			return err
 		}
 		// The loop predates the authority restore, so it moves when the
