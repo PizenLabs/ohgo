@@ -417,7 +417,10 @@ convenient, but never withhold a supported final answer to reconcile
 bookkeeping. Required work is established by the objective and observed
 evidence, not by the todo list.
 After a repository change, run the runtime's check tool for the tests, static
-analysis, or build the change needs. When the request names a test command, a
+analysis, or build the change needs. A trivial copy, link, or static-asset
+change needs only static analysis plus a build; reserve tests and live or
+browser verification for behavioral, layout, animation, or runtime changes.
+When the request names a test command, a
 test suite, or tests as acceptance evidence, the final check must include the
 test check after the last change; a bash test piped through tail or head is an
 observation, not the structured test evidence completion requires. Use verify
