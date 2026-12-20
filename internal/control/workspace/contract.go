@@ -2263,6 +2263,14 @@ var symbolStopWords = map[string]bool{
 // backticked identifiers, qualified names, and CamelCase identifiers.
 func extractSymbolTargets(text string) []string {
 	var out []string
+	// A URL can contain a path segment that looks like a Go identifier
+	// ("https://discord.gg/U3ne6GqR4R"). The address is data, not a code
+	// coordinate, so no part of a URL may become a symbol target.
+	urlMatches := urlToken.FindAllStringIndex(text, -1)
+	urls := make([][2]int, len(urlMatches))
+	for i, span := range urlMatches {
+		urls[i] = [2]int{span[0], span[1]}
+	}
 	for _, value := range extractBackticked(text) {
 		if qualifiedExact.MatchString(value) || identifierPattern.MatchString(value) {
 			if !contextOnlyName(strings.ToLower(value)) && !looksLikePath(value) {
@@ -2272,6 +2280,9 @@ func extractSymbolTargets(text string) []string {
 	}
 	var qualifiedSpans [][2]int
 	for _, match := range qualifiedPattern.FindAllStringIndex(text, -1) {
+		if insideAnySpan(match[0], urls) {
+			continue
+		}
 		value := text[match[0]:match[1]]
 		if looksLikePath(value) || contextOnlyName(strings.ToLower(value)) {
 			continue
@@ -2283,7 +2294,7 @@ func extractSymbolTargets(text string) []string {
 		out = appendUnique(out, value)
 	}
 	for _, match := range camelCandidate.FindAllStringIndex(text, -1) {
-		if insideAnySpan(match[0], qualifiedSpans) {
+		if insideAnySpan(match[0], qualifiedSpans) || insideAnySpan(match[0], urls) {
 			continue
 		}
 		value := text[match[0]:match[1]]
