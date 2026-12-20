@@ -23,6 +23,20 @@ import (
 	"github.com/PizenLabs/ohgo/internal/update"
 )
 
+// writeREPLHeader renders the plain REPL banner. A model fallback notice is
+// part of the banner so the user sees which model is actually active, not only
+// the stderr line that preceded the session.
+func writeREPLHeader(out io.Writer, opts options, greeting string) {
+	_, _ = fmt.Fprintf(out, "ohgo %s · %s/%s · %s · %s\n", version, opts.model.Provider, opts.model.ID, opts.authority().Label(), opts.root)
+	if opts.modelNotice != "" {
+		_, _ = fmt.Fprintf(out, "notice: %s\n", opts.modelNotice)
+	}
+	if greeting != "" {
+		_, _ = fmt.Fprintln(out, greeting)
+	}
+	_, _ = fmt.Fprintln(out, "Type your request, or /quit to exit.")
+}
+
 // History is a parameter so a resumed session can be seeded from a stored
 // transcript. It is kept in the caller-owned slice rather than in the loop
 // because each Run is a turn, not a conversation: handing Run a single message

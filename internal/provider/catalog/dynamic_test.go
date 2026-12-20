@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -327,6 +328,9 @@ func TestResolveDynamicFindsDiscoveredIds(t *testing.T) {
 	_, err = ResolveDynamic(context.Background(), server.Client(), "openrouter/nope/nothing", server.URL, "k")
 	if err == nil || !strings.Contains(err.Error(), "nope/nothing") {
 		t.Errorf("err = %v, want it to name the missing id", err)
+	}
+	if !errors.Is(err, ErrUnknownModel) {
+		t.Errorf("err = %v, want ErrUnknownModel so stale configured models can be identified", err)
 	}
 }
 

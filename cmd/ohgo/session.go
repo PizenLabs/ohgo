@@ -272,6 +272,12 @@ func installSessionManager(program *tui.Program, store *session.Store, held *har
 // resolve is a parameter rather than a registry so a test can drive it with
 // catalog.Resolve and stay offline.
 func applySessionAuthority(cmd *cobra.Command, opts *options, resolve func(string) (ai.Model, error), store *session.Store, sess *session.Session) error {
+	return applySessionAuthorityWithFallback(cmd, opts, resolve, defaultModelFallback(resolve), store, sess)
+}
+
+// applySessionAuthorityWithFallback is applySessionAuthority with an explicit
+// replacement selector for a session snapshot whose dynamic model has retired.
+func applySessionAuthorityWithFallback(cmd *cobra.Command, opts *options, resolve func(string) (ai.Model, error), fallback modelFallback, store *session.Store, sess *session.Session) error {
 	if sess == nil {
 		return nil
 	}
@@ -288,9 +294,13 @@ func applySessionAuthority(cmd *cobra.Command, opts *options, resolve func(strin
 		opts.setAuthority(ws)
 	}
 	if !explicitModel && strings.TrimSpace(sess.Model) != "" {
-		resolved, err := resolve(sess.Model)
+		resolved, warning, err := resolveConfiguredModel(sess.Model, resolve, fallback)
 		if err != nil {
 			return fmt.Errorf("resume: session model %q: %w", sess.Model, err)
+		}
+		if warning != "" {
+			opts.addModelNotice(warning)
+			reportModelWarning(warning)
 		}
 		opts.model = resolved
 		opts.maxTokens = resolveMaxTokens(opts.settings, resolved)

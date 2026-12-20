@@ -257,6 +257,51 @@ func TestApplySessionAuthorityHonoursExplicitOverrides(t *testing.T) {
 	}
 }
 
+// TestApplySessionAuthorityFallsBackForRetiredModel proves a resumed session
+// snapshot naming a dynamic model that has since left the roster no longer
+// blocks resume; it records the fallback model as the effective authority.
+func TestApplySessionAuthorityFallsBackForRetiredModel(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	store, err := session.Open(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	sess, err := store.CreateWith(session.CreateOptions{
+		Cwd: t.TempDir(), Model: "openrouter/gone/expired:free", Workspace: "build",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(ref string) (ai.Model, error) {
+		if ref == "openrouter/gone/expired:free" {
+			return ai.Model{}, catalog.ErrUnknownModel
+		}
+		return catalog.Resolve(ref)
+	}
+	fallback := func(string) (ai.Model, bool) {
+		return catalog.MustResolve("anthropic/claude-haiku-4-5"), true
+	}
+	opts := options{settings: config.Default()}
+	cmd := &cobra.Command{Use: "ohgo"}
+	cmd.Flags().String("workspace", "", "")
+	cmd.Flags().String("model", "", "")
+
+	if err := applySessionAuthorityWithFallback(cmd, &opts, resolve, fallback, store, &sess); err != nil {
+		t.Fatalf("applySessionAuthorityWithFallback: %v", err)
+	}
+	if opts.model.Ref() != "anthropic/claude-haiku-4-5" {
+		t.Errorf("model = %s, want the fallback model", opts.model.Ref())
+	}
+	stored, err := store.Get(sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Model != "anthropic/claude-haiku-4-5" {
+		t.Errorf("stored session model = %q, want the effective fallback recorded", stored.Model)
+	}
+}
+
 func TestResolveOptionsDoesNotCreateProject(t *testing.T) {
 	// Option resolution is read-only for project state: creating .ohgo/
 	// here would let startup.Ensure fast-path over a project the user was

@@ -121,7 +121,8 @@ func runOnce(cmd *cobra.Command, text string) error {
 	defer closeStore()
 
 	if resumeID > 0 {
-		if err := applySessionAuthority(cmd, &opts, dynamicResolver(context.Background(), registry), store, sess); err != nil {
+		if err := applySessionAuthorityWithFallback(cmd, &opts, dynamicResolver(context.Background(), registry),
+			credentialedModelFallback(registry), store, sess); err != nil {
 			return err
 		}
 	}
@@ -145,12 +146,12 @@ func runOnce(cmd *cobra.Command, text string) error {
 		// The one-shot turn still uses the target role's model specialization.
 		// A workspace switch that kept the previous role's model would make the
 		// authority label disagree with the model actually called.
-		model, err := resolveWorkspaceModel(opts.settings, decision.Target,
-			requestedModel(cmd, opts.delegated), os.Getenv("OHGO_MODEL"),
-			dynamicResolver(context.Background(), registry))
+		model, warning, err := resolveWorkspaceModelForRun(opts.settings, decision.Target,
+			requestedModel(cmd, opts.delegated), os.Getenv("OHGO_MODEL"), registry)
 		if err != nil {
 			return err
 		}
+		reportModelWarning(warning)
 		opts.model = model
 		opts.maxTokens = resolveMaxTokens(opts.settings, model)
 		recordRunAuthority(store, sess, decision.Target, model)
@@ -163,12 +164,12 @@ func runOnce(cmd *cobra.Command, text string) error {
 		// still needs an explicit human decision and stays a refusal.
 		if decision.Target == workspace.Ask && decision.Requirement.Capability == workspace.CapabilityRead {
 			opts.setAuthority(workspace.Ask)
-			model, err := resolveWorkspaceModel(opts.settings, workspace.Ask,
-				requestedModel(cmd, opts.delegated), os.Getenv("OHGO_MODEL"),
-				dynamicResolver(context.Background(), registry))
+			model, warning, err := resolveWorkspaceModelForRun(opts.settings, workspace.Ask,
+				requestedModel(cmd, opts.delegated), os.Getenv("OHGO_MODEL"), registry)
 			if err != nil {
 				return err
 			}
+			reportModelWarning(warning)
 			opts.model = model
 			opts.maxTokens = resolveMaxTokens(opts.settings, model)
 			recordRunAuthority(store, sess, workspace.Ask, model)
@@ -252,9 +253,9 @@ func runOnce(cmd *cobra.Command, text string) error {
 		}
 		from := opts.authority()
 		opts.setAuthority(decision.Target)
-		if model, modelErr := resolveWorkspaceModel(opts.settings, decision.Target,
-			requestedModel(cmd, opts.delegated), os.Getenv("OHGO_MODEL"),
-			dynamicResolver(context.Background(), registry)); modelErr == nil {
+		if model, warning, modelErr := resolveWorkspaceModelForRun(opts.settings, decision.Target,
+			requestedModel(cmd, opts.delegated), os.Getenv("OHGO_MODEL"), registry); modelErr == nil {
+			reportModelWarning(warning)
 			opts.model = model
 			opts.maxTokens = resolveMaxTokens(opts.settings, model)
 			loop.SetModel(model)
@@ -376,7 +377,8 @@ func runSession(cmd *cobra.Command, args []string) error {
 	defer closeStore()
 
 	if resumeID > 0 {
-		if err := applySessionAuthority(cmd, &opts, dynamicResolver(context.Background(), registry), store, sess); err != nil {
+		if err := applySessionAuthorityWithFallback(cmd, &opts, dynamicResolver(context.Background(), registry),
+			credentialedModelFallback(registry), store, sess); err != nil {
 			return err
 		}
 	}
@@ -440,6 +442,12 @@ func runSession(cmd *cobra.Command, args []string) error {
 			programOpts = append(programOpts, tui.WithMouseReporting())
 		}
 		program := tui.NewProgram(loop, opts.model.Ref(), opts.model.ContextWindow, programOpts...)
+		// The startup warning is printed on stderr before the alt-screen
+		// opens, where it scrolls out of view. Record it in the transcript
+		// too so the substitution stays visible inside ohgo.
+		if opts.modelNotice != "" {
+			program.PublishNotice(opts.modelNotice)
+		}
 		// The live browser is a capability; this wiring only makes its session
 		// visible to the human. An interactive host shows a real window by
 		// default (browser.headed overrides), publishes the session to the
@@ -764,11 +772,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 		return program.Run()
 	}
 
-	_, _ = fmt.Fprintf(out, "ohgo %s · %s/%s · %s · %s\n", version, opts.model.Provider, opts.model.ID, opts.authority().Label(), opts.root)
-	if boot.Greeting != "" {
-		_, _ = fmt.Fprintln(out, boot.Greeting)
-	}
-	_, _ = fmt.Fprintln(out, "Type your request, or /quit to exit.")
+	writeREPLHeader(out, opts, boot.Greeting)
 	// The plain REPL reads a terminal, so a cached update hint is safe to
 	// print once here. A background refresh is persisted and picked up at the
 	// next prompt boundary, never while the user is typing. The context keeps

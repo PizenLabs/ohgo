@@ -472,10 +472,15 @@ func collectDiagnosis(modelFlag string, registry *ai.Registry, rootFlag string) 
 			"no custom endpoints configured", "")
 	}
 
-	model, modelErr := resolveModel(settings, modelFlag, os.Getenv("OHGO_MODEL"), dynamicResolver(context.Background(), registry))
-	if modelErr != nil {
+	model, modelWarning, modelErr := resolveModelWithFallback(settings, modelFlag, os.Getenv("OHGO_MODEL"),
+		dynamicResolver(context.Background(), registry), credentialedModelFallback(registry))
+	switch {
+	case modelErr != nil:
 		add(doctorSectionProvider, "model", doctorStatusError, modelErr.Error(), "")
-	} else {
+	case modelWarning != "":
+		add(doctorSectionProvider, "model", doctorStatusFallback, modelWarning,
+			fmt.Sprintf("%s/%s (%s ctx)", model.Provider, model.ID, formatInt(model.ContextWindow)))
+	default:
 		add(doctorSectionProvider, "model", doctorStatusOK,
 			fmt.Sprintf("%s/%s (%s ctx)", model.Provider, model.ID, formatInt(model.ContextWindow)), "")
 	}
