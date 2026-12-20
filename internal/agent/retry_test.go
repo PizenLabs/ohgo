@@ -86,18 +86,25 @@ func TestLoopDoesNotRetryARejectedRequest(t *testing.T) {
 	}
 }
 
-// A backoff that would cross the run deadline is not started: the run reports
-// the provider failure instead of spending its last seconds asleep.
+// A backoff that would cross the run deadline is not started: the request
+// reports the provider failure instead of spending the run's last seconds
+// asleep. The deadline is already past when openStream starts, so the decision
+// cannot race setup work before the first provider call.
 func TestLoopDoesNotSleepPastTheRunDeadline(t *testing.T) {
 	stream, attempts := retryStream(5, statusErr{status: 503})
-	loop := retryLoop(t, stream, RetryPolicy{Attempts: 4, Base: time.Hour, Max: time.Hour}, time.Now().Add(50*time.Millisecond))
+	loop := retryLoop(t, stream, RetryPolicy{
+		Attempts: 4,
+		Base:     time.Hour,
+		Max:      time.Hour,
+		Budget:   2 * time.Hour,
+	}, time.Now().Add(-time.Second))
 
 	start := time.Now()
-	if _, err := loop.Run(context.Background(), []Message{UserMessage{Text: "answer"}}); err == nil {
-		t.Fatal("an exhausted deadline must not complete")
+	if _, err := loop.openStream(context.Background(), ai.Request{}); err == nil {
+		t.Fatal("an expired deadline must not start a backoff")
 	}
 	if elapsed := time.Since(start); elapsed > 10*time.Second {
-		t.Fatalf("run waited %s past a 50ms deadline", elapsed)
+		t.Fatalf("openStream waited %s past an expired deadline", elapsed)
 	}
 	if got := attempts.Load(); got != 1 {
 		t.Fatalf("provider attempts = %d, want 1", got)
