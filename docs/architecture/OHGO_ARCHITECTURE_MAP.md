@@ -24,7 +24,7 @@
         ┌───────────────────┴───────────────────┐
         │                                       │
    internal/tui · presentation/chart    internal/{commit,startup,update,
-   (+ tui/design, tui/diff)              history,gryhook}        application services
+   (+ tui/design, tui/diff)              history,gryhook,suggest} application services
         │                                       │
         └───────────────┬───────────────────────┘
                         │
@@ -85,7 +85,7 @@ create a boundary that does not exist.
 | **vocabulary** | `jsonschema`, `tokens`, `diff`, `edit` | Argument schemas; token estimation; text diff; fuzzy edit | Any consumer's policy |
 | **vcs** | `vcs` | Git primitives | Whether a commit is allowed |
 | **prompt** | `prompt`, `promptopt` | System prompt text, `AGENTS.md` discovery, mention context; deterministic prompt compression and title sanitization | Deciding what to do with it, model calls |
-| **application** | `commit`, `startup`, `update`, `history`, `gryhook` | The `/commit` workflow; the initialization gate; the updater; durable prompt history and ephemeral oversized-prompt scratch; GRY lifecycle hooks | Execution authority |
+| **application** | `commit`, `startup`, `update`, `history`, `gryhook`, `suggest` | The `/commit` workflow; the initialization gate; the updater; durable prompt history and ephemeral oversized-prompt scratch; GRY lifecycle hooks; post-turn next-step suggestion worker | Execution authority |
 | **presentation** | `tui`, `tui/design`, `tui/diff`, `presentation/chart` | State machine, renderer, command registry, live mode, canonical design tokens, diff inspector, deterministic chart model/planner/renderers | Task lifecycle, completion, authority, terminal I/O from the chart engine |
 | **governance** | `architecture` | The machine-checked manifest and boundaries | Production behaviour (it has no non-test code) |
 
@@ -122,14 +122,17 @@ edges that are architecturally forbidden (the ones enforced today are marked).
 | `internal/intelligence/wire` | shared Content-Length JSON framing for LSP/DAP | stdlib only **\[ENFORCED]** | protocol schemas or provider policy |
 | `internal/provider/*` | wire, facts, secrets | `internal/provider/*`, `state` — **only** | `agent`, `control/*`, `execution/*`, `continuity/*`, `intelligence/*`, `tui` **\[ENFORCED]** |
 | `internal/continuity/session` | transcript | `agent`, `provider/ai`, `state`, `tokens`, `control/workspace` | `tui`, `commit`, `startup`, `update`, `history` **\[ENFORCED]** |
-| `internal/continuity/task` | durable task | `agent`, `control/{budget,cognition,contract,workspace}`, `project` | `tui` **\[ENFORCED]**; also `execution/*` by direction |
-| `internal/continuity/recovery` | edit history | `agent`, `intelligence/ignore`, `state`, `vcs` | `tui`, `commit`, … **\[ENFORCED]** |
+| `internal/continuity/task` | durable task | `agent`, `control/{budget,cognition,contract,workspace}`, `project`, `tokens` | `tui` **\[ENFORCED]**; also `execution/*` by direction |
+| `internal/continuity/recovery` | edit history | `agent`, `diff`, `intelligence/ignore`, `state`, `vcs` | `tui`, `commit`, … **\[ENFORCED]** |
 | `internal/continuity/ledger` | append-only action ledger | stdlib only | authority, evidence, completion, or task lifecycle |
 | `internal/experience` | verified execution experience | `agent`, `control/{budget,cognition,contract}`, `jsonschema`, `provider/ai` — **exactly these** | `execution/*`, `continuity/*`, `tui`, application services **\[ENFORCED]** |
-| `internal/configuration` (`config`, `state`, `project`) | settings, paths, identity | `state`, `vcs` | `agent`, `execution/*`, `tui` |
+| `internal/{config,project}` | settings; project identity | `config` → `state`; `project` → `vcs` | `agent`, `execution/*`, `tui` |
+| `internal/state` | machine path owner | stdlib only **\[ENFORCED]** | every module package |
+| `internal/prompt` | system prompt text, project `AGENTS.md` context | `project`, `provider/ai` | authority or model calls |
 | `internal/tui` | presentation | the whole tree **except** concrete capabilities and the task controller | `execution/tools`, `execution/mcp`, `continuity/task` **\[ENFORCED]** |
 | `internal/presentation/chart` | deterministic chart model, planner, layout, renderers | stdlib plus `x/ansi`/`go-runewidth` measurement; no module package **\[ENFORCED]** | terminal I/O, ANSI emission, the TUI viewport/style system, telemetry collection, authority, model calls |
 | `internal/{commit,startup,update,history,gryhook}` | application services | everything below them | being imported by anything below them **\[ENFORCED]** |
+| `internal/suggest` | post-turn next-step suggestion worker | `prompt`, `provider/ai` | authority, evidence, completion, persistence, or tools |
 | `internal/architecture` | governance | nothing (test-only) | every production package |
 | `cmd/ohgo` | composition | everything | being imported by anything **\[ENFORCED]** |
 
@@ -251,12 +254,13 @@ Read this before adding a field to anything.
 | Evidence for projection | `cognition.EvidenceState` | the task | state block, sufficiency | `progress.json` |
 | Budget ledger | `budget.Budget` | run holder | TUI usage | `progress.json` (`budget.State`) |
 | Transcript | `session` | the store | TUI entries, REPL history | `sessions.db` |
-| Edit history | `recovery` | the store | `/undo` output | `recovery.db` |
+| Edit history | `recovery` | the store | `/undo` output | `~/.ohgo/recovery/<hash>/recovery.db` |
+| Action ledger | `ledger.Store` | security gate / project | `/activity`, `/ledger` | `<project>/.ohgo/ledger.jsonl` (bounded) |
 | Verified execution experience | `experience` | the engine | `/settings → Experience` (useful / under review / dismissed), advisory projection hints, held/missed predictions; hidden `/experience` diagnostic alias | `<project>/.ohgo/experience.json`; optional `~/.ohgo/experience/global.json` after explicit promotion |
 | Adaptive write intent | `contract.IntentContract.MutationScope` | the task contract | gate eligibility input (never authority), `/settings → Autonomy` policy text | `progress.json` (`contract`) |
 | Human decision pattern | the live session | `securityGate` (runtime-only) | one post-task Gym question after a surprising refusal; rule/one-off only changes the next prediction | never |
-| Repository structure | `ast.Index` | `tools.StructuralSource` | tool results, impact/inventory queries, language coverage | never (derived; rebuilt incrementally) |
-| Model facts | `catalog` | the catalog | pickers, cost | `cache/*.json` (derived) |
+| Repository structure | `ast.Index` | `tools.StructuralSource` | tool results, impact/inventory queries, language coverage | `~/.ohgo/cache/structural/` and `~/.ohgo/cache/retrieval/` (derived, disposable) |
+| Model facts | `catalog` | the catalog | pickers, cost | `cache/<provider>-models.json` (derived) |
 | Settings | `config` | the file | options | `settings.json` |
 | Adaptive next-step suggestion | `config.IntelligentSuggestions` (policy) | `suggest.Engine`, one request per settled turn | TUI ghost text, `/settings → Intelligent` | `settings.json` |
 
@@ -398,9 +402,9 @@ decision:
 * **No second repository index**, no second authority path, no second completion
   decision, no second formatter for a persisted reference.
 * **No experience-as-authority.** `internal/experience` stores learned path
-  preferences; `cognition.ExperienceAdvisor` may only reorder offered tools and
-  append bounded hints. It cannot add capabilities, change evidence, or decide
-  completion.
+  preferences; `cognition.ExperienceAdvisor` may only append bounded hints to
+  the runtime state block. It cannot add, remove, or reorder tools, change
+  evidence, or decide completion.
 * **No presentation-owned domain semantics.** The TUI's vocabularies are
   projections of decisions made elsewhere.
 

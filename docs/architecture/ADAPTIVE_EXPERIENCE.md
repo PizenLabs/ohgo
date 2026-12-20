@@ -4,7 +4,7 @@
 > **Owner:** `internal/experience`.
 > **Canonical topology:** [`OHGO_ARCHITECTURE_MAP.md`](OHGO_ARCHITECTURE_MAP.md).
 > **Permanent rules:** [`OHGO_ARCHITECTURE_RULES.md`](../migration/OHGO_ARCHITECTURE_RULES.md).
-> **Historical plan:** [`old_docs/docs/plans/adaptive-experience-system.md`](../../old_docs/docs/plans/adaptive-experience-system.md).
+> **Historical plan:** archived locally under `old_docs/` (not part of the active documentation set).
 
 ## 1. What it is
 
@@ -112,7 +112,8 @@ Promoted/Monitored ──contradiction/retirement────> Retired
 `cognition.ExperienceAdvisor` may return:
 
 - `PreferredTools` — names of tools **already offered** by the candidate
-  surface; used only for stable reordering;
+  surface; rendered as one advisory line naming preferred tools, never as a
+  reordering of the tool definitions;
 - `Hints` — at most three bounded advisory lines appended to the runtime state
   block;
 - `Matched` — record IDs for audit.
@@ -234,5 +235,5 @@ No transcript reconstruction is required.
   task. A task abandoned without a terminal observation leaves no prediction
   evidence.
 - Empirical validation, including the measured limits of the current extractor
-  and advisor, is recorded in
-  [`old_docs/docs/reports/adaptive-experience-benchmark.md`](../../old_docs/docs/reports/adaptive-experience-benchmark.md).
+  and advisor, is archived locally under `old_docs/` (not part of the active
+  documentation set).

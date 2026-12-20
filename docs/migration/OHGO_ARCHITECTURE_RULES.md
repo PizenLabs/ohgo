@@ -106,9 +106,12 @@ seam, not a new import.**
 These packages must import **no** module package:
 
 ```
-control/contract  control/budget  security      jsonschema  tokens  diff  edit
-state             vcs             memory        knowledge   sandbox shell
-intelligence/ast  intelligence/ignore
+control/budget        control/contract      diff                  edit
+execution/sandbox     execution/shell       external/knowledge    intelligence/ast
+intelligence/evidence intelligence/ignore   intelligence/planner  intelligence/wire
+jsonschema            memory                presentation/chart    promptopt
+security              state                 tokens                tui/design
+vcs
 ```
 
 The value of each is that it knows nothing about its consumers. If one of them
@@ -255,11 +258,14 @@ source of truth · owner · serialization format · restore semantics ·
 projection semantics · compatibility requirement
 ```
 
-Serialized today: `progress.json` (contract, target snapshot, evidence state,
-budget state, status, structured task context), `task.md` (projection only,
-never authoritative), `experience.json` (bounded verified execution experience,
-versioned, advisory only), `sessions.db`, `recovery.db`, `settings.json`,
-`credentials.json`, `project.yml`, `cache/*.json`, `update*.json`.
+Serialized today: `progress.json` (versioned contract, target snapshot,
+evidence state, budget state, status, structured task context), `task.md`
+(projection only, never authoritative), `experience.json` and optional
+`experience/global.json` (bounded verified execution experience, versioned,
+advisory only), `ledger.jsonl` (bounded action ledger), `sessions.db`,
+`recovery.db`, `settings.json`, `credentials.json`, `project.yml`, prompt
+`history`, disposable `scratch/`, `cache/` (model rosters, structural analysis,
+retrieval index), and `update*.json`.
 
 Rules:
 
@@ -349,9 +355,9 @@ one, and prefer adding a key over renaming one.
 subsystem boundary, test isolation, platform or protocol separation, or
 persistence-format separation. *Not* by length.
 
-> A large file first triggers **ownership analysis**, not splitting. `agent/loop.go`
-> is 1,460 lines and stays one file because it is one state machine; `run.go` was
-> split because it held seven unrelated responsibilities.
+> A large file first triggers **ownership analysis**, not splitting.
+> `internal/agent/loop.go` stays one file because it is one state machine;
+> `run.go` was split because it held seven unrelated responsibilities.
 
 **New folder** is justified only by a domain boundary. State the folder's
 responsibility, owner, allowed and forbidden dependencies, and expected future

@@ -24,15 +24,15 @@ vMAJOR.MINOR.PATCH
 
 The tag is the published authority. `VERSION` at the repository root is the
 source-tree copy of the same number, and `scripts/update-version.sh` propagates
-it to every file that embeds it. The release workflow still passes `git
-describe` into the binary with `-X main.version=...`, so a release build never
-depends on the tree.
+it to every file that embeds it. The release workflow passes the release tag
+(or workflow input) into the binary with `-X main.version=...`, so a release
+build never depends on the tree.
 
 Write the number once, then let the script do the rest:
 
 ```sh
-./scripts/update-version.sh 0.8.3         # writes VERSION=0.8.3, then syncs
-./scripts/update-version.sh --bump minor  # 0.8.3 -> 0.9.0, then syncs
+./scripts/update-version.sh 0.2.0         # writes VERSION=0.2.0, then syncs
+./scripts/update-version.sh --bump minor  # 0.2.0 -> 0.3.0, then syncs
 ./scripts/update-version.sh               # re-sync from VERSION alone
 ```
 
@@ -55,9 +55,9 @@ Before tagging:
 | `CHANGELOG.md` | every public release | Human-readable release history |
 | `internal/update/changelog.json` | every public release | Local What's New content embedded in the binary |
 | `README.md` | install, update, or user-facing behaviour changes | User documentation |
-| `OHGO_ARCHITECTURE_MAP.md` | a package, domain, ownership, or placement answer changes | Canonical topology |
-| `OHGO_ARCHITECTURE_RULES.md` | a permanent architectural boundary or rule changes | Permanent contract |
-| `OHGO_ARCHITECTURE_MIGRATION.md` | a migration decision or topology change is recorded | Migration history |
+| `docs/architecture/OHGO_ARCHITECTURE_MAP.md` | a package, domain, ownership, or placement answer changes | Canonical topology |
+| `docs/migration/OHGO_ARCHITECTURE_RULES.md` | a permanent architectural boundary or rule changes | Permanent contract |
+| `docs/migration/OHGO_ARCHITECTURE_MIGRATION.md` | a migration decision or topology change is recorded | Migration history |
 | `docs/architecture/STATE_AND_PERSISTENCE.md` | a new persistent file or state boundary appears | State ownership contract |
 | `docs/architecture/ARCHITECTURE.md` | runtime behaviour changes | Runtime behaviour reference |
 | `SECURITY.md` | supported-version policy changes | Security policy |
@@ -92,7 +92,7 @@ The script moves that section into a dated heading directly below a fresh
 ```markdown
 ## [Unreleased]
 
-## [v0.8.3] - 2026-10-29
+## [v0.2.0] - 2026-10-29
 
 ### Added
 
@@ -126,8 +126,8 @@ The generated entry has this shape:
 {
   "schema": 1,
   "releases": {
-    "v0.8.3": {
-      "title": "What's new in v0.8.3",
+    "v0.2.0": {
+      "title": "What's new in v0.2.0",
       "changes": [
         {
           "id": "complete-update-lifecycle",
@@ -187,11 +187,11 @@ when the release changes what a document promises:
   `docs/architecture/STATE_AND_PERSISTENCE.md`. For example,
   `~/.ohgo/update-transition.json` is lifecycle truth, while
   `~/.ohgo/update.json` is a derived release-observation cache.
-- **Architecture** — update `OHGO_ARCHITECTURE_MAP.md` when topology or
-  ownership changes, `OHGO_ARCHITECTURE_RULES.md` when a permanent boundary
-  changes, and `docs/architecture/ARCHITECTURE.md` when runtime behaviour
-  changes. Record a completed topology change in
-  `OHGO_ARCHITECTURE_MIGRATION.md`.
+- **Architecture** — update `docs/architecture/OHGO_ARCHITECTURE_MAP.md` when
+  topology or ownership changes, `docs/migration/OHGO_ARCHITECTURE_RULES.md`
+  when a permanent boundary changes, and `docs/architecture/ARCHITECTURE.md`
+  when runtime behaviour changes. Record a completed topology change in
+  `docs/migration/OHGO_ARCHITECTURE_MIGRATION.md`.
 - **User instructions** — update `README.md` when a command, install path, or
   update behaviour changes. Keep example versions clearly illustrative; do not
   claim they are the current release.
@@ -210,7 +210,7 @@ gofmt -l .          # must print nothing
 go build ./...
 go vet ./...
 go test ./...
-go test -race ./update/ ./cmd/ohgo/ ./tui/
+go test -race ./internal/update/ ./cmd/ohgo/ ./internal/tui/
 ./scripts/update-version.sh --check
 ```
 
@@ -298,9 +298,10 @@ A tag push that rewrites `main` or the tag only does so after the tests pass; a
 `workflow_dispatch` rebuild never moves an existing tag.
 
 Only a stable tag publishes itself. A suffixed tag (for example
-`v1.0.0-rc1`) does not start the workflow on push: the verify job's condition
-skips every prerelease ref. Publish one on purpose with the manual dispatch
-below, which is also what makes the prerelease flag meaningful.
+`v1.0.0-rc1`) does not publish on push: the verify job's condition skips every
+prerelease ref, so no downstream build or publish job runs. Publish one on
+purpose with the manual dispatch below, which is also what makes the prerelease
+flag meaningful.
 
 A tag with a prerelease suffix is published with the GitHub prerelease flag.
 That keeps `/releases/latest`, and therefore `install.sh`, resolving to the last
@@ -329,7 +330,8 @@ so real machine state is untouched:
 
 Then check the published surface:
 
-- [ ] The GitHub release has all four archives and `sha256sums.txt`.
+- [ ] The GitHub release has all eight archives (four platforms × portable and
+      multi-language) and `sha256sums.txt`.
 - [ ] `GOBIN=$(mktemp -d) go install github.com/PizenLabs/ohgo/cmd/ohgo@<tag>`
       succeeds from the public module proxy and reports the tag. A path element
       that Go's module zip rejects (for example a trailing dot) fails only at

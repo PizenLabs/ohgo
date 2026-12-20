@@ -13,8 +13,10 @@
   <a href="https://github.com/PizenLabs/ohgo/actions/workflows/ci.yml"><img src="https://github.com/PizenLabs/ohgo/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://codecov.io/gh/PizenLabs/ohgo"><img src="https://codecov.io/gh/PizenLabs/ohgo/branch/main/graph/badge.svg" alt="Coverage" /></a>
   <img src="https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white" alt="Go 1.27+" />
+  <a href="https://github.com/PizenLabs/ohgo/releases"><img src="https://img.shields.io/github/v/release/PizenLabs/ohgo" alt="Latest release" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="Apache-2.0" /></a>
-  <a href="https://github.com/PizenLabs/ohgo/discussions"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen.svg" alt="PRs welcome" /></a>
+  <a href="SECURITY.md"><img src="https://img.shields.io/badge/security-policy-blue.svg" alt="Security policy" /></a>
+  <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/contributions-welcome-brightgreen.svg" alt="Contributions welcome" /></a>
 </p>
 
 > **Status:** pre-1.0 and under active development. The CLI, configuration, and
@@ -38,9 +40,10 @@
 - [Configuration](#configuration)
 - [External knowledge](#external-knowledge)
 - [Security model](#security-model)
-- [Architecture](#architecture)
+- [Documentation](#documentation)
 - [Development](#development)
 - [Contributing](#contributing)
+- [Support](#support)
 - [Security policy](#security-policy)
 - [Code of conduct](#code-of-conduct)
 - [License](#license)
@@ -62,12 +65,12 @@ it is done. ohgo is built around the opposite contract.
   and a provider's confidence target cannot satisfy them.
 - **The transport is a seam.** The agent loop never touches HTTP, so every
   layer can be tested against a real request body instead of a mock.
-- **The default build can see non-Go source.** `make build` uses the host C
-  toolchain to compile the pinned tree-sitter grammars, so TypeScript, TSX,
-  JavaScript, Java, C#, Rust, Kotlin, Ruby, Python, C, and C++ are structurally
-  observable. A `CGO_ENABLED=0` portable build remains available for
-  environments without a toolchain; it reports those sources as unsupported
-  rather than silently treating them as absent.
+- **The default build can see non-Go source.** `make build` compiles the pinned
+  tree-sitter grammars with the host C toolchain when a C compiler is present,
+  so TypeScript, TSX, JavaScript, Java, C#, Rust, Kotlin, Ruby, Python, C, and
+  C++ are structurally observable. A `make build-portable` (`CGO_ENABLED=0`)
+  build remains available for environments without a toolchain; it reports
+  those sources as unsupported rather than silently treating them as absent.
 
 ## Philosophy
 
@@ -118,8 +121,9 @@ It intentionally avoids:
   execution (`bash`, `wait`, `verify`, `check`), discovery (`glob`, `grep`,
   `ls`, `retrieve`, `targets`), repository intelligence (`symbols`, `graph`,
   `refs`, `structure`, `investigate`, `conclude`), plus `prepare_answer`,
-  `web_fetch`, and `todo`. A session-attached composition adds `task`,
-  `artifact`, `recall`, and `render_chart`. `verify` owns a service's
+  `web_fetch`, and `todo`. The session composition also offers `recall`; a
+  session store/usage ledger adds `artifact` and `render_chart`, and `task` is
+  registered when `--max-depth` is above 1. `verify` owns a service's
   start/readiness/checks/cleanup lifecycle
   instead of making the model poll and kill it turn by turn; `check` discovers
   the repository's own test, static-analysis, and build commands from its
@@ -219,18 +223,18 @@ curl -fsSL https://raw.githubusercontent.com/PizenLabs/ohgo/main/install.sh \
 ```sh
 git clone https://github.com/PizenLabs/ohgo.git
 cd ohgo
-make build          # host toolchain; includes the tree-sitter adapters
+make build          # host toolchain; adds the tree-sitter adapters when a C compiler is present
 ./ohgo --help
 ```
 
-Requires **Go 1.27+** and, for the default build, a C toolchain. The pinned
-tree-sitter grammars compile into the binary; no grammar is downloaded or
-loaded at runtime. `make build-portable` (or `CGO_ENABLED=0 go build ./...`)
-produces the static Go-only variant when no C toolchain is available; it keeps
-the native Go structural backend and reports every other source extension as
-`UNSUPPORTED` instead of pretending the project has no declarations.
-`make build-multilang` is the explicit cgo build and fails loudly without a C
-toolchain.
+Requires **Go 1.27+**. The pinned tree-sitter grammars compile into the binary
+when a C toolchain is present; no grammar is downloaded or loaded at runtime.
+Without a C compiler `make build` still succeeds with the Go-only adapter set.
+`make build-portable` produces the static Go-only variant at `./ohgo-portable`
+(`CGO_ENABLED=0`); it keeps the native Go structural backend and reports every
+other source extension as `UNSUPPORTED` instead of pretending the project has
+no declarations. `make build-multilang` is the explicit cgo build and fails
+loudly without a C toolchain.
 
 #### Install into your user prefix
 
@@ -252,9 +256,11 @@ go install github.com/PizenLabs/ohgo/cmd/ohgo@latest
 #### Docker
 
 ```sh
-make docker
+make docker VERSION=dev
 docker run -it -v "$PWD:/work" ohgo:dev
 ```
+
+The image is tagged `ohgo:$(VERSION)`.
 
 The image is built `CGO_ENABLED=0` and runs as a non-root user on a distroless
 static base.
@@ -384,19 +390,21 @@ ohgo docs --dir ./ohgo-docs                          # man pages + markdown
 
 ## Quick start
 
+Set one provider credential and initialize:
+
 ```sh
-ohgo init          # writes ~/.ohgo/settings.json (never overwrites without --force)
+export ANTHROPIC_API_KEY=sk-...
+ohgo init          # writes ~/.ohgo/settings.json (never overwrites without --force; requires a credential for the selected model)
 ohgo doctor        # grouped OK/FALLBACK/OPTIONAL/WARN/ERROR checks; fixes named
 ohgo doctor --tools          # every registered tool: group, safety, backend, purpose
 ohgo doctor --intelligence   # adapters, language→LSP paths, unsupported extensions
 ohgo               # interactive session (full-screen UI on a TTY)
 ```
 
-Set one provider credential and start working:
+Then work in a repository:
 
 ```sh
-export ANTHROPIC_API_KEY=sk-...
-ohgo doctor                       # check the setup first
+ohgo doctor
 ohgo run --init "summarise this repository"
 ohgo                              # interactive session
 ```
@@ -409,15 +417,16 @@ unnecessary. The same shape works in CI:
 ohgo run --init --yes --plain "fix the failing test"
 ```
 
-`--init` records the project name from the directory and the worker name from
-settings or the OS account. `--yes` is required for a non-interactive run that
-executes or mutates; without it, an approval prompt has no reader and the call
-is denied.
+`--init` fills a missing project identity with deterministic defaults (project
+name from the directory, worker name from settings or the OS account) and
+records the `.ohgo/` ignore rule. `--yes` is required for a non-interactive run
+that executes or mutates; without it, an approval prompt has no reader and the
+call is denied.
 
 A missing credential is the most common first-run failure; `ohgo doctor`
-reports which source won without ever printing the secret. `ohgo init` now
-exits non-zero and writes nothing when the selected model has no credential,
-so setup cannot report success for a run that would immediately fail.
+reports which source won without ever printing the secret. `ohgo init` exits
+non-zero and writes nothing when the selected model has no credential, so setup
+cannot report success for a run that would immediately fail.
 
 ### Doctor drill-downs
 
@@ -477,23 +486,29 @@ ohgo version
 /permissions                           choose the execution authority
 /help /commands                        command & help center
 /clear /new [name]                     fresh context or session
+/cancel                                stop the running turn
 /model [provider/id] /models           model picker
 /effort [level|off|auto]               active workspace thinking effort
 /sessions /resume                      manage or resume sessions
 /jobs                                  inspect background jobs
 /task [status|list|show|resume|cancel|accept]
+/browser                               show the live browser window
+/activity [n]                          inspect execution history
 /audit                                 explain the last context projection
-/theme [auto|dark|light]                choose the appearance
-/settings                              configure interface preferences
-/connect /disconnect [provider]        provider credentials
+/theme [auto|dark|light]               choose the appearance
+/settings                              configure autonomy, experience, and interface preferences
+/connect                               set up a provider connection
+/disconnect [provider]                 remove a saved credential
 /status /usage /chart [dataset.json]   workspace, cost, charts, docs
-/update                                 install the latest release
+/info                                  show documentation and changelog
+/update                                install the latest release
 /doctor [--tools|--intelligence|--verbose|--json]  setup diagnosis and drill-downs
-/diff [target]                          diff inspector
-/mcp [list|inspect|refresh]             MCP servers and capabilities
-/undo /redo                             revert or restore the last agent edit
+/diff [target]                         diff inspector
+/commit [--all|-a] [--compact|-c] [--retry|--edit]  propose commits
+/mcp [list|inspect|refresh|enable|disable]  manage MCP servers and capabilities
+/undo /redo                            revert or restore the last agent edit
 /copy [-a|--all|-c|--context]          copy the latest answer or its context
-/retry /compact /quit
+/retry /compact /quit                  resend, compact context, or exit
 ```
 
 The REPL and the full-screen UI share the same backend, so every command means
@@ -566,17 +581,17 @@ silently following a changed configuration.
 
 | Provider | Auth | Protocol | Models |
 | --- | --- | --- | --- |
-| Anthropic | `ANTHROPIC_API_KEY` | Messages | 28 bundled |
-| OpenAI | `OPENAI_API_KEY` | Chat Completions | 47 bundled (Responses-only lines excluded) |
+| Anthropic | `ANTHROPIC_API_KEY` | Messages | bundled |
+| OpenAI | `OPENAI_API_KEY` | Chat Completions | bundled (Responses-only lines excluded) |
 | Groq, Together, Fireworks, DeepSeek, Cerebras, Mistral | per-provider key | Chat Completions | bundled |
-| NVIDIA NIM | `NVIDIA_API_KEY` | Chat Completions | 8 bundled |
-| xAI | `XAI_API_KEY` | Chat Completions | 7 bundled |
-| Google Gemini | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Chat Completions compatibility | 5 bundled |
-| Amazon Bedrock | `AWS_BEARER_TOKEN_BEDROCK` | Converse streaming | 3 bundled |
-| OpenRouter | `OPENROUTER_API_KEY` | Chat Completions | 7 seeds + live discovery |
-| OpenCode Zen / OpenCode Go | `OPENCODE_API_KEY` (shared) | Chat Completions, Messages | 33 / 25 bundled + live discovery |
+| NVIDIA NIM | `NVIDIA_API_KEY` | Chat Completions | bundled |
+| xAI | `XAI_API_KEY` | Chat Completions | bundled |
+| Google Gemini | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Chat Completions compatibility | bundled |
+| Amazon Bedrock | `AWS_BEARER_TOKEN_BEDROCK` | Converse streaming | bundled |
+| OpenRouter | `OPENROUTER_API_KEY` | Chat Completions | bundled seeds + live discovery |
+| OpenCode Zen / OpenCode Go | `OPENCODE_API_KEY` (shared) | Chat Completions, Messages | bundled + live discovery |
 | Ollama (local) | none | native chat | live discovery only |
-| Ollama Cloud | `OLLAMA_API_KEY` | native chat | 52 seeds + live discovery |
+| Ollama Cloud | `OLLAMA_API_KEY` | native chat | bundled seeds + live discovery |
 | Custom endpoint | `apiKeyEnv` or none | Chat Completions | user-declared |
 
 OpenRouter requests carry OHGO's application identity (`HTTP-Referer`,
@@ -585,10 +600,11 @@ is not agentic-harness eligibility: a gated free endpoint can still return 403.
 The diagnostic, the eligibility states, and the model-switching boundary are in
 [`docs/architecture/OPENROUTER.md`](docs/architecture/OPENROUTER.md).
 
-The bundled catalog contains **354 model facts across 17 providers**. Model
-facts are data: `catalog.Resolve(provider/id)` is the only source, and no code
-branches on a model id string. An unknown model name is an error everywhere —
-a silent fallback would send your conversation to a provider you never chose.
+The catalog ships bundled model facts for its hosted providers and discovers
+local Ollama models live. Model facts are data: `catalog.Resolve(provider/id)`
+is the only source, and no code branches on a model id string. An unknown model
+name is an error everywhere — a silent fallback would send your conversation to
+a provider you never chose.
 The OpenCode Zen roster omits free-tier models: Console only serves those to
 the OpenCode client, so they fail from another harness even with a valid API
 key. Go's free models remain because Go serves them externally.
@@ -638,9 +654,13 @@ GitHub Models fits the same shape with `baseUrl` set to
 Copilot's short-lived token exchange is not implemented, so a Copilot-only
 subscription is not yet a valid credential.
 
-Not yet supported: Azure/OpenAI Responses-only models (no Responses transport),
-GitHub Copilot's OAuth token exchange, Bedrock SigV4/IAM credentials, and
-`pi-vfs`/`pi-walker` internals. MCP support is bounded to stdio plus the
+The native OpenAI Responses transport exists (`api: openai-responses`), but
+bundled OpenAI chat rows declare a Chat Completions `route`; gateway discovery
+uses the native Responses transport when a provider declares a supported
+`responses` endpoint, and Responses-only rows without a compatible route are
+excluded from the bundled catalog. Not yet supported: Azure as a bundled
+provider (configure it as a custom OpenAI-compatible endpoint), GitHub
+Copilot's OAuth token exchange, Bedrock SigV4/IAM credentials, MCP support is bounded to stdio plus the
 streamable-HTTP request/response core (standalone GET streams, resumability,
 and server-to-client requests are not implemented).
 
@@ -745,7 +765,7 @@ is verification evidence.
 
 ## Configuration
 
-`~/.ohgo/settings.json` (project `.ohgo/settings.json` merges over it):
+`~/.ohgo/settings.json` (machine-scoped; there is no project-local settings file):
 
 ```json
 {
@@ -758,9 +778,9 @@ is verification evidence.
 }
 ```
 
-`"allow"` never asks, `"deny"` never runs; anything else (or absent) prompts
-each time. `ohgo init` writes `model` and `theme`; `/theme` updates `theme` in
-place. `theme` is a preference: `auto` (the default) follows the host
+`"allow"` never asks, `"deny"` never runs; the `autoApprove` list is an explicit
+allow override; anything else (or absent) prompts each time. `ohgo init` writes
+`model` and `theme`; `/theme` updates `theme` in place. `theme` is a preference: `auto` (the default) follows the host
 appearance, while `dark` and `light` force one and are never rewritten. `taskRail` controls the contextual task rail: it defaults to enabled,
 appears only while an execution task has open todos, and `/settings` toggles it
 in place. `intelligentSuggestions` selects the post-turn ghost text: `off`
@@ -769,24 +789,27 @@ executed an action, and `always` asks after every settled turn. The request runs
 on the SUP role, keeps no conversation, and the right arrow accepts the ghost
 while Tab stays the local-completion key.
 
-Precedence for the model: `--model` flag, then settings, then `OHGO_MODEL`,
-then the catalog default (`anthropic/claude-sonnet-4-5`). An unknown name is an
-error everywhere — a silent fallback would send your conversation to a provider
-you never chose.
+Precedence for the model: `--model` flag, then the active workspace role or
+global settings, then `OHGO_MODEL`, then the catalog default
+(`anthropic/claude-sonnet-4-5`). An unknown name is an error everywhere — a
+silent fallback would send your conversation to a provider you never chose.
 
 `OHGO_HISTORY_FILE` overrides the plain-REPL history location
 (`~/.ohgo/history` by default; empty disables it).
 
 Machine-level paths live under `~/.ohgo`; project identity and project-local
-metadata live under `<root>/.ohgo`. The one creation authority for
-`<root>/.ohgo` is the startup `Ensure` path: it decides the Git, worker, and
-project name first and mutates last, so a cancelled startup creates nothing.
+metadata live under `<root>/.ohgo`. Discovery and option resolution are
+read-only. Explicit creation paths are the interactive stdin setup
+(`startup.Ensure`), the full-screen wizard, and `ohgo run --init`; the
+interactive gate decides first and mutates last, so a cancelled startup leaves
+no partial project state.
 
 ## External knowledge
 
-Three bounded external capabilities are opt-in. A missing configuration block
-means the tool is not offered. External content is untrusted data, never
-authority, verification, or completion evidence.
+The external-knowledge tools are opt-in: a missing configuration block means the
+tool is not offered. (The execution-class live browser below is always
+registered.) External content is untrusted data, never authority, verification,
+or completion evidence.
 
 **Search** (`search`) uses an explicit provider list. Credentials are named
 environment variables; the value never appears in settings, results, or logs.
@@ -921,9 +944,9 @@ metadata addresses are blocked by default.
 
 **Live browser** (`browser_live`) drives one persistent headless Chromium
 page: `open` a loopback dev server by default (start it with `bash`, then
-open `http://127.0.0.1:PORT`), bounded `observe` of element facts,
-`click`/`type`/`fill`, `assert` of an expected state transition, and
-`capture` of a screenshot for human review. It is registered in every
+open `http://127.0.0.1:PORT`), bounded `observe` of element facts, `act`
+(`click`/`type`/`fill`), `assert` of an expected state transition, `capture`
+of a screenshot for human review, and `close`. It is registered in every
 session and starts no process until the first `open`. It is execution-class
 like `verify`, not external-knowledge-class, so BUILD/FUZZ verification sees
 it without the request having to ask for the web. A public page requires
@@ -975,21 +998,23 @@ read, not a browser session.
 See [`SECURITY.md`](SECURITY.md) for the vulnerability reporting process and
 the supported-version policy.
 
-## Architecture
+## Documentation
 
-The canonical architecture sources are:
+Detailed documentation lives under [`docs/`](docs/) and is organized by
+canonical owner:
 
-- [`OHGO_ARCHITECTURE_MAP.md`](docs/architecture/OHGO_ARCHITECTURE_MAP.md) — current package
-  topology, domains, ownership, and feature placement.
-- [`OHGO_ARCHITECTURE_RULES.md`](docs/migration/OHGO_ARCHITECTURE_RULES.md) — the permanent,
-  machine-enforced architectural contract.
-- [`OHGO_ARCHITECTURE_MIGRATION.md`](docs/migration/OHGO_ARCHITECTURE_MIGRATION.md) — why the
-  tree is shaped this way and how the migration was proven safe.
+- [`docs/architecture/ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md) — runtime behaviour reference.
+- [`docs/architecture/OHGO_ARCHITECTURE_MAP.md`](docs/architecture/OHGO_ARCHITECTURE_MAP.md) — current package topology, domains, ownership, and feature placement.
+- [`docs/migration/OHGO_ARCHITECTURE_RULES.md`](docs/migration/OHGO_ARCHITECTURE_RULES.md) — the permanent, machine-enforced architectural contract.
+- [`docs/migration/OHGO_ARCHITECTURE_MIGRATION.md`](docs/migration/OHGO_ARCHITECTURE_MIGRATION.md) — why the tree is shaped this way and how the migration was proven safe.
+- [`docs/RELEASING.md`](docs/RELEASING.md) — release checklist, artifacts, and verification.
+- [`CHANGELOG.md`](CHANGELOG.md) — user-visible release history.
 
-The runtime behaviour reference is
-[`docs/architecture/ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md).
-Authority, persistence, intent grounding, and MCP have their own supporting
-documents under [`docs/architecture/`](docs/architecture/).
+Authority, persistence, intent grounding, MCP, browser capabilities, structural
+intelligence, visualization, and task continuity have supporting documents under
+[`docs/architecture/`](docs/architecture/).
+
+### Architecture
 
 Key properties:
 
@@ -1047,9 +1072,11 @@ the version in `VERSION` to every file that embeds it, and `--release` cuts
 holds the upgrade/restart/acknowledgement smoke test.
 
 The integration suite (`cmd/ohgo/integration_test.go`) drives a full tool call
-through the real transport and filesystem against an `httptest` provider.
-`TestWireRequestCarries…` asserts budgets and endpoints on the actual request
-body, because unit tests once missed a duplicated budget block.
+through the real transport and filesystem against an `httptest` provider. The
+wire tests (`cmd/ohgo/wire_test.go`: `TestWireRequestRespectsTheUserBudget`,
+`TestWireRequestClampsAnOversizedBudget`, `TestWireRequestTargetsTheResolvedModel`)
+assert budgets and endpoints on the actual request body, because unit tests once
+missed a duplicated budget block.
 
 Project conventions live in [`AGENTS.md`](AGENTS.md). In short: keep logic in a
 testable seam, never write policy by model identity, keep prompts in `prompt/`
@@ -1058,16 +1085,26 @@ or the tool constructor, and centralise before adding a helper.
 ## Contributing
 
 Contributions of every size are welcome — bug reports, documentation fixes,
-tests, provider adapters, and new tools. Start with
-[`CONTRIBUTING.md`](CONTRIBUTING.md) for the development setup, test rules, and
-the provider/tool checklists.
+tests, provider adapters, and new tools. By participating, you agree to follow
+the [Code of Conduct](CODE_OF_CONDUCT.md).
 
-- Ask questions and propose ideas in
-  [GitHub Discussions](https://github.com/PizenLabs/ohgo/discussions).
-- Report reproducible bugs with the
-  [bug report template](https://github.com/PizenLabs/ohgo/issues/new?template=bug_report.yml).
-- Request features with the
-  [feature request template](https://github.com/PizenLabs/ohgo/issues/new?template=feature_request.yml).
+Before opening an issue or pull request, read:
+
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — development setup, test rules, commit/PR process, and provider/tool checklists.
+- [`AGENTS.md`](AGENTS.md) — engineering invariants and repository conventions.
+- [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) — community expectations and enforcement.
+
+Use the [bug report](https://github.com/PizenLabs/ohgo/issues/new?template=bug_report.yml),
+[feature request](https://github.com/PizenLabs/ohgo/issues/new?template=feature_request.yml),
+and [pull request](.github/PULL_REQUEST_TEMPLATE.md) templates when they apply.
+
+## Support
+
+- **Questions and ideas:** start a thread in [GitHub Discussions](https://github.com/PizenLabs/ohgo/discussions).
+- **Bug reports:** open an issue with the [bug report template](https://github.com/PizenLabs/ohgo/issues/new?template=bug_report.yml); include your version, OS, workspace, provider/model, and a minimal reproduction.
+- **Feature requests:** open an issue with the [feature request template](https://github.com/PizenLabs/ohgo/issues/new?template=feature_request.yml); describe the contract you want.
+- **Security vulnerabilities:** do **not** open a public issue. Report privately using the process in [`SECURITY.md`](SECURITY.md).
+- **Supported versions:** `main` and the latest tagged release are supported; older releases do not receive backports. See [`SECURITY.md`](SECURITY.md).
 
 ## Security policy
 
@@ -1085,12 +1122,7 @@ concerns privately to **contact@pizenlabs.dev**.
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE).
+ohgo is licensed under the [Apache License, Version 2.0](LICENSE).
+Copyright 2026 PizenLabs.
 
-```
-Copyright 2026 PizenLabs
-```
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
-WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See [`LICENSE`](LICENSE) for the full license text.

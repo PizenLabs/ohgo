@@ -4,6 +4,11 @@
 > it installed. Read `OHGO_ARCHITECTURE_MAP.md` for the resulting structure and
 > `OHGO_ARCHITECTURE_RULES.md` for the permanent contract.
 >
+> **Historical snapshot:** the package counts, domain totals, and test counts
+> below describe the migration commit. Current topology lives in
+> `docs/architecture/OHGO_ARCHITECTURE_MAP.md` and the current persisted schema
+> lives in `docs/architecture/STATE_AND_PERSISTENCE.md`.
+>
 > **One-line result:** 38 implementation packages moved under `internal/`,
 > grouped into 14 semantic domains, with **zero** behavioural change; a
 > test-only package now machine-checks nine boundaries and the ownership
@@ -325,9 +330,11 @@ the architecture now defends itself.
 `internal/continuity/task` gained structured shared context and per-role
 execution context. The change is additive and does not move ownership:
 
-* `ProgressVersion` stays **2**. The context is a self-versioned subdocument
-  (`context.version = 1`), so an older reader ignores it and a newer reader
-  refuses only the context it cannot understand, while the task still loads.
+* At the time of this Phase 1 addendum `ProgressVersion` stayed **2**. The
+  context is a self-versioned subdocument (`context.version = 1`), so an older
+  reader ignores it and a newer reader refuses only the context it cannot
+  understand, while the task still loads. The current checkpoint schema is **9**
+  (see `docs/architecture/STATE_AND_PERSISTENCE.md`).
 * `task.md` is unchanged and remains a projection. No field moved between
   packages, no existing JSON tag changed, and no existing checkpoint requires
   rewriting.

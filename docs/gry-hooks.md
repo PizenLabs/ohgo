@@ -113,7 +113,7 @@ GRY_BIN=/path/to/gry GRY_CACHE=/path/to/cache GRY_PROJECT=goca \
 
 It runs `before_plan` and `before_finish` against a real index and asserts that
 a bounded hook never claims `repository_scan=true`. The separate
-`mcp/gry_live_test.go` covers the MCP read path.
+`internal/execution/mcp/gry_live_test.go` covers the MCP read path.
 
 ## Controlled end-to-end run (2026-10-27)
 

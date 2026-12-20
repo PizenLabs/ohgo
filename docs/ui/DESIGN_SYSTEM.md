@@ -97,13 +97,14 @@ the High Focus tier; they do not create a fourth brightness ladder.
 - `TextMuted` remains the quiet-but-readable role. It clears 4.5:1 and is used
   wherever the user must still be able to act on the text (footer context,
   warnings that are not critical, placeholders).
-- `TextFaint` is intentionally below the 4.5:1 normal-text floor (measured at
-  roughly 2.6:1 dark and 2.4:1 light). It is therefore reserved for metadata
-  that is useful but not required: measured durations, `ctrl+o` hints, and the
-  footer's right-hand shortcut zone.
+- `TextFaint` is the Low Focus tier. It also clears 4.5:1 (measured at
+  roughly 4.7:1 dark and 4.7:1 light) while staying dimmer than `TextMuted`, so
+  it is reserved for metadata that is useful but not required: measured
+  durations, `ctrl+o` hints, and the footer's right-hand shortcut zone.
   Essential information never uses it.
 - `tokens_test.go` enforces that the tiers stay ordered (`title > primary >
-  faint`) in both appearances, and that heading, emphasis, list marker, and body
+  faint`) in both appearances, that `TextFaint` clears 4.5:1 while remaining
+  dimmer than `TextMuted`, and that heading, emphasis, list marker, and body
   copy stay distinct values.
 
 Measured contrast against each canvas:
@@ -114,7 +115,7 @@ Measured contrast against each canvas:
 | Body | 11.57:1 | 13.08:1 |
 | Secondary | 7.96:1 | 7.24:1 |
 | Muted | 5.48:1 | 5.01:1 |
-| Faint | 2.59:1 | 2.40:1 |
+| Faint | 4.67:1 | 4.66:1 |
 | Heading | 8.23:1 | 7.86:1 |
 | Emphasis | 12.36:1 | 6.10:1 |
 | List marker | 6.25:1 | 4.97:1 |
