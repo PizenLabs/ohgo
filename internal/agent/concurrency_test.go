@@ -86,6 +86,80 @@ func TestLoopRunsSharedToolsConcurrently(t *testing.T) {
 	}
 }
 
+// pathMutationTool models a read-modify-write edit: concurrent calls on one
+// path read the same pre-edit contents and the later write drops the other
+// change.
+type pathMutationTool struct {
+	mu        sync.Mutex
+	active    int
+	maxActive int
+	applied   []string
+}
+
+func (t *pathMutationTool) Name() string        { return "edit" }
+func (t *pathMutationTool) Description() string { return "path mutation" }
+func (t *pathMutationTool) Parameters() *jsonschema.Schema {
+	return jsonschema.MustCompile([]byte(`{"type":"object","properties":{"path":{"type":"string"},"append":{"type":"string"}},"required":["path","append"]}`))
+}
+func (t *pathMutationTool) Approval() Approval            { return Approval{Tier: TierWrite} }
+func (t *pathMutationTool) Exclusive(map[string]any) bool { return false }
+func (t *pathMutationTool) MutationPaths(args map[string]any) []string {
+	if path, ok := args["path"].(string); ok && path != "" {
+		return []string{path}
+	}
+	return nil
+}
+func (t *pathMutationTool) Execute(ctx Context, args map[string]any) Result {
+	t.mu.Lock()
+	t.active++
+	if t.active > t.maxActive {
+		t.maxActive = t.active
+	}
+	t.mu.Unlock()
+	time.Sleep(15 * time.Millisecond)
+	t.mu.Lock()
+	t.applied = append(t.applied, fmt.Sprint(args["append"]))
+	t.active--
+	t.mu.Unlock()
+	return Result{Text: "ok"}
+}
+
+// Two edits to one file in the same batch must run in model order. Concurrent
+// read-modify-write calls read the same contents and lose an update.
+func TestLoopSerialisesSamePathMutations(t *testing.T) {
+	tool := &pathMutationTool{}
+	first := ai.AssistantMessage{
+		Content: []ai.ContentBlock{
+			ai.ToolCall{ID: "c_1", Name: "edit", Arguments: map[string]any{"path": "components/SiteChrome.tsx", "append": "1"}},
+			ai.ToolCall{ID: "c_2", Name: "edit", Arguments: map[string]any{"path": "components/SiteChrome.tsx", "append": "2"}},
+		},
+		StopReason: ai.StopToolUse,
+	}
+	final := ai.AssistantMessage{Content: []ai.ContentBlock{ai.TextContent{Text: "done"}}, StopReason: ai.StopEndTurn}
+
+	streamFn, _ := scriptedStream(first, final)
+	loop, err := New(Config{
+		Model:  catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream: streamFn,
+		Tools:  []Tool{tool},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := loop.Run(context.Background(), []Message{UserMessage{Text: "go"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	tool.mu.Lock()
+	defer tool.mu.Unlock()
+	if tool.maxActive != 1 {
+		t.Errorf("max active same-path mutations = %d, want 1", tool.maxActive)
+	}
+	if len(tool.applied) != 2 || tool.applied[0] != "1" || tool.applied[1] != "2" {
+		t.Errorf("applied order = %v, want [1 2]", tool.applied)
+	}
+}
+
 func waitFor(d time.Duration) func() { return func() { time.Sleep(d) } }
 
 // TestLoopKeepsExclusiveCallsIsolatedFromLaterSharedTools covers the ordering

@@ -3893,7 +3893,11 @@ func (l *Loop) dispatch(
 	// correction window costs little and makes both the admitted set and the
 	// refusals follow model order. Investigation batches keep their
 	// concurrency.
-	serial := l.correctionActive.Load()
+	//
+	// Two calls in one batch that may change the same file must also run in
+	// model order: both would read the same pre-edit contents, and the later
+	// write would silently drop the other change.
+	serial := l.correctionActive.Load() || batchHasOverlappingMutationPaths(byName, calls)
 	run := func(position int, call ai.ToolCall) {
 		outcome := l.execute(ctx, byName, surface, refusals, assistant, call, turn, turnIndex, history, forcedConclusion)
 		l.noteEvidence(outcome.Result)
@@ -4269,6 +4273,37 @@ func isExclusive(byName map[string]Tool, call ai.ToolCall) bool {
 		args = map[string]any{}
 	}
 	return tool.Exclusive(args)
+}
+
+// batchHasOverlappingMutationPaths reports whether two calls in one batch may
+// change the same file. Calls whose tool cannot report mutation paths keep the
+// default concurrency rules.
+func batchHasOverlappingMutationPaths(byName map[string]Tool, calls []ai.ToolCall) bool {
+	seen := make(map[string]bool)
+	for _, call := range calls {
+		tool, ok := byName[call.Name]
+		if !ok {
+			continue
+		}
+		reporter, ok := tool.(MutationPathReporter)
+		if !ok {
+			continue
+		}
+		args := call.Arguments
+		if args == nil {
+			args = map[string]any{}
+		}
+		for _, path := range reporter.MutationPaths(args) {
+			if path == "" {
+				continue
+			}
+			if seen[path] {
+				return true
+			}
+			seen[path] = true
+		}
+	}
+	return false
 }
 
 // execute runs one tool call and normalises its outcome.

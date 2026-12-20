@@ -312,6 +312,19 @@ type CapabilityReporter interface {
 	Capability(args map[string]any) Tier
 }
 
+// MutationPathReporter lets a tool name the canonical workspace paths a call
+// may change, so the dispatcher can serialize calls in one batch that overlap
+// on a path.
+//
+// It is optional: a tool that cannot name its targets runs under the normal
+// concurrency rules. A tool that reports no paths for malformed arguments is
+// not serialized; Execute refuses such a call before it can mutate anything.
+type MutationPathReporter interface {
+	// MutationPaths returns the deduplicated canonical paths the invocation
+	// may change.
+	MutationPaths(args map[string]any) []string
+}
+
 // Tool is one capability the model can invoke.
 type Tool interface {
 	// Name is the wire name the model calls.
