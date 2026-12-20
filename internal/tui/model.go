@@ -1971,6 +1971,9 @@ func (s *State) Apply(event Event) {
 	case ModelEffortUpdated:
 		s.Status.Effort = NormalizeEffort(e.Effort)
 
+	case ModelUpdated:
+		s.Status.Model = strings.TrimSpace(e.Model)
+
 	case SessionMetricsUpdated:
 		s.SessionIn = e.Input
 		s.SessionOut = e.Output

@@ -339,6 +339,17 @@ type ModelEffortUpdated struct {
 
 func (ModelEffortUpdated) eventKind() string { return "model_effort_updated" }
 
+// ModelUpdated records the active model reference for the header.
+//
+// It exists as an event so a turn or workspace handoff running off the update
+// goroutine can publish the role's model without mutating State concurrently.
+type ModelUpdated struct {
+	// Model is the active provider/model reference. Empty renders as no model.
+	Model string
+}
+
+func (ModelUpdated) eventKind() string { return "model_updated" }
+
 // WithEffort records the active thinking effort for the header badge at
 // construction. Empty hides the badge rather than rendering a placeholder.
 func WithEffort(effort string) ProgramOption {
@@ -349,6 +360,13 @@ func WithEffort(effort string) ProgramOption {
 // transcript. Safe before Run (applies directly) and usable for the event
 // path used live.
 func (p *Program) PublishEffort(effort string) {
+	if p == nil {
+		return
+	}
+	if p.started.Load() {
+		p.publish(ModelEffortUpdated{Effort: effort})
+		return
+	}
 	p.state.Apply(ModelEffortUpdated{Effort: effort})
 }
 
@@ -356,6 +374,13 @@ func (p *Program) PublishEffort(effort string) {
 // Safe before Run and usable for the event path used live. Empty renders as
 // "no model" in the header rather than a blank segment.
 func (p *Program) PublishModel(model string) {
+	if p == nil {
+		return
+	}
+	if p.started.Load() {
+		p.publish(ModelUpdated{Model: model})
+		return
+	}
 	p.state.Status.Model = strings.TrimSpace(model)
 }
 
