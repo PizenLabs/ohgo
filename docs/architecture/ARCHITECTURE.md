@@ -879,9 +879,15 @@ user's request before execution and the evidence the runtime observed.
   identity at the check and again at run end, so a write-capable probe after the
   check (`git status`, a network fetch) cannot reopen the obligation when both
   identities are equal, and an unclassified execution that changed an
-  already-expected path still reopens it when they differ. Without a captured
-  journal, a write-capable execution owes a later check because its effect
-  cannot be proven. A checkless execution objective needs a process that
+  already-expected path still reopens it when they differ. The identity is the
+  source receipt: captured source files, modes, and kinds, excluding generated
+  build outputs (`out/`, `dist/`, `build/`, `.next/`, `*.tsbuildinfo`, and
+  similar), so a rebuild output rewrite does not invalidate the checked source
+  state. The loop stamps that receipt on the passing check's verification
+  evidence so the bounded re-verification continuation compares the current
+  source identity instead of re-asking for a check that already covers the
+  source. Without a captured journal, a write-capable execution owes a later
+  check because its effect cannot be proven. A checkless execution objective needs a process that
   reached a successful terminal state (`Executes` + `Finished`); a started
   background spawn is not evidence. A **runtime** execution objective (`run this project`,
   `run the app`, `npm run dev`, `start the dev server`) is stronger than that:
@@ -1393,7 +1399,12 @@ the model said. Two properties keep the loop honest and small:
   If the constructed action space contains no external capability, the
   projection is terminally blocked and names that gap. Once the external
   capability produces a successful observation, normal sufficiency and the
-  answer boundary apply.
+  answer boundary apply. A link supplied as the artifact to add or change
+  (`add discord with link: https://…`, with or without a named file target) is
+  input data, not external knowledge, so it does not create an
+  `external_observation` requirement; an observation cue before the link
+  (`read https://… and add a link`) keeps the external requirement separate
+  from the known artifact.
 - **Durable execution state crosses a resume.** A run starts with no completed
   turns, but the task may already carry a change and a check from a prior run.
   `ExecutionFromEvidence` reconstructs the execution state from the durable
@@ -1420,7 +1431,19 @@ the model said. Two properties keep the loop honest and small:
   request such as a feature request that names no target or check tells the
   model to ask the user for the observable acceptance condition instead of
   inventing scope; no mutation or passing check marks that criterion
-  satisfied.
+  satisfied. A well-defined mutation that supplies a concrete artifact but
+  names no file target or behavioural check does not enter that gap:
+  `workspace.BuildIntentContract` infers a minimal
+  `IntentContract.Acceptance` condition (for example the exact link URL in
+  "add discord with link: …") and clears `Ambiguous`. Completion requires that
+  value in the changed source read from disk alongside the ordinary check after
+  the change; a tool payload does not replace an uninspectable changed file.
+  Matching accepts bounded equivalent source spellings (trailing slash, HTML/JSX
+  entity or JS slash escaping, percent-encoded non-ASCII, adjacent concatenated
+  literals), and the ledger names source presence as a concrete criterion,
+  never as proof of rendered behavior; two competing links or alternatives the
+  request itself names stay ambiguous, so clarification is reserved for a
+  genuine choice.
 - **A verification PASS is classed by what it observed.** Every
   `agent.VerificationEvidence` carries `STATIC`, `TEST`, `BEHAVIORAL`,
   `VISUAL`, `MOTION`, `LOOP`, or `PERFORMANCE`. Builds, static analysis, and
@@ -1828,8 +1851,17 @@ inventory and the manifests it already observed; it starts no process.
 
 1. `mode=discover` (the default) returns the ecosystem, the exact argv commands,
    the directory each would run in, and every reason a command was omitted.
-2. `mode=run` executes only the requested kinds (default `test`), sequentially,
-   with one bounded timeout each and a 64 KiB output tail per command.
+2. `mode=run` executes only the requested kinds, sequentially, with one
+   bounded timeout each and a 64 KiB output tail per command. Without explicit
+   kinds it runs the test tier; when no test command is discovered it falls
+   back to the static-plus-build tier (for example `tsc --noEmit` plus the
+   build) instead of reporting `NOT_RUN` while a supported check exists. A
+   TypeScript project plans the compiler check alongside a `lint` script,
+   because lint and typecheck observe different failures. A package script the
+   installed tool rejects as a broken command (an invalid subcommand or project
+   directory) is remembered for the workspace and skipped in later plans, with
+   the skip disclosed, until the script body changes; the test kind is never
+   cached as broken.
 3. Commands are argv, never a shell. A script name from `package.json` is
    passed to the package manager as an argument, so manifest text cannot inject
    shell syntax.

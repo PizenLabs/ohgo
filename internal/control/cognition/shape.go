@@ -13,6 +13,7 @@ package cognition
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -137,6 +138,9 @@ type TaskShape struct {
 	Ambiguities []string `json:"ambiguities,omitempty"`
 	// Verification is what the contract requires after execution or mutation.
 	Verification []contract.VerificationRequirement `json:"verification,omitempty"`
+	// Acceptance is the minimal concrete acceptance condition inferred for a
+	// well-defined request that named no file target or behavioural check.
+	Acceptance []contract.AcceptanceRequirement `json:"acceptance,omitempty"`
 	// External is whether the task requires knowledge outside the workspace.
 	External ExternalRequirement `json:"external"`
 	// Completion lists the evidence conditions a truthful completion claim
@@ -537,6 +541,7 @@ func BuildShape(intent contract.IntentContract, params ShapeParams) TaskShape {
 			ExecutionAllowed: authority == "build" || authority == "fuzz",
 		},
 		Verification: append([]contract.VerificationRequirement(nil), intent.Verification...),
+		Acceptance:   append([]contract.AcceptanceRequirement(nil), intent.Acceptance...),
 		Budget:       params.Budget,
 		// The contract is the only source of capability requirements. A phase
 		// contract therefore asks for reading only, which is exactly what the
@@ -572,7 +577,7 @@ func BuildShape(intent contract.IntentContract, params ShapeParams) TaskShape {
 	}
 	shape.NeedsExecution = shape.Kind == contract.ObjectiveExecution ||
 		len(shape.Verification) > 0 || needsExecution(shape.Objective)
-	shape.External = externalRequirement(shape.Objective, intent.DirectCommand)
+	shape.External = externalRequirement(shape.Objective, intent)
 	shape.Constraints = constraintVocabulary(shape.Objective)
 	if intent.ConditionalMutation {
 		// A staged request scopes its no-change wording to the investigation
@@ -1079,17 +1084,22 @@ func needsExecution(objective string) bool {
 // externalRequirement reports whether the request explicitly needs external
 // knowledge. The classification is conservative: an implicit "maybe docs would
 // help" is not a requirement.
-func externalRequirement(objective string, directCommand bool) ExternalRequirement {
-	if directCommand {
+//
+// A link the request supplies as the artifact to add or change ("add discord
+// with link: https://…") is input data, not knowledge to acquire. Treating it
+// as an external requirement forced a web fetch (and a blocked run when the
+// fetch returned nothing) for a change that already had its exact content.
+func externalRequirement(objective string, intent contract.IntentContract) ExternalRequirement {
+	if intent.DirectCommand {
 		// A URL or path in a command line is an argument the program consumes,
 		// not a request for knowledge outside the workspace. Fetching it with
 		// the command is execution evidence, not a web-research gap.
 		return ExternalRequirement{Required: false, Reason: "the request is a command line; URLs and paths are arguments"}
 	}
-	normalized := " " + normalizeWords(objective) + " "
-	if hasURL(objective) {
+	if hasURL(objective) && !inputArtifactURLs(objective) {
 		return ExternalRequirement{Required: true, Reason: "the request names a URL"}
 	}
+	normalized := " " + normalizeWords(objective) + " "
 	for _, phrase := range []string{
 		"official documentation", "official docs", "latest release",
 		"release notes", "search the web", "search online", "look up online",
@@ -1102,6 +1112,37 @@ func externalRequirement(objective string, directCommand bool) ExternalRequireme
 		}
 	}
 	return ExternalRequirement{Required: false, Reason: "no external knowledge was requested"}
+}
+
+// observationCuePattern names verbs that ask the runtime to inspect a URL
+// rather than embed it. It is applied only to the text before the first link,
+// so "add the link and check the build" stays an input artifact.
+var observationCuePattern = regexp.MustCompile(
+	`(?i)\b(?:visit|fetch|read|browse|search|look\s+up|look\s+at|inspect|review|check|open|summari[sz]e|scrape|download|access|according\s+to)\b`)
+
+// inputArtifactURLs reports whether the objective supplies its link values as
+// artifacts to embed and no observation cue asks the runtime to inspect them.
+// It applies even when the request also names a file target, which is exactly
+// when inferred acceptance does not run.
+func inputArtifactURLs(objective string) bool {
+	values := contract.ArtifactLinks(objective)
+	if len(values) == 0 {
+		return false
+	}
+	for _, value := range values {
+		index := strings.Index(objective, value)
+		if index < 0 {
+			continue
+		}
+		prefix := objective[:index]
+		if boundary := strings.LastIndexAny(prefix, ".!?;\n"); boundary >= 0 {
+			prefix = prefix[boundary+1:]
+		}
+		if observationCuePattern.MatchString(prefix) {
+			return false
+		}
+	}
+	return true
 }
 
 // constraintVocabulary extracts explicit limits stated by the request.
@@ -1700,6 +1741,12 @@ func completionConditions(shape TaskShape, intent contract.IntentContract) []Com
 			}
 		} else {
 			out = append(out, CompletionCondition{Key: "mutation_observed", Description: "a repository change was observed"})
+		}
+		for _, requirement := range shape.Acceptance {
+			out = append(out, CompletionCondition{
+				Key:         "acceptance:" + string(requirement.Kind) + ":" + requirement.Value,
+				Description: "the changed source includes the requested " + requirement.Describe(),
+			})
 		}
 		if len(shape.Verification) > 0 {
 			out = append(out, CompletionCondition{Key: "verification_after_change", Description: "a successful check followed the last change"})

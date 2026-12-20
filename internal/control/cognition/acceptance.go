@@ -97,6 +97,7 @@ func AcceptanceLedger(shape TaskShape, execution ExecutionState, evidence *Evide
 	switch shape.Kind {
 	case contract.ObjectiveMutation:
 		criteria = append(criteria, mutationAcceptance(shape, execution)...)
+		criteria = append(criteria, acceptanceCriteria(shape, execution, evidence)...)
 	case contract.ObjectiveExecution:
 		criteria = append(criteria, executionAcceptance(shape, execution)...)
 	}
@@ -190,6 +191,80 @@ func mutationAcceptance(shape TaskShape, execution ExecutionState) []ProofCriter
 		out = append(out, criterion)
 	}
 	return out
+}
+
+// acceptanceCriteria maps the inferred concrete acceptance conditions to the
+// evidence that satisfies them. A satisfied criterion names the changed file
+// that includes the value; a pending one names the exact artifact still
+// missing, never asking the user to invent acceptance criteria.
+func acceptanceCriteria(shape TaskShape, execution ExecutionState, evidence *EvidenceState) []ProofCriterion {
+	var out []ProofCriterion
+	for _, requirement := range shape.Acceptance {
+		label := requirement.Describe()
+		if label == "" {
+			label = requirement.Value
+		}
+		criterion := ProofCriterion{
+			Key:         "acceptance:" + string(requirement.Kind) + ":" + requirement.Value,
+			Requirement: "the changed source includes the requested " + label,
+			Status:      ProofPending,
+			Next:        "include " + label + " in the changed source, then run a successful check",
+		}
+		if path, ok := observedAcceptanceValue(requirement, execution, evidence); ok {
+			criterion.Status = ProofSatisfied
+			criterion.Evidence = "changed " + path + " includes " + requirement.Value
+			criterion.Next = ""
+		} else if execution.Mutated {
+			criterion.Next = "the observed change does not include " + label + "; add it to the changed source"
+		}
+		out = append(out, criterion)
+	}
+	return out
+}
+
+// observedAcceptanceValue finds recorded evidence that a changed source file
+// contains the required value. It is a bounded projection from the evidence
+// ledger; completion re-reads the changed files and remains the authority.
+func observedAcceptanceValue(requirement contract.AcceptanceRequirement, execution ExecutionState, evidence *EvidenceState) (string, bool) {
+	value := strings.TrimSpace(requirement.Value)
+	if evidence == nil || value == "" {
+		return "", false
+	}
+	mutated := make(map[string]bool, len(execution.MutatedPaths))
+	for _, path := range execution.MutatedPaths {
+		if cleaned := cleanPath(path); cleaned != "" {
+			mutated[cleaned] = true
+		}
+	}
+	for _, item := range evidence.Items {
+		if item.Status != StatusKnown {
+			continue
+		}
+		if !strings.Contains(item.Value, value) && !strings.Contains(item.Summary, value) {
+			continue
+		}
+		if strings.HasPrefix(item.ID, "mutation:") {
+			path := cleanPath(item.Source.Path)
+			if path == "" {
+				path = cleanPath(strings.TrimPrefix(item.ID, "mutation:"))
+				path = cleanPath(strings.TrimPrefix(path, "journal:"))
+			}
+			if path == "" {
+				return "the repository", true
+			}
+			return path, true
+		}
+		if strings.HasPrefix(item.ID, "file:") && execution.LastMutation >= 0 && item.Seq >= execution.LastMutation {
+			path := cleanPath(item.Source.Path)
+			if path == "" {
+				path = cleanPath(strings.TrimPrefix(item.ID, "file:"))
+			}
+			if path != "" && mutated[path] {
+				return path, true
+			}
+		}
+	}
+	return "", false
 }
 
 // executionAcceptance lists the execution condition of an execution objective.

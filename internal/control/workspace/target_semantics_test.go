@@ -142,6 +142,22 @@ func TestAllCapsDocumentNameIsNotASymbolTarget(t *testing.T) {
 	}
 }
 
+// A URL path segment can look like an exported Go name. Treating an invite
+// code as a declaration target made the task demand a symbol that cannot exist.
+func TestURLSegmentIsNotASymbolTarget(t *testing.T) {
+	for _, text := range []string{
+		"update new discord link: https://discord.gg/U3ne6GqR4R",
+		"update new discord link: https://discord.gg/7T9tG2RF9",
+	} {
+		intent := BuildIntentContract(text)
+		for _, target := range intent.Targets {
+			if target.Kind == TargetSymbol {
+				t.Fatalf("%q produced symbol target %q", text, target.Value)
+			}
+		}
+	}
+}
+
 // The all-caps rejection must not discard an identifier-shaped constant, and a
 // CamelCase document stem must be skipped by the path rule even though it looks
 // like a Go exported name.

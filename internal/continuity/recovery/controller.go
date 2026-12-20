@@ -248,7 +248,7 @@ func (t *editTransaction) Mutation() (agent.MutationProvenance, bool) {
 		HasOutcomeIndex: t.hasOutcomeIndex,
 		Source:          "recovery.edit",
 		Captured:        true,
-		FinalTree:       t.after.Hash(),
+		FinalTree:       t.after.SourceHash(),
 		Changes:         changes,
 		Restored:        restored,
 	}, true
@@ -411,17 +411,28 @@ func (t *editTransaction) rememberContent(path, text string) {
 
 // MarkVerification returns the workspace identity at a successful check.
 //
-// The identity is the same tree hash a checkpoint capture produces, computed
-// without storing blobs. Completion compares it with the run-end identity:
-// equality is what proves a later write-capable execution changed nothing.
-// It lives on the journal, not the transaction, so a check that runs before
-// the first mutating batch can still pin the state it verified.
+// The identity is the source-tree hash (Tree.SourceHash) computed without
+// storing blobs, so an output artifact another build rewrites does not
+// invalidate the source state the check observed. Completion compares it with
+// the run-end source identity: equality is what proves no source file changed
+// after the check. It lives on the journal, not the transaction, so a check
+// that runs before the first mutating batch can still pin the state it
+// verified.
 func (c *Controller) MarkVerification(ctx context.Context) (string, error) {
+	return c.SourceIdentity(ctx)
+}
+
+// SourceIdentity returns the current source-tree identity.
+//
+// It is the same identity MarkVerification captures. Completion and the
+// answer review compare it with a receipt recorded at a passing check to prove
+// an execution after the check changed no source file.
+func (c *Controller) SourceIdentity(ctx context.Context) (string, error) {
 	tree, err := c.scanner.Scan(ctx, nil)
 	if err != nil {
 		return "", fmt.Errorf("recovery: capture verification state: %w", err)
 	}
-	return tree.Hash(), nil
+	return tree.SourceHash(), nil
 }
 
 // Abort discards an unpublished transaction.

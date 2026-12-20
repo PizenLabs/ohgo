@@ -112,6 +112,80 @@ func hashEntries(entries []Entry) string {
 // emptyTreeHash is the identity of an empty workspace capture.
 var emptyTreeHash = hashEntries(nil)
 
+// verificationArtifactDirs are generated directories a build rewrites. The
+// top-level names are workspace outputs, while dependency and framework cache
+// directories can appear at any depth. They are excluded from the source
+// identity a verification receipt binds so a build run after a passing check
+// cannot look like a source edit. Repository ignore rules already exclude most
+// of them; this covers workspaces whose output directory is not ignored.
+var verificationArtifactDirs = map[string]bool{
+	"out":          true,
+	"dist":         true,
+	"build":        true,
+	".next":        true,
+	".nuxt":        true,
+	"target":       true,
+	"coverage":     true,
+	"node_modules": true,
+	"__pycache__":  true,
+	".turbo":       true,
+	".cache":       true,
+}
+
+// nestedVerificationArtifacts are artifact directory names that can occur
+// under a package directory, not only at the workspace root.
+var nestedVerificationArtifacts = map[string]bool{
+	"node_modules": true,
+	"__pycache__":  true,
+	".next":        true,
+	".nuxt":        true,
+	".turbo":       true,
+	".cache":       true,
+}
+
+// isVerificationArtifact reports whether path is generated build output rather
+// than source the user edits. Root-level output directories and dependency
+// caches are excluded; a source directory that happens to be named "build" at
+// a nested path stays part of the receipt.
+func isVerificationArtifact(path string) bool {
+	clean := strings.Trim(path, "/")
+	if clean == "" {
+		return false
+	}
+	parts := strings.Split(clean, "/")
+	if verificationArtifactDirs[parts[0]] {
+		return true
+	}
+	for _, part := range parts[:len(parts)-1] {
+		if nestedVerificationArtifacts[part] {
+			return true
+		}
+	}
+	base := parts[len(parts)-1]
+	return strings.HasSuffix(base, ".tsbuildinfo") || strings.HasSuffix(base, ".pyc")
+}
+
+// SourceHash returns the content identity of the tree's source entries.
+//
+// It is the verification receipt: the hash covers the captured source files,
+// modes, and kinds, and excludes generated build outputs. Completion compares
+// it with the source identity captured at a passing check. Equality proves the
+// source state is the one the check observed even when another build rewrote
+// output artifacts afterwards; a changed source file changes the hash.
+func (t *Tree) SourceHash() string {
+	if t == nil {
+		return emptyTreeHash
+	}
+	entries := make([]Entry, 0, len(t.Entries))
+	for _, entry := range t.Entries {
+		if isVerificationArtifact(entry.Path) {
+			continue
+		}
+		entries = append(entries, entry)
+	}
+	return hashEntries(entries)
+}
+
 // Lookup returns the entry for path, if captured.
 func (t *Tree) Lookup(path string) (Entry, bool) {
 	if t == nil {

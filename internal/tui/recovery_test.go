@@ -452,3 +452,48 @@ func TestTaskUndoMarksTheTaskUndone(t *testing.T) {
 		t.Fatalf("notice = %q, want the task state change", text)
 	}
 }
+
+// receiptJournalStub implements the optional verification capabilities the
+// loop asks a journal for.
+type receiptJournalStub struct {
+	identity string
+	marks    int
+}
+
+func (j *receiptJournalStub) BeginEdit(context.Context, agent.EditBoundary) (agent.EditTransaction, error) {
+	return nil, nil
+}
+func (j *receiptJournalStub) MarkVerification(context.Context) (string, error) {
+	j.marks++
+	return j.identity, nil
+}
+func (j *receiptJournalStub) SourceIdentity(context.Context) (string, error) {
+	return j.identity, nil
+}
+
+// The task journal wrapper must forward the optional receipt capabilities the
+// loop type-asserts. Hiding VerificationMarker behind the wrapper made every
+// run fall back to the conservative positional rule and re-ask for checks that
+// had already passed.
+func TestTaskJournalForwardsVerificationReceiptCapabilities(t *testing.T) {
+	inner := &receiptJournalStub{identity: "source-1"}
+	wrapped := taskJournal{inner: inner, taskID: "task-1"}
+
+	marker, ok := any(wrapped).(agent.VerificationMarker)
+	if !ok {
+		t.Fatal("taskJournal hides VerificationMarker")
+	}
+	got, err := marker.MarkVerification(context.Background())
+	if err != nil || got != "source-1" || inner.marks != 1 {
+		t.Fatalf("MarkVerification = %q (%v), marks=%d; want forwarded source-1", got, err, inner.marks)
+	}
+
+	identifier, ok := any(wrapped).(agent.SourceIdentifier)
+	if !ok {
+		t.Fatal("taskJournal hides SourceIdentifier")
+	}
+	current, err := identifier.SourceIdentity(context.Background())
+	if err != nil || current != "source-1" {
+		t.Fatalf("SourceIdentity = %q (%v), want source-1", current, err)
+	}
+}

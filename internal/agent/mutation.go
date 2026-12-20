@@ -132,13 +132,14 @@ type MutationProvenance struct {
 	// Captured reports that a journal observed the run, even when Changes is
 	// empty.
 	Captured bool
-	// VerifiedTree is the workspace identity captured at the last successful
-	// check in the run, or "" when no check ran under a journal.
+	// VerifiedTree is the source-workspace identity captured at the last
+	// successful check in the run, or "" when no check ran under a journal.
+	// Generated build outputs are excluded from the identity.
 	VerifiedTree string
-	// FinalTree is the workspace identity captured when the run ended. It is
-	// equal to VerifiedTree exactly when nothing changed after the check, which
-	// is the only proof a read-only probe after the check did not mutate an
-	// already-expected path.
+	// FinalTree is the source-workspace identity captured when the run ended.
+	// It is equal to VerifiedTree exactly when no source file changed after
+	// the check, which is the only proof a read-only probe or a build output
+	// rewrite after the check did not invalidate the checked state.
 	FinalTree string
 	// Changes are the paths that differ between the pre-mutation capture and
 	// the end of the run.

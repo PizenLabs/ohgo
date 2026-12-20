@@ -75,6 +75,36 @@ func MutationPreviewForTool(toolName string, root string, args map[string]any) (
 	return agent.MutationPreview{}, false, nil
 }
 
+// mutationPaths returns the canonical file a single-path mutation tool targets.
+// A malformed argument yields no path: Execute refuses the call before it can
+// change anything, so there is nothing for the dispatcher to serialize.
+func mutationPaths(root string, args map[string]any) []string {
+	raw, err := pathArg(args)
+	if err != nil {
+		return nil
+	}
+	path, err := resolvePath(root, raw)
+	if err != nil {
+		return nil
+	}
+	return []string{path}
+}
+
+// MutationPaths implements agent.MutationPathReporter.
+func (t *WriteTool) MutationPaths(args map[string]any) []string {
+	return mutationPaths(t.Root, args)
+}
+
+// MutationPaths implements agent.MutationPathReporter.
+func (t *EditTool) MutationPaths(args map[string]any) []string {
+	return mutationPaths(t.Root, args)
+}
+
+// MutationPaths implements agent.MutationPathReporter.
+func (t *DeleteTool) MutationPaths(args map[string]any) []string {
+	return mutationPaths(t.Root, args)
+}
+
 // WriteTool preview.
 func (t *WriteTool) MutationPreview(args map[string]any) (agent.MutationPreview, bool, error) {
 	raw, err := pathArg(args)

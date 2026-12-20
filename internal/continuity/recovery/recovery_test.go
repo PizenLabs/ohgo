@@ -873,3 +873,81 @@ func hashOfWorkspace(t *testing.T, h *testHarness, content string) string {
 	}
 	return tree.Hash()
 }
+
+// A verification receipt is the source identity: a build that rewrites an
+// output directory (out/, *.tsbuildinfo) does not invalidate the state a
+// passing check observed, while a source edit does.
+func TestVerificationReceiptTracksSourceNotBuildOutput(t *testing.T) {
+	h := newHarness(t, 1)
+	h.write("a.go", "base\n")
+	h.write("out/index.html", "<html>old</html>\n")
+
+	checked, err := h.ctrl.MarkVerification(context.Background())
+	if err != nil || checked == "" {
+		t.Fatalf("mark verification = %q (%v)", checked, err)
+	}
+	h.write("out/index.html", "<html>rebuilt</html>\n")
+	h.write("tsconfig.tsbuildinfo", "{\"build\":true}\n")
+	current, err := h.ctrl.SourceIdentity(context.Background())
+	if err != nil {
+		t.Fatalf("source identity: %v", err)
+	}
+	if current != checked {
+		t.Fatalf("output rebuild changed the source receipt: %q != %q", current, checked)
+	}
+
+	h.write("a.go", "changed\n")
+	edited, err := h.ctrl.SourceIdentity(context.Background())
+	if err != nil {
+		t.Fatalf("source identity after edit: %v", err)
+	}
+	if edited == checked {
+		t.Fatal("a source edit reused the checked receipt")
+	}
+}
+
+// The run-end identity published with the edit is the same source receipt, so
+// a build output the check produced before the boundary does not look like a
+// change after the check.
+func TestEditProvenanceFinalTreeIsSourceReceipt(t *testing.T) {
+	h := newHarness(t, 1)
+	h.write("a.go", "base\n")
+	h.write("out/index.html", "<html>old</html>\n")
+
+	txn := h.begin("write")
+	h.write("a.go", "checked\n")
+	h.write("out/index.html", "<html>built</html>\n")
+	checked, err := h.ctrl.MarkVerification(context.Background())
+	if err != nil {
+		t.Fatalf("mark verification: %v", err)
+	}
+	h.commit(txn)
+	provenance, ok := txn.Mutation()
+	if !ok {
+		t.Fatal("the committed edit published no mutation evidence")
+	}
+	if provenance.FinalTree != checked {
+		t.Fatalf("FinalTree = %q, want the checked source receipt %q", provenance.FinalTree, checked)
+	}
+}
+
+// A source directory named like a build output at a nested path is still
+// source: only root-level output directories and dependency caches are
+// excluded from the receipt, so a real edit under internal/build cannot reuse
+// a stale verification.
+func TestVerificationReceiptKeepsNestedSourceDirectory(t *testing.T) {
+	h := newHarness(t, 1)
+	h.write("internal/build/generate.go", "package build\n")
+	checked, err := h.ctrl.MarkVerification(context.Background())
+	if err != nil {
+		t.Fatalf("mark verification: %v", err)
+	}
+	h.write("internal/build/generate.go", "package build\n\nfunc Generate() {}\n")
+	edited, err := h.ctrl.SourceIdentity(context.Background())
+	if err != nil {
+		t.Fatalf("source identity: %v", err)
+	}
+	if edited == checked {
+		t.Fatal("a nested source edit reused the checked receipt")
+	}
+}

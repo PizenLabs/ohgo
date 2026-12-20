@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/PizenLabs/ohgo/internal/control/contract"
 )
@@ -23,6 +24,8 @@ type (
 	VerificationKind        = contract.VerificationKind
 	VerificationCheck       = contract.VerificationCheck
 	VerificationRequirement = contract.VerificationRequirement
+	AcceptanceRequirement   = contract.AcceptanceRequirement
+	AcceptanceKind          = contract.AcceptanceKind
 	Observation             = contract.Observation
 	IntentContract          = contract.IntentContract
 	RequiredFacet           = contract.RequiredFacet
@@ -91,6 +94,8 @@ const (
 	ObserveLoop        = contract.ObserveLoop
 	ObserveCoverage    = contract.ObserveCoverage
 	ObservePerformance = contract.ObservePerformance
+
+	AcceptanceContains = contract.AcceptanceContains
 )
 
 const (
@@ -318,9 +323,20 @@ func BuildIntentContract(text string) IntentContract {
 			contract.BehavioralObjective = true
 		}
 		if len(contract.Targets) == 0 && !contract.BehavioralObjective {
-			contract.Ambiguous = true
-			contract.Issues = append(contract.Issues,
-				"the request does not name a verifiable target or behavioural check")
+			if acceptance := inferredAcceptance(objective); len(acceptance) > 0 {
+				// A concrete artifact ("add discord with link: https://…")
+				// bounds acceptance even though it names no file or check: the
+				// changed source must contain that value, and the ordinary check
+				// after the change must pass. Leaving this open forced the model
+				// to ask the user to invent a scope a simple link addition does
+				// not need.
+				contract.Acceptance = acceptance
+				contract.BehavioralObjective = true
+			} else {
+				contract.Ambiguous = true
+				contract.Issues = append(contract.Issues,
+					"the request does not name a verifiable target or behavioural check")
+			}
 		}
 		if contract.Ambiguous && quantifiedMutationPattern.MatchString(objective) &&
 			uiAdditionSurface(objective) {
@@ -399,6 +415,7 @@ func normalizeDelegatedContract(c IntentContract, noMutation bool, objective str
 	c.ExpectedChanges = nil
 	c.Verification = nil
 	c.BehavioralObjective = false
+	c.Acceptance = nil
 	c.DiagnosisRequired = false
 	c.BaselineRequired = false
 	c.RequiredFacets = nil
@@ -429,6 +446,70 @@ func uiAdditionSurface(text string) bool {
 		}
 	}
 	return false
+}
+
+// inferredAcceptance returns the minimal acceptance condition for a mutation
+// request that names a concrete link but no file target or behavioural check.
+//
+// It applies only when the link is unambiguous: the request names an artifact
+// (a link, URL, button, or similar), exactly one distinct link, and no
+// competing alternatives. Two links, a choice between approaches, or a URL
+// mentioned only as a source stay ambiguous so the runtime asks the human
+// instead of guessing which artifact is the accepted result. The requirement
+// is checked against the changed source by completion; it names no path and
+// grants no authority.
+func inferredAcceptance(text string) []contract.AcceptanceRequirement {
+	if _, _, competing := splitAlternatives(text); competing {
+		return nil
+	}
+	values := contract.ArtifactLinks(text)
+	if len(values) != 1 || len(values[0]) > maxAcceptanceLinkBytes {
+		return nil
+	}
+	value := values[0]
+	return []contract.AcceptanceRequirement{{
+		Kind:  contract.AcceptanceContains,
+		Value: value,
+		Label: acceptanceLabel(text, value),
+	}}
+}
+
+// maxAcceptanceLinkBytes bounds the literal a lexical acceptance check binds.
+// A longer token is not an artifact a bounded source scan should carry.
+const maxAcceptanceLinkBytes = 2048
+
+// acceptanceLabel names the artifact the request asks to add before the link
+// ("discord" in "add discord with link: …"). It returns "" when no meaningful
+// word precedes the link; the requirement value still identifies it.
+func acceptanceLabel(text, value string) string {
+	index := strings.Index(text, value)
+	if index <= 0 {
+		return ""
+	}
+	prefix := text[:index]
+	tokens := strings.FieldsFunc(prefix, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_'
+	})
+	for len(tokens) > 0 {
+		last := strings.ToLower(tokens[len(tokens)-1])
+		if !acceptanceLabelStopWords[last] {
+			return last
+		}
+		tokens = tokens[:len(tokens)-1]
+	}
+	return ""
+}
+
+// acceptanceLabelStopWords are request scaffolding and link nouns that do not
+// name the artifact by themselves.
+var acceptanceLabelStopWords = map[string]bool{
+	"add": true, "adding": true, "include": true, "including": true,
+	"put": true, "create": true, "insert": true, "with": true, "and": true,
+	"to": true, "at": true, "in": true, "on": true, "a": true, "an": true,
+	"the": true, "that": true, "which": true, "link": true, "links": true,
+	"linking": true, "href": true, "url": true, "anchor": true, "button": true,
+	"please": true, "opens": true, "opening": true, "points": true,
+	"pointing": true, "goes": true, "going": true, "has": true, "having": true,
 }
 
 // visualVerificationRequested delegates to the contract vocabulary without
@@ -2182,6 +2263,14 @@ var symbolStopWords = map[string]bool{
 // backticked identifiers, qualified names, and CamelCase identifiers.
 func extractSymbolTargets(text string) []string {
 	var out []string
+	// A URL can contain a path segment that looks like a Go identifier
+	// ("https://discord.gg/U3ne6GqR4R"). The address is data, not a code
+	// coordinate, so no part of a URL may become a symbol target.
+	urlMatches := urlToken.FindAllStringIndex(text, -1)
+	urls := make([][2]int, len(urlMatches))
+	for i, span := range urlMatches {
+		urls[i] = [2]int{span[0], span[1]}
+	}
 	for _, value := range extractBackticked(text) {
 		if qualifiedExact.MatchString(value) || identifierPattern.MatchString(value) {
 			if !contextOnlyName(strings.ToLower(value)) && !looksLikePath(value) {
@@ -2191,6 +2280,9 @@ func extractSymbolTargets(text string) []string {
 	}
 	var qualifiedSpans [][2]int
 	for _, match := range qualifiedPattern.FindAllStringIndex(text, -1) {
+		if insideAnySpan(match[0], urls) {
+			continue
+		}
 		value := text[match[0]:match[1]]
 		if looksLikePath(value) || contextOnlyName(strings.ToLower(value)) {
 			continue
@@ -2202,7 +2294,7 @@ func extractSymbolTargets(text string) []string {
 		out = appendUnique(out, value)
 	}
 	for _, match := range camelCandidate.FindAllStringIndex(text, -1) {
-		if insideAnySpan(match[0], qualifiedSpans) {
+		if insideAnySpan(match[0], qualifiedSpans) || insideAnySpan(match[0], urls) {
 			continue
 		}
 		value := text[match[0]:match[1]]

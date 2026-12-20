@@ -69,17 +69,31 @@ type ReadOnlyExecutionReporter interface {
 }
 
 // VerificationMarker is an optional journal capability: it captures the
-// workspace identity at a successful check.
+// source-workspace identity at a successful check.
 //
-// Completion compares that identity with the run-end capture. Equality proves
-// that nothing changed after the check, which command-shape classification
-// cannot: a process the runtime could not classify may have rewritten an
-// already-expected path. A journal that cannot provide the identity leaves the
-// completion evaluator on the conservative rule.
+// The identity covers source files and excludes generated build outputs, so a
+// build that rewrites its output directory does not invalidate the checked
+// state. Completion compares that identity with the run-end source identity:
+// equality proves that no source file changed after the check, which
+// command-shape classification cannot: a process the runtime could not
+// classify may have rewritten an already-expected path. A journal that cannot
+// provide the identity leaves the completion evaluator on the conservative
+// rule.
 type VerificationMarker interface {
-	// MarkVerification returns an opaque workspace identity for the current
-	// state. It must not mutate the workspace.
+	// MarkVerification returns an opaque source-workspace identity for the
+	// current state. It must not mutate the workspace.
 	MarkVerification(ctx context.Context) (string, error)
+}
+
+// SourceIdentifier is an optional journal capability: it reports the current
+// source-workspace identity on demand.
+//
+// It is the reading half of a verification receipt. When an arbitrary
+// execution runs after a passing check, the answer review compares the receipt
+// the check recorded with this identity: equality proves the source files are
+// still the checked state, so re-running the check would only repeat work.
+type SourceIdentifier interface {
+	SourceIdentity(ctx context.Context) (string, error)
 }
 
 // WorkspaceObservation is the workspace change one tool batch made, as the

@@ -148,6 +148,29 @@ func (j taskJournal) BeginEdit(ctx context.Context, boundary agent.EditBoundary)
 	return j.inner.BeginEdit(ctx, boundary)
 }
 
+// MarkVerification forwards the receipt capture to the wrapped journal.
+//
+// The loop asks the journal it was given for the optional VerificationMarker
+// capability. A wrapper that does not forward it hides the receipt even though
+// the inner repository journal implements it, leaving every run on the
+// conservative rule and re-asking for checks that already passed.
+func (j taskJournal) MarkVerification(ctx context.Context) (string, error) {
+	marker, ok := j.inner.(agent.VerificationMarker)
+	if !ok {
+		return "", fmt.Errorf("workspace recovery does not capture verification identity")
+	}
+	return marker.MarkVerification(ctx)
+}
+
+// SourceIdentity forwards the current source identity to the wrapped journal.
+func (j taskJournal) SourceIdentity(ctx context.Context) (string, error) {
+	identifier, ok := j.inner.(agent.SourceIdentifier)
+	if !ok {
+		return "", fmt.Errorf("workspace recovery does not report source identity")
+	}
+	return identifier.SourceIdentity(ctx)
+}
+
 // FormatRecoveryResult renders one recovery outcome as a transcript notice.
 //
 // The wording is part of the contract: a blocked request must say that no files
