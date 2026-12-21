@@ -381,7 +381,7 @@ refuses an enabled compaction with neither seam. The projection is supplied by
 the control/continuity plane (`cognition.CompactionProjection`), validated
 before use, includes the accepted `EvidenceState` summaries even when task
 orientation blocks are present, and never includes model prose. The default
-compaction threshold is capped by `MaxContextTokens` (32,768 tokens) so a
+compaction threshold is capped by `MaxContextTokens` (131,072 tokens) so a
 large-window model compacts accepted evidence on a bounded working set instead
 of replaying the full transcript until a percentage of its window fills it.
 Replaced tool output is addressable through the `recall` tool. The full

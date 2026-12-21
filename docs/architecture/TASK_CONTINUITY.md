@@ -490,7 +490,7 @@ The agent loop measures the projected next request, not just the conversation:
 stored messages, system blocks, tool definitions, the durable projection, the
 expected output, and a safety margin. The resulting `NORMAL`/`MONITOR`/
 `PREPARE`/`COMPACT`/`CRITICAL` band decides whether to rewrite. The
-`MaxContextTokens` cap (default 32,768 tokens, overridable in settings) bounds
+`MaxContextTokens` cap (default 131,072 tokens, overridable in settings) bounds
 the derived threshold so a million-token model still compacts accepted
 evidence on a bounded working set instead of carrying the full transcript. The
 compaction projection includes the accepted `EvidenceState` summaries even when
