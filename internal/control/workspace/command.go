@@ -48,6 +48,16 @@ var ambiguousShellPrograms = map[string]bool{
 	"python": true, "python3": true,
 }
 
+// bareShellPrograms are build or test runners whose single-token form is an
+// executable request even though the same word can occur in prose with an
+// argument ("make it green"). Without this, typing "make" in ASK was treated
+// as READ prose: the harness could not execute it and the model improvised an
+// answer instead of asking for BUILD authority.
+var bareShellPrograms = map[string]bool{
+	"make": true, "gradle": true, "just": true, "bazel": true,
+	"ninja": true, "msbuild": true, "mage": true,
+}
+
 // IsShellCommand reports whether a request is itself a single-line shell
 // command rather than prose that names one.
 //
@@ -89,6 +99,9 @@ func IsShellCommand(text string) bool {
 	if strings.HasPrefix(program, "./") || strings.HasPrefix(program, "../") ||
 		strings.HasPrefix(program, "/") || strings.HasPrefix(program, "~") {
 		return !strings.HasSuffix(program, "/")
+	}
+	if len(fields) == 1 && bareShellPrograms[base] {
+		return true
 	}
 	if !shellPrograms[base] && !ambiguousShellPrograms[base] {
 		return false

@@ -1028,3 +1028,20 @@ func TestTaskReviewCardRendersClaimRows(t *testing.T) {
 		t.Fatalf("a lifecycle review rendered a claim row:\n%s", lifecycleLines)
 	}
 }
+
+// The task card reports task-scoped tokens separately from the session
+// footer, so a multi-task session cannot make one task look like it spent the
+// whole session's usage.
+func TestTaskLinesRenderTaskScopedTokens(t *testing.T) {
+	projection := &TaskProjection{
+		ID:        "t-tokens",
+		Status:    "RUNNING",
+		Objective: "investigate dangerous bugs",
+		TokensIn:  12000,
+		TokensOut: 3400,
+	}
+	joined := ansi.Strip(strings.Join(taskLines(projection, DarkPalette(), Layout{ContentWidth: 100}), "\n"))
+	if !strings.Contains(joined, "task tokens: ↑12k · ↓3.4k") {
+		t.Fatalf("task block = %q, want task-scoped token telemetry", joined)
+	}
+}

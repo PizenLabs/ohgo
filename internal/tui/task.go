@@ -57,6 +57,10 @@ type TaskProjection struct {
 	Conclusion *agent.RunConclusion
 	// Items are the todos, in order.
 	Items []TaskItem
+	// TokensIn and TokensOut are this task's measured provider usage, not the
+	// session's cumulative total. Zero means unmeasured.
+	TokensIn  int
+	TokensOut int
 	// Err reports a projection or checkpoint failure, empty on success.
 	Err string
 	// ObjectiveState projects whether the objective is actually proven. It is
@@ -1528,11 +1532,19 @@ func (p *Program) reviewedTaskCandidate(text, active string) (TaskResume, bool) 
 	if p.task.ListResumable == nil || p.newTaskBoundaryActive() {
 		return TaskResume{}, false
 	}
+	// Only the review parked by this session is an actionable continuation.
+	// Resumable reviews from previous sessions/processes stay selectable with
+	// /task resume; announcing them on every repeated objective was startup
+	// noise, not a decision the user needed to make for the new task.
+	parkedID := p.parkedTaskID()
+	if parkedID == "" {
+		return TaskResume{}, false
+	}
 	next := workspace.BuildIntentContract(text)
 	candidates := p.task.ListResumable()
 	for i := len(candidates) - 1; i >= 0; i-- {
 		candidate := candidates[i]
-		if candidate.ID == "" || !taskStatusNeedsReview(candidate.Status) {
+		if candidate.ID == "" || candidate.ID != parkedID || !taskStatusNeedsReview(candidate.Status) {
 			continue
 		}
 		if reviewedTaskRepeat(candidate, next, active) {
@@ -1951,6 +1963,16 @@ func taskLines(projection *TaskProjection, pal *Palette, layout Layout) []string
 		headerStyle = pal.Warning
 	}
 	lines := []string{headerStyle.Render(fit(header))}
+	if projection.TokensIn > 0 || projection.TokensOut > 0 {
+		parts := make([]string, 0, 2)
+		if projection.TokensIn > 0 {
+			parts = append(parts, "↑"+formatTokens(projection.TokensIn))
+		}
+		if projection.TokensOut > 0 {
+			parts = append(parts, "↓"+formatTokens(projection.TokensOut))
+		}
+		lines = append(lines, pal.Muted.Render(fit("  task tokens: "+strings.Join(parts, " · "))))
+	}
 
 	// A review is waiting on a human decision, so the reason is the most
 	// useful row. Render it wrapped instead of leaving the user with an

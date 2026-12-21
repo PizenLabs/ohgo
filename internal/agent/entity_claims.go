@@ -180,6 +180,18 @@ var runtimeStatusIdentifiers = map[string]bool{
 	"INCOMPLETE": true, "SUFFICIENT": true, "INSUFFICIENT": true,
 	"BLOCKED": true, "NOT_QUERIED": true, "NOT_APPLICABLE": true,
 	"TRUNCATED": true, "INVENTORY": true,
+	// Control-plane conclusion and stage vocabulary. These tokens are printed
+	// by the runtime state block and quoted by a model in a report; they are
+	// not repository declarations and must not be reviewed as invented code
+	// entities (a recorded correction loop rejected `FINAL` and
+	// `investigation_conclusion` for exactly this reason).
+	"FINAL": true, "IN_PROGRESS": true, "ANSWERED": true, "SAFE": true,
+	"BUG": true, "UNRESOLVED": true, "INVESTIGATION_CONCLUSION": true,
+	"PROGRESS_STALLED": true, "NEEDS_REVIEW": true, "PROVEN": true,
+	"COMPLETED_UNPROVEN": true, "COMPLETED_LIMITED_VERIFICATION": true,
+	"EXPLORE": true, "ACT": true, "VERIFY": true, "ANSWER": true,
+	"READ_ONLY": true, "READONLY": true, "APPROVED": true, "DENIED": true,
+	"ALLOWED": true, "AUTO": true, "GUARDED": true,
 }
 
 // codeTokenObserved reports an identifier occurrence on a code boundary. A

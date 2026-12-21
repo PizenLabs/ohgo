@@ -251,6 +251,17 @@ form includes passive voice (“could not be read”), and a qualifier does not 
 a category into a file coordinate: “no Go source files” is still a category
 absence, not a concrete file claim.
 
+An inability to acquire an observation outside the repository and every runtime
+capability — the user's terminal, screen, clipboard, or the output of a command
+the user ran — is a scope limitation, not an unverified repository negative
+result. The answer states that limitation (or names the workspace switch the
+user needs) rather than claiming the run could read the repository. A negative
+claim scoped to a named source coordinate and a code-shaped token (“no O_EXCL
+at src/x.go:10”) is judged against that file's observed source, not a
+repository inventory: the observed file supports the claim when the token is
+absent from it, contradicts it when the token is present, and otherwise asks
+for the read together with the accepted wording.
+
 A manifest declaration ("no test scripts declared", "package.json declares no
 test script") reports what the observed declaration list contains; it is not a
 repository-wide existence claim, and the source-coverage gate does not review
@@ -530,8 +541,13 @@ container-qualified reference (`checkout.New`, `StockReserver.Reserve`,
 `nodes.project`) is supported by its package declaration, interface block,
 receiver method, or the body that opens after its qualifier (a SQL table
 declaration, for example) even though the dotted spelling never appears there.
-Runtime status tokens (`NOT_OBSERVED`, `PARTIAL`) are the runtime's vocabulary,
-not code entities.
+Runtime status and conclusion vocabulary (`NOT_OBSERVED`, `PARTIAL`, `FINAL`,
+`SAFE`, `BUG`, `UNRESOLVED`, `IN_PROGRESS`, `investigation_conclusion`) is the
+runtime's vocabulary, not repository declarations; a backticked control term is
+never reviewed as an invented code entity. A feature-level placeholder (a
+template or command placeholder) is likewise not a mock-implementation status
+claim; placeholder or scaffold status requires the status context and the
+observed component source marker.
 
 The claim audit applies to informational answers only. A mutation answer is
 judged by target, mutation, and verification evidence, not by its prose. The
@@ -738,6 +754,20 @@ only when the review names a different claim set (`answerRepairKey`); repeating
 the same rejection terminates at `NEEDS_REVIEW`. `MaxAnswerCorrections` bounds
 the passes. This is a convergence rule, not a retry loop: an unchanged claim set
 earns no further turn.
+
+The correction names the latest user request and the withheld draft's opening
+line, so a multi-turn conversation cannot redirect the repair to an older
+published answer. When the missing observation needs a capability the active
+workspace does not hold, the directive asks for the stated limitation or the
+workspace switch the user needs rather than an impossible call. A defect
+conclusion recorded from static source review only is a candidate finding
+(static, unverified): the answer must carry that qualification and must not
+present the verdict as settled while recommending verification of its central
+claim, and completion records a limited result rather than `PROVEN`. A defect
+investigation's final answer must name at least one requested or observed
+target; prose that only replies to internal review vocabulary (`flagged claim`,
+`withheld draft`, `page animation`) is repair commentary, not an investigation
+report, and is rejected rather than counted as a non-empty completed answer.
 
 A correction is claim-preserving. The candidate carries an `AnswerDraft` whose
 claims are individually `PROVEN`, `DOCUMENTED`, or `REPAIR_REQUIRED`; only the

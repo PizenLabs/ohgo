@@ -150,10 +150,11 @@ func TestCleanTurnFooterIsDeterministicTelemetry(t *testing.T) {
 	}
 }
 
-// An ASK turn states the read-only verdict instead of implying a check ran.
-func TestCleanAskFooterNamesReadOnlyProvenance(t *testing.T) {
+// An ASK turn states the grounded static verdict instead of implying a check or
+// runtime proof ran.
+func TestCleanAskFooterNamesStaticProvenance(t *testing.T) {
 	footer := verifiedFooter(nil, "ask")
-	const want = "✓ verified · 0 tool calls · read-only analysis · provenance clean"
+	const want = "✓ grounded · 0 tool calls · static analysis · provenance clean"
 	if got := footerText(footer); got != want {
 		t.Fatalf("footer = %q, want %q", got, want)
 	}
@@ -203,14 +204,14 @@ func TestCleanTurnFooterRendersAtTheTurnTail(t *testing.T) {
 	if last.Kind != EntryFooter || last.Footer == nil {
 		t.Fatalf("last entry = %+v, want the terminal footer", last)
 	}
-	if got := footerText(last.Footer); got != "✓ verified · 0 tool calls · read-only analysis · provenance clean" {
+	if got := footerText(last.Footer); got != "✓ grounded · 0 tool calls · static analysis · provenance clean" {
 		t.Fatalf("footer = %q", got)
 	}
 
 	lines := strings.Split(ansi.Strip(Render(state)), "\n")
 	footerRow := -1
 	for i, line := range lines {
-		if strings.Contains(line, "✓ verified") {
+		if strings.Contains(line, "✓ grounded") {
 			footerRow = i
 		}
 	}
@@ -528,5 +529,25 @@ func TestReviewHandoffSnapshotsObservedActivity(t *testing.T) {
 	}
 	if strings.Contains(footerText(footer), "baseline:") {
 		t.Fatalf("technical key leaked into the headline: %q", footerText(footer))
+	}
+}
+
+// A read-only investigation that listed, searched, and ran a check has
+// observed activity even when it read no named file path. A refused check
+// never ran and must not be counted as a check attempt.
+func TestReviewProgressCountsObservationsAndSkipsRefusedChecks(t *testing.T) {
+	turns := []agent.Turn{{Results: []agent.ToolOutcome{
+		{ToolName: "ls", Result: agent.Result{Text: "src\nREADME.md"}},
+		{ToolName: "glob", Result: agent.Result{Text: "src/core.go"}},
+		{ToolName: "bash", Args: map[string]any{"command": "go test ./..."},
+			Result: agent.Result{Text: "withheld", IsError: true, CandidateRejected: true}},
+		{ToolName: "bash", Args: map[string]any{"command": "go test ./..."},
+			Result: agent.Result{Text: "ok", Executes: true, Finished: true, Verifies: true}},
+	}}}
+	progress := reviewProgress(turns)
+	for _, want := range []string{"0 files (2 observation(s))", "Checks: 1", "Edits: 0"} {
+		if !strings.Contains(progress, want) {
+			t.Fatalf("progress = %q, want %q", progress, want)
+		}
 	}
 }

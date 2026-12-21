@@ -32,6 +32,22 @@ func TestShellCommandIsAnExecutionContract(t *testing.T) {
 	}
 }
 
+// A bare build command is an execution request, not READ prose. In ASK it
+// must require BUILD authority so the model is not asked to answer an
+// execution request it cannot run.
+func TestBareBuildCommandRequiresExecutionAuthority(t *testing.T) {
+	if got := Classify("make"); got != IntentExecute {
+		t.Fatalf("Classify(\"make\") = %s, want %s", got, IntentExecute)
+	}
+	if requirement := AnalyzeRequest("make"); requirement.Capability != CapabilityExecute {
+		t.Fatalf("requirement = %+v, want an execution requirement", requirement)
+	}
+	route := RouteTurn(Ask, "make")
+	if route.Outcome != Require || route.Required != Build {
+		t.Fatalf("ASK route = %+v, want BUILD authority required", route)
+	}
+}
+
 // The URL's port and trailing slash are URL syntax. Reading them as a
 // repository path demanded target content from a request that named no file.
 func TestURLPortIsNotARepositoryTarget(t *testing.T) {
@@ -108,6 +124,9 @@ func TestShellCommandDetection(t *testing.T) {
 		{"open the page", false},
 		{"find the bug", false},
 		{"make it green", false},
+		{"Make this better.", false},
+		{"make", true},
+		{"gradle", true},
 		{"python is a language", false},
 		{"Inspect this project and explain the architecture.", false},
 		{"run this project with a new tab", false},

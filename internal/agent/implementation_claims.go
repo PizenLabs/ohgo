@@ -41,8 +41,9 @@ var (
 	mockStatusPattern = regexp.MustCompile(`(?i)\b(?:` +
 		`mock(?:ed)?\s+(?:data|auth(?:entication)?|backend|api)|` +
 		`(?:is|are|was|were)\s+(?:a\s+)?mock\b|` +
-		`scaffold(?:ed)?\b|` +
-		`placeholder\b` +
+		`(?:is|are|was|were|remains?)\s+(?:[a-z0-9][a-z0-9-]*,?\s+){0,8}scaffold(?:ed)?\b|` +
+		`scaffold(?:ed)?\s+(?:implementation|project|app|application|code|only|state|status)\b|` +
+		`placeholder\s+(?:implementation|code|logic|handler|service|backend|frontend|component|module|app|application|api|endpoint|auth|data|router|controller|repository|storage|database|screen|page|ui|only|state|status)\b` +
 		`)`)
 
 	// implementationStatusPattern matches a declarative completion, stub, mock,
@@ -63,8 +64,9 @@ var (
 		`(?:is|are)\s+(?:a\s+)?(?:[a-z0-9][a-z0-9-]*\s+){0,2}stubs?\b|` +
 		`health[\s-]+check[\s-]+only\b|` +
 		`mock(?:ed)?\s+(?:data|auth(?:entication)?|backend|api)\b|` +
-		`scaffold(?:ed)?\b|` +
-		`placeholder\b|` +
+		`(?:is|are|was|were|remains?)\s+(?:[a-z0-9][a-z0-9-]*,?\s+){0,8}scaffold(?:ed)?\b|` +
+		`scaffold(?:ed)?\s+(?:implementation|project|app|application|code|only|state|status)\b|` +
+		`placeholder\s+(?:implementation|code|logic|handler|service|backend|frontend|component|module|app|application|api|endpoint|auth|data|router|controller|repository|storage|database|screen|page|ui|only|state|status)\b|` +
 		`\b(?:is|are)\s+mocked\b|` +
 		`\b(?:implements?|implementing)\s+(?:a\s+|an\s+|the\s+)?(?:[a-z0-9][a-z0-9-]*\s+){0,2}` +
 		`(?:api|service|backend|frontend|application|endpoint|crud|feature|functionality|workflow|pipeline)\b|` +

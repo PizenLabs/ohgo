@@ -122,6 +122,11 @@ func (t *livenessTracker) observe(shape TaskShape, completed []agent.Turn, start
 
 func (t *livenessTracker) observeTurn(shape TaskShape, turn agent.Turn, turnNumber, novel int, boundaryChanged bool, stage Stage) {
 	t.observed = true
+	if isInvocationCorrectionTurn(turn) {
+		// Request-level argument correction is not a failed strategy turn and
+		// must not advance the liveness breaker.
+		return
+	}
 	progress := false
 	nonErrorOutcome := false
 	for _, outcome := range turn.Results {
@@ -929,16 +934,8 @@ func appendLivenessGuidance(suff *Sufficiency, tracker *livenessTracker) {
 }
 
 // livenessConclusion builds the durable semantic outcome for a confirmed loop.
-func livenessConclusion(tracker *livenessTracker, suff *Sufficiency, execution ExecutionState, stop agent.LivenessStopReason) *agent.RunConclusion {
-	completed := "No repository change was observed."
-	switch {
-	case execution.Mutated && execution.VerifiedAfterMutation:
-		completed = "A repository change was observed and a successful check followed it."
-	case execution.Mutated:
-		completed = "A repository change was observed, but no successful check followed it."
-	case execution.Executed:
-		completed = "A command completed, but no repository change was attributed to it."
-	}
+func livenessConclusion(shape TaskShape, tracker *livenessTracker, suff *Sufficiency, execution ExecutionState, stop agent.LivenessStopReason) *agent.RunConclusion {
+	completed := observedRunProgressSummary(shape, suff, execution)
 	blocked := "The trajectory made no meaningful task progress."
 	if stop == agent.LivenessStopModelLoop {
 		blocked = fmt.Sprintf("The trajectory repeated a %s for %d attempt(s) without meaningful progress.",
@@ -975,7 +972,7 @@ func livenessConclusion(tracker *livenessTracker, suff *Sufficiency, execution E
 // failed-action block, capability failure, or baseline limitation keeps its
 // own truthful classification. Liveness only owns the stop when the trajectory
 // itself is confirmed non-progressing through repeated failure strategies.
-func (p *Projector) resolveLiveness(suff *Sufficiency, execution ExecutionState) *agent.TrajectoryLiveness {
+func (p *Projector) resolveLiveness(shape TaskShape, suff *Sufficiency, execution ExecutionState) *agent.TrajectoryLiveness {
 	if p == nil || !p.liveness.initialized {
 		return nil
 	}
@@ -1001,7 +998,7 @@ func (p *Projector) resolveLiveness(suff *Sufficiency, execution ExecutionState)
 		suff.Next = []string{
 			"change strategy or report the specific blocker; do not repeat the failing approach",
 		}
-		suff.Conclusion = livenessConclusion(tracker, suff, execution, stop)
+		suff.Conclusion = livenessConclusion(shape, tracker, suff, execution, stop)
 		snapshot.Status = agent.TrajectoryConfirmedLoop
 		snapshot.StopReason = stop
 		snapshot.Attempts = tracker.noProgress
@@ -1019,7 +1016,7 @@ func (p *Projector) resolveLiveness(suff *Sufficiency, execution ExecutionState)
 		if tracker.repeatedStrategy || tracker.repeatedFailure || tracker.oscillatingFailures || tracker.oscillatingTurns {
 			snapshot.StopReason = agent.LivenessStopModelLoop
 			if suff.Conclusion == nil {
-				suff.Conclusion = livenessConclusion(tracker, suff, execution, agent.LivenessStopModelLoop)
+				suff.Conclusion = livenessConclusion(shape, tracker, suff, execution, agent.LivenessStopModelLoop)
 			}
 		} else {
 			snapshot.StopReason = agent.LivenessStopNoProgress
@@ -1042,6 +1039,11 @@ func (p *Projector) resolveLiveness(suff *Sufficiency, execution ExecutionState)
 
 func livenessCanOwnStop(suff Sufficiency, execution ExecutionState) bool {
 	if suff.State == Sufficient && (suff.Stage == StageAnswer || suff.Stage == StageComplete) {
+		return false
+	}
+	if onlyInvestigationConclusionMissing(suff.Missing) {
+		// The conclusion window forces conclude while keeping it available;
+		// liveness must not close the surface first and trap an open verdict.
 		return false
 	}
 	switch suff.Kind {

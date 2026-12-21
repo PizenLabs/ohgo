@@ -124,6 +124,9 @@ type Progress struct {
 	// read: checkpoints written before Phase 5 carry no budget and resume
 	// with a fresh ledger rather than failing.
 	Budget *budget.State `json:"budget,omitempty"`
+	// Usage is this task's measured provider usage. It is additive on read so
+	// older checkpoints resume without a fabricated zero ledger.
+	Usage TokenUsage `json:"usage,omitempty"`
 	// Contract is the authoritative completion contract. A non-terminal task
 	// without one cannot complete; the missing boundary is reported rather
 	// than replaced by a new prompt.
@@ -244,6 +247,7 @@ func ProgressFrom(t Task) Progress {
 		}
 	}
 	p.NextAction = t.NextAction
+	p.Usage = t.Usage
 	if t.Contract != nil {
 		cloned := cloneContract(*t.Contract)
 		p.Contract = &cloned

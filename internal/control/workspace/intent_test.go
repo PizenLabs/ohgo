@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/control/contract"
@@ -403,6 +404,60 @@ func TestExplanatoryRequestsStayAsk(t *testing.T) {
 				t.Fatalf("requirement = %+v, want READ", requirement)
 			}
 		})
+	}
+}
+
+// A discourse wrapper before an investigative verb must not hide the intent.
+// The recorded failure classified "ok, proceed to investigate potential
+// dangerous bugs" as ambiguous READ, so a security investigation ran in ASK
+// without an execution surface and concluded BUG from source reading only.
+func TestDiscourseWrappedInvestigationRoutesToFuzz(t *testing.T) {
+	cases := []string{
+		"ok, proceed to investigate potential dangerous bugs",
+		"okay, proceed to investigate potential dangerous bugs",
+		"please proceed to investigate dangerous bugs",
+		"go ahead and investigate potential dangerous bugs",
+		"look at the code and investigate potential dangerous bugs",
+	}
+	for _, text := range cases {
+		t.Run(text, func(t *testing.T) {
+			prediction := ClassifyPrediction(text)
+			if prediction.Intent != IntentInvestigate {
+				t.Fatalf("prediction = %+v, want INVESTIGATE", prediction)
+			}
+			if prediction.Strength != StrengthStrong && !strings.Contains(text, "look at") {
+				t.Fatalf("prediction = %+v, want a strong investigation", prediction)
+			}
+			requirement := AnalyzeRequest(text)
+			if requirement.Capability != CapabilityInvestigate || requirement.Intent != IntentInvestigate {
+				t.Fatalf("requirement = %+v, want investigation", requirement)
+			}
+			route := RouteTurn(Ask, text)
+			if route.Outcome != Require || route.Required != Fuzz {
+				t.Fatalf("ASK route = %+v, want FUZZ authority required", route)
+			}
+		})
+	}
+}
+
+// "Proceed to" is a wrapper, not a verb that changes the objective: a wrapped
+// change request keeps its mutation authority.
+func TestProceedWrapperPreservesExecuteIntent(t *testing.T) {
+	for _, text := range []string{
+		"proceed to fix all this P0 and P1 issues",
+		"ok, proceed to fix the parser",
+	} {
+		if got := Classify(text); got != IntentExecute {
+			t.Errorf("Classify(%q) = %s, want %s", text, got, IntentExecute)
+		}
+	}
+}
+
+// The pathological noun use of "investigate" must not turn a normal change
+// request into an investigation.
+func TestInvestigativeNounDoesNotChangeAChangeRequest(t *testing.T) {
+	if got := Classify("implement the investigate tool"); got != IntentExecute {
+		t.Fatalf("Classify = %s, want EXECUTE", got)
 	}
 }
 
@@ -904,5 +959,18 @@ func TestStateReportContradictsVerifiedResult(t *testing.T) {
 		if IsVerificationContradiction(text) {
 			t.Errorf("IsVerificationContradiction(%q) = true, want no contradiction", text)
 		}
+	}
+}
+
+// A dangerous-bug investigation with an explicit probe instruction is still an
+// informational deliverable: running the check is how it acquires evidence,
+// not a request whose completion is satisfied by any process exit.
+func TestInvestigationWithProbeInstructionsStaysInformational(t *testing.T) {
+	text := "Investigate src/proxy.go and src/proxy_test.go for dangerous bugs. First call structure (view files), read both files, and run go test ./...; then call conclude with status FINAL. Do not call any other tools."
+	if got := Classify(text); got != IntentInvestigate {
+		t.Fatalf("Classify = %s, want %s", got, IntentInvestigate)
+	}
+	if got := BuildIntentContract(text).Kind; got != contract.ObjectiveInformational {
+		t.Fatalf("BuildIntentContract kind = %s, want %s", got, contract.ObjectiveInformational)
 	}
 }

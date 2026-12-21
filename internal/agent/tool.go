@@ -268,6 +268,11 @@ type Context struct {
 	// met. A control tool reads it so its output never tells the model to
 	// answer while the runtime still holds the answer boundary closed.
 	EvidenceGap string
+	// ExecutionObserved reports that the run has already observed a process
+	// execution or check/runtime result, not merely source reads. A defect
+	// conclusion without it is a static candidate finding, not a proven
+	// production-reachable result.
+	ExecutionObserved bool
 	// AnswerPlanReview audits the claims of a pre-prose answer plan against
 	// the evidence already observed. The loop installs it only for the plan
 	// tool and only when the host authorized the preflight; nil means no

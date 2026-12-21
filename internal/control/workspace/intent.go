@@ -211,6 +211,7 @@ func ClassifyPrediction(text string) Prediction {
 		}
 	}
 	investigateHead := false
+	investigateVerb := false
 	executeHead := false
 	// executeClause records a mutation-bearing phrase in a later clause. A
 	// read opener must not hide "inspect X and make sure Y": the phrase is the
@@ -244,6 +245,9 @@ func ClassifyPrediction(text string) Prediction {
 		if clauseInvestigates(entry.text) {
 			investigateHead = true
 		}
+		if clauseInvestigatesVerb(entry.text) {
+			investigateVerb = true
+		}
 		if headMatches(executeHeads, token) {
 			executeHead = true
 		}
@@ -264,7 +268,7 @@ func ClassifyPrediction(text string) Prediction {
 		executeClause = true
 	}
 	requestedText := strings.Join(requested, " ")
-	investigate := phraseEvidence(investigateHead, containsPhrase(requestedText, investigatePhrases))
+	investigate := phraseEvidence(investigateHead, containsPhrase(requestedText, investigatePhrases) || investigateVerb)
 	execute := phraseEvidence(executeHead, containsPhrase(requestedText, executePhrases) || executeClause)
 
 	// Precedence: investigate before execute (FUZZ is the lower authority
@@ -903,10 +907,14 @@ func normalizeRequest(text string) string {
 // It strips repeatedly, because wrappers stack ("please can you ...").
 func stripPoliteness(request string) string {
 	for {
-		stripped := request
+		// normalizeRequest turns a comma into its own clause token. A
+		// discourse opener ("ok, proceed to ...") leaves that separator at the
+		// front after the opener is stripped, so remove it before matching the
+		// next wrapper.
+		stripped := strings.TrimSpace(strings.TrimLeft(request, ", "))
 		for _, prefix := range politenessPrefixes {
-			if strings.HasPrefix(request, prefix+" ") {
-				stripped = strings.TrimSpace(request[len(prefix)+1:])
+			if strings.HasPrefix(stripped, prefix+" ") {
+				stripped = strings.TrimSpace(strings.TrimLeft(stripped[len(prefix)+1:], ", "))
 				break
 			}
 		}
@@ -941,6 +949,8 @@ var politenessPrefixes = []string{
 	"i want to ask", "i'd like to ask", "i would like to ask",
 	"i want to know", "i'd like to know", "i would like to know",
 	"i'm asking", "i am asking", "i was wondering", "i'm wondering", "i wonder",
+	"ok", "okay", "alright", "sure",
+	"go ahead", "proceed to", "proceed and", "continue to", "continue and",
 	"now", "then",
 }
 
@@ -1097,6 +1107,29 @@ func clauseInvestigates(clause string) bool {
 	return false
 }
 
+// clauseInvestigatesVerb reports an investigative verb used mid-clause with
+// an object ("look at this and investigate the failure"). A determiner before
+// the word marks the noun use ("the investigate tool"), which is not a request
+// to investigate. The leading-verb path is clauseInvestigates; this helper only
+// adds the corroborating phrase evidence a later clause carries.
+func clauseInvestigatesVerb(clause string) bool {
+	tokens := strings.Fields(clause)
+	for i := 1; i < len(tokens); i++ {
+		token := strings.Trim(tokens[i], ",;:!?")
+		if token != "investigate" && token != "investigating" {
+			continue
+		}
+		previous := strings.Trim(tokens[i-1], ",;:!?")
+		switch previous {
+		case "the", "a", "an", "this", "that", "these", "those",
+			"our", "your", "my", "their", "its", "his", "her":
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // pluralHeadForm reports whether token is the plural form of a head in heads.
 // The inflector adds "s" and "es"; a pronoun-free imperative request uses the
 // singular, so a plural match is a noun or third-person form.
@@ -1154,6 +1187,7 @@ var investigatePhrases = []string{
 	"try to break", "try breaking", "attempt to break",
 	"try to reproduce", "attempt to reproduce", "reproduce the", "reproduces the",
 	"find bugs", "find a bug", "find the bug",
+	"dangerous bug", "dangerous bugs",
 	"find edge cases", "find the edge cases", "find failure modes",
 	"edge case", "edge cases", "corner case", "corner cases",
 	"failure mode", "failure modes",
@@ -1446,19 +1480,12 @@ func verificationObservationPhrase(text string) bool {
 	return containsPhrase(text, verificationObservationPhrases)
 }
 
-// serviceExecutionHeads are execution verbs whose object is normally a
-// long-running service or application. They keep the completion contract an
-// execution even when a later clause adds an investigative verb ("run the app
-// and test it"): testing the running app is verification, not the deliverable.
-var serviceExecutionHeads = map[string]bool{
-	"run": true, "use": true, "serve": true, "start": true,
-	"launch": true, "host": true, "boot": true, "spin": true,
-}
-
 // RequestsServiceExecution reports whether the request asks to run or serve a
 // process whose result must be observed, even if an investigation verb also
-// appears. It is a contract-kind signal only; authority still comes from the
-// route and the live gate.
+// appears. It shares the runtime-object boundary with RequestsRuntimeExecution
+// so a check command inside an investigation ("run go test ./...") stays a
+// probe, not a service-execution deliverable. It is a contract-kind signal
+// only; authority still comes from the route and the live gate.
 func RequestsServiceExecution(text string) bool {
 	request := stripPoliteness(normalizeRequest(text))
 	if request == "" {
@@ -1468,13 +1495,7 @@ func RequestsServiceExecution(text string) bool {
 		if entry.asked {
 			continue
 		}
-		if serviceExecutionHeads[clauseHead(entry.text)] {
-			return true
-		}
-		if containsPhrase(entry.text, []string{
-			"npx ", "live-server", "live server", "dev server", "development server",
-			"local server", "run the app", "run the application", "serve the site",
-		}) {
+		if runtimeExecutionClause(entry.text) {
 			return true
 		}
 	}

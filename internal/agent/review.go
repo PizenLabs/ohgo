@@ -455,11 +455,13 @@ func replaceLiveAssistant(live *[]Message, message ai.AssistantMessage) {
 
 // correctionDirective renders the one bounded correction for a rejected
 // answer. It prefers the claim-level list and falls back to the prose reason.
-func (l *Loop) correctionDirective(turns []Turn, reason string, preserved []string) string {
+// The latest user request is included so the withheld reply is named when the
+// conversation already contains an earlier published answer.
+func (l *Loop) correctionDirective(turns []Turn, reason string, preserved []string, request string) string {
 	if l == nil {
 		return ""
 	}
-	return completionRepairDirectiveWithPreserved(
+	directive := completionRepairDirectiveWithPreserved(
 		l.cfg.RepairRequest,
 		l.cfg.CompletionReviewRequest,
 		reason,
@@ -467,6 +469,48 @@ func (l *Loop) correctionDirective(turns []Turn, reason string, preserved []stri
 		preserved,
 		l.correctionToolBudget(),
 	)
+	return appendWithheldDraftContext(directive, turns, request)
+}
+
+// appendWithheldDraftContext names the reply a correction is about. "The
+// previous answer was withheld" is ambiguous in a multi-turn conversation: a
+// weak model repaired an older published how-to answer after its reply to a
+// follow-up was withheld. Naming the current request and the withheld draft's
+// opening keeps the repair target unambiguous.
+func appendWithheldDraftContext(directive string, turns []Turn, request string) string {
+	directive = strings.TrimSpace(directive)
+	if directive == "" || len(turns) == 0 {
+		return directive
+	}
+	draft := condensedExcerpt(turns[len(turns)-1].Assistant.Text(), 160)
+	if draft == "" {
+		return directive
+	}
+	request = condensedExcerpt(request, 120)
+	var sb strings.Builder
+	sb.WriteString(directive)
+	sb.WriteString("\n\nWithheld reply context: ")
+	if request != "" {
+		fmt.Fprintf(&sb, "your reply to the latest user message %q was withheld; ", request)
+	} else {
+		sb.WriteString("your latest reply was withheld; ")
+	}
+	fmt.Fprintf(&sb, "the withheld draft began %q. Repair this reply, not an earlier answer.", draft)
+	return sb.String()
+}
+
+// condensedExcerpt bounds a prompt or candidate to one readable line. It is
+// repair context, never evidence.
+func condensedExcerpt(text string, limit int) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	if line, _, ok := strings.Cut(text, "\n"); ok && strings.TrimSpace(line) != "" {
+		text = line
+	}
+	text = strings.Join(strings.Fields(text), " ")
+	return boundRepair(text, limit)
 }
 
 // remainingCorrectionCalls is the allowance the next correction request may

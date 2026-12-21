@@ -94,6 +94,10 @@ func RenderMarkdown(t Task) string {
 	if t.Phase != "" {
 		fmt.Fprintf(&sb, "- phase: %s\n", sanitizeLine(t.Phase))
 	}
+	if t.Usage.Known() {
+		fmt.Fprintf(&sb, "- tokens: input %d, output %d, cache_read %d, cache_write %d, turns %d\n",
+			t.Usage.Input, t.Usage.Output, t.Usage.CacheRead, t.Usage.CacheWrite, t.Usage.Turns)
+	}
 	if !t.UpdatedAt.IsZero() {
 		fmt.Fprintf(&sb, "- updated: %s\n", t.UpdatedAt.UTC().Format(time.RFC3339Nano))
 	}

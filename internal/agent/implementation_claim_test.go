@@ -461,3 +461,28 @@ func TestStubsColonListNamesEveryUnreadService(t *testing.T) {
 // stubServiceSource is a health-check-only service: the stub claim's capability
 // list ("only /health and /ready endpoints") is what the source shows.
 const stubServiceSource = "package main\n\nfunc main() {\n\thttp.HandleFunc(\"/health\", ok)\n\thttp.HandleFunc(\"/ready\", ok)\n}\n"
+
+// A feature-level placeholder (a template or command placeholder) is not a
+// mock-implementation status claim. Treating every occurrence of the word as a
+// status marker attributed the `{fzf:action}` placeholder note to an unrelated
+// server component and blocked a correct security report.
+func TestPlaceholderFeatureWordIsNotAnImplementationStatusClaim(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{
+		claimRead("src/terminal.go", "func replacePlaceholder() { return lastAction.Name() }\n", 100),
+	}}}
+	sentence := "The `{fzf:action}` placeholder is returned raw in src/terminal.go; the HTTP server path is separate."
+	if issue := implementationClaimIssue(sentence, turns); issue != nil {
+		t.Fatalf("a feature placeholder was reviewed as an implementation status: %+v", issue)
+	}
+	if issues := claimScopeIssues(sentence, turns); len(issues) != 0 {
+		t.Fatalf("a feature placeholder produced claim issues: %+v", issues)
+	}
+
+	missing := implementationClaimIssue("The HTTP server has a placeholder implementation.", turns)
+	if missing == nil || missing.Code != "unsupported_implementation_claim" {
+		t.Fatalf("a real placeholder implementation claim was accepted: %+v", missing)
+	}
+	if !strings.Contains(strings.ToLower(missing.Detail), "server") {
+		t.Fatalf("detail = %q, want the unobserved server component", missing.Detail)
+	}
+}

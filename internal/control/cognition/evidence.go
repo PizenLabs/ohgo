@@ -693,6 +693,11 @@ type EvidenceState struct {
 	// It is derived state, not a durable fact, so it is rebuilt by
 	// ensureRequirements on every resume and is never serialized.
 	conclusionMode contract.ConclusionMode
+	// defectInvestigation marks a repository-scoped dangerous-bug
+	// investigation. It is derived on every requirement build and makes the
+	// survey requirement require more than one implementation source surface;
+	// one file read cannot establish a repository-wide defect verdict.
+	defectInvestigation bool
 }
 
 // NewEvidenceState returns an empty state.
@@ -1050,6 +1055,20 @@ func (s *EvidenceState) hasImplementationObservation() bool {
 // code instead needs two content observations, because the answer describes
 // documentation rather than implementation.
 func (s *EvidenceState) hasRepositorySurvey(facts RepositoryFacts) bool {
+	// A repository-scoped dangerous-bug investigation needs a real source
+	// frontier before its verdict is admitted. One read plus an inventory is a
+	// valid broad overview, not a defect survey: the prompt can name one file,
+	// but the implementation still has to inspect at least one related source
+	// surface (or the sole file when the producer reports a single-file
+	// repository). The completion and conclusion boundaries both consume this
+	// requirement, so a model cannot bypass it by calling conclude early.
+	if s.defectInvestigation && facts.HasSourceCode() {
+		paths := s.implementationSourcePaths()
+		if reported := s.reportedSourceFiles(); reported == 1 {
+			return len(paths) >= 1
+		}
+		return len(paths) >= 2
+	}
 	content, implementation, structure := 0, 0, 0
 	inventory := false
 	for _, item := range s.Items {
@@ -1130,6 +1149,59 @@ func structuralObservationIsFactual(item EvidenceItem) bool {
 		}
 	}
 	return false
+}
+
+// implementationSourcePaths returns the distinct implementation source files
+// observed by reads, source-bearing searches, or symbol queries. One file read
+// repeated ten times is still one surface; the defect-investigation threshold
+// counts distinct paths, not observations.
+func (s *EvidenceState) implementationSourcePaths() map[string]bool {
+	paths := map[string]bool{}
+	if s == nil {
+		return paths
+	}
+	add := func(path string) {
+		path = cleanPath(path)
+		if path != "" && sourcePathIsImplementation(path) {
+			paths[path] = true
+		}
+	}
+	for _, item := range s.Items {
+		if !isImplementationObservation(item) {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(item.ID, "file:"):
+			if item.Source.Path != "" {
+				add(item.Source.Path)
+			} else {
+				add(strings.TrimPrefix(item.ID, "file:"))
+			}
+		case strings.HasPrefix(item.ID, "search:grep:"):
+			before := len(paths)
+			for _, line := range strings.Split(item.Value, "\n") {
+				trimmed := strings.TrimSpace(line)
+				if trimmed == "" {
+					continue
+				}
+				if path := grepGroupHeader(trimmed); path != "" {
+					add(path)
+					continue
+				}
+				if path := grepInlineMatchPath(trimmed); path != "" {
+					add(path)
+				}
+			}
+			if len(paths) == before && item.Source.Path != "" {
+				add(item.Source.Path)
+			}
+		case strings.HasPrefix(item.ID, "symbols:"):
+			if item.Source.Path != "" {
+				add(item.Source.Path)
+			}
+		}
+	}
+	return paths
 }
 
 // reportedSourceFiles returns the largest source-file total a structural
@@ -1393,6 +1465,9 @@ func (s *EvidenceState) ObserveTurns(shape TaskShape, turns []agent.Turn) (obser
 func (s *EvidenceState) ensureRequirements(shape TaskShape) {
 	s.Facts = shape.RepositoryFacts
 	s.conclusionMode = contract.ConclusionModeFor(shape.Kind, shape.Objective)
+	s.defectInvestigation = shape.Kind == contract.ObjectiveInformational &&
+		shape.Investigation && !shape.Phase && shape.RepositoryScope &&
+		s.conclusionMode == contract.ConclusionDefect
 	// A named path the pre-run probe observed absent has no state or content to
 	// read. Leaving target_state/target_content as blocking needs makes the
 	// requirement impossible: no later call can read a file that does not
@@ -2284,16 +2359,30 @@ func (s *EvidenceState) addConclusion(outcome agent.ToolOutcome, details map[str
 	} else if complete && resolved {
 		unresolved = nil
 	}
+	qualification := ""
+	if staticOnly, _ := details["static_only"].(bool); staticOnly {
+		qualification = strings.TrimSpace(detailString(details, "qualification"))
+		if qualification == "" {
+			qualification = "candidate finding (static, unverified)"
+		}
+	}
 	value := "verdict: " + string(verdict) + "\nevidence: " + evidence
+	if qualification != "" {
+		value = "verdict: " + string(verdict) + "\nqualification: " + qualification + "\nevidence: " + evidence
+	}
 	if uncertainty != "" {
 		value += "\nuncertainty: " + uncertainty
+	}
+	summary := "conclusion " + string(verdict) + ": " + evidence
+	if qualification != "" {
+		summary = "conclusion " + string(verdict) + " (" + qualification + "): " + evidence
 	}
 	item := EvidenceItem{
 		ID:         "conclusion:" + digest(string(verdict)+"\x00"+evidence),
 		Status:     StatusKnown,
 		Retention:  RetentionExact,
 		Provenance: ProvenanceDiagnostic,
-		Summary:    bound("conclusion "+string(verdict)+": "+evidence, MaxEvidenceSummaryBytes),
+		Summary:    bound(summary, MaxEvidenceSummaryBytes),
 		Value:      bound(value, MaxEvidenceValueBytes),
 		Digest:     digest(value),
 		Complete:   complete,

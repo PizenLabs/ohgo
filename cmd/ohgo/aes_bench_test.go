@@ -410,50 +410,51 @@ func TestAESBenchLive(t *testing.T) {
 	}
 }
 
-// drainBenchProgram feeds the messages a command tree produces until the task
-// reaches a terminal state or the bounded wait expires. The production TUI
-// runtime normally performs this pump; the benchmark has no renderer, so it
-// must do the same work explicitly or it samples a task mid-turn.
+// drainBenchProgram runs the same concurrent message pump as Bubble Tea
+// without a renderer. Commands are started concurrently: waitForEvent and
+// waitForApproval block until the turn goroutine publishes, so awaiting the
+// turn command alone deadlocked publishCritical and sampled every run as a
+// still-running task. The loop returns when the turn's terminal message is
+// processed; a completed task may already be archived, so Current is not the
+// completion signal.
 func drainBenchProgram(program *tui.Program, first tea.Cmd, controller interface {
 	Current() (task.Task, bool)
 }) {
-	queue := []tea.Cmd{first}
-	deadline := time.Now().Add(2 * time.Minute)
-	firstCmd := true
-	for len(queue) > 0 && time.Now().Before(deadline) {
-		if current, ok := controller.Current(); ok && benchTaskSettled(current) {
+	deadline := time.Now().Add(8 * time.Minute)
+	results := make(chan tea.Msg, 128)
+	run := func(cmd tea.Cmd) {
+		if cmd == nil {
 			return
 		}
-		cmd := queue[0]
-		queue = queue[1:]
-		if cmd == nil {
-			continue
-		}
-		wait := 60 * time.Second
-		if firstCmd {
-			wait = 3 * time.Minute
-			firstCmd = false
-		}
-		msg := awaitBenchCmd(cmd, wait)
-		if msg == nil {
-			continue
-		}
-		if batch, ok := msg.(tea.BatchMsg); ok {
-			queue = append(queue, batch...)
-			continue
-		}
-		_, next := program.Update(msg)
-		if next != nil {
-			queue = append(queue, next)
-		}
+		go func() {
+			if msg := cmd(); msg != nil {
+				results <- msg
+			}
+		}()
 	}
-	// The turn may finalize on its own goroutine after the last message. Poll
-	// the durable owner rather than reporting a task that is still RUNNING.
+	run(program.Init())
+	run(first)
+
 	for time.Now().Before(deadline) {
 		if current, ok := controller.Current(); ok && benchTaskSettled(current) {
 			return
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case msg := <-results:
+			if batch, ok := msg.(tea.BatchMsg); ok {
+				for _, cmd := range batch {
+					run(cmd)
+				}
+				continue
+			}
+			finished := strings.HasSuffix(fmt.Sprintf("%T", msg), "turnFinishedMsg")
+			_, next := program.Update(msg)
+			run(next)
+			if finished {
+				return
+			}
+		case <-time.After(250 * time.Millisecond):
+		}
 	}
 }
 
@@ -462,19 +463,6 @@ func drainBenchProgram(program *tui.Program, first tea.Cmd, controller interface
 // resumable, so waiting for IsTerminal would hide the very outcome under test.
 func benchTaskSettled(t task.Task) bool {
 	return t.Status.IsTerminal() || t.Status == task.StatusNeedsReview
-}
-
-// awaitBenchCmd bounds one command so a blocking event wait cannot stall the
-// benchmark forever. A timed-out command is abandoned; it holds no task state.
-func awaitBenchCmd(cmd tea.Cmd, wait time.Duration) tea.Msg {
-	ch := make(chan tea.Msg, 1)
-	go func() { ch <- cmd() }()
-	select {
-	case msg := <-ch:
-		return msg
-	case <-time.After(wait):
-		return nil
-	}
 }
 
 // installBenchExperience is the production installExperience wiring with one

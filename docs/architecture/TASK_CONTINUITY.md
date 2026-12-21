@@ -27,6 +27,7 @@ workspace, completes a task, or promotes model output into verified fact.
 | Fact | Source of truth | Persisted by | Projected by |
 | --- | --- | --- | --- |
 | Task identity and lifecycle | `task.Task` | `progress.json` | `task.md`, TUI task block |
+| Measured per-task token usage | `task.Task.Usage` | `progress.json` | TUI task block, `/task` history |
 | Completion contract and pre-run snapshot | `task.Task.Contract` / `.Snapshot` | `progress.json` | `task.md`, TUI task block |
 | Task execution authority (origin + authorized capabilities) | `task.Task.ExecutionContract` | `progress.json` (`executionContract`) | `task.md` Meta, transition policy input |
 | Turn authority (role a continuation runs under) | `task.Task.TurnRole` | never (derived from `executionContract` + `activeRole`) | turn boundary, live gate, TUI chrome |
@@ -114,7 +115,7 @@ them.
 | the same objective submitted again while the task is open | the same task continues only when the prompt states the objective or the role changed; otherwise it is routed as a new request |
 | the same objective submitted again after the task finished | a new invocation: the terminal task is archived with its proof and a new task identity starts |
 | exact same normalized objective and contract with no live task, task not in review | the matching resumable task attaches because of the submitted intent; an ambiguous or merely related prompt does not |
-| exact same objective with no live task and a `NEEDS_REVIEW` archive | a new task starts and the notice names the reviewed task; retrying it is `/task resume` or `/retry` |
+| exact same objective with no live task and a `NEEDS_REVIEW` archive | a new task starts; a review parked by the current session names the reviewed task, while a cross-session archive stays resumable through `/task list` without startup notice noise. Retrying an archived review remains `/task resume` or `/retry` |
 | continuation wording with no live task, no parked task, and exactly one resumable task | the one resumable task attaches; with several candidates the turn is refused with an explanation and a picker that directly starts a new task with the pending prompt or resumes a chosen match, never a guess and never a targetless stub task |
 | an execution or bounded mutation request with several resumable tasks sharing follow-up wording | a new task starts from the prompt's own contract; the matching resumable tasks stay available through `/task list` and `/task resume` |
 | a turn ending `NEEDS_REVIEW` or `PAUSED` | the task is parked: no active task owns the next prompt, but the durable task remains resumable and listed |

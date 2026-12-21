@@ -30,6 +30,36 @@ import (
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 )
 
+// TokenUsage is measured provider usage accumulated for one task. It is kept
+// separate from the session's cumulative UsageLog so a task card and a
+// multi-task session footer cannot be mistaken for the same accounting.
+type TokenUsage struct {
+	Input      int `json:"input,omitempty"`
+	Output     int `json:"output,omitempty"`
+	CacheRead  int `json:"cacheRead,omitempty"`
+	CacheWrite int `json:"cacheWrite,omitempty"`
+	Turns      int `json:"turns,omitempty"`
+}
+
+// Known reports whether at least one measured provider turn was recorded.
+func (u TokenUsage) Known() bool {
+	return u.Turns > 0 || u.Input > 0 || u.Output > 0 || u.CacheRead > 0 || u.CacheWrite > 0
+}
+
+// AddTurn folds one measured assistant turn into the task ledger. Unmeasured
+// turns contribute nothing rather than fabricating zero usage.
+func (u *TokenUsage) AddTurn(turn agent.Turn) {
+	usage := turn.Assistant.Usage
+	if usage.Total <= 0 && usage.Input <= 0 && usage.Output <= 0 {
+		return
+	}
+	u.Turns++
+	u.Input += usage.Input
+	u.Output += usage.Output
+	u.CacheRead += usage.CacheRead
+	u.CacheWrite += usage.CacheWrite
+}
+
 // Status is where a task is in its lifecycle.
 //
 // The zero value is not a valid status; use StatusPending. The distinctions are
@@ -198,6 +228,9 @@ type Task struct {
 	// only, never persisted, and never authority: it tells the runtime what a
 	// restart could actually restore.
 	Recovery RecoveryReport `json:"-"`
+	// Usage is measured provider usage for this task only, not the session's
+	// cumulative ledger. It is additive and optional for older checkpoints.
+	Usage TokenUsage `json:"usage,omitempty"`
 	// CreatedAt is when the task identity was minted. It never changes.
 	CreatedAt time.Time `json:"createdAt,omitempty"`
 	// ContextWarning reports that structured context was absent, refused, or

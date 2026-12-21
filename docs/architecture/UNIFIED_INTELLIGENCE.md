@@ -482,7 +482,21 @@ itself: when the control plane still reports an unmet evidence requirement,
 the loop allows one corrective turn with the evidence surface open, and the
 tool result names that gap instead of instructing the model to write the final
 answer. A second terminal conclusion proceeds to the answer, where the ordinary
-publication review decides. Calling the tool is a proposal, not the transition
+publication review decides. `investigation_conclusion` is never echoed back as
+still missing for the FINAL call that recorded it: if it was the only open
+requirement, the answer boundary opens immediately; if other requirements or
+unresolved targets remain, only those are named and the corrective turn is
+kept.
+
+A repository-scoped defect investigation has a minimum source frontier before
+its survey requirement is satisfied: two distinct implementation source paths
+(one for a producer that reports a single-file repository), plus the required
+execution probe. One read and a structural inventory is a broad overview, not
+a defect survey, and a model cannot bypass the frontier by calling `conclude`
+early. Symbol obligations come only from uncertainty sentences that actually
+state a gap; a dotted code reference in a settled observation sentence (for
+example `cmd.Process` attributed to a line already read) is not reopened as an
+unresolved target. Calling the tool is a proposal, not the transition
 itself:
 `status: IN_PROGRESS`, a placeholder, an explicit insufficiency marker, missing
 evidence, or an unrecognized status is recorded as a progress observation. It
@@ -517,7 +531,18 @@ Repeated conclusions still need a hard semantic limit. After
 `MaxConclusionAttempts` and at least one new observation, an explicitly
 `UNRESOLVED` conclusion is accepted with the unresolved coordinate retained in
 the record. A repeated `UNRESOLVED` without a new observation is not an attempt;
-the projection's no-progress bound closes that shape instead.
+the bounded observation window forces the terminal verdict and the publication
+review still refuses an unsupported repeat rather than letting the conclusion
+window close the surface prematurely.
+
+`conclude` is single-shot once it opens the answer boundary: after a FINAL
+conclusion is accepted, the loop withdraws the tool from the offered surface
+(including a correction that reopens evidence tools), and a stale repeat call
+is refused as a no-progress repetition. A SAFE or BUG verdict recorded without
+observed execution or reproduction is downgraded to a **candidate finding
+(static, unverified)**. The answer must carry that qualification and must not
+present the verdict as settled while recommending verification of its own
+central claim; completion records a limited result rather than `PROVEN`.
 
 ### 12.7 Response transaction
 
@@ -714,24 +739,27 @@ competing conclusion. An answer may still be published while the task is
 gap); the published answer and the completion verdict then describe the same
 text.
 
-Once the conclusion is the only missing requirement, a bounded ten-turn
-conclusion window still allows concrete closing reads, but further surveying
-does not reset the requirement; after the window the run reports instead of
-consuming the model-turn grant. The window is also bounded by the remaining
-grant and leaves three turns for the forced verdict, one correction, and the
-answer; a verdict is not the deliverable. At the closed window an
-`IN_PROGRESS` observation is refused, because it cannot satisfy the requirement
-and spends a turn the answer needs. A control call ends its batch: sibling
-calls emitted after `prepare_answer` or `conclude` are continuation, not
-evidence, and are dropped before dispatch so the next request owns the answer.
-A deferred mutation phase keeps its executable
-surface for the later probe; an ordinary investigation closes at its required
-evidence.
+Once the conclusion is the only missing requirement, the observation window
+counts turns that did not advance the investigation: evidence-bearing reads and
+finished probes (including a failed probe that produced a usable observation)
+reset the count, while repeated or non-evidence observations advance it. The
+window is also bounded by the remaining grant and leaves three turns for the
+forced verdict, one correction, and the answer; a verdict is not the deliverable.
+When the window is exhausted, the projection narrows the offered surface to
+`conclude` and forces that tool for the next request. The conclude capability is
+kept in the narrowed set: requiring a verdict while withdrawing the only tool
+that records it is forbidden. An invalid or non-FINAL invocation at this
+boundary is correction feedback (`invalid_argument`), not a failed verdict; the
+loop keeps the window open for a bounded corrected attempt and the projection
+does not advance the window for that correction-only turn. At the exhausted
+window an `IN_PROGRESS` observation is refused because it cannot satisfy the
+requirement; a valid `FINAL` conclusion remains single-shot. A control call ends
+its batch: sibling calls emitted after `prepare_answer` or `conclude` are
+continuation, not evidence, and are dropped before dispatch so the next request
+owns the answer. A deferred mutation phase keeps its executable surface for the
+later probe; an ordinary investigation closes at its required evidence.
 A targetless mutation gets a separate eight-turn act window: it may read the
-implementation once, then must act rather than survey indefinitely. At the end
-of the conclusion window the projection forces the `conclude` tool for the next
-request; the tool was already offered, so this is a transition, not a new
-capability.
+implementation once, then must act rather than survey indefinitely.
 
 The contract also treats a negated fix (`Do not create a fix`, `investigation
 only`) as informational rather than mutation, and treats Gry as optional

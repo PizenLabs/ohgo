@@ -9,6 +9,12 @@ import (
 var (
 	conclusionPathPattern   = regexp.MustCompile(`[A-Za-z0-9_][A-Za-z0-9_./-]*\.go\b`)
 	conclusionSymbolPattern = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+`)
+	conclusionBoundary      = regexp.MustCompile(`[.!?]+[ \t]+|\n+`)
+	conclusionGapCue        = regexp.MustCompile(
+		`(?i)\b(?:unknown|unverified|unclear|uncertain|unresolved|remains?|missing|` +
+			`not\s+(?:read|inspected|observed|verified|checked|covered|determined|established)|` +
+			`never\s+(?:read|inspected|observed|verified)|could\s+not|cannot|` +
+			`has\s+not|have\s+not|not\s+enough\s+evidence|without\s+evidence)\b`)
 )
 
 // unresolvedConclusionTargets extracts the concrete code coordinates a
@@ -34,24 +40,40 @@ func unresolvedConclusionTargets(text string) []string {
 		seen[target] = true
 		out = append(out, target)
 	}
-	for _, match := range conclusionPathPattern.FindAllString(text, -1) {
-		// Canonicalise the path once, here, so the obligation and the evidence
-		// ledger use the same coordinate. "./backend/x.go" and "backend/x.go"
-		// are one file, not two unsatisfied obligations.
-		if cleaned := cleanPath(match); cleaned != "" {
-			add(cleaned)
-		}
-	}
-	for _, match := range conclusionSymbolPattern.FindAllString(text, -1) {
-		parts := strings.Split(match, ".")
-		if len(parts) < 2 || len(match) < 5 {
+	for _, sentence := range conclusionBoundary.Split(text, -1) {
+		sentence = strings.TrimSpace(sentence)
+		if sentence == "" {
 			continue
 		}
-		last := parts[len(parts)-1]
-		if last == "" || last[0] < 'A' || last[0] > 'Z' {
+		for _, match := range conclusionPathPattern.FindAllString(sentence, -1) {
+			// Canonicalise the path once, here, so the obligation and the evidence
+			// ledger use the same coordinate. "./backend/x.go" and "backend/x.go"
+			// are one file, not two unsatisfied obligations.
+			if cleaned := cleanPath(match); cleaned != "" {
+				add(cleaned)
+			}
+		}
+		// A dotted identifier in a settled observation sentence is a code
+		// reference, not an open obligation. "nil cmd.Process dereference is
+		// statically inferred from src/proxy.go" names a local field on a
+		// source line already read; treating it as an unresolved symbol made
+		// the projection demand another read of a dependency and exhausted
+		// small turn grants. Only sentences that actually state a gap create
+		// symbol obligations.
+		if !conclusionGapCue.MatchString(sentence) {
 			continue
 		}
-		add(match)
+		for _, match := range conclusionSymbolPattern.FindAllString(sentence, -1) {
+			parts := strings.Split(match, ".")
+			if len(parts) < 2 || len(match) < 5 {
+				continue
+			}
+			last := parts[len(parts)-1]
+			if last == "" || last[0] < 'A' || last[0] > 'Z' {
+				continue
+			}
+			add(match)
+		}
 	}
 	return out
 }

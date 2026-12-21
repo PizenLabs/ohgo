@@ -173,8 +173,12 @@ user asked for. A staged conditional mutation remains `ObjectiveMutation` under
 this rule; only its current phase is informational.
 
 Classification is deterministic and small (`workspace.Classify`): no model, no
-embeddings, no intent model. It strips politeness wrappers, splits the request
-into its clauses, reads each clause's head, and matches a fixed phrase set.
+embeddings, no intent model. It strips politeness wrappers (including discourse
+openers such as “ok,”, “proceed to”, and “go ahead”), splits the request into
+its clauses, reads each clause's head, matches a fixed phrase set, and recognises
+a mid-clause investigative verb plus “dangerous bugs” as investigative signals.
+A bare known build command such as `make` is a shell command, not prose: in ASK
+it requires BUILD authority instead of becoming an unexecutable READ turn.
 
 **A question about an operation is not a request for it.** Before a clause can
 supply execution or mutation evidence, it must be a clause the user *asked for*.
