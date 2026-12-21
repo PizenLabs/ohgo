@@ -232,6 +232,13 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 		if len(turn.Results) == 0 && turn.Assistant.ProtocolResidue {
 			continue
 		}
+		if isInvocationCorrectionTurn(turn) {
+			// A schema/invocation rejection is harness feedback, not an
+			// observation attempt. It must not consume a stage window or the
+			// no-progress breaker before the model can submit corrected
+			// arguments.
+			continue
+		}
 		semantic = true
 		for _, outcome := range turn.Results {
 			sawOutcome = true
@@ -258,7 +265,10 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 			if outcome.Result.Executes && outcome.Result.Finished {
 				activity.executed = true
 			}
-			if executionProgress && outcome.Result.Executes && outcome.Result.Finished {
+			if outcome.Result.Executes && outcome.Result.Finished &&
+				(executionProgress || (shape.Kind == contract.ObjectiveInformational && shape.Investigation)) {
+				// A read-only/probe investigation advances on executed probes,
+				// not only on BUILD-style repository mutations.
 				advanced = true
 			}
 			if mutationAction(outcome) {
@@ -322,6 +332,10 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 		}
 	}
 	activity.onlyProtocolFailure = len(completed) > 0 && !semantic
+	if activity.onlyProtocolFailure {
+		tracker.lastTurn = len(turns)
+		return activity
+	}
 	// A control refusal is not a verification attempt. Refusing a plan that
 	// names a port the runtime does not own tells the model to change the
 	// plan, not that the requested observation failed; charging it to the
@@ -359,6 +373,34 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 	return activity
 }
 
+// onlyInvestigationConclusionMissing reports the one remaining requirement.
+func onlyInvestigationConclusionMissing(missing []string) bool {
+	return len(missing) == 1 && missing[0] == "investigation_conclusion"
+}
+
+// conclusionWindowExhausted reports that the bounded investigation observation
+// window is spent and the terminal verdict is the only required next action.
+func conclusionWindowExhausted(shape TaskShape, p *Projector, suff Sufficiency) bool {
+	if p == nil || suff.State != Insufficient || !onlyInvestigationConclusionMissing(suff.Missing) {
+		return false
+	}
+	return p.conclusionTurns >= ConclusionObservationAllowance(shape)
+}
+
+// investigationObservationProgress reports whether a turn advanced a
+// read-only/probe investigation. New evidence and a completed probe are work
+// even when no repository mutation is attributed; BUILD's mutation progress
+// must not be the only progress the control plane recognizes.
+func investigationObservationProgress(shape TaskShape, activity turnActivity, novel int) bool {
+	if shape.Kind != contract.ObjectiveInformational {
+		return false
+	}
+	if novel > 0 || activity.executed || activity.mutated || activity.actionSucceeded {
+		return true
+	}
+	return false
+}
+
 // browserInteractionProgress reports a live-browser outcome that advanced the
 // investigation: a dispatched act, or an assert failure the tool has not
 // already observed identically. The tool publishes the repeat count in
@@ -376,6 +418,22 @@ func browserInteractionProgress(outcome agent.ToolOutcome) bool {
 		return outcome.Result.IsError && detailInt(details, "repeat") <= 1
 	}
 	return false
+}
+
+// isInvocationCorrectionTurn reports a turn made only of request-level
+// rejected invocations (invalid arguments, unknown selector, authorization
+// contract). Nothing executed and no observation was made, so semantic
+// windows must not count it.
+func isInvocationCorrectionTurn(turn agent.Turn) bool {
+	if len(turn.Results) == 0 {
+		return false
+	}
+	for _, outcome := range turn.Results {
+		if outcome.Refused() || outcome.Result.FailureClass != agent.ToolFailureInvalidArgument {
+			return false
+		}
+	}
+	return true
 }
 
 // mutationAction reports whether one outcome attempted to change the
@@ -470,6 +528,12 @@ func (p *Projector) stall(suff *Sufficiency, execution ExecutionState) bool {
 	if suff == nil || p.progress.stalled < MaxConsecutiveNoProgress {
 		return false
 	}
+	if onlyInvestigationConclusionMissing(suff.Missing) {
+		// The bounded conclusion window owns this state: it forces conclude
+		// while keeping conclude offered, instead of closing the surface and
+		// demanding a verdict it also withdrew.
+		return false
+	}
 	previousKind := suff.Kind
 	suff.State = Blocked
 	suff.Stage = StageBlocked
@@ -498,10 +562,14 @@ const MaxBaselineRecoveryTurns = 4
 // It is used when the model produced no publishable final answer: the host can
 // then render what completed, what stopped, and the next action instead of an
 // unexplained hard stop.
-func terminalRunConclusion(suff *Sufficiency, execution ExecutionState) *agent.RunConclusion {
+func terminalRunConclusion(shape TaskShape, suff *Sufficiency, execution ExecutionState) *agent.RunConclusion {
 	reason := agent.ConclusionProgressStalled
 	blocked := "the run stopped after consecutive turns without a change, a successful check, or a new blocker."
 	next := "Refine the request or resume the task after resolving the named blocker."
+	if shape.Kind == contract.ObjectiveInformational && onlyInvestigationConclusionMissing(suff.Missing) {
+		blocked = "the run stopped after consecutive turns without recording the required investigation conclusion."
+		next = "Record SAFE, BUG, or UNRESOLVED with the evidence already observed, or report the remaining material gap and resume the task."
+	}
 	switch {
 	case suff.Kind == BlockCapabilityFailure:
 		reason = agent.ConclusionCapabilityUnavailable
@@ -521,15 +589,7 @@ func terminalRunConclusion(suff *Sufficiency, execution ExecutionState) *agent.R
 		next = "Run the required check on a target that currently lacks the behavior; if the page is already served, call verify without a service block against that URL, then apply the change and run the same check again."
 	}
 
-	completed := "No repository change was observed."
-	switch {
-	case execution.Mutated && execution.VerifiedAfterMutation:
-		completed = "A repository change was observed and a successful check followed it."
-	case execution.Mutated:
-		completed = "A repository change was observed, but no successful check followed it."
-	case execution.Executed:
-		completed = "A command completed, but no repository change was attributed to it."
-	}
+	completed := observedRunProgressSummary(shape, suff, execution)
 	summary := completed + " Blocked: " + blocked + " Next: " + next
 	if len(suff.Reasons) > 0 {
 		summary += " Evidence: " + bound(strings.Join(uniqueStrings(suff.Reasons), "; "), 360) + "."
@@ -538,6 +598,30 @@ func terminalRunConclusion(suff *Sufficiency, execution ExecutionState) *agent.R
 		Status:  agent.ConclusionUnresolved,
 		Reason:  reason,
 		Summary: bound(summary, 720),
+	}
+}
+
+// observedRunProgressSummary describes what the run actually observed without
+// applying BUILD's repository-change requirement to read-only investigations.
+func observedRunProgressSummary(shape TaskShape, suff *Sufficiency, execution ExecutionState) string {
+	if shape.Kind == contract.ObjectiveInformational && !execution.Mutated {
+		if onlyInvestigationConclusionMissing(suff.Missing) {
+			if len(execution.Verifications) > 0 || execution.Executed {
+				return "The investigation ran commands/checks and observed repository evidence, but did not record the required verdict."
+			}
+			return "The investigation observed repository evidence, but did not record the required verdict."
+		}
+		return "The investigation observed repository evidence; no repository change was requested."
+	}
+	switch {
+	case execution.Mutated && execution.VerifiedAfterMutation:
+		return "A repository change was observed and a successful check followed it."
+	case execution.Mutated:
+		return "A repository change was observed, but no successful check followed it."
+	case execution.Executed:
+		return "A command completed, but no repository change was attributed to it."
+	default:
+		return "No repository change was observed."
 	}
 }
 
@@ -700,31 +784,34 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	activity := p.trackProgress(shape, req.Turns, suff, novel)
 	p.stall(&suff, execution)
 	p.blockFailedActions(&suff)
-	if len(suff.Missing) == 1 && suff.Missing[0] == "investigation_conclusion" &&
+	allowance := ConclusionObservationAllowance(shape)
+	if onlyInvestigationConclusionMissing(suff.Missing) &&
 		suff.State == Insufficient && suff.Stage != StageAnswer && suff.Stage != StageComplete {
-		// An explicit progress observation is not a terminal attempt and must
-		// not consume the conclusion window. The model is allowed to say "still
-		// investigating" without being pushed one turn closer to a forced
-		// verdict by the act of saying it.
-		// Progress is free while the window is open, but it cannot extend an
-		// already-exhausted window indefinitely: at that point it is a report
-		// boundary, not another investigation attempt.
-		if !activity.onlyProtocolFailure &&
-			(!lastTurnWasConclusionProgress(req.Turns) ||
-				p.conclusionTurns >= MaxConclusionObservationTurns) {
-			p.conclusionTurns++
+		// The conclusion window counts observations that did not advance the
+		// investigation. Evidence-bearing reads and executed probes are the
+		// work itself: resetting on them lets a deep audit finish instead of
+		// withdrawing read/grep/bash after an arbitrary number of useful
+		// turns. Once the window *is* exhausted (no progress for the allowance
+		// or the grant's closing turns), a progress marker cannot extend it.
+		if allowance <= 0 {
+			if p.conclusionTurns == 0 {
+				p.conclusionTurns = 1
+			}
+		} else if !activity.onlyProtocolFailure {
+			if investigationObservationProgress(shape, activity, novel) && p.conclusionTurns < allowance {
+				p.conclusionTurns = 0
+			} else if !lastTurnWasConclusionProgress(req.Turns) {
+				p.conclusionTurns++
+			}
 		}
-		if p.conclusionTurns > MaxConclusionObservationTurns {
-			suff.State = Blocked
-			suff.Stage = StageBlocked
-			suff.Kind = BlockProgressStalled
+		if p.conclusionTurns >= allowance {
 			suff.Reasons = append(suff.Reasons,
-				fmt.Sprintf("the investigation conclusion was requested for %d turns; another observation cannot satisfy it", p.conclusionTurns))
+				fmt.Sprintf("the investigation observation window is exhausted (%d turn(s) without new evidence); record the terminal conclusion", p.conclusionTurns))
 			suff.Next = []string{"call conclude with status FINAL, " +
 				contract.ConclusionDefect.VerdictList() +
 				" and the evidence already established; no further survey is required"}
 		}
-	} else if suff.Missing == nil || len(suff.Missing) != 1 || suff.Missing[0] != "investigation_conclusion" {
+	} else {
 		p.conclusionTurns = 0
 	}
 	// Observation before an action is bounded even when every turn finds a new
@@ -853,7 +940,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// wait, failed-action block, capability failure, or baseline limitation
 	// keeps its own truthful classification. Only a confirmed failure-backed
 	// repeated strategy/oscillation/no-progress trajectory is stopped here.
-	liveness := p.resolveLiveness(&suff, execution)
+	liveness := p.resolveLiveness(shape, &suff, execution)
 	failures := p.Evidence.FailureState()
 	// The pre-prose plan is a control observation, not evidence. Remove it
 	// from the set handed to the evidence-complete closure and add it back
@@ -873,15 +960,15 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// At the end of the conclusion window, make the transition enforceable
 	// rather than advisory. A provider may ignore tool_choice; narrowing the
 	// surface means a continued read is refused by the loop instead of
-	// consuming the last turn on another survey.
-	if p.conclusionTurns >= ConclusionObservationAllowance(shape) &&
-		suff.State == Insufficient && len(suff.Missing) == 1 &&
-		suff.Missing[0] == "investigation_conclusion" {
+	// consuming the last turn on another survey. The conclude capability is
+	// always kept in the narrowed set: requiring a verdict while withholding
+	// the only tool that records it produced the post-closure repair loop.
+	if conclusionWindowExhausted(shape, p, suff) {
 		if forced := toolNamed(req.Tools, "conclude"); forced != nil {
 			for _, tool := range candidates.Tools {
 				if tool.Name() != forced.Name() {
 					candidates.Excluded = append(candidates.Excluded, agent.CandidateExclusion{
-						Tool: tool.Name(), Reason: "the investigation conclusion window is closed; only the terminal conclusion is accepted",
+						Tool: tool.Name(), Reason: "the investigation observation window is exhausted; only the terminal conclusion (status FINAL) is accepted",
 					})
 				}
 			}
@@ -929,10 +1016,21 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// surface for this one request, so the runtime block must describe the
 	// same tools. A terminal or missing-capability verdict is not overridden;
 	// no call could close it, and the loop keeps the surface closed.
+	//
+	// The verification stall is the exception the loop's bounded re-verification
+	// continuation exists for: it asks the model to run the check that the
+	// changed target is still missing. Withholding every tool made that
+	// directive impossible to follow, so the model could only repeat prose.
+	// Reopening the same evidence surface for the bounded correction (still
+	// filtered through the task shape and authority) is the recovery action,
+	// not a widening of authority.
 	correcting := false
 	correctionSpent := false
+	reopenStalledVerification := req.Correcting && len(gaps) == 0 &&
+		suff.Kind == BlockVerificationStalled && req.CorrectionBudget > 0
 	if req.Correcting && len(gaps) == 0 &&
-		suff.Kind != BlockCapabilityFailure && suff.Kind != BlockProgressStalled && suff.Kind != BlockActionRefused && suff.Kind != BlockVerificationStalled {
+		(reopenStalledVerification || (suff.Kind != BlockCapabilityFailure && suff.Kind != BlockProgressStalled &&
+			suff.Kind != BlockActionRefused && suff.Kind != BlockVerificationStalled)) {
 		if req.CorrectionBudget <= 0 {
 			// The allowance belongs to the answer lifecycle. Once it is spent,
 			// the loop refuses every non-terminal call, so offering the
@@ -951,6 +1049,15 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 				candidates.AnswerOnly = false
 				suff.Next = nil
 				correcting = true
+				if reopenStalledVerification {
+					// The correction is the verification wait's bounded recovery,
+					// not another terminal report. Keep the obligation visible to
+					// the model while the reopened check surface is available.
+					suff.State = Insufficient
+					suff.Stage = StageVerify
+					suff.Kind = BlockNone
+					suff.Conclusion = nil
+				}
 			}
 		}
 	}
@@ -1002,7 +1109,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		suff.Next = []string{"report the missing baseline and the concrete check to run next; the task remains resumable"}
 	}
 	if terminalNow && suff.Conclusion == nil {
-		suff.Conclusion = terminalRunConclusion(&suff, execution)
+		suff.Conclusion = terminalRunConclusion(shape, &suff, execution)
 	}
 
 	// A refused answer plan reopens the evidence surface for one request. The
@@ -1155,11 +1262,12 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		Refusals: failures.Refusals,
 		Report:   report,
 	}
-	if p.conclusionTurns >= ConclusionObservationAllowance(shape) &&
-		len(suff.Missing) == 1 && suff.Missing[0] == "investigation_conclusion" {
+	if conclusionWindowExhausted(shape, p, suff) &&
+		toolNamed(candidates.Tools, "conclude") != nil {
 		// Force the terminal action after the bounded evidence window. The
 		// tool is in the offered set; choosing it is a control-plane
-		// transition, not a new capability.
+		// transition, not a new capability. Never name a tool that an
+		// answer-only closure removed.
 		result.ToolChoice = ai.ToolChoice{Type: "tool", ToolName: "conclude"}
 	}
 	if state != "" {

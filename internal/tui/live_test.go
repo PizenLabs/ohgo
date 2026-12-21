@@ -139,7 +139,7 @@ func TestLiveTurnFooterIsWrittenOnceAfterTheAnswer(t *testing.T) {
 	}})...)
 	history = append(history, liveEvent(p, AssistantDelta{Text: "the answer", Seq: 1})...)
 
-	if strings.Contains(ansi.Strip(strings.Join(history, "\n")), "✓ verified") {
+	if strings.Contains(ansi.Strip(strings.Join(history, "\n")), "✓ grounded") {
 		t.Fatal("the footer printed before the streaming answer was sealed")
 	}
 
@@ -147,16 +147,16 @@ func TestLiveTurnFooterIsWrittenOnceAfterTheAnswer(t *testing.T) {
 		Seq: 1, Footer: verifiedFooter(nil, "ask"),
 	})...)
 	joined := ansi.Strip(strings.Join(history, "\n"))
-	want := "✓ verified · 0 tool calls · read-only analysis · provenance clean"
+	want := "✓ grounded · 0 tool calls · static analysis · provenance clean"
 	if !strings.Contains(joined, want) {
 		t.Fatalf("the settled turn printed no footer:\n%s", joined)
 	}
-	if got := strings.Count(joined, "✓ verified"); got != 1 {
+	if got := strings.Count(joined, "✓ grounded"); got != 1 {
 		t.Fatalf("footer printed %d times, want exactly one:\n%s", got, joined)
 	}
 
 	history = append(history, liveEvent(p, Notice{Text: "still done"})...)
-	if got := strings.Count(ansi.Strip(strings.Join(history, "\n")), "✓ verified"); got != 1 {
+	if got := strings.Count(ansi.Strip(strings.Join(history, "\n")), "✓ grounded"); got != 1 {
 		t.Fatalf("a later frame duplicated the footer (%d copies):\n%s", got, joined)
 	}
 }

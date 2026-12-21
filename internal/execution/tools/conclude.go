@@ -36,9 +36,12 @@ func NewConcludeTool() *ConcludeTool {
 			"observation never satisfies the conclusion and never starts the answer "+
 			"boundary. A general answer uses ANSWERED, PARTIAL, or UNRESOLVED; SAFE "+
 			"and BUG are reserved for a request that asks whether a failure is "+
-			"production-reachable. State the verdict, the evidence that supports it, "+
-			"and any remaining uncertainty. This records an observation; it does not "+
-			"prove the claim and it does not authorize a change.",
+			"production-reachable. A SAFE or BUG verdict with no observed execution "+
+			"or reproduction is recorded as a candidate finding (static, unverified); "+
+			"run a probe in FUZZ before claiming reachability. State the verdict, the "+
+			"evidence that supports it, and any remaining uncertainty. This records "+
+			"an observation; it does not prove the claim and it does not authorize a "+
+			"change.",
 		map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -147,18 +150,32 @@ func (t *ConcludeTool) Execute(ctx agent.Context, args map[string]any) agent.Res
 	}
 	if ctx.ConclusionFinal && status != "FINAL" {
 		return requestError(agent.ToolFailureInvalidArgument,
-			"the investigation conclusion window is closed; status FINAL is required. "+
-				"Record the verdict and the evidence already observed; use UNRESOLVED with the "+
-				"remaining material gap if the verdict cannot be established.")
+			"the investigation observation window is exhausted; status FINAL is required. "+
+				"Nothing was recorded; call conclude again with status FINAL, the verdict, and the "+
+				"evidence already observed. Use UNRESOLVED with the remaining material gap if the "+
+				"verdict cannot be established.")
 	}
+	// A defect verdict from source reading alone is a candidate finding, not a
+	// proven production-reachable defect. The runtime reports whether it
+	// observed any execution or reproduction; without it, the recorded
+	// observation carries the qualification and completion treats it as
+	// limited instead of proven.
+	staticOnly := status == "FINAL" &&
+		(verdict == contract.VerdictSafe || verdict == contract.VerdictBug) &&
+		!ctx.ExecutionObserved
+	const staticQualification = "candidate finding (static, unverified)"
 	// ANSWERED is a verdict about the evidence, not the user's answer. The
 	// result must not be labelled "answer": a model that reads its own
 	// conclusion as the deliverable then produces a one-line acknowledgement
 	// instead of the synthesis the request asked for.
 	text := fmt.Sprintf("conclusion: %s\nstatus: %s\n%s", verdict, status, evidence)
+	if staticOnly {
+		text = fmt.Sprintf("conclusion: %s\nstatus: %s\nqualification: %s — no execution or reproduction was observed\n%s",
+			verdict, status, staticQualification, evidence)
+	}
 	if status == "IN_PROGRESS" {
 		text = "progress: investigation remains open; this observation alone does not close the action surface or satisfy the conclusion"
-	} else if gap := strings.TrimSpace(ctx.EvidenceGap); gap != "" {
+	} else if gap := remainingEvidenceGap(ctx.EvidenceGap, status); gap != "" {
 		// Recording a verdict is not proof, and the control plane may still
 		// hold the answer boundary closed. Saying "produce the final answer"
 		// here told a model the work was done, so it answered prose the
@@ -169,14 +186,51 @@ func (t *ConcludeTool) Execute(ctx agent.Context, args map[string]any) agent.Res
 		text += "\n\nThe terminal observation is recorded. Answer synthesis is a separate step: " +
 			"produce the final answer from the evidence unless the runtime reports an unresolved investigation target."
 	}
-	return agent.Result{
-		Text: text,
-		Details: map[string]any{
-			"verdict":     string(verdict),
-			"status":      status,
-			"mode":        string(mode),
-			"evidence":    evidence,
-			"uncertainty": uncertainty,
-		},
+	if staticOnly && status == "FINAL" {
+		text += " The verdict is a candidate finding from static source review only: state it as static and unverified, and do not claim the defect was reproduced or is production-reachable without a probe."
 	}
+	details := map[string]any{
+		"verdict":     string(verdict),
+		"status":      status,
+		"mode":        string(mode),
+		"evidence":    evidence,
+		"uncertainty": uncertainty,
+	}
+	if staticOnly {
+		details["static_only"] = true
+		details["qualification"] = staticQualification
+	}
+	return agent.Result{
+		Text:    text,
+		Details: details,
+	}
+}
+
+// remainingEvidenceGap removes the conclusion requirement that the current
+// FINAL call is recording. The context gap was computed before this tool ran;
+// echoing investigation_conclusion back as still missing told a model its
+// valid verdict had not been recorded, so it repeated the call or stalled in
+// the answer request. Other missing requirements and unresolved targets stay
+// visible and still block the answer boundary.
+func remainingEvidenceGap(gap, status string) string {
+	gap = strings.TrimSpace(gap)
+	if gap == "" || status != "FINAL" {
+		return gap
+	}
+	head, missing, ok := strings.Cut(gap, "missing:")
+	if !ok {
+		return gap
+	}
+	kept := make([]string, 0, 4)
+	for _, part := range strings.Split(missing, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" || part == "investigation_conclusion" {
+			continue
+		}
+		kept = append(kept, part)
+	}
+	if len(kept) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(head) + " missing: " + strings.Join(kept, "; ")
 }

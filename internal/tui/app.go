@@ -2870,7 +2870,9 @@ func (p *Program) detachTaskForNewSession() {
 		return
 	}
 	if projection.ID != "" {
-		p.PublishTask(projection)
+		// The detached task stays resumable through /task list; publishing it
+		// into the new session's transcript left the prior task card visible
+		// under the first prompt of the new boundary.
 		p.recordTaskDecision("TASK_DETACH")
 	}
 	p.ClearTask()

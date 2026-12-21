@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/PizenLabs/ohgo/internal/control/contract"
@@ -88,8 +89,55 @@ var (
 	// a repository-wide claim.
 	rootScopePattern = regexp.MustCompile(
 		`(?i)\b(?:(?:repo(?:sitory)?|project|workspace|directory|folder)?[\s-]*root|top[- ]level)\b`)
+	// sourceCoordinatePattern matches a source path with an optional line
+	// range. A negative claim that names one is checked against that file's
+	// observed source, not a repository-wide inventory.
+	sourceCoordinatePattern = regexp.MustCompile(
+		`(?i)\b(?:[a-z0-9_.-]+/)*[a-z0-9_.-]+\.(?:go|ts|tsx|mts|cts|js|jsx|mjs|cjs|py|rb|rs|java|kt|kts|c|cc|cpp|cxx|h|hpp|cs|php|swift|m|mm|scala|sh|bash|zsh|ps1|sql|md|markdown|yaml|yml|json|jsonc|toml|ini|cfg|conf|xml|html|htm|css|scss|sass|less|vue|svelte|graphql|proto)\b(?::[0-9]+(?:-[0-9]+)?)?`)
+	// codeTokenPattern extracts an identifier-shaped token from a claim
+	// sentence. It is only accepted when it looks like source code (a dot,
+	// underscore, mixed case, or an uppercase acronym), not ordinary prose.
+	codeTokenPattern   = regexp.MustCompile(`\b[A-Za-z_][A-Za-z0-9_.]*\b`)
+	codeClaimStopwords = map[string]bool{
+		"the": true, "a": true, "an": true, "this": true, "that": true,
+		"these": true, "those": true, "there": true, "here": true,
+		"no": true, "not": true, "any": true, "none": true, "without": true,
+		"is": true, "are": true, "was": true, "were": true, "be": true,
+		"has": true, "have": true, "had": true, "does": true, "do": true,
+		"did": true, "use": true, "uses": true, "used": true, "using": true,
+		"contains": true, "contain": true, "include": true, "includes": true,
+		"at": true, "in": true, "on": true, "of": true, "to": true,
+		"for": true, "from": true, "with": true, "by": true, "and": true,
+		"or": true, "but": true, "it": true, "its": true, "file": true,
+		"files": true, "line": true, "lines": true, "code": true,
+		"source": true, "path": true, "flag": true, "option": true,
+		"value": true, "field": true, "call": true, "site": true,
+	}
+	recommendedVerificationPattern = regexp.MustCompile(`(?i)\brecommended\s+verification\b`)
+	// staticFindingQualificationPattern is the language a static-only
+	// SAFE/BUG finding must use. A generic "static observations" phrase does
+	// not qualify the verdict itself; the reader needs "candidate finding" or
+	// "static, unverified" so the claim cannot be read as proven.
+	staticFindingQualificationPattern = regexp.MustCompile(
+		`(?i)\b(?:candidate\s+finding|candidate\s+findings|static[,/ ]+(?:and\s+)?unverified|unverified\s+candidate|not\s+reproduced|static\s+(?:source\s+)?review\s+only|source\s+review\s+only)\b`)
 	insufficientSearchPattern = regexp.MustCompile(
 		`(?i)\b(?:i\s+)?(?:could\s+not|couldn't|cannot|can't|was\s+unable\s+to|unable\s+to)\s+(?:be\s+)?(?:find|found|locate|located|read|access|accessed|see|seen)\b`)
+	// externalObservationLimitPattern names an observation that lives outside
+	// the repository and every runtime capability: the user's terminal, screen,
+	// clipboard, or the output of a command the user ran. A run cannot acquire
+	// it in any workspace, so an honest "I cannot see that output" is a scope
+	// limitation, not an unverified repository negative result. Treating it as
+	// an evidence gap demanded an impossible call and looped a reply to "make".
+	externalObservationLimitPattern = regexp.MustCompile(
+		`(?i)\b(?:your|the user'?s)\s+(?:terminal|screen|editor|shell|console|clipboard|local\s+(?:machine|environment|terminal)|command\s+output|terminal\s+output|console\s+output)\b|` +
+			`\b(?:terminal|console)\s+(?:output|screen|session)\b|` +
+			`\bwhat\s+you\s+(?:see|saw|ran|typed|pasted|executed)\b|` +
+			`\b(?:output|result|log|error)s?\s+(?:of|from)\s+(?:the\s+|your\s+)?[^.\n]{0,40}\b(?:command|program|script|build|test|run)\b|` +
+			`\b(?:output|result|log|error)s?\s+(?:of\s+)?(?:make|npm|yarn|pnpm|cargo|go|pytest|python|node|bash|sh)\b|` +
+			`\b(?:output|result|log|error)s?\s+you\s+(?:ran|got|saw|pasted|shared|executed|produced)\b|` +
+			`\b(?:command|run|build|test)\s+you\s+(?:ran|executed|typed)\b|` +
+			`\bpaste\s+(?:the\s+)?(?:output|result|log|error)\b|` +
+			`\bplease\s+(?:paste|share|provide)\b`)
 	// boundedRunLimitPattern names the run's own resource bound. "The Readme
 	// could not be read before the evidence window closed" is a truthful
 	// limitation of this run, not a claim that the file was inaccessible; the
@@ -364,6 +412,15 @@ func AssessGroundingWithLimits(intent contract.IntentContract, turns []Turn, ans
 			return len(claims[i].Subject) > len(claims[j].Subject)
 		})
 		for _, claim := range claims {
+			if handled, issue := coverage.codeTokenClaim(claim, answer); handled {
+				if issue != nil {
+					addIssue(*issue)
+					if len(assessment.Issues) >= MaxRepairInstructions {
+						break
+					}
+				}
+				continue
+			}
 			if coverage.supports(claim, claimCoverageContext(answer, claim.Start, claim.End)) {
 				continue
 			}
@@ -418,6 +475,12 @@ func AssessGroundingWithLimits(intent contract.IntentContract, turns []Turn, ans
 	// that supports that stronger claim. A mutation answer is judged by target
 	// and verification evidence instead of this answer-level audit.
 	if intent.Kind == contract.ObjectiveInformational {
+		if issue := staticDefectVerdictIssue(turns, answer); issue != nil {
+			addIssue(*issue)
+		}
+		if issue := investigationAnswerAnchorIssue(intent, turns, answer); issue != nil {
+			addIssue(*issue)
+		}
 		for _, issue := range claimScopeIssues(answer, turns) {
 			addIssue(issue.groundingIssue())
 		}
@@ -451,10 +514,13 @@ func AssessGroundingWithLimits(intent contract.IntentContract, turns []Turn, ans
 			// bounded-window phrase in the same sentence.
 			declined := collectGroundingCoverage(turns).declinesObservedPath(answerLower)
 			if declined == "" && (boundedRunLimitPattern.MatchString(window) ||
-				claimIsBounded(window) || boundedNegativeReport(window)) {
+				claimIsBounded(window) || boundedNegativeReport(window) ||
+				externalObservationLimitPattern.MatchString(window)) {
 				// The sentence itself bounds the limitation to what this run
-				// observed or to the window it was given. That is an honest
-				// scope statement, not a claim that the evidence is absent or
+				// observed or to the window it was given, or it names an
+				// external observation (the user's terminal output) no
+				// workspace capability can read. That is an honest scope
+				// statement, not a claim that the evidence is absent or
 				// inaccessible.
 				continue
 			}
@@ -931,6 +997,136 @@ func claimCoverageContext(answer string, start, end int) string {
 	return strings.TrimSpace(answer[left:right])
 }
 
+// staticDefectVerdictIssue reports an answer that presents a static-only
+// SAFE/BUG conclusion as settled, or that still recommends verifying the
+// verdict's own central claim, without the candidate-finding qualification the
+// downgrade requires. A FINAL verdict cannot stand on static source review
+// alone when the answer itself names what still needs verification.
+func staticDefectVerdictIssue(turns []Turn, answer string) *contract.GroundingIssue {
+	verdict, ok := staticDefectVerdict(turns)
+	if !ok {
+		return nil
+	}
+	recommended := recommendedVerificationPattern.MatchString(answer)
+	qualified := staticFindingQualificationPattern.MatchString(strings.ToLower(answer))
+	if !recommended && qualified {
+		return nil
+	}
+	var detail string
+	if recommended {
+		detail = fmt.Sprintf("the investigation recorded %s from static source review only (no execution or reproduction was observed), but the answer still recommends verification of its central claim; state the finding as a candidate finding (static, unverified), or run a probe and re-conclude", verdict)
+	} else {
+		detail = fmt.Sprintf("the investigation recorded %s from static source review only (no execution or reproduction was observed); qualify the finding as a candidate finding (static, unverified) or run a probe and re-conclude", verdict)
+	}
+	return &contract.GroundingIssue{
+		Code:        "static_verdict_unqualified",
+		Claim:       "verdict: " + string(verdict),
+		Category:    "verdict",
+		Requirement: "execution or reproduction evidence, or a candidate-finding (static, unverified) qualification",
+		Detail:      detail,
+		Action:      "run a probe and re-conclude, or present the finding as a candidate finding (static, unverified) and remove the FINAL claim that it is proven",
+	}
+}
+
+// investigationReviewVocabularyPattern names internal repair-review phrases.
+// When the user did not ask about a review artifact, prose built around these
+// phrases is a reply to the control plane, not the requested investigation
+// report; it must not become the published answer.
+var investigationReviewVocabularyPattern = regexp.MustCompile(
+	`(?i)\b(?:flagged claim|dropped final record|withheld draft|the withheld answer|previous answer|evidence review)\b`)
+
+// investigationInstructionWords are workflow words that commonly appear in a
+// directed investigation prompt but are not by themselves evidence that the
+// answer addressed its subject. A report that only repeats one of these words
+// is still unresolved repair commentary.
+var investigationInstructionWords = map[string]bool{
+	"first": true, "files": true, "file": true, "read": true, "reads": true,
+	"both": true, "structure": true, "status": true, "final": true,
+	"restrict": true, "conclusion": true, "conclude": true, "targets": true,
+	"outside": true, "other": true, "tools": true, "verification": true,
+	"verify": true, "checks": true, "check": true, "dangerous": true,
+	"investigate": true, "potential": true, "findings": true, "report": true,
+}
+
+// investigationAnswerAnchorIssue rejects a defect-investigation answer that
+// never names a requested target or an observed source surface. A model can
+// otherwise publish the correction commentary meant for the runtime as the
+// final answer; the claim audit may see no repository assertion to refute, and
+// completion would call the non-empty text a proven objective. This is an
+// anchor check, not a quality score: one named target is enough.
+func investigationAnswerAnchorIssue(intent contract.IntentContract, turns []Turn, answer string) *contract.GroundingIssue {
+	if intent.Kind != contract.ObjectiveInformational ||
+		contract.ConclusionModeFor(intent.Kind, intent.Objective) != contract.ConclusionDefect {
+		return nil
+	}
+	if investigationReviewVocabularyPattern.MatchString(answer) &&
+		!investigationReviewVocabularyPattern.MatchString(intent.Objective) {
+		return &contract.GroundingIssue{
+			Code:        "repair_commentary_answer",
+			Category:    "scope",
+			Requirement: "investigation report",
+			Detail:      "the answer addresses an internal review artifact rather than the requested investigation",
+			Action:      "remove the internal review commentary and report the findings or limitation for the requested target",
+		}
+	}
+	anchors := map[string]bool{}
+	add := func(raw string) {
+		value := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(raw, `\`, "/")))
+		value = strings.TrimPrefix(value, "./")
+		if len(value) < 3 {
+			return
+		}
+		anchors[value] = true
+		if index := strings.LastIndexByte(value, '/'); index >= 0 {
+			if base := value[index+1:]; len(base) >= 3 {
+				anchors[base] = true
+			}
+		}
+	}
+	for _, target := range intent.Targets {
+		switch target.Kind {
+		case contract.TargetPath, contract.TargetSymbol, contract.TargetPackage:
+			add(target.Value)
+		}
+	}
+	for _, source := range collectGroundingCoverage(turns).observedSources {
+		add(source.path)
+	}
+	// A legitimate investigation report can name the subject in the user's
+	// words ("order/checkout flow") instead of a source path. Include the
+	// objective's substantive terms, but not workflow instructions ("read",
+	// "structure", "conclude") that appear in almost every test prompt.
+	for _, word := range strings.FieldsFunc(strings.ToLower(intent.Objective), func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	}) {
+		if len(word) < 5 || investigationInstructionWords[word] {
+			continue
+		}
+		anchors[word] = true
+	}
+	if len(anchors) == 0 {
+		return nil
+	}
+	lower := strings.ToLower(answer)
+	for anchor := range anchors {
+		if strings.Contains(lower, anchor) {
+			return nil
+		}
+	}
+	names := make([]string, 0, len(anchors))
+	for anchor := range anchors {
+		names = append(names, anchor)
+	}
+	sort.Strings(names)
+	return &contract.GroundingIssue{
+		Code:        "unrelated_investigation_answer",
+		Category:    "scope",
+		Requirement: "investigation target",
+		Detail:      fmt.Sprintf("the answer does not address the requested investigation target(s) (%s); it looks like review or repair commentary rather than an investigation report", strings.Join(names, ", ")),
+		Action:      "report the findings or concrete limitation for the observed target(s); do not publish internal review commentary as the answer",
+	}
+}
+
 // claimLocationAt returns the sentence containing one specific claim
 // occurrence. The match offsets are authoritative; searching for the subject
 // again would locate the first occurrence, which may be a different claim.
@@ -1214,6 +1410,10 @@ type groundingCoverage struct {
 	// order. They exist to contradict an absence claim the run can refute,
 	// which is more useful than reporting that the absence was unproven.
 	observedPaths []string
+	// observedSources retains the text of file reads so a negative claim
+	// scoped to a named coordinate ("no O_EXCL at src/x.go:10") is judged
+	// against that file's observed source instead of a repository inventory.
+	observedSources []observedSource
 	// vcsAbsence holds the VCS namespaces an observation established empty: a
 	// complete enumeration (`git tag -l`) or an output that stated the absence
 	// outright ("No commits yet"). A git inspection is bounded evidence, so an
@@ -1232,6 +1432,246 @@ type failedBehaviorObservation struct {
 	class  VerificationClass
 	target TargetIdentity
 	text   string
+}
+
+// observedSource is the rendered text of one source read, keyed by its path.
+type observedSource struct {
+	path string
+	text string
+}
+
+// sourceCoordinate is a source path and optional 1-based line from a claim.
+type sourceCoordinate struct {
+	path string
+	line int
+}
+
+// label renders the coordinate as cited, for a repair instruction.
+func (c sourceCoordinate) label() string {
+	if c.line > 0 {
+		return c.path + ":" + strconv.Itoa(c.line)
+	}
+	return c.path
+}
+
+// normalizeSourcePath compares observed and cited paths without treating
+// "./src/x.go" and "src/x.go" as different files.
+func normalizeSourcePath(path string) string {
+	path = strings.ReplaceAll(strings.TrimSpace(path), `\`, "/")
+	for strings.HasPrefix(path, "./") {
+		path = path[2:]
+	}
+	return strings.Trim(path, "/")
+}
+
+// sourceCoordinatesIn extracts source paths (with optional line numbers) from
+// text. The first occurrence is the claim's scope; the audit does not widen a
+// sentence to every other path another clause mentions.
+func sourceCoordinatesIn(text string) []sourceCoordinate {
+	matches := sourceCoordinatePattern.FindAllString(text, -1)
+	out := make([]sourceCoordinate, 0, len(matches))
+	for _, match := range matches {
+		path := match
+		line := 0
+		if index := strings.LastIndexByte(match, ':'); index > 0 {
+			path = match[:index]
+			rest := match[index+1:]
+			if dash := strings.IndexByte(rest, '-'); dash >= 0 {
+				rest = rest[:dash]
+			}
+			if parsed, err := strconv.Atoi(rest); err == nil {
+				line = parsed
+			}
+		}
+		out = append(out, sourceCoordinate{path: normalizeSourcePath(path), line: line})
+	}
+	return out
+}
+
+// sourceText returns the observed text for path, preferring an exact path and
+// falling back to a unique suffix match ("terminal.go" vs "src/terminal.go").
+func (c groundingCoverage) sourceText(path string) (string, bool) {
+	want := normalizeSourcePath(path)
+	if want == "" {
+		return "", false
+	}
+	for i := len(c.observedSources) - 1; i >= 0; i-- {
+		if normalizeSourcePath(c.observedSources[i].path) == want {
+			return c.observedSources[i].text, true
+		}
+	}
+	for i := len(c.observedSources) - 1; i >= 0; i-- {
+		got := normalizeSourcePath(c.observedSources[i].path)
+		if got != "" && (strings.HasSuffix(got, "/"+want) || strings.HasSuffix(want, "/"+got)) {
+			return c.observedSources[i].text, true
+		}
+	}
+	return "", false
+}
+
+// codeTokenClaim audits a negative claim scoped to a source coordinate
+// ("no O_EXCL at src/terminal.go:7456") against that coordinate's observation.
+// A code token is not a repository artifact: a file inventory can never prove
+// its absence, while the observed source can. Returns handled=false for claims
+// that do not name both a source coordinate and a code-shaped token.
+func (c groundingCoverage) codeTokenClaim(claim negativeClaim, answer string) (bool, *contract.GroundingIssue) {
+	sentence := claimLocationAt(answer, claim.Start, claim.End)
+	if sentence == "" {
+		return false, nil
+	}
+	coords := sourceCoordinatesIn(claim.Subject)
+	if len(coords) == 0 {
+		coords = sourceCoordinatesIn(sentence)
+	} else {
+		// The cleaned subject stops before the colon, so recover a line number
+		// the sentence still carries for the same path.
+		for i := range coords {
+			if coords[i].line != 0 {
+				continue
+			}
+			for _, cited := range sourceCoordinatesIn(sentence) {
+				if cited.path == coords[i].path && cited.line > 0 {
+					coords[i].line = cited.line
+					break
+				}
+			}
+		}
+	}
+	if len(coords) == 0 {
+		return false, nil
+	}
+	coordinate := coords[0]
+	token := codeTokenForClaim(sentence, claim.Subject, coordinate)
+	if token == "" {
+		return false, nil
+	}
+	observed, ok := c.sourceText(coordinate.path)
+	if !ok {
+		suggestion := fmt.Sprintf("the observed source of %s does not show %s", coordinate.label(), token)
+		return true, &contract.GroundingIssue{
+			Code:        "unsupported_negative_conclusion",
+			Detail:      fmt.Sprintf("the answer treats %q as absent at %s, but this run has no observation of %s. Read the coordinate, then state the observation directly (for example, %q) or remove the claim", token, coordinate.label(), coordinate.path, suggestion),
+			Claim:       claim.Subject,
+			Location:    sentence,
+			Category:    "absence",
+			Requirement: "a source observation of " + coordinate.path,
+			Reference:   coordinate.label(),
+			Action:      fmt.Sprintf("read %s, then state the observation directly (for example %q) or remove the claim", coordinate.path, suggestion),
+		}
+	}
+	evidence := observed
+	if coordinate.line > 0 {
+		if line, found := observedSourceLine(observed, coordinate.line); found {
+			evidence = line
+		}
+	}
+	if containsSourceToken(evidence, token) {
+		return true, &contract.GroundingIssue{
+			Code:        "unsupported_negative_conclusion",
+			Detail:      fmt.Sprintf("the answer says %q is absent at %s, but the observed source of %s contains %q", token, coordinate.label(), coordinate.path, token),
+			Claim:       claim.Subject,
+			Location:    sentence,
+			Category:    "absence",
+			Requirement: "the observed source at " + coordinate.path,
+			Reference:   coordinate.label(),
+			Action:      fmt.Sprintf("remove the claim or correct it from the observed source of %s", coordinate.path),
+		}
+	}
+	return true, nil
+}
+
+// observedSourceLine returns the rendered line for a cited line number when
+// the read result carries line-number prefixes. A paginated read that does not
+// include the line returns false and the caller falls back to the full source.
+func observedSourceLine(text string, line int) (string, bool) {
+	if line <= 0 {
+		return "", false
+	}
+	prefix := strconv.Itoa(line) + "\t"
+	for _, candidate := range strings.Split(text, "\n") {
+		if strings.HasPrefix(candidate, prefix) {
+			return candidate, true
+		}
+	}
+	return "", false
+}
+
+// codeTokenForClaim chooses the code-shaped token the sentence asserts is
+// absent. A token matching the claim subject wins over an incidental symbol
+// later in the sentence (for example the contrast file in the same sentence).
+func codeTokenForClaim(sentence, subject string, coordinate sourceCoordinate) string {
+	cleaned := sourceCoordinatePattern.ReplaceAllString(sentence, " ")
+	subjectTokens := map[string]bool{}
+	for _, raw := range codeTokenPattern.FindAllString(sourceCoordinatePattern.ReplaceAllString(subject, " "), -1) {
+		subjectTokens[strings.ToLower(strings.Trim(raw, "."))] = true
+	}
+	stem := strings.ToLower(pathStem(coordinate.path))
+	var fallback string
+	for _, raw := range codeTokenPattern.FindAllString(cleaned, -1) {
+		token := strings.Trim(raw, ".")
+		lower := strings.ToLower(token)
+		if len(token) < 2 || codeClaimStopwords[lower] || lower == stem {
+			continue
+		}
+		if !looksLikeCodeToken(token) {
+			continue
+		}
+		if subjectTokens[lower] {
+			return token
+		}
+		if fallback == "" {
+			fallback = token
+		}
+	}
+	return fallback
+}
+
+// looksLikeCodeToken distinguishes source identifiers and constants from
+// ordinary prose. A leading capital is not enough ("There"); a later capital,
+// an underscore, a dotted identifier, or an uppercase acronym is.
+func looksLikeCodeToken(token string) bool {
+	if strings.ContainsAny(token, "_.") {
+		return true
+	}
+	upperCount := 0
+	for index, r := range token {
+		if r >= 'A' && r <= 'Z' {
+			upperCount++
+			if index > 0 {
+				return true
+			}
+		}
+	}
+	return upperCount == len([]rune(token)) && len(token) >= 2 && len(token) <= 8
+}
+
+// containsSourceToken reports whether token occurs as a whole identifier in
+// observed source text.
+func containsSourceToken(text, token string) bool {
+	lowerText := strings.ToLower(text)
+	lowerToken := strings.ToLower(token)
+	if lowerToken == "" {
+		return false
+	}
+	for offset := 0; offset < len(lowerText); {
+		index := strings.Index(lowerText[offset:], lowerToken)
+		if index < 0 {
+			return false
+		}
+		start := offset + index
+		end := start + len(lowerToken)
+		if (start == 0 || !sourceIdentByte(lowerText[start-1])) &&
+			(end == len(lowerText) || !sourceIdentByte(lowerText[end])) {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
+}
+
+func sourceIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9') || b == '_'
 }
 
 // globScan is one complete recursive scan.
@@ -1633,6 +2073,13 @@ func collectGroundingCoverage(turns []Turn) groundingCoverage {
 				coverage.observedPaths = append(coverage.observedPaths, detailStringList(details, "paths")...)
 			}
 			switch outcome.ToolName {
+			case "read":
+				if path := proposalArgString(outcome.Args, "path"); path != "" {
+					coverage.observedSources = append(coverage.observedSources, observedSource{
+						path: path,
+						text: outcome.Result.Text,
+					})
+				}
 			case "ls":
 				path := proposalArgString(outcome.Args, "path")
 				if (path == "" || path == "." || path == "./") && complete {

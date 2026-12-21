@@ -53,6 +53,39 @@ func TestCompleteWithEvidenceRecordsVerificationLimitation(t *testing.T) {
 	}
 }
 
+// An informational completion whose defect verdict is a static candidate
+// finding carries the stated limitation. The task reports limited completion,
+// not PROVEN, while still requiring the answer.
+func TestCompleteWithEvidenceRecordsInformationalStaticLimitation(t *testing.T) {
+	controller := NewController(NewStore(t.TempDir()), nil)
+	intent := workspace.BuildIntentContract("ok, proceed to investigate potential dangerous bugs")
+	if intent.Kind != workspace.ObjectiveInformational {
+		t.Fatalf("intent = %s, want informational", intent.Kind)
+	}
+	if _, err := controller.Begin(intent, nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	const limitation = "the BUG verdict is a candidate finding (static, unverified): no execution or reproduction was observed"
+	completed, err := controller.CompleteWithEvidence(CompletionEvidence{
+		Complete:               true,
+		Answered:               true,
+		VerificationLimitation: limitation,
+	})
+	if err != nil {
+		t.Fatalf("CompleteWithEvidence: %v", err)
+	}
+	if state := completed.ObjectiveState(); state != ObjectiveCompletedLimited {
+		t.Fatalf("objective state = %s, want %s", state, ObjectiveCompletedLimited)
+	}
+	if summary := completed.CompletionSummary(); !strings.Contains(summary, "stated limitation") ||
+		!strings.Contains(summary, limitation) {
+		t.Fatalf("completion summary = %q, want the stated limitation", summary)
+	}
+	if proof, ok := completed.CompletionProof(); !ok || proof.Limitation != limitation {
+		t.Fatalf("proof = %+v (present=%v), want the recorded limitation", proof, ok)
+	}
+}
+
 // A visual request can be behaviorally verified and still have a partial
 // proof: the appearance itself was never observed. The durable state records
 // the limitation while keeping the successful check and the observed change.

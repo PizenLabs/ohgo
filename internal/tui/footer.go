@@ -44,6 +44,10 @@ const (
 type TurnFooter struct {
 	Kind   TurnFooterKind
 	Detail string
+	// Label overrides the default "verified" lemma on the clean footer. A
+	// read-only ASK turn says "grounded" so the line does not imply a check or
+	// runtime proof the authority never ran. Empty keeps "verified".
+	Label string
 	// Headline is the user-facing reason a review stopped. Detail remains the
 	// technical evidence string for /task and the trace; the transcript never
 	// prints it directly.
@@ -64,6 +68,10 @@ type turnFacts struct {
 	changed []string
 	read    []string
 	checks  int
+	// observations counts successful repository observation calls (read,
+	// listing, search, structural, investigate) so a read-only/probe run does
+	// not look idle merely because it read no file path directly.
+	observations int
 	// checkCalls counts check-shaped attempts, including failures. It is
 	// progress evidence for a review; checks remains the verified count.
 	checkCalls int
@@ -77,15 +85,16 @@ func collectTurnFacts(turns []agent.Turn) turnFacts {
 			facts.calls++
 			name := strings.ToLower(strings.TrimSpace(outcome.ToolName))
 			if name == "bash" {
+				if outcome.Refused() {
+					continue
+				}
 				// The edit journal attributes an opaque shell write to its
 				// paths after the batch. The footer must count those changes:
 				// a live run changed four files through shell/edits and the
 				// footer reported only the one native edit.
-				if !outcome.Refused() {
-					for _, path := range outcome.Result.AffectedPaths {
-						if path = strings.TrimSpace(path); path != "" {
-							facts.changed = appendUnique(facts.changed, path)
-						}
+				for _, path := range outcome.Result.AffectedPaths {
+					if path = strings.TrimSpace(path); path != "" {
+						facts.changed = appendUnique(facts.changed, path)
 					}
 				}
 				command := footerStringArg(outcome.Args, "command")
@@ -96,14 +105,16 @@ func collectTurnFacts(turns []agent.Turn) turnFacts {
 					continue
 				}
 				facts.checkCalls++
-				if outcome.Refused() || outcome.Result.IsError {
+				if outcome.Result.IsError {
 					continue
 				}
 				facts.checks++
 				continue
 			}
 			if name == "check" || name == "verify" {
-				facts.checkCalls++
+				if !outcome.Refused() {
+					facts.checkCalls++
+				}
 			}
 			if outcome.Refused() || outcome.Result.IsError {
 				continue
@@ -114,9 +125,12 @@ func collectTurnFacts(turns []agent.Turn) turnFacts {
 					facts.changed = appendUnique(facts.changed, path)
 				}
 			case "read":
-				if path := footerPathArg(outcome.Args); path != "" {
+				facts.observations++
+				if path := footerReadPath(outcome); path != "" {
 					facts.read = appendUnique(facts.read, path)
 				}
+			case "ls", "glob", "grep", "structure", "targets", "investigate", "symbols", "graph", "refs":
+				facts.observations++
 			case "check":
 				// Discovery is not a verified check. A successful run of the
 				// repository's own command plan is.
@@ -281,6 +295,8 @@ func reviewProgress(turns []agent.Turn) string {
 		if len(facts.read) > len(names) {
 			read += fmt.Sprintf(" (+%d)", len(facts.read)-len(names))
 		}
+	} else if facts.observations > 0 {
+		read = fmt.Sprintf("0 files (%d observation(s))", facts.observations)
 	}
 	edits := "0"
 	if len(facts.changed) > 0 {
@@ -349,10 +365,13 @@ func verifiedFooter(turns []agent.Turn, authority string) *TurnFooter {
 func verifiedFooterWithLimitation(turns []agent.Turn, authority, limitation string) *TurnFooter {
 	facts := collectTurnFacts(turns)
 	parts := []string{countLabel(facts.calls, "tool call")}
-
+	label := ""
 	switch {
 	case authority == workspace.Ask.String():
-		parts = append(parts, "read-only analysis")
+		// ASK cannot execute or mutate; "grounded" says the citation audit
+		// passed without implying a runtime check the authority never ran.
+		label = "grounded"
+		parts = append(parts, "static analysis")
 	case len(facts.changed) > 0:
 		parts = append(parts, countLabel(len(facts.changed), "file")+" changed")
 	case len(facts.read) > 0:
@@ -384,7 +403,7 @@ func verifiedFooterWithLimitation(turns []agent.Turn, authority, limitation stri
 		parts = append(parts, "limitation: "+limitation)
 	}
 
-	return &TurnFooter{Kind: FooterVerified, Detail: strings.Join(parts, " · ")}
+	return &TurnFooter{Kind: FooterVerified, Detail: strings.Join(parts, " · "), Label: label}
 }
 
 // structuralCoverageLabel renders the footer's bounded coverage note. The
@@ -417,6 +436,15 @@ func countLabel(n int, noun string) string {
 		return fmt.Sprintf("%d %s", n, noun)
 	}
 	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+// footerReadPath recovers the path from either the call arguments or the
+// read result's details. Some hosts record only the result coordinate.
+func footerReadPath(outcome agent.ToolOutcome) string {
+	if path := footerPathArg(outcome.Args); path != "" {
+		return path
+	}
+	return footerDetailString(outcome.Result.Details, "path")
 }
 
 // footerPathArg returns the first non-empty path argument.
@@ -497,11 +525,15 @@ func footerText(footer *TurnFooter) string {
 	case FooterCancelled:
 		return footerCancelledGlyph + " " + footerCancelledLabel
 	default:
+		label := strings.TrimSpace(footer.Label)
+		if label == "" {
+			label = "verified"
+		}
 		detail := strings.TrimSpace(sanitizeInline(footer.Detail))
 		if detail == "" {
-			return footerVerifiedGlyph + " verified"
+			return footerVerifiedGlyph + " " + label
 		}
-		return footerVerifiedGlyph + " verified · " + detail
+		return footerVerifiedGlyph + " " + label + " · " + detail
 	}
 }
 

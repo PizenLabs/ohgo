@@ -469,6 +469,8 @@ func taskProjection(recorded task.Task, err error) tui.TaskProjection {
 		ObjectiveState: string(recorded.ObjectiveState()),
 		Recovery:       recoveryLabel(recorded),
 		Warning:        recorded.ContextWarning,
+		TokensIn:       recorded.Usage.Input,
+		TokensOut:      recorded.Usage.Output,
 	}
 	if recorded.Conclusion != nil {
 		conclusion := *recorded.Conclusion

@@ -491,6 +491,69 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 	return evidence
 }
 
+// observedExecutionEvidence reports whether the run observed a process
+// execution or a check/runtime result, rather than only reading source. A
+// defect verdict without this evidence is a candidate finding, not a proven
+// production-reachable defect. A refused call and a discovery-only check do
+// not count: neither executed the behaviour the verdict is about.
+func observedExecutionEvidence(turns []Turn) bool {
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			if outcome.Refused() {
+				continue
+			}
+			result := outcome.Result
+			if result.Executes || result.Finished || result.Verifies ||
+				result.Runtime != nil || result.Diagnosis != nil {
+				return true
+			}
+			if outcome.ToolName == "check" {
+				mode := strings.ToLower(strings.TrimSpace(detailString(result.Details, "mode")))
+				status := strings.ToUpper(strings.TrimSpace(detailString(result.Details, "status")))
+				if mode == "run" && status != "" && status != "NOT_RUN" && status != "DISCOVERED" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// terminalDefectVerdict returns the latest terminal SAFE/BUG conclusion. A
+// later terminal conclusion (for example UNRESOLVED) supersedes an earlier
+// defect verdict, so only the newest terminal record decides.
+func terminalDefectVerdict(turns []Turn) (contract.ConclusionVerdict, bool) {
+	for i := len(turns) - 1; i >= 0; i-- {
+		for j := len(turns[i].Results) - 1; j >= 0; j-- {
+			outcome := turns[i].Results[j]
+			if outcome.ToolName != "conclude" || outcome.Result.IsError || outcome.Refused() {
+				continue
+			}
+			status := strings.ToUpper(strings.TrimSpace(detailString(outcome.Result.Details, "status")))
+			if status != "FINAL" {
+				continue
+			}
+			verdict := contract.ConclusionVerdict(strings.ToUpper(strings.TrimSpace(
+				detailString(outcome.Result.Details, "verdict"))))
+			if verdict == contract.VerdictSafe || verdict == contract.VerdictBug {
+				return verdict, true
+			}
+			return "", false
+		}
+	}
+	return "", false
+}
+
+// staticDefectVerdict reports a SAFE/BUG conclusion recorded from static
+// review only: no successful execution or reproduction was observed.
+func staticDefectVerdict(turns []Turn) (contract.ConclusionVerdict, bool) {
+	verdict, ok := terminalDefectVerdict(turns)
+	if !ok || observedExecutionEvidence(turns) {
+		return "", false
+	}
+	return verdict, true
+}
+
 // delegationCommandForOutcome returns the delegation command a bash, check,
 // verify, or wait outcome belongs to, or "" for ordinary calls.
 func delegationCommandForOutcome(outcome ToolOutcome) string {
@@ -1276,6 +1339,14 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 		review.Proof = proof
 		return review
 	}
+	// A defect verdict whose own answer recommends verifying its central
+	// claim is not a settlement. This backstop covers a host that installed no
+	// grounding contract for the objective.
+	if issue := staticDefectVerdictIssue(input.Turns, answer); issue != nil {
+		review := needsReviewIssues([]contract.GroundingIssue{*issue}, "intent grounding: %s", issue.Detail)
+		review.Proof = proof
+		return review
+	}
 	if claims := AssessVerificationClaims(effective, input.Turns, answer); !claims.Pass() {
 		review := needsReviewIssues(claims.Issues, "verification claim: %s", claims.Reason())
 		review.Proof = proof
@@ -1332,6 +1403,12 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	}
 	if proof.VisualMissing() {
 		limitations = append(limitations, visualLimitation(proof))
+	}
+	if effective.Kind == contract.ObjectiveInformational {
+		if verdict, ok := staticDefectVerdict(input.Turns); ok {
+			limitations = append(limitations, fmt.Sprintf(
+				"the %s verdict is a candidate finding (static, unverified): no execution or reproduction was observed", verdict))
+		}
 	}
 	if len(limitations) > 0 {
 		return Completion{

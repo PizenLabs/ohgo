@@ -116,6 +116,67 @@ func TestUnreadObservedPathIsNamedInTheReview(t *testing.T) {
 	}
 }
 
+// A reply about the user's own terminal output is a scope limitation, not an
+// unverified repository negative result. The recorded session withheld a reply
+// to "make" because the audit matched "cannot see" and demanded an observation
+// no ASK capability could make.
+func TestExternalObservationLimitationIsNotARepositoryNegative(t *testing.T) {
+	intent := claimContractFor("how to run this project?")
+	for _, answer := range []string{
+		"I cannot see the output of the make command you ran; please paste it.",
+		"I could not find the output of make.",
+		"I cannot read the terminal output you saw.",
+		"No build was executed and I cannot read the terminal output you saw.",
+	} {
+		if assessment := AssessGrounding(intent, nil, answer); !assessment.Pass() {
+			t.Errorf("external observation %q was reviewed: %+v", answer, assessment.Issues)
+		}
+	}
+	// A repository-evidence limitation keeps the audit: the exemption is only
+	// for observations outside every runtime capability.
+	repo := AssessGrounding(intent, nil, "I could not find the project's test suite anywhere in the repository.")
+	if repo.Pass() {
+		t.Fatal("a repository evidence limitation was exempted as an external observation")
+	}
+}
+
+// A code-token absence scoped to a source coordinate is judged against that
+// file's observed content, not against a repository inventory or another file.
+func TestScopedSourceTokenClaimUsesNamedCoordinate(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{
+		{
+			ToolName: "read", Args: map[string]any{"path": "src/terminal.go"},
+			Result: Result{Text: "7454\tif len(t.proxyScript) > 0 {\n7455\t\tdata := becomeRecords(command, t.environ())\n7456\t\tos.WriteFile(t.proxyScript+becomeSuffix, []byte(data), 0600)\n7457\t\treq(reqBecome)\n7458\t}\n"},
+		},
+		{
+			ToolName: "read", Args: map[string]any{"path": "src/proxy.go"},
+			Result: Result{Text: "249\t// pre-create the become file\n250\tbecomeF, err := os.OpenFile(becomeFile, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)\n"},
+		},
+	}}}
+	intent := claimContractFor("investigate potential dangerous bugs")
+	scoped := "There is no O_EXCL at src/terminal.go:7456."
+	if assessment := AssessGrounding(intent, turns, scoped); !assessment.Pass() {
+		t.Fatalf("a scoped claim supported by the read was reviewed: %+v", assessment.Issues)
+	}
+	contradicted := "There is no O_EXCL at src/proxy.go:250."
+	assessment := AssessGrounding(intent, turns, contradicted)
+	if assessment.Pass() {
+		t.Fatal("a scoped claim contradicted by the observed source was accepted")
+	}
+	if got := assessment.Issues[0].Detail; !strings.Contains(got, "src/proxy.go") || !strings.Contains(got, "O_EXCL") {
+		t.Fatalf("contradiction detail = %q, want the observed path and token", got)
+	}
+	unobserved := "There is no O_EXCL at src/unknown.go:1."
+	assessment = AssessGrounding(intent, turns, unobserved)
+	if assessment.Pass() {
+		t.Fatal("a scoped claim with no observation of its file was accepted")
+	}
+	detail := assessment.Issues[0].Detail
+	if !strings.Contains(detail, "the observed source of src/unknown.go:1 does not show O_EXCL") {
+		t.Fatalf("detail = %q, want the accepted replacement wording", detail)
+	}
+}
+
 // A command the runtime cannot run is not a repository absence. The check
 // tool reports discovery only; "no supported test/build command" describes what
 // the runtime can execute, not what the project contains. Treating it as an
@@ -146,5 +207,20 @@ func TestEvidenceGapIsNotANegativeRepositoryClaim(t *testing.T) {
 	answer := "Structural evidence only: no source contents were read, so there is no runtime or configuration evidence."
 	if claims := negativeClaims(answer); len(claims) != 0 {
 		t.Fatalf("claims = %+v, want the evidence gap excluded", claims)
+	}
+}
+
+// A truthful limitation phrased as what the run observed is not a claim that
+// the subject cannot exist. "No new tests ... were observed" must not be
+// refused as an unsupported absence conclusion; a repository-scoped statement
+// remains an absence claim.
+func TestObservedNegativeReportIsNotARepositoryAbsence(t *testing.T) {
+	answer := "Incomplete — verification missing. - No new tests covering the key name or Kitty sequence were observed"
+	if claims := negativeClaims(answer); len(claims) != 0 {
+		t.Fatalf("claims = %+v, want the observation limitation excluded", claims)
+	}
+	claims := negativeClaims("No tests covering the feature exist anywhere in the repository.")
+	if len(claims) == 0 {
+		t.Fatal("repository-scoped absence was swallowed by the observation exemption")
 	}
 }

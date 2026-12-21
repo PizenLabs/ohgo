@@ -33,6 +33,9 @@ func (c *Controller) ObserveTurns(turns []agent.Turn) {
 		c.evidence = cognition.NewEvidenceState()
 	}
 	c.evidence.ObserveTurns(cognition.TaskShape{}, turns)
+	for _, turn := range turns {
+		c.task.Usage.AddTurn(turn)
+	}
 	c.retireResolvedVerificationConflict()
 }
 

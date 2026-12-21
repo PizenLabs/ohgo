@@ -1458,6 +1458,10 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// the constructing stage. The input is the replayed transcript plus the
 	// current request; anything this run appends is attributed as it is added.
 	origins := historyOrigins(len(live))
+	// The latest user request names the withheld reply in a correction. A
+	// multi-turn conversation can contain an older published answer, and
+	// "the previous answer" alone let a weak model repair that older answer.
+	lastUser, _ := LastUserText(messages)
 
 	// maxUnproductiveTurns is a semantic bound, not a resource bound. A turn
 	// that executed nothing and produced no answer cannot change the runtime's
@@ -1467,6 +1471,11 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// while still offering others, and the refusal must still influence the
 	// continuation decision.
 	const maxUnproductiveTurns = 2
+	// A schema-invalid conclude invocation is correction feedback, not a
+	// failed verdict. Give the model bounded corrected attempts instead of
+	// closing the conclusion window on the first invalid_argument.
+	const maxConcludeInvalidAttempts = 3
+	const maxConcludeNoValidAttempts = 3
 
 	tools := l.cfg.Tools
 	// A plan without an audit has nothing to decide and cannot close the
@@ -1491,6 +1500,13 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// conclusion answers under the ordinary publication review instead of
 	// deferring forever.
 	conclusionDeferred := false
+	// conclusionFinal records that a FINAL conclusion opened the answer
+	// boundary. Conclude is single-shot from then on: it leaves the offered
+	// surface, so a correction cannot be spent re-recording the same verdict
+	// instead of writing the answer.
+	conclusionFinal := false
+	conclusionInvalidAttempts := 0
+	conclusionNoValidAttempts := 0
 	// timeAnswerWindow marks the grant's closing turns, distinct from a
 	// projector that closed the surface earlier after sufficiency.
 	timeAnswerWindow := false
@@ -1794,6 +1810,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				if answerRevisions < MaxAnswerRevisions && len(turns) < l.cfg.MaxTurns &&
 					key != lastRevisionKey {
 					if directive := l.conformanceRevisionDirective(repairs, reason); directive != "" {
+						directive = appendWithheldDraftContext(directive, turns, lastUser)
 						if haveDraft {
 							draft.State = AnswerDraftSuperseded
 							ledger.supersede(draft.Version)
@@ -1819,7 +1836,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				}
 			} else if answerCorrections < MaxAnswerCorrections && key != lastRepairKey &&
 				len(turns) < l.cfg.MaxTurns {
-				if directive := l.correctionDirective(turns, reason, ledger.preserved()); directive != "" {
+				if directive := l.correctionDirective(turns, reason, ledger.preserved(), lastUser); directive != "" {
 					if haveDraft {
 						draft.State = AnswerDraftSuperseded
 						ledger.supersede(draft.Version)
@@ -1955,6 +1972,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				key := answerRepairKey(issues, reason)
 				if key != lastRevisionKey {
 					if directive := l.finalizedRevisionDirective(issues, reason); directive != "" {
+						directive = appendWithheldDraftContext(directive, turns, lastUser)
 						if haveDraft {
 							draft.State = AnswerDraftSuperseded
 							ledger.supersede(draft.Version)
@@ -2081,7 +2099,15 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		runtimeBlocks := make([]string, 0, len(l.cfg.RuntimeContext)+len(nudges)+1)
 		runtimeBlocks = append(runtimeBlocks, l.cfg.RuntimeContext...)
 		runtimeBlocks = append(runtimeBlocks, nudges...)
-		activeTools := tools
+		// A terminal conclusion is a single transition. Once it opens the
+		// answer boundary, conclude is withdrawn from the offered surface (and
+		// from any correction that reopens evidence tools), so a model cannot
+		// keep re-recording the verdict instead of writing the answer.
+		requestTools := tools
+		if conclusionFinal {
+			requestTools = withoutToolNamed(tools, "conclude")
+		}
+		activeTools := requestTools
 		// planEvidenceSurface is the pre-closure action surface for a plan
 		// refusal. It is captured before the control plane withdraws tools at
 		// its answer boundary, so a refused plan can reopen exactly the reads
@@ -2123,13 +2149,13 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// evidence tools were offered.
 			planGateArmed := l.cfg.AnswerPlanReview != nil && !correcting && !planPassed &&
 				planAttempts < MaxAnswerPlanAttempts &&
-				toolNamed(tools, AnswerPlanToolName) != nil
+				toolNamed(requestTools, AnswerPlanToolName) != nil
 			planEvidenceOpen := l.cfg.AnswerPlanReview != nil && !correcting && len(planGaps) > 0
 			projected := l.cfg.Project(ProjectionRequest{
 				Messages:         copyMessages(live),
 				Turns:            append([]Turn(nil), turns...),
 				Turn:             len(turns),
-				Tools:            tools,
+				Tools:            requestTools,
 				System:           requestSystem,
 				ForceAnswer:      forceAnswer && !correcting,
 				Correcting:       correcting,
@@ -2179,7 +2205,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// A projection may narrow the tool surface, never widen it. A
 			// projector cannot create a capability the loop was not built
 			// with, even if it returns a fabricated Tool value.
-			filtered, removed := intersectTools(tools, activeTools)
+			filtered, removed := intersectTools(requestTools, activeTools)
 			// Always use the resolved set, even when nothing was removed: a
 			// projector may have supplied a different value under a known
 			// name, and the loop must execute its own capability instance.
@@ -2228,7 +2254,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				if len(correctionSurface) > 0 {
 					activeTools = correctionSurface
 				} else {
-					activeTools = tools
+					activeTools = requestTools
 				}
 				closed = false
 				answerEligible = false
@@ -2250,7 +2276,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// missing observation can be read. The ordinary publication review
 			// still decides what may be published.
 			gate := l.answerPlanGate(answerPlanGateInput{
-				Built:             tools,
+				Built:             requestTools,
 				Active:            activeTools,
 				Evidence:          planEvidenceSurface,
 				BoundaryKnown:     true,
@@ -2334,7 +2360,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			}
 			correcting := correctionPending || l.correctionActive.Load()
 			gate := l.answerPlanGate(answerPlanGateInput{
-				Built:         tools,
+				Built:         requestTools,
 				Active:        activeTools,
 				Evidence:      evidenceSurface,
 				BoundaryKnown: false,
@@ -2364,6 +2390,17 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// gate also has no calls left, so a stale call can only be refused.
 			activeTools = []Tool{}
 			closed = true
+		}
+		if conclusionFinal {
+			// A stale conclude call after the terminal record is a no-progress
+			// repetition. Name it explicitly so the refusal is actionable
+			// rather than a generic "tool not offered".
+			if surface.withheld == nil {
+				surface.withheld = make(map[string]string, 1)
+			}
+			if surface.withheld["conclude"] == "" {
+				surface.withheld["conclude"] = "the investigation conclusion is already recorded with status FINAL; write the final answer from the observed evidence"
+			}
 		}
 		// The surface the loop is about to send decides whether the plan gate
 		// can be satisfied; a closed or evidence-reopened request offers no
@@ -2425,7 +2462,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				}
 			default:
 				if directive := strings.TrimSpace(l.cfg.CorrectionAnswerRequest); directive != "" {
-					runtimeBlocks = append(runtimeBlocks, directive)
+					runtimeBlocks = append(runtimeBlocks, appendWithheldDraftContext(directive, turns, lastUser))
 				}
 			}
 		}
@@ -3037,6 +3074,8 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 
 		forcedConclusion := projectedToolChoice.Type == "tool" &&
 			projectedToolChoice.ToolName == "conclude"
+		conclusionForced := forcedConclusion && len(activeTools) == 1 &&
+			activeTools[0].Name() == "conclude"
 		outcomes, admissionErr := l.dispatch(ctx, activeByName, surface, refusals, assistant, calls, turn, len(turns), turns, edit, forcedConclusion)
 		for _, outcome := range outcomes {
 			if outcome.ToolName != AnswerPlanToolName {
@@ -3098,9 +3137,10 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// Without the gap hook (an embedder, a bench) the historical
 			// behavior is unchanged.
 			gap := l.evidenceGap()
-			if gap != "" && !conclusionDeferred {
+			if gap != "" && !conclusionDeferred && !conclusionOnlyGap(gap) {
 				conclusionDeferred = true
 			} else {
+				conclusionFinal = true
 				forceAnswer = true
 			}
 		} else if conclusionDeferred {
@@ -3110,6 +3150,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// while the verdict it already recorded sits unused. Close the
 			// action surface and ask for the synthesis; completion still judges
 			// whether the answer is sufficient.
+			conclusionFinal = true
 			forceAnswer = true
 		}
 		if len(planGaps) > 0 {
@@ -3192,13 +3233,60 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// by policy (grounding, authority, approval) at execution time.
 			// A call to a tool the projection already withheld is the model
 			// ignoring the offered surface; forcing an answer there would
-			// reward the same mistake.
-			if _, offered := activeByName[outcome.ToolName]; offered {
-				offeredRefusals++
+			// reward the same mistake. Request-level invalid arguments are a
+			// correction, not a withheld capability.
+			if outcome.Refused() {
+				if _, offered := activeByName[outcome.ToolName]; offered {
+					offeredRefusals++
+				}
 			}
+		}
+		if conclusionForced && !conclusionFinal {
+			if allConcludeRejected(outcomes) {
+				conclusionInvalidAttempts++
+				if conclusionInvalidAttempts < maxConcludeInvalidAttempts {
+					unproductiveTurns = 0
+					reportTurn()
+					continue
+				}
+				reason := "the investigation conclusion could not be recorded: the conclude invocation remained invalid"
+				if detail := lastOutcomeError(outcomes); detail != "" {
+					reason += ": " + detail
+				}
+				reportTurn()
+				return turns, fmt.Errorf("%w: %s", ErrTaskBlocked, reason)
+			}
+			if executed == 0 {
+				conclusionNoValidAttempts++
+				if conclusionNoValidAttempts < maxConcludeNoValidAttempts {
+					unproductiveTurns = 0
+					reportTurn()
+					continue
+				}
+				reason := "the investigation conclusion was not recorded while the conclude tool remained available"
+				if detail := lastOutcomeError(outcomes); detail != "" {
+					reason += ": " + detail
+				}
+				reportTurn()
+				return turns, fmt.Errorf("%w: %s", ErrTaskBlocked, reason)
+			}
+			conclusionNoValidAttempts = 0
+			conclusionInvalidAttempts = 0
+		}
+		if allConcludeRejected(outcomes) && !conclusionFinal &&
+			conclusionInvalidAttempts < maxConcludeInvalidAttempts {
+			// The same bounded correction applies before the window closes:
+			// reject the malformed invocation, keep the tool offered, and let
+			// the model submit a valid verdict.
+			conclusionInvalidAttempts++
+			unproductiveTurns = 0
+			reportTurn()
+			continue
 		}
 		if executed > 0 {
 			unproductiveTurns = 0
+			conclusionInvalidAttempts = 0
+			conclusionNoValidAttempts = 0
 			reportTurn()
 			continue
 		}
@@ -3339,6 +3427,32 @@ func answerRequired(outcomes []ToolOutcome) bool {
 		}
 	}
 	return true
+}
+
+// allConcludeRejected reports a batch whose only calls were malformed or
+// contract-rejected conclude invocations. They are correction feedback, not a
+// verdict or an execution failure.
+func allConcludeRejected(outcomes []ToolOutcome) bool {
+	if len(outcomes) == 0 {
+		return false
+	}
+	for _, outcome := range outcomes {
+		if outcome.ToolName != "conclude" || outcome.Refused() ||
+			outcome.Result.FailureClass != ToolFailureInvalidArgument {
+			return false
+		}
+	}
+	return true
+}
+
+// lastOutcomeError returns the last bounded result error for a blocker report.
+func lastOutcomeError(outcomes []ToolOutcome) string {
+	for i := len(outcomes) - 1; i >= 0; i-- {
+		if text := strings.TrimSpace(outcomes[i].Result.Text); text != "" {
+			return boundRepair(text, 240)
+		}
+	}
+	return ""
 }
 
 // allFailureRejected reports whether every outcome in the batch was refused
@@ -3538,6 +3652,31 @@ func turnBudgetError(err error) error {
 		return fmt.Errorf("%w: %w", ErrTurnLimit, err)
 	}
 	return err
+}
+
+// conclusionOnlyGap reports whether the pre-observation evidence review names
+// only investigation_conclusion as missing. The FINAL conclude call just
+// recorded that observation, so treating the stale review as an open gap spent
+// the one corrective turn and then exhausted small turn grants in the answer
+// request. Any other missing requirement (a survey, a probe, or an unresolved
+// target) still keeps the gap open.
+func conclusionOnlyGap(gap string) bool {
+	_, missing, ok := strings.Cut(gap, "missing:")
+	if !ok {
+		return false
+	}
+	seen := false
+	for _, part := range strings.Split(missing, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		seen = true
+		if part != "investigation_conclusion" {
+			return false
+		}
+	}
+	return seen
 }
 
 // finalConclusionRecorded reports a successful terminal investigation
@@ -4671,12 +4810,15 @@ func (l *Loop) execute(
 	// after four observations and refused the edit the correction existed to
 	// enable. Observation remains bounded by the turn grant and by the
 	// control-plane no-progress projection, which resets on new evidence.
-	// Conclude records a control observation, not evidence. It must remain
-	// available after the evidence allowance is spent; refusing it forces
-	// another full answer and turns the terminal control action into a failure.
-	// A plan tool is the same kind of control action: it records the model's own
-	// guidance and acquires no evidence, so spending the investigation allowance
-	// must not make an open plan impossible to reconcile before the answer.
+	// Conclude records a control observation, not evidence. Until a terminal
+	// conclusion opens the answer boundary it must remain available after the
+	// evidence allowance is spent; refusing it forces another full answer and
+	// turns the terminal control action into a failure. Once FINAL is
+	// recorded, the loop withdraws it from the surface, so the refusal path
+	// above owns the repeat call. A plan tool is the same kind of control
+	// action: it records the model's own guidance and acquires no evidence, so
+	// spending the investigation allowance must not make an open plan
+	// impossible to reconcile before the answer.
 	correctionCharged := false
 	if l.correctionActive.Load() && call.Name != "conclude" && !isPlanTool(tool) &&
 		!readOnlyInvocation(tool, call.Arguments) {
@@ -4698,16 +4840,17 @@ func (l *Loop) execute(
 
 	started = time.Now()
 	toolCtx := Context{
-		Ctx:             ctx,
-		CallID:          call.ID,
-		ToolName:        call.Name,
-		SessionID:       l.cfg.SessionID,
-		ReadOnly:        decision != nil && decision.ReadOnly,
-		ConclusionMode:  l.cfg.ConclusionMode,
-		ConclusionFinal: forcedConclusion,
-		EvidenceGap:     l.evidenceGap(),
-		Budget:          l.budget,
-		Deadline:        l.deadline(),
+		Ctx:               ctx,
+		CallID:            call.ID,
+		ToolName:          call.Name,
+		SessionID:         l.cfg.SessionID,
+		ReadOnly:          decision != nil && decision.ReadOnly,
+		ConclusionMode:    l.cfg.ConclusionMode,
+		ConclusionFinal:   forcedConclusion,
+		EvidenceGap:       l.evidenceGap(),
+		ExecutionObserved: observedExecutionEvidence(history),
+		Budget:            l.budget,
+		Deadline:          l.deadline(),
 	}
 	if call.Name == AnswerPlanToolName && l.cfg.AnswerPlanReview != nil {
 		// The plan is a control observation: the audit sees the evidence from

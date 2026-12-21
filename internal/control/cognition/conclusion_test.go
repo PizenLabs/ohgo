@@ -146,6 +146,27 @@ func TestBoundedUnresolvedSettlementRequiresAnObservation(t *testing.T) {
 	}
 }
 
+// A dotted code reference in a settled observation sentence is already
+// accounted for by the source read; only a sentence that states a gap may
+// create a symbol obligation. The reported failure named cmd.Process from an
+// "inferred from src/proxy.go" sentence and spent the rest of a small grant
+// resolving a local variable.
+func TestConclusionTargetExtractionIgnoresSettledCodeReferences(t *testing.T) {
+	targets := unresolvedConclusionTargets(
+		"No live reproduction was run, so the nil cmd.Process dereference is statically inferred from src/proxy.go:262-269. " +
+			"The implementation of util.NewExecutor was not read.")
+	joined := strings.Join(targets, "\x00")
+	if strings.Contains(joined, "cmd.Process") {
+		t.Fatalf("a settled code reference became an unresolved target: %v", targets)
+	}
+	if !strings.Contains(joined, "util.NewExecutor") {
+		t.Fatalf("a genuinely unread symbol was dropped: %v", targets)
+	}
+	if !strings.Contains(joined, "src/proxy.go") {
+		t.Fatalf("the cited source path was dropped: %v", targets)
+	}
+}
+
 func TestConclusionTargetExtractionIsNarrow(t *testing.T) {
 	targets := unresolvedConclusionTargets("the StockReserver.Reserve path in backend/productcatalog/adapter/postgres.go is unknown, not enough evidence (e.g. docs)")
 	joined := strings.Join(targets, "\x00")
@@ -248,12 +269,14 @@ func TestProgressObservationDoesNotConsumeConclusionWindow(t *testing.T) {
 	}
 	turns = append(turns, readTurn("read-2", "checkout2.go", "package checkout\n"))
 	request(turns)
-	if projector.conclusionTurns != 1 {
-		t.Fatalf("ordinary observation did not advance the window: %d", projector.conclusionTurns)
+	if projector.conclusionTurns != 0 {
+		t.Fatalf("new evidence did not reset the conclusion window: %d", projector.conclusionTurns)
 	}
 }
 
-// Progress cannot extend an already-exhausted conclusion window indefinitely.
+// Progress cannot reopen an exhausted conclusion window. The only action the
+// projection offers is the terminal conclusion, which stays available until
+// the model records it.
 func TestProgressCannotExtendExhaustedConclusionWindow(t *testing.T) {
 	shape := conclusionShape("Investigate the order flow and conclude SAFE, BUG, or UNRESOLVED.")
 	projector := NewProjector(shape, NewEvidenceState(), RepositoryFacts{Go: true})
@@ -271,8 +294,14 @@ func TestProgressCannotExtendExhaustedConclusionWindow(t *testing.T) {
 		},
 		System: []ai.SystemPromptBlock{{Text: "base"}},
 	})
-	if !projected.Report.Terminal {
-		t.Fatalf("progress extended an exhausted conclusion window: %+v", projected.Report)
+	if projected.Report.Terminal {
+		t.Fatalf("the exhausted conclusion window became terminal before a verdict: %+v", projected.Report)
+	}
+	if len(projected.Tools) != 1 || projected.Tools[0].Name() != "conclude" {
+		t.Fatalf("tools = %v, want only conclude at the exhausted window", toolNames(projected.Tools))
+	}
+	if projected.ToolChoice.ToolName != "conclude" {
+		t.Fatalf("tool choice = %+v, want the terminal conclusion", projected.ToolChoice)
 	}
 }
 

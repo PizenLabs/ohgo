@@ -1187,6 +1187,9 @@ func (c *Controller) ensureLoaded() error {
 			c.budgetState.UpdatedAt = state.UpdatedAt
 		}
 	}
+	if snap.Progress.Usage.Known() && !c.task.Usage.Known() {
+		c.task.Usage = snap.Progress.Usage
+	}
 	if snap.Progress.EvidenceState != nil {
 		c.evidence = snap.Progress.EvidenceState.Clone()
 		c.evidence.Normalize()
@@ -1564,6 +1567,9 @@ func (c *Controller) ResumeTask(id string) (Task, error) {
 		c.resetSource()
 	}
 	c.task = target
+	if progress.Usage.Known() && !c.task.Usage.Known() {
+		c.task.Usage = progress.Usage
+	}
 	c.planStale = false
 	// A restored checkpoint can carry a contract from an older deterministic
 	// classifier. Re-derive it before the resumed turn is routed or offered a

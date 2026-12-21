@@ -304,3 +304,28 @@ func TestEntityClaimAcceptsTableQualifiedColumns(t *testing.T) {
 		t.Fatalf("a column the table does not declare was accepted: %+v", issues)
 	}
 }
+
+// Control-plane conclusion vocabulary is not a repository declaration. A
+// withheld verdict report quoted `FINAL` and `investigation_conclusion`; the
+// entity audit treated both as invented code identifiers and kept rejecting the
+// repair draft.
+func TestRuntimeVerdictVocabularyIsNotAnInventedCodeEntity(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{
+		readOutcome("src/terminal.go", "package main\nfunc replacePlaceholder() {}\n"),
+	}}}
+	answer := "The `FINAL` verdict and the `investigation_conclusion` requirement are runtime state."
+	if issues := claimScopeIssues(answer, turns); len(issues) != 0 {
+		t.Fatalf("runtime verdict vocabulary produced claim issues: %+v", issues)
+	}
+	if issues := entityClaimIssues(answer, successfulObservationText(turns)); len(issues) != 0 {
+		t.Fatalf("runtime verdict vocabulary produced entity issues: %+v", issues)
+	}
+
+	// The exemption is vocabulary-specific: an unobserved project identifier
+	// is still reviewed.
+	invented := "The `StockReserver` type is the seam."
+	issues := claimScopeIssues(invented, turns)
+	if len(issues) == 0 || issues[0].Code != "unsupported_code_entity" {
+		t.Fatalf("an unobserved project identifier was accepted: %+v", issues)
+	}
+}

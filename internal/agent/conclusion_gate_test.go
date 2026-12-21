@@ -101,6 +101,59 @@ func TestFinalConclusionDefersToOpenEvidenceGap(t *testing.T) {
 	}
 }
 
+// A FINAL conclusion whose only pre-observation gap is the conclusion itself
+// has satisfied that gap by the time the loop checks it. It must open the
+// answer boundary immediately instead of spending a corrective turn and a
+// small turn grant on a stale evidence review.
+func TestFinalConclusionOnlyGapOpensAnswerImmediately(t *testing.T) {
+	const gap = "runtime evidence was not sufficient for the objective (INSUFFICIENT) at stage explore; missing: investigation_conclusion"
+	var requests atomic.Int64
+	script := []ai.AssistantMessage{
+		{
+			Content: []ai.ContentBlock{ai.ToolCall{
+				ID: "conclude-1", Name: "conclude",
+				Arguments: map[string]any{
+					"verdict":  "UNRESOLVED",
+					"status":   "FINAL",
+					"evidence": "src/proxy.go was read and the probe ran.",
+				},
+			}},
+			StopReason: ai.StopToolUse,
+		},
+		{Content: []ai.ContentBlock{ai.TextContent{Text: "src/proxy.go is the observed target."}}, StopReason: ai.StopEndTurn},
+	}
+	loop, err := agent.New(agent.Config{
+		Model:    ai.Model{ID: "m", Provider: "p"},
+		Tools:    []agent.Tool{tools.NewConcludeTool()},
+		MaxTurns: 4,
+		Stream: func(context.Context, ai.Request) (*ai.Stream, error) {
+			index := int(requests.Add(1)) - 1
+			if index >= len(script) {
+				t.Fatalf("provider request %d exceeded the script; the stale gap was not cleared", index+1)
+			}
+			return ai.NewCompletedStream(script[index]), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	loop.SetEvidenceGap(func() string { return gap })
+	defer loop.SetEvidenceGap(nil)
+
+	turns, runErr := loop.Run(context.Background(), []agent.Message{
+		agent.UserMessage{Text: "Investigate src/proxy.go for dangerous bugs."},
+	})
+	if runErr != nil {
+		t.Fatalf("Run: %v", runErr)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("requests = %d, want conclusion and answer (no stale corrective turn)", got)
+	}
+	if len(turns) == 0 {
+		t.Fatal("no turns recorded")
+	}
+}
+
 func findOutcome(turns []agent.Turn, tool, callID string) *agent.ToolOutcome {
 	for i := range turns {
 		for j := range turns[i].Results {

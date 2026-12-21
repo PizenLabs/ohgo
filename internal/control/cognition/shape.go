@@ -822,9 +822,30 @@ func repositoryScope(objective string, intent contract.IntentContract) bool {
 	if hasDeicticReference(normalized) && containsAnyWord(normalized, repositoryArtifactWords) {
 		return true
 	}
+	// An investigation of bugs or security in the active workspace is about
+	// this repository even when the prompt omits a demonstrative noun. The
+	// agent has no other artifact to probe, and treating the request as
+	// general knowledge withheld repository requirements and closed the
+	// conclusion window before a survey could start.
+	if intent.Kind == contract.ObjectiveInformational &&
+		(intent.Grounding.HasAction(contract.GroundingInvestigate) ||
+			containsAnyPhrase(normalized, investigationScopePhrases)) {
+		return true
+	}
 	// A mutation with no named coordinate is necessarily about the repository:
 	// there is no other place the change could go.
 	return intent.Kind == contract.ObjectiveMutation && len(intent.Targets) == 0
+}
+
+// investigationScopePhrases are repository-independent investigation cues that
+// still necessarily target the active workspace. They are deliberately narrower
+// than the investigate verb: a general-knowledge question ("what is a bug?")
+// has no repository target, while "investigate potential dangerous bugs" does.
+var investigationScopePhrases = []string{
+	" dangerous bug ", " dangerous bugs ", " potential bug ", " potential bugs ",
+	" find bug ", " find bugs ", " bug hunt ", " security audit ",
+	" security review ", " vulnerability ", " vulnerabilities ",
+	" exploit ", " exploits ",
 }
 
 // hasConceptTopic reports whether the contract names a repository concept.
@@ -984,7 +1005,12 @@ func needsCodeNavigation(objective string, intent contract.IntentContract) bool 
 	}
 	normalized := " " + normalizeWords(objective) + " "
 	for _, word := range []string{
-		"debug", "bug", "defect", "failing", "failure", "test", "tests",
+		"debug", "debugging", "bug", "bugs", "defect", "defects",
+		"investigate", "investigates", "investigating", "investigation",
+		"dangerous", "security", "vulnerability", "vulnerabilities",
+		"audit", "audits", "exploit", "exploits", "harden", "hardening",
+		"malicious", "injection", "overflow", "race", "deadlock",
+		"failing", "failure", "test", "tests",
 		"refactor", "rename", "function", "symbol", "implementation",
 		"caller", "callee", "calls", "package", "module", "interface", "struct",
 		"stack trace", "compile", "build error",
@@ -1072,7 +1098,10 @@ func needsExecution(objective string) bool {
 		"run", "runs", "running", "test", "tests", "build", "builds",
 		"compile", "compiles", "verify", "verifies", "verification",
 		"reproduce", "reproduces", "execute", "executes", "benchmark",
-		"fuzz", "probe", "investigate",
+		"fuzz", "probe", "probes", "investigate", "investigates",
+		"investigating", "investigation", "investigations", "audit", "audits",
+		"security", "vulnerability", "vulnerabilities", "dangerous",
+		"bug", "bugs", "exploit", "exploits", "harden", "hardening",
 	} {
 		if strings.Contains(normalized, " "+word+" ") {
 			return true
@@ -1708,6 +1737,9 @@ func diagnosticProbeRequired(objective string) bool {
 		" failing ", " failure ", " reproduce ", " reproduction ", " crash ",
 		" panics ", " panic ", " bottleneck ", " why does ", " why is ",
 		" debug ", " race ", " deadlock ", " hangs ", " stutters ",
+		" dangerous bug ", " dangerous bugs ", " potential bug ",
+		" potential bugs ", " security audit ", " security review ",
+		" vulnerability ", " vulnerabilities ", " exploit ", " exploits ",
 	} {
 		if strings.Contains(normalized, phrase) {
 			return true

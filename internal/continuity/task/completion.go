@@ -175,10 +175,12 @@ type CompletionEvidence struct {
 	Answered bool
 	// Role is the role that completed the work. Empty uses the live role.
 	Role workspace.Workspace
-	// VerificationLimitation is the control plane's observation that the
-	// workspace has no supported check command. Non-empty allows a mutation
-	// completion to record ObjectiveCompletedLimited when the change was
-	// observed and no check exists. It never substitutes for the change.
+	// VerificationLimitation is the control plane's stated evidence boundary:
+	// a mutation completion with no supported check command, or an
+	// informational completion whose verdict is a static candidate finding
+	// rather than an executed reproduction. Non-empty records
+	// ObjectiveCompletedLimited instead of PROVEN. It never substitutes for
+	// the requested evidence (a change or an answer).
 	VerificationLimitation string
 }
 
@@ -391,6 +393,12 @@ func (t Task) CompletionSummary() string {
 			limitation = t.Completion.Limitation
 		}
 		summary := "completed with limited verification — an observed change was recorded; " + limitation
+		if t.Contract != nil && t.Contract.Kind == contract.ObjectiveInformational {
+			// An informational completion has no change to verify; the
+			// limitation is a stated evidence boundary (for example a static
+			// SAFE/BUG candidate finding), not a missing check command.
+			summary = "completed with a stated limitation — " + limitation
+		}
 		if t.Completion != nil && len(t.Completion.EvidenceIDs) > 0 {
 			summary += " — evidence:" + strings.Join(t.Completion.EvidenceIDs, ",")
 		}
@@ -543,6 +551,13 @@ func (c *Controller) CompleteWithEvidence(in CompletionEvidence) (Task, error) {
 	case contract.ObjectiveInformational:
 		if !in.Answered {
 			return c.task.Clone(), fmt.Errorf("%w: the objective asked for an answer but none was recorded", ErrUnprovenCompletion)
+		}
+		if limitation := strings.TrimSpace(in.VerificationLimitation); limitation != "" {
+			// A stated limitation (for example a static-only SAFE/BUG
+			// candidate finding) is recorded so the objective reports limited
+			// completion instead of PROVEN. It never substitutes for the
+			// answer itself.
+			proof.Limitation = limitation
 		}
 	default:
 		return c.task.Clone(), fmt.Errorf("%w: unsupported contract kind %q", ErrUnprovenCompletion, c.task.Contract.Kind)

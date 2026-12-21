@@ -630,3 +630,59 @@ func names(tools []agent.Tool) []string {
 	}
 	return out
 }
+
+// A terminal verification wait closes the surface and asks for a report. The
+// loop's bounded re-verification continuation then sends the model a directive
+// to run the missing check, so the projection must reopen the evidence surface
+// for that correction request; a directive to run a tool that is not offered
+// cannot be followed. The reopened surface still comes from the task shape and
+// its authority.
+func TestVerificationStallCorrectionReopensTheCheckSurface(t *testing.T) {
+	shape := BuildShape(readContract("Update README.md."), ShapeParams{Authority: "build"})
+	projector := NewProjector(shape, NewEvidenceState(), RepositoryFacts{Go: true})
+	tools := workingTools()
+
+	turns := []agent.Turn{readTurnWindow("read-0", "README.md", "# original\n", 1, 1, 2)}
+	projector.Project(agent.ProjectionRequest{Turns: turns, Tools: tools})
+	turns = append(turns, mutationTurn("edit-1", "README.md"))
+	projector.Project(agent.ProjectionRequest{Turns: turns, Tools: tools})
+	var closed agent.ProjectionResult
+	for read := range MaxVerifyObservationTurns + 1 {
+		turns = append(turns, readTurnWindow(
+			"wait-"+itoa(read), "README.md", "# wait "+itoa(read)+"\n", read+1, 1, 100))
+		closed = projector.Project(agent.ProjectionRequest{Turns: turns, Tools: tools})
+		if closed.Report.Terminal {
+			break
+		}
+	}
+	if !closed.Report.Terminal {
+		t.Fatalf("the verification wait did not reach its terminal bound: %+v", closed.Report)
+	}
+	if len(closed.Tools) != 0 {
+		t.Fatalf("terminal verification wait still offered %v", names(closed.Tools))
+	}
+
+	corrected := projector.Project(agent.ProjectionRequest{
+		Turns: turns, Tools: tools, Correcting: true, CorrectionBudget: 4,
+	})
+	if corrected.Report.Terminal {
+		t.Fatalf("verification correction stayed terminal: %s", corrected.Report.StopReason)
+	}
+	if corrected.Report.Conclusion != nil {
+		t.Fatalf("verification correction kept a terminal conclusion: %+v", corrected.Report.Conclusion)
+	}
+	offered := map[string]bool{}
+	for _, tool := range corrected.Tools {
+		offered[tool.Name()] = true
+	}
+	if !offered["check"] || !offered["edit"] {
+		t.Fatalf("verification correction offered %v, want the missing check and change surface", names(corrected.Tools))
+	}
+	runtime := strings.Join(corrected.Runtime, "\n")
+	if strings.Contains(runtime, "No tool is available") || strings.Contains(runtime, "no tool is available") {
+		t.Fatalf("verification correction runtime still claims no tool is available:\n%s", runtime)
+	}
+	if !strings.Contains(runtime, "Available actions:") {
+		t.Fatalf("verification correction runtime did not name the reopened surface:\n%s", runtime)
+	}
+}

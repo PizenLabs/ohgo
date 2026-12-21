@@ -1785,9 +1785,11 @@ func TestInvestigationConclusionClosesTheVerdictBoundary(t *testing.T) {
 	}
 }
 
-// After the only missing requirement is the conclusion, repeated reads are not
-// progress. The semantic circuit breaker stops before the model-turn grant.
-func TestConclusionRequirementStopsRepeatedReads(t *testing.T) {
+// After the only missing requirement is the conclusion, repeated observations
+// that add no evidence exhaust the bounded observation window. The window
+// forces conclude and keeps the tool offered; it must not withdraw the only
+// action that satisfies the requirement.
+func TestConclusionRequirementForcesConcludeWithoutWithdrawingIt(t *testing.T) {
 	shape := BuildShape(contract.IntentContract{
 		Kind:      contract.ObjectiveInformational,
 		Objective: "Investigate the order flow and conclude one of SAFE, BUG, or UNRESOLVED.",
@@ -1808,17 +1810,97 @@ func TestConclusionRequirementStopsRepeatedReads(t *testing.T) {
 	var turns []agent.Turn
 	request(turns)
 	var projected agent.ProjectionResult
-	// The first read establishes the repository requirement; the conclusion
-	// window allows a bounded number of further reads, then closes.
 	for i := 0; i <= MaxConclusionObservationTurns; i++ {
 		turns = append(turns, readTurn("read-"+itoa(i), "checkout.go", "package checkout\n\nfunc Place() {}"))
 		projected = request(turns)
 	}
-	if !projected.Report.Terminal || len(projected.Tools) != 0 {
-		t.Fatalf("repeated reads did not stop at the conclusion boundary: %+v", projected.Report)
+	if projected.ToolChoice.ToolName != "conclude" {
+		t.Fatalf("tool choice = %+v, want the conclude tool", projected.ToolChoice)
 	}
-	if !strings.Contains(projected.Report.StopReason, "no meaningful task progress") {
-		t.Fatalf("stop reason = %q", projected.Report.StopReason)
+	if len(projected.Tools) != 1 || projected.Tools[0].Name() != "conclude" {
+		t.Fatalf("tools = %v, want only the conclude tool at the exhausted window", toolNames(projected.Tools))
+	}
+	if projected.Report.Terminal {
+		t.Fatalf("the exhausted conclusion window became terminal before the verdict: %+v", projected.Report)
+	}
+	if projected.Report.AnswerEligible {
+		t.Fatalf("the exhausted conclusion window opened the answer boundary: %+v", projected.Report)
+	}
+}
+
+// Evidence-bearing reads and probes reset the observation window. A deep
+// investigation must keep read/grep/bash available instead of being forced to
+// conclude after an arbitrary count of useful turns.
+func TestEvidenceProgressKeepsInvestigationToolsAvailable(t *testing.T) {
+	shape := BuildShape(contract.IntentContract{
+		Kind:      contract.ObjectiveInformational,
+		Objective: "Investigate the order flow and conclude SAFE, BUG, or UNRESOLVED.",
+	}, ShapeParams{Authority: "fuzz", Intent: "investigate", Facts: RepositoryFacts{Go: true}})
+	shape.Budget = BudgetShape{MaxTurns: 80}
+	projector := NewProjector(shape, NewEvidenceState(), RepositoryFacts{Go: true})
+	tools := []agent.Tool{
+		testTool{name: "read", tier: agent.TierRead},
+		testTool{name: "grep", tier: agent.TierRead},
+		testTool{name: "bash", tier: agent.TierExec, classes: []agent.ActionClass{agent.ActionExecute, agent.ActionMutate}},
+		testTool{name: "conclude", tier: agent.TierRead},
+	}
+	request := func(turns []agent.Turn) agent.ProjectionResult {
+		return projector.Project(agent.ProjectionRequest{
+			Messages: []agent.Message{agent.UserMessage{Text: shape.Objective}},
+			Turns:    turns,
+			Tools:    tools,
+			System:   []ai.SystemPromptBlock{{Text: "base"}},
+		})
+	}
+	var turns []agent.Turn
+	for i := 0; i < MaxConclusionObservationTurns+6; i++ {
+		path := "checkout" + itoa(i) + ".go"
+		body := "package checkout\n\n// observation " + itoa(i) + "\nfunc Place() {}\n"
+		turns = append(turns, readTurn("read-"+itoa(i), path, body))
+		projected := request(turns)
+		if projected.ToolChoice.ToolName != "" {
+			t.Fatalf("after %d evidence turns the runtime forced %q", i+1, projected.ToolChoice.ToolName)
+		}
+		offered := toolNames(projected.Tools)
+		for _, want := range []string{"read", "grep", "bash", "conclude"} {
+			if toolNamed(projected.Tools, want) == nil {
+				t.Fatalf("after %d evidence turns tools = %v, want %q still offered", i+1, offered, want)
+			}
+		}
+	}
+}
+
+// A finished probe (including a failing one) is progress in a read-only
+// investigation, not an unproductive observation.
+func TestInvestigationProbeAdvancesTheConclusionWindow(t *testing.T) {
+	shape := BuildShape(contract.IntentContract{
+		Kind:      contract.ObjectiveInformational,
+		Objective: "Investigate the order flow and conclude SAFE, BUG, or UNRESOLVED.",
+	}, ShapeParams{Authority: "fuzz", Intent: "investigate", Facts: RepositoryFacts{Go: true}})
+	projector := NewProjector(shape, NewEvidenceState(), RepositoryFacts{Go: true})
+	tools := []agent.Tool{
+		testTool{name: "bash", tier: agent.TierExec, classes: []agent.ActionClass{agent.ActionExecute, agent.ActionMutate}},
+		testTool{name: "conclude", tier: agent.TierRead},
+	}
+	probe := agent.Turn{Results: []agent.ToolOutcome{{
+		CallID: "bash-1", ToolName: "bash", Args: map[string]any{"command": "go test ./..."},
+		Result: agent.Result{
+			Text: "FAIL\tfzf/src\t0.2s", IsError: true, Executes: true, Finished: true,
+			FailureClass: "tool_command_failed",
+			Details:      map[string]any{"command": "go test ./...", "exitCode": 1},
+		},
+	}}}
+	projected := projector.Project(agent.ProjectionRequest{
+		Messages: []agent.Message{agent.UserMessage{Text: shape.Objective}},
+		Turns:    []agent.Turn{probe},
+		Tools:    tools,
+		System:   []ai.SystemPromptBlock{{Text: "base"}},
+	})
+	if projected.ToolChoice.ToolName != "" {
+		t.Fatalf("a finished probe was forced to conclude: %+v", projected.ToolChoice)
+	}
+	if len(projected.Tools) != 2 {
+		t.Fatalf("tools = %v, want bash and conclude after a probe", toolNames(projected.Tools))
 	}
 }
 
@@ -1844,9 +1926,10 @@ func TestConclusionWindowForcesTheConcludeTool(t *testing.T) {
 	}
 	var turns []agent.Turn
 	turns = append(turns, readTurn("read-0", "checkout.go", "package checkout\n\nfunc Place() {}"))
+	turns = append(turns, readTurn("read-1", "checkout2.go", "package checkout"))
 	projected := request(turns)
-	for i := 1; i < MaxConclusionObservationTurns; i++ {
-		turns = append(turns, readTurn("read-"+itoa(i), "checkout"+itoa(i)+".go", "package checkout"))
+	for i := 0; i < MaxConclusionObservationTurns+2 && projected.ToolChoice.ToolName != "conclude"; i++ {
+		turns = append(turns, readTurn("read-repeat-"+itoa(i), "checkout.go", "package checkout\n\nfunc Place() {}"))
 		projected = request(turns)
 	}
 	if projected.ToolChoice.ToolName != "conclude" {

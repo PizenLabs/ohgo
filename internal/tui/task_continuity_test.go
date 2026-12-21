@@ -189,10 +189,11 @@ func TestMatchingIntentStartsANewTaskAfterReview(t *testing.T) {
 	if candidate, _, matched := program.taskContinuationFor(objective, string(workspace.Build)); matched {
 		t.Fatalf("a needs-review task owned the repeated objective: %+v", candidate)
 	}
-	// The reviewed task is still identified, so the user is told why the
-	// prompt did not continue it.
-	if reviewed, ok := program.reviewedTaskCandidate(objective, string(workspace.Build)); !ok || reviewed.ID != created.ID {
-		t.Fatalf("reviewed candidate = %+v matched=%v, want task %s", reviewed, ok, created.ID)
+	// A review restored from another process is not this session's parked
+	// decision. It stays resumable, but repeating the objective starts a fresh
+	// task without cross-session notice noise.
+	if reviewed, ok := program.reviewedTaskCandidate(objective, string(workspace.Build)); ok {
+		t.Fatalf("cross-session reviewed candidate = %+v, want no notice", reviewed)
 	}
 
 	program.runTurn(objective)
@@ -211,8 +212,8 @@ func TestMatchingIntentStartsANewTaskAfterReview(t *testing.T) {
 				noticed = true
 			}
 		default:
-			if !noticed {
-				t.Fatal("the prompt did not explain why the reviewed task was left")
+			if noticed {
+				t.Fatal("a cross-session review produced repeated-objective notice noise")
 			}
 			goto checked
 		}

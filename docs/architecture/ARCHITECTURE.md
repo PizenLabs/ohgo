@@ -381,7 +381,7 @@ refuses an enabled compaction with neither seam. The projection is supplied by
 the control/continuity plane (`cognition.CompactionProjection`), validated
 before use, includes the accepted `EvidenceState` summaries even when task
 orientation blocks are present, and never includes model prose. The default
-compaction threshold is capped by `MaxContextTokens` (32,768 tokens) so a
+compaction threshold is capped by `MaxContextTokens` (131,072 tokens) so a
 large-window model compacts accepted evidence on a bounded working set instead
 of replaying the full transcript until a percentage of its window fills it.
 Replaced tool output is addressable through the `recall` tool. The full
@@ -874,10 +874,13 @@ user's request before execution and the evidence the runtime observed.
   the contract records `ExecutionRuntime`, and completion requires the runtime
   itself to be observed. A finished environment probe such as
   `node -v && npm -v` is real execution, but it is not the requested execution,
-  so it cannot prove the objective. The only accepted observation is the
-  `Runtime` evidence a successful `verify` plan reports: the service reached
-  readiness, at least one check passed against it while it was alive, and it
-  did not exit mid-verification. An informational objective needs non-empty
+  so it cannot prove the objective. A service-execution signal requires a
+  runtime object or an explicit service phrase; a one-shot check command inside
+  an investigation (`run go test ./...`) is a probe, so it keeps the contract
+  informational and preserves the conclusion requirement. The only accepted
+  observation is the `Runtime` evidence a successful `verify` plan reports: the
+  service reached readiness, at least one check passed against it while it was
+  alive, and it did not exit mid-verification. An informational objective needs non-empty
   visible assistant text in the final turn that passes the claim/evidence
   audit; empty or whitespace text is
   `NEEDS_REVIEW`. The evidence-integrity, claim-scope, and claim-audit rules are
@@ -977,8 +980,11 @@ the model said. Two properties keep the loop honest and small:
   plane's evidence gap is non-empty, the loop keeps the evidence surface open
   for one corrective turn instead of forcing prose the completion review will
   withhold; the `conclude` result names the same gap and the next projection
-  repeats the concrete next observation. A second terminal conclusion answers
-  under the ordinary publication review, so this cannot loop.
+  repeats the concrete next observation. Once a terminal conclusion opens the
+  answer boundary, `conclude` leaves the offered surface; a stale repeat is
+  refused as no-progress. A SAFE/BUG verdict recorded without observed
+  execution or reproduction is a candidate finding (static, unverified) and
+  completes with a stated limitation, not `PROVEN`.
 - **A coordinate and a concept are different claims.** A slash compound is not
   a filesystem path by itself. A token with a file extension, a following path
   noun ("directory", "file"), a direct path verb/preposition, or backticks is a
