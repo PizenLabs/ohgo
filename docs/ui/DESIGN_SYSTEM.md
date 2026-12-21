@@ -209,14 +209,19 @@ calibration guard, not a claim of full terminal-theme conformance.
   count and duration stay `TextMuted`, so the row has one structural anchor
   without becoming a status claim.
 - A `needs review` task row and its reason use `Warning`: a human decision is
-  pending, and the row must not hide among muted telemetry. The turn's terminal
+  pending, and the row must not hide among muted telemetry. The task block
+  reports its own measured token usage (`task tokens: ↑… · ↓…`) separately from
+  the footer's cumulative session counters, so a multi-task session cannot make
+  one task look like it spent the whole session. The turn's terminal
   review footer is the same `Warning` amber on its status row, then drops to
   muted evidence so the pending decision stays scannable without becoming an
   alert.
 - Every settled turn closes with exactly one terminal footer: `✓ verified` plus
   deterministic telemetry for a clean turn (muted cyan `Footer` token, one row,
-  ellipsis on overflow), or `○ cancelled · turn interrupted by user` (one row,
-  ellipsis on overflow). A review closes with a handoff card: an amber `⚠
+  ellipsis on overflow), or `✓ grounded · … static analysis …` for an ASK turn
+  whose authority could not execute (the citation audit passed, not a runtime
+  check), or `○ cancelled · turn interrupted by user` (one row, ellipsis on
+  overflow). A review closes with a handoff card: an amber `⚠
   Paused — …` headline explains the boundary in natural language, a muted
   progress line names the observed reads/checks/edits, and a high-contrast
   `Next:` line names the recovery path (`/task resume <id>` or `/retry`, then
