@@ -18,9 +18,13 @@ import (
 // DefaultMaxContextTokens caps the automatic compaction threshold for models
 // with very large windows. Waiting for a percentage of a 1M-token window can
 // carry a short task to hundreds of thousands of tokens; the cap makes
-// accepted evidence compact on a bounded working set instead. Zero disables
-// the cap.
-const DefaultMaxContextTokens = 32 * 1024
+// accepted evidence compact on a bounded working set instead. It must leave
+// real conversation room above the fixed request overhead (system prompt,
+// tool schemas, task state and the completion reserve): 32KiB left roughly
+// 14KiB of history on a full coding tool set, so a normal read of a mature
+// repository compacted after every few tool calls and the model re-read the
+// same files. Zero disables the cap.
+const DefaultMaxContextTokens = 128 * 1024
 
 // Compaction settings.
 //

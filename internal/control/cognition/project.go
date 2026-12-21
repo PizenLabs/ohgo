@@ -929,10 +929,21 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// surface for this one request, so the runtime block must describe the
 	// same tools. A terminal or missing-capability verdict is not overridden;
 	// no call could close it, and the loop keeps the surface closed.
+	//
+	// The verification stall is the exception the loop's bounded re-verification
+	// continuation exists for: it asks the model to run the check that the
+	// changed target is still missing. Withholding every tool made that
+	// directive impossible to follow, so the model could only repeat prose.
+	// Reopening the same evidence surface for the bounded correction (still
+	// filtered through the task shape and authority) is the recovery action,
+	// not a widening of authority.
 	correcting := false
 	correctionSpent := false
+	reopenStalledVerification := req.Correcting && len(gaps) == 0 &&
+		suff.Kind == BlockVerificationStalled && req.CorrectionBudget > 0
 	if req.Correcting && len(gaps) == 0 &&
-		suff.Kind != BlockCapabilityFailure && suff.Kind != BlockProgressStalled && suff.Kind != BlockActionRefused && suff.Kind != BlockVerificationStalled {
+		(reopenStalledVerification || (suff.Kind != BlockCapabilityFailure && suff.Kind != BlockProgressStalled &&
+			suff.Kind != BlockActionRefused && suff.Kind != BlockVerificationStalled)) {
 		if req.CorrectionBudget <= 0 {
 			// The allowance belongs to the answer lifecycle. Once it is spent,
 			// the loop refuses every non-terminal call, so offering the
@@ -951,6 +962,15 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 				candidates.AnswerOnly = false
 				suff.Next = nil
 				correcting = true
+				if reopenStalledVerification {
+					// The correction is the verification wait's bounded recovery,
+					// not another terminal report. Keep the obligation visible to
+					// the model while the reopened check surface is available.
+					suff.State = Insufficient
+					suff.Stage = StageVerify
+					suff.Kind = BlockNone
+					suff.Conclusion = nil
+				}
 			}
 		}
 	}

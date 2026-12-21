@@ -224,6 +224,14 @@ var (
 	boundedObservationPattern = regexp.MustCompile(
 		`(?i)\b(?:surfaced|found|detected|observed|seen|encountered|reported)\b[^.\n]{0,80}\b(?:in|during|from|by)\s+(?:the\s+|this\s+)?(?:probes?|pass|scan|search|listing|observations?|run|investigation)\b`)
 
+	// boundedObservedPattern reports a negative existence statement phrased
+	// as what this run observed ("no new tests were observed"). Observation
+	// verbs make it a limitation of the inspected evidence, not a claim that
+	// the subject cannot exist; a global scope still vetoes the exemption in
+	// boundedNegativeReport.
+	boundedObservedPattern = regexp.MustCompile(
+		`(?i)\bno\s+[^.,\n]{0,100}?\b(?:was|were)\s+(?:observed|seen)\b`)
+
 	// boundedRunPattern reports that a check did not run. That is a fact
 	// about the run, not a repository absence. The negator distributes over a
 	// coordinated subject list ("no tests, server, or binary were executed");
@@ -1283,6 +1291,7 @@ func boundedNegativeReport(sentence string) bool {
 		}
 	}
 	return boundedObservationPattern.MatchString(lower) ||
+		boundedObservedPattern.MatchString(lower) ||
 		boundedRunPattern.MatchString(lower) ||
 		boundedScopePattern.MatchString(lower) ||
 		boundedUnqueriedPattern.MatchString(lower) ||

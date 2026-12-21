@@ -148,3 +148,18 @@ func TestEvidenceGapIsNotANegativeRepositoryClaim(t *testing.T) {
 		t.Fatalf("claims = %+v, want the evidence gap excluded", claims)
 	}
 }
+
+// A truthful limitation phrased as what the run observed is not a claim that
+// the subject cannot exist. "No new tests ... were observed" must not be
+// refused as an unsupported absence conclusion; a repository-scoped statement
+// remains an absence claim.
+func TestObservedNegativeReportIsNotARepositoryAbsence(t *testing.T) {
+	answer := "Incomplete — verification missing. - No new tests covering the key name or Kitty sequence were observed"
+	if claims := negativeClaims(answer); len(claims) != 0 {
+		t.Fatalf("claims = %+v, want the observation limitation excluded", claims)
+	}
+	claims := negativeClaims("No tests covering the feature exist anywhere in the repository.")
+	if len(claims) == 0 {
+		t.Fatal("repository-scoped absence was swallowed by the observation exemption")
+	}
+}
