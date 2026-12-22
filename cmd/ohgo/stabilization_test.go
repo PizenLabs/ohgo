@@ -28,7 +28,7 @@ func TestDoctorReportsAllChecks(t *testing.T) {
 	want := []string{
 		"workdir", "config", "sessions",
 		"catalog", "endpoints", "model", "credentials", "endpoint",
-		"structural", "grep", "semantic", "runtime", "tools", "external",
+		"structural", "grep", "semantic", "runtime", "tools", "external", "mcp",
 	}
 	if len(reports) != len(want) {
 		t.Fatalf("checks = %d, want %d", len(reports), len(want))
@@ -63,7 +63,7 @@ func TestDoctorReportsAllChecks(t *testing.T) {
 			if rep.Status != doctorStatusOK && rep.Status != doctorStatusFallback && rep.Status != doctorStatusOptional {
 				t.Errorf("optional check %q status = %q", rep.Name, rep.Status)
 			}
-		case "runtime", "endpoints", "external":
+		case "runtime", "endpoints", "external", "mcp":
 			if rep.Status != doctorStatusOptional && rep.Status != doctorStatusOK {
 				t.Errorf("optional check %q status = %q", rep.Name, rep.Status)
 			}

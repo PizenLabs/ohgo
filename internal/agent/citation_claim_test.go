@@ -66,22 +66,35 @@ func TestCitedPathWithSourceReadCompletes(t *testing.T) {
 	}
 }
 
-// Only an explicit citation form is audited. A route table, a directory, or a
-// path mentioned in prose stays out of the review: those are inventory
-// statements, and forcing them to be read would turn every survey answer into
-// a review.
+// A route table, a directory, or a path mentioned in prose stays out of the
+// review when the sentence makes no content claim about it: those are
+// inventory statements, and forcing them to be read would turn every survey
+// answer into a review. A sentence that asserts where behavior lives ("search
+// lives in lib/search.ts") is not an inventory statement — a listing cannot
+// establish it — so it now needs the file, citation form or not.
 func TestProsePathMentionIsNotACitation(t *testing.T) {
 	turns := []Turn{{Results: []ToolOutcome{
 		claimListing(".", "app/\ncomponents/\nlib/\npackage.json\n"),
 		claimRead("package.json", `{"dependencies":{"next":"16.2.4"}}`, 92),
 		claimRead("app/page.tsx", "export default function Page() { return null }\n", 14),
 	}}}
-	answer := strings.Join([]string{
-		"Routes: / (app/page.tsx), /posts/[slug], and /info.",
-		"Search lives in lib/search.ts and state in store/ui.ts.",
-	}, "\n\n")
-	if issues := AssessGrounding(claimContract(), turns, answer).Issues; len(issues) != 0 {
-		t.Fatalf("prose mentions were treated as citations: %+v", issues)
+	routes := "Routes: / (app/page.tsx), /posts/[slug], and /info."
+	if issues := AssessGrounding(claimContract(), turns, routes).Issues; len(issues) != 0 {
+		t.Fatalf("inventory prose mentions were treated as citations: %+v", issues)
+	}
+
+	// A behavior-location claim needs the file even without the citation form.
+	located := "Search lives in lib/search.ts."
+	if issues := AssessGrounding(claimContract(), turns, located).Issues; len(issues) == 0 {
+		t.Fatal("a behavior-location claim about an unopened path passed")
+	}
+	opened := []Turn{{Results: append(turns[0].Results, ToolOutcome{
+		ToolName: "read",
+		Args:     map[string]any{"path": "lib/search.ts"},
+		Result:   Result{Text: "export function search() {}\n"},
+	})}}
+	if issues := AssessGrounding(claimContract(), opened, located).Issues; len(issues) != 0 {
+		t.Fatalf("an opened file did not support the location claim: %+v", issues)
 	}
 }
 
@@ -204,5 +217,130 @@ func TestListingSupportsExistenceCitation(t *testing.T) {
 				t.Fatalf("listing-backed existence claim %q was reviewed: %+v", tc.sentence, issue)
 			}
 		})
+	}
+}
+
+// The structural index binds a callee to its declaration coordinate from real
+// source. Treating that edge as "the file was never opened" forced the model
+// to re-read evidence the run already held (session 3069: MatchItem ->
+// buildResult at src/result.go:32 was bound by a refs call and still audited
+// as an unopened citation).
+func TestStructuralEdgeSupportsCitation(t *testing.T) {
+	refs := []Turn{{Results: []ToolOutcome{{
+		ToolName: "refs",
+		Args:     map[string]any{"query": "callees Pattern.MatchItem"},
+		Result: Result{
+			Text: "status: ok\nedges:\n" +
+				"  - caller: MatchItem\n    caller_path: src/pattern.go\n    caller_line: 429\n" +
+				"    callee: buildResult\n    callee_path: src/result.go\n    callee_line: 32\n" +
+				"    call: src/pattern.go:432:9\n    certainty: static\n",
+		},
+	}}}}
+	sentence := "MatchItem delegates the match to buildResult (src/result.go:32)."
+	if issue := citationClaimIssue(sentence, refs); issue != nil {
+		t.Fatalf("a statically bound callee edge was treated as an unopened citation: %+v", issue)
+	}
+
+	// The same output naming the path without a line binding is a name, not
+	// content.
+	nameOnly := []Turn{{Results: []ToolOutcome{{
+		ToolName: "refs",
+		Result:   Result{Text: "module: example.com/repo\nreferences:\n  - path: src/result.go\n"},
+	}}}}
+	if issue := citationClaimIssue(sentence, nameOnly); issue == nil {
+		t.Fatal("a path named without a line binding supported a content citation")
+	}
+}
+
+// The repository's grouped grep renderer puts the path on a header line and
+// the matched lines underneath. The audit's earlier single-line parser never
+// saw those matches, so a grep-backed citation was flagged as unopened even
+// though the matched lines were in the run.
+func TestGroupedGrepSupportsCitation(t *testing.T) {
+	grep := []Turn{{Results: []ToolOutcome{{
+		ToolName: "grep",
+		Result: Result{
+			Text: "src/options.go:\n" +
+				"  744: DefaultFuzzyAlgo = algo.FuzzyMatchV2\n" +
+				"  960: return algo.FuzzyMatchV1\n" +
+				"  962: return algo.FuzzyMatchV2\n",
+		},
+	}}}}
+	sentence := "The default algorithm is FuzzyMatchV2 (src/options.go:744)."
+	if issue := citationClaimIssue(sentence, grep); issue != nil {
+		t.Fatalf("a grouped grep observation was treated as an unopened citation: %+v", issue)
+	}
+
+	// A line bound outside the cited window is not evidence for it.
+	outside := "The default algorithm is FuzzyMatchV2 (src/options.go:100-110)."
+	if issue := citationClaimIssue(outside, grep); issue == nil {
+		t.Fatal("a grouped grep match outside the cited window supported the citation")
+	}
+}
+
+// Recognition is content-based: any observation carrying an exact path:line
+// coordinate counts, whatever tool produced it.
+func TestInlineCoordinateFromAnyToolSupportsCitation(t *testing.T) {
+	structure := []Turn{{Results: []ToolOutcome{{
+		ToolName: "structure",
+		Result:   Result{Text: "src/result.go:32: func buildResult(item *Item, offset Offset, bonus int) Result\n"},
+	}}}}
+	if issue := citationClaimIssue("The match result is built at (src/result.go:32).", structure); issue != nil {
+		t.Fatalf("an exact coordinate was treated as an unopened citation: %+v", issue)
+	}
+
+	// A longer path containing the cited name is not the cited path.
+	prefix := []Turn{{Results: []ToolOutcome{{
+		ToolName: "grep",
+		Result:   Result{Text: "src/myresult.go:32: func other() {}\n"},
+	}}}}
+	if issue := citationClaimIssue("The match result is built at (src/result.go:32).", prefix); issue == nil {
+		t.Fatal("a longer path's coordinate supported a citation of a different path")
+	}
+}
+
+// The plan preflight and the prose audit must judge the same claim the same
+// way. Session 3084's plan claimed "src/pattern.go defines Pattern.Match at
+// lines 343-361" (accepted, symbols-backed), then the prose presented the same
+// path as observed behavior and was refused. The citation rule now keys on the
+// sentence's substance — a content predicate about the path — not on whether
+// the model happened to wrap the path in parentheses, so both audits agree and
+// the plan refuses the claim before any prose is written.
+func TestCitationSubstanceNotFormatting(t *testing.T) {
+	// A bare mention with a content predicate is evidence-pointing: the plan
+	// claim and the parenthesized prose form get the same refusal.
+	claim := "src/pattern.go defines Pattern.Match at lines 343-361."
+	if issue := citationClaimIssue(claim, nil); issue == nil {
+		t.Fatal("a bare content claim about an unopened path was accepted")
+	}
+	prose := "`Pattern.Match` in `src/pattern.go:343-361` calls `matchChunk` at line 355."
+	if issue := citationClaimIssue(prose, nil); issue == nil {
+		t.Fatal("a bare behavior mention of an unopened path was accepted")
+	}
+	if issue := citationClaimIssue("`Pattern.Match` in (`src/pattern.go:343-361`) does bitmap cache `Lookup`/`Search`.", nil); issue == nil {
+		t.Fatal("the parenthesized form of the same behavior mention was accepted")
+	}
+
+	// The claim is satisfied by an opened file.
+	opened := []Turn{{Results: []ToolOutcome{{
+		ToolName: "read",
+		Args:     map[string]any{"path": "src/pattern.go"},
+		Result:   Result{Text: "343\tfunc (p *Pattern) Match"},
+	}}}}
+	if issue := citationClaimIssue(claim, opened); issue != nil {
+		t.Fatalf("an opened file did not support the content claim: %+v", issue)
+	}
+
+	// Honest capability reports, headings, and inventories carry no content
+	// predicate about the path and stay exempt.
+	exempt := []string{
+		"The symbols capability returned exact line ranges for Pattern.Match in src/pattern.go.",
+		"### `src/pattern.go`",
+		"The src inventory lists matcher.go, result.go, chunklist.go, and pattern.go.",
+	}
+	for _, s := range exempt {
+		if issue := citationClaimIssue(s, nil); issue != nil {
+			t.Fatalf("a non-content path mention %q was forced into a review: %+v", s, issue)
+		}
 	}
 }

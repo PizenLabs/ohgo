@@ -731,6 +731,33 @@ func TestAnswerPlanStringClaimsAreOneEntryUnlessEncoded(t *testing.T) {
 	}
 }
 
+// An oversize claim is the recurring preflight failure. The bound is owned by
+// the parser, and its refusal must name the entry and its size: a generic
+// "entry is too long" made the model's blind retry miss again and burned both
+// argument attempts (sessions 3075 and 3077).
+func TestAnswerPlanOversizeClaimErrorIsActionable(t *testing.T) {
+	long := strings.Repeat("The pattern builder forwards the options and builds the cache key for every query. ", 8)
+	_, err := agent.ParseAnswerPlan(map[string]any{"claims": []any{"Short claim.", long}})
+	if err == nil {
+		t.Fatal("an oversize claim was accepted")
+	}
+	for _, want := range []string{"claims[1]", "bytes (limit 600)", "split"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("oversize claim error %q does not name %q", err, want)
+		}
+	}
+
+	// A count overflow names how many entries arrived, so the retry can merge.
+	tooMany := make([]any, 13)
+	for i := range tooMany {
+		tooMany[i] = "Claim."
+	}
+	_, err = agent.ParseAnswerPlan(map[string]any{"claims": tooMany})
+	if err == nil || !strings.Contains(err.Error(), "13 were sent") {
+		t.Fatalf("count overflow error = %v", err)
+	}
+}
+
 // A schema-invalid plan call is a control-wire failure, not an evidence
 // refusal. After a bounded number of malformed calls the preflight must close
 // so the claim-audited answer can proceed instead of pausing on no progress.
@@ -783,5 +810,54 @@ func TestMalformedAnswerPlanArgumentsDoNotStallTheAnswer(t *testing.T) {
 	}
 	if count := int(requests.Load()); count != 3 {
 		t.Fatalf("requests = %d, want two invalid plans and one answer", count)
+	}
+}
+
+// Session 3084's plan claimed symbol declarations from listings alone ("defines
+// X at lines 343-361") and was accepted; the final prose then presented the
+// same paths as observed behavior and was withheld. The plan preflight runs the
+// same citation audit the prose gets, so a plan whose claims name unopened
+// paths as their evidence is refused while the action surface can still buy the
+// reads.
+func TestAnswerPlanRefusesUnopenedPathContentClaims(t *testing.T) {
+	symbols := []agent.Turn{{Results: []agent.ToolOutcome{{
+		ToolName: "symbols",
+		Args:     map[string]any{"path": "src/pattern.go"},
+		Result:   agent.Result{Text: "path: src/pattern.go\nsymbol: Match\nstart_line: 343\nend_line: 361\n"},
+	}}}}
+	// The claim audit runs under the grounding the request contract installs;
+	// a nil grounding short-circuits the assessment.
+	intent := contract.IntentContract{
+		Kind:      contract.ObjectiveInformational,
+		Grounding: &contract.IntentGrounding{},
+	}
+	plan := agent.AnswerPlan{
+		Claims: []string{
+			"src/pattern.go defines Pattern.Match at lines 343-361.",
+			"The symbols capability returned exact line ranges for Pattern.Match in src/pattern.go.",
+		},
+	}
+	issues := agent.ReviewAnswerPlan(intent, symbols, plan, agent.EvidenceProvenance{})
+	if len(issues) == 0 {
+		t.Fatal("a plan whose content claim rests on an unopened path was accepted")
+	}
+	found := false
+	for _, issue := range issues {
+		if issue.Code == "unsupported_source_citation" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("refusal = %+v, want the unsupported_source_citation claim", issues)
+	}
+
+	// The same plan passes once the run opened the cited file.
+	opened := []agent.Turn{{Results: append(symbols[0].Results, agent.ToolOutcome{
+		ToolName: "read",
+		Args:     map[string]any{"path": "src/pattern.go"},
+		Result:   agent.Result{Text: "343\tfunc (p *Pattern) Match"},
+	})}}
+	if issues := agent.ReviewAnswerPlan(intent, opened, plan, agent.EvidenceProvenance{}); len(issues) > 0 {
+		t.Fatalf("an opened file did not satisfy the plan: %+v", issues)
 	}
 }

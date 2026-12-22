@@ -105,11 +105,17 @@ var (
 	// a behavioral claim even when the verb is only "uses". "Redis caching" is
 	// not the same claim as "the stack includes Redis".
 	dependencyBehaviorPattern = regexp.MustCompile(
-		`(?i)\b(?:cach(?:e|es|ed|ing)|publish(?:es|ed|ing)?|consum(?:e|es|ed|ing)|subscrib(?:e|es|ed|ing)|quer(?:y|ies|ied)|connect(?:s|ed|ing)?|validat(?:e|es|ed|ing)|persist(?:s|ed|ing)?|writ(?:e|es|ten|ing)|stor(?:e|es|ed|ing)|read(?:s|ing)?|send(?:s|ing)?|produc(?:e|es|ed|ing))\b`)
+		`(?i)\b(?:cach(?:e|es|ed|ing)|publish(?:es|ed|ing)?|consum(?:e|es|ed|ing)|subscrib(?:e|es|ed|ing)|quer(?:y|ies|ied)|connect(?:s|ed|ing)?|validat(?:e|es|ed|ing)|persist(?:s|ed|ing)?|writ(?:e|es|ing)|written\s+(?:to|into|back|through|by)\b|stor(?:e|es|ed|ing)|read(?:s|ing)?|send(?:s|ing)?|produc(?:e|es|ed|ing))\b`)
 	// dependencyNegativePattern reports an absence form. It is handled by the
 	// concept-absence audit, not by the positive use ladder.
 	dependencyNegativePattern = regexp.MustCompile(
 		`(?i)\b(?:does|do|did)\s+not\s+(?:use|import|include|support)|(?:is|are|was|were)\s+not\s+(?:used|imported|implemented)|unused\b`)
+	// dependencyWithLeadPattern treats "with a React web UI" as a declaration
+	// claim about the stack. The dependency-mention clause proves the
+	// relationship; an unrelated "written in Go" clause cannot make it an
+	// operational write claim.
+	dependencyWithLeadPattern = regexp.MustCompile(
+		`(?i)\bwith(?:\s+(?:a|an|the))*\s*$`)
 )
 
 // dependencyClaimIssues returns every unsupported dependency-strength claim in
@@ -118,7 +124,6 @@ func dependencyClaimIssues(sentence string, turns []Turn) []claimIssue {
 	if dependencyNegativePattern.MatchString(sentence) || speculationPattern.MatchString(sentence) {
 		return nil
 	}
-	lower := strings.ToLower(sentence)
 	var out []claimIssue
 	for _, spec := range dependencyVocabulary {
 		index := dependencyMentionIndex(sentence, spec)
@@ -147,11 +152,14 @@ func dependencyClaimIssues(sentence string, turns []Turn) []claimIssue {
 		}
 		out = append(out, claimIssue{Code: "unsupported_dependency_claim", Detail: detail})
 	}
-	if len(out) == 0 && dependencyBehaviorPattern.MatchString(lower) {
+	if len(out) == 0 {
 		// "Redis caching" is a use claim even when the verb is a noun phrase.
+		// The behavior noun must share the dependency's clause: "written in
+		// Go" describes the project and cannot turn "with a React web UI" into
+		// a Redis-style operational write claim.
 		for _, spec := range dependencyVocabulary {
 			index := dependencyMentionIndex(sentence, spec)
-			if index < 0 {
+			if index < 0 || !dependencyBehaviorPattern.MatchString(strings.ToLower(dependencySentenceClause(sentence, index))) {
 				continue
 			}
 			subject := dependencySubject(sentence, index, spec)
@@ -175,14 +183,7 @@ func dependencyClaimIssues(sentence string, turns []Turn) []claimIssue {
 // describes behavior elsewhere is several claims; the mention alone must not
 // inherit a verb from another clause.
 func dependencyVerbInClause(sentence string, mention int) bool {
-	start := mention
-	for start > 0 && !strings.ContainsRune(";:,\n", rune(sentence[start-1])) {
-		start--
-	}
-	end := mention
-	for end < len(sentence) && !strings.ContainsRune(";:,\n", rune(sentence[end])) {
-		end++
-	}
+	start, end := dependencyClauseBounds(sentence, mention)
 	clause := strings.ToLower(sentence[start:end])
 	for _, set := range []*regexp.Regexp{
 		dependencyDeclaredVerbPattern,
@@ -196,15 +197,55 @@ func dependencyVerbInClause(sentence string, mention int) bool {
 			return true
 		}
 	}
-	return false
+	return dependencyWithLeadPattern.MatchString(strings.ToLower(sentence[start:mention]))
+}
+
+// dependencyClauseBounds returns the start and end of the clause containing a
+// dependency mention. A comma, semicolon, colon, or newline separates clauses;
+// an unrelated predicate in another clause must not strengthen or excuse the
+// dependency claim.
+func dependencyClauseBounds(sentence string, mention int) (int, int) {
+	if mention < 0 {
+		mention = 0
+	}
+	if mention > len(sentence) {
+		mention = len(sentence)
+	}
+	start := mention
+	for start > 0 && !strings.ContainsRune(";:,\n", rune(sentence[start-1])) {
+		start--
+	}
+	return start, dependencyClauseEnd(sentence, mention)
+}
+
+func dependencyClauseEnd(sentence string, mention int) int {
+	if mention < 0 {
+		mention = 0
+	}
+	if mention > len(sentence) {
+		mention = len(sentence)
+	}
+	end := mention
+	for end < len(sentence) && !strings.ContainsRune(";:,\n", rune(sentence[end])) {
+		end++
+	}
+	return end
+}
+
+func dependencySentenceClause(sentence string, mention int) string {
+	start, end := dependencyClauseBounds(sentence, mention)
+	return sentence[start:end]
 }
 
 // dependencyRequiredLevel maps the claim wording to the evidence strength it
 // requires.
 func dependencyRequiredLevel(sentence string, mention int) dependencyLevel {
-	lower := strings.ToLower(sentence)
+	clause := dependencySentenceClause(sentence, mention)
+	lower := strings.ToLower(clause)
+	start, _ := dependencyClauseBounds(sentence, mention)
+	prefix := strings.ToLower(sentence[start:max(mention, start)])
 	switch {
-	case dependencyNegativePattern.MatchString(sentence):
+	case dependencyNegativePattern.MatchString(clause):
 		return dependencyNone
 	case dependencyRuntimeVerbPattern.MatchString(lower):
 		return dependencyRuntime
@@ -218,14 +259,17 @@ func dependencyRequiredLevel(sentence string, mention int) dependencyLevel {
 		// A noun such as "caching" or "publishing" is an operational claim
 		// even when the sentence's only verb is an adoption word.
 		return dependencyUsed
-	case dependencyAdoptionVerbPattern.MatchString(sentence):
+	case dependencyAdoptionVerbPattern.MatchString(clause):
+		return dependencyDeclared
+	case dependencyWithLeadPattern.MatchString(prefix):
+		// "with a React web UI" declares the stack; it does not by itself
+		// claim a source operation.
 		return dependencyDeclared
 	case dependencyDeclaredVerbPattern.MatchString(lower):
 		return dependencyDeclared
 	default:
 		// A bare dependency name in a status sentence is not a use claim; the
 		// implementation-status audit owns that shape.
-		_ = mention
 		return dependencyNone
 	}
 }

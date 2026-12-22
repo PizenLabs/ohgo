@@ -67,6 +67,31 @@ func TestReviewAnswerPlanDistinguishesStackFromBehavior(t *testing.T) {
 	}
 }
 
+// A summary saying the server has a React web UI is supported by source
+// imports even when the sentence describing the project uses "written in Go".
+// That clause names the server language, not an operational React write.
+func TestReviewAnswerPlanAcceptsReactSummaryFromObservedImports(t *testing.T) {
+	plan := AnswerPlan{Claims: []string{
+		"A self-hosted push-notification server written in Go (module `github.com/gotify/server/v3`), with a React web UI.",
+	}}
+	turns := []Turn{{Results: []ToolOutcome{
+		{ToolName: "grep", Args: map[string]any{"pattern": "React", "path": "ui/src"},
+			Result: Result{
+				Text:    "ui/src/client/Clients.tsx:\n  1: import React, {useEffect} from 'react';",
+				Details: map[string]any{"files": 1, "pattern": "React", "shown": 1},
+			}},
+		claimRead("ui/src/client/Clients.tsx",
+			"import React, {useEffect} from 'react';\nexport default function Clients() { return null; }", 42),
+	}}}
+	issues := ReviewAnswerPlan(claimContract(), turns, plan, EvidenceProvenance{})
+	if planIssueCodes(issues)["unsupported_dependency_claim"] {
+		t.Fatalf("observed React imports refused the summary plan: %+v", issues)
+	}
+	if issues := ReviewAnswerPlan(claimContract(), nil, plan, EvidenceProvenance{}); !planIssueCodes(issues)["unsupported_dependency_claim"] {
+		t.Fatalf("unobserved React summary was accepted: %+v", issues)
+	}
+}
+
 // A source read that shows the ORM operation is evidence for the operation
 // claim. Requiring a constructor call first refused "writes inside a GORM
 // transaction" even when the read contained Transaction and Create.

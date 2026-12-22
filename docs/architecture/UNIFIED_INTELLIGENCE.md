@@ -597,9 +597,10 @@ re-audited against the updated evidence instead of being suppressed by the
 failure ledger. An accepted plan unlocks the answer request. The accepted
 claims and limitations are carried into every later request as the composition
 ledger: the final answer must use those claims at the strength and attribution
-the audit accepted. Acceptance is terminal for the preflight: the plan tool is
-withdrawn, so a later tool call cannot resubmit an accepted ledger while the
-answer is still owed. The final prose is checked against the ledger again, so a
+the audit accepted. Acceptance is terminal for the preflight: the tool surface
+closes, including the plan tool, so a later tool call cannot keep exploring or
+resubmit an accepted ledger while the answer is still owed. The final prose is
+checked against the ledger again, so a
 documented claim cannot be strengthened into an unattributed world claim after
 the plan passes. The refusal window is bounded and counts only refusals: after
 it is spent, the ordinary publication review still decides. A refusal is an explicit blocker, not a

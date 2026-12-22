@@ -163,6 +163,31 @@ func TestEntityClaimAcceptsPackageQualifiedDeclaration(t *testing.T) {
 	}
 }
 
+// A partial read of a Go file does not include its package clause. The file
+// path supplies the package qualifier, while the excerpt supplies the declared
+// member. Another package's declaration or an undeclared member must not pass.
+func TestEntityClaimAcceptsPackageQualifiedTypeFromPartialRead(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{
+		readOutcome("src/algo/algo.go", "104\t// Result contains the results of running a match function.\n105\ttype Result struct {\n106\t\tStart int\n"),
+	}}}
+	answer := "The low-level functions return `algo.Result`."
+	if issues := claimScopeIssues(answer, turns); len(issues) != 0 {
+		t.Fatalf("a package-qualified type from a partial read was reviewed: %+v", issues)
+	}
+
+	other := []Turn{{Results: []ToolOutcome{
+		readOutcome("src/other/other.go", "104\ttype Result struct {\n106\t\tStart int\n"),
+	}}}
+	if issues := claimScopeIssues(answer, other); len(issues) == 0 || issues[0].Code != "unsupported_code_entity" {
+		t.Fatalf("another package's declaration supported algo.Result: %+v", issues)
+	}
+
+	invented := "The package returns `algo.Extra`."
+	if issues := claimScopeIssues(invented, turns); len(issues) == 0 || issues[0].Code != "unsupported_code_entity" {
+		t.Fatalf("an undeclared member in algo.go was accepted: %+v", issues)
+	}
+}
+
 // An answer names a method by its type (`StockReserver.Reserve`,
 // `httpHandler.Checkout`). The declaration spells it as an interface method or
 // a receiver method, so the literal dotted token never appears. A member the
@@ -275,6 +300,23 @@ func TestEntityClaimSkipsDisclaimedIdentifier(t *testing.T) {
 	}
 }
 
+// Go declares a struct field inside the type block while the answer names it
+// with the type qualifier (`Options.Query`). The keyword between the type
+// name and its brace must not hide a declared field.
+func TestEntityClaimAcceptsGoStructFieldSelectors(t *testing.T) {
+	source := "package fzf\n\ntype Options struct {\n\tQuery string\n\tFilter *string\n}\n"
+	turns := []Turn{{Results: []ToolOutcome{readOutcome("src/options.go", source)}}}
+	answer := "CLI parsing sets `Options.Query` and `Options.Filter`."
+	if issues := claimScopeIssues(answer, turns); len(issues) != 0 {
+		t.Fatalf("declared struct fields were reviewed as invented: %+v", issues)
+	}
+	invented := "CLI parsing sets `Options.Bogus`."
+	issues := claimScopeIssues(invented, turns)
+	if len(issues) == 0 || issues[0].Code != "unsupported_code_entity" {
+		t.Fatalf("an undeclared struct field was accepted: %+v", issues)
+	}
+}
+
 // A schema observed as source (session 1336: DDL embedded in a Rust file) names
 // a table and its columns as separate tokens, while the answer writes the
 // relational coordinate `table.column`. Requiring the literal dotted token
@@ -317,7 +359,7 @@ func TestRuntimeVerdictVocabularyIsNotAnInventedCodeEntity(t *testing.T) {
 	if issues := claimScopeIssues(answer, turns); len(issues) != 0 {
 		t.Fatalf("runtime verdict vocabulary produced claim issues: %+v", issues)
 	}
-	if issues := entityClaimIssues(answer, successfulObservationText(turns)); len(issues) != 0 {
+	if issues := entityClaimIssues(answer, successfulObservationText(turns), successfulSourceObservations(turns)); len(issues) != 0 {
 		t.Fatalf("runtime verdict vocabulary produced entity issues: %+v", issues)
 	}
 

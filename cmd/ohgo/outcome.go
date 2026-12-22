@@ -13,6 +13,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/control/cognition"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
+	"github.com/PizenLabs/ohgo/internal/startup"
 )
 
 // runState is the honest terminal verdict a stateless execution path reports.
@@ -274,6 +275,9 @@ func runHeadlessTurnAs(ctx context.Context, loop *agent.Loop, root string, out i
 		}
 	}
 	facts := cognition.ProbeFacts(root)
+	if root != "" {
+		facts.DirtyPaths = startup.DescribeGit(root).DirtyPaths
+	}
 	// The stateless path uses the same phase projection as the TUI: an
 	// objective the active authority cannot perform is judged by the
 	// informational phase it can produce, not by impossible evidence.

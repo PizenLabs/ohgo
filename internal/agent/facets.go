@@ -44,11 +44,18 @@ type GroundingLimits struct {
 	// UnresolvedFacets names the evidence facets the offered capabilities
 	// could not establish.
 	UnresolvedFacets []string
+	// RecordedVerdict is the durable terminal verdict of an investigation,
+	// when one exists. Answer and plan review reject an explicit contradictory
+	// verdict declaration.
+	RecordedVerdict contract.ConclusionVerdict
 }
 
 // LimitsFromReport extracts the projection-time limitations from one report.
 func LimitsFromReport(report ProjectionReport) GroundingLimits {
-	return GroundingLimits{UnresolvedFacets: append([]string(nil), report.UnresolvedFacets...)}
+	return GroundingLimits{
+		UnresolvedFacets: append([]string(nil), report.UnresolvedFacets...),
+		RecordedVerdict:  contract.ConclusionVerdict(report.RecordedVerdict),
+	}
 }
 
 // Allows reports whether an answer facet inherits a runtime-established
@@ -69,8 +76,8 @@ func (l GroundingLimits) Allows(facet contract.Facet) bool {
 }
 
 var facetTermPatterns = map[contract.Facet]*regexp.Regexp{
-	contract.FacetCallers:    regexp.MustCompile(`(?i)\b(?:callers?|called\s+by|inbound\s+call\s+graph)\b`),
-	contract.FacetReferences: regexp.MustCompile(`(?i)\b(?:references?|usages?|reference\s+sites?)\b`),
+	contract.FacetCallers:    regexp.MustCompile(`(?i)\b(?:callers?|called\s+by|inbound\s+call\s+graph|call\s+relationships?|call\s+flow)\b`),
+	contract.FacetReferences: regexp.MustCompile(`(?i)\b(?:refs?|references?|usages?|reference\s+sites?|call(?:/reference)?\s+relationships?)\b`), // "call/reference relationship" is the request's own combined phrasing; a call relationship is a reference report, mirroring the callers-side acceptance.
 	contract.FacetCallSites:  regexp.MustCompile(`(?i)\b(?:call|invocation)\s+sites?\b`),
 	contract.FacetImporters:  regexp.MustCompile(`(?i)\b(?:importers?|imported\s+by)\b`),
 	contract.FacetDependencies: regexp.MustCompile(
@@ -181,6 +188,61 @@ var facetUncertaintyPattern = regexp.MustCompile(
 		`not\s+exhaustive|incomplete|not\s+all|` +
 		`rest\s+(?:were|was)\s+not|(?:were|was)\s+not\s+retrieved)\b`)
 
+// facetCapabilityLimitationPattern matches a sentence whose subject is a
+// capability or provider query rather than the answer's own evidence claim. A
+// report that a structural lookup returned not_found or a provider's symbol
+// resolution was incomplete is an honest tool limitation, not an unverified
+// deliverable.
+var facetCapabilityLimitationPattern = regexp.MustCompile(
+	`(?i)\b(?:queries|query|lookups?|searches?|tools?|provider|providers|structural|structure|symbols?|index|indexer|server|adapter|capabilit(?:y|ies)|resolution|refs?)\b`)
+
+// facetSourceRecoveryPattern matches a sentence stating that the relationship
+// or declaration was established from source rather than the failed lookup.
+var facetSourceRecoveryPattern = regexp.MustCompile(
+	`(?i)\b(?:confirmed|verified|established|validated|corroborated|recovered|rest(?:s|ed)?|supported)\b` +
+		`[^;\n]{0,160}\b(?:source|directly|read|reads|reading|grep|file|files|call\s+sites?|declarations?)\b|` +
+		`\b(?:read|reads|reading|grep|source\s+(?:reads?|code|content))\b[^;\n]{0,100}\b(?:confirmed|verified|established|recovered)\b|` +
+		`\b(?:limited\s+to|based\s+on|derived\s+from)\b[^;\n]{0,80}\b(?:directly\s+read|read\s+(?:call\s+)?sites?|source\s+reads?|observed\s+source)\b`)
+
+// facetCapabilityLineContext allows a semicolon-separated clause to inherit the
+// capability report from the sentence that contains it: a bullet that starts
+// "refs:" may then say the remaining caller edges are limited to directly read
+// sites. A separate sentence on the same line does not lend its capability.
+func facetCapabilityLineContext(answer, mention string) bool {
+	for _, line := range strings.Split(answer, "\n") {
+		for _, sentence := range facetSentencePeriodBoundary.Split(line, -1) {
+			if strings.Contains(sentence, mention) && facetCapabilityLimitationPattern.MatchString(sentence) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var facetSentencePeriodBoundary = regexp.MustCompile(`[.!?]+[ \t]+`)
+
+// facetClauseBoundary splits a sentence into the clauses an uncertainty can be
+// attributed to. A causal explanation gives the reason an earlier statement
+// holds, so its subject is usually another path or a capability: "src/protector
+// was not inspected because no matching-pipeline reference to it was observed"
+// reports an unrelated path, with the facet word inside the explanation — it
+// does not claim the references deliverable is unverified. Semicolons separate
+// independent reports.
+var facetClauseBoundary = regexp.MustCompile(
+	`(?i)\b(?:because|since|due\s+to|owing\s+to|as\s+a\s+result(?:\s+of)?|so\s+that)\b|;`)
+
+// facetProcessNarrationPattern marks a sentence that narrates the run's own
+// work instead of asserting the facet's state. "Verifying callers and reading
+// the truncated flow tails the prior draft left incomplete" reports progress
+// and the previous draft's condition; it never claims the callers or flow
+// facet is unverified. The vocabulary is bounded on purpose: a deliverable
+// assertion does not open with a process participle.
+var facetProcessNarrationPattern = regexp.MustCompile(
+	`(?i)^\s*(?:now\s+|next,?\s+|then,?\s+)?` +
+		`(?:verifying|checking|re-?verifying|re-?checking|reading|repairing|` +
+		`gathering|running|invoking|investigating|exploring|waiting|applying|` +
+		`updating|reviewing|completing)\b`)
+
 // facetAbsencePattern marks a sentence that asserts the requested relationship
 // does not exist. It is only used to detect a contradiction with a positive
 // observation; a supported absence remains a valid answer.
@@ -194,6 +256,16 @@ var facetAbsencePattern = regexp.MustCompile(
 var facetExecutionOnlyAbsencePattern = regexp.MustCompile(
 	`(?i)\b(?:no|zero|0)\s+(?:direct\s+|indirect\s+|static\s+)?(?:tests?|call\s+sites?|references?)\s+` +
 		`(?:were|was|are|is|have|has|had)?\s*(?:executed|run|performed|invoked)\b`)
+
+// facetReportedZeroPattern marks a zero count the answer attributes to a
+// specific tool result or observation ("the query reported 0 callers"). That
+// is a truthful report of one capability's output, not a repository-wide
+// absence conclusion; a positive count from a different query or subject does
+// not contradict it.
+var facetReportedZeroPattern = regexp.MustCompile(
+	`(?i)\b(?:reported|reports?|returned|returns?|showed|shows?|observed|observes?|measured|yielded)\b` +
+		`[^;\n]{0,120}\b(?:no|zero|0)\s+(?:direct\s+|indirect\s+|static\s+)?` +
+		`(?:callers?|references?|call\s+sites?|importers?|tests?|dependencies)\b`)
 
 // facetCountPattern extracts a positive relationship count from tool output.
 var facetCountPattern = regexp.MustCompile(
@@ -263,7 +335,7 @@ func AssessRequiredFacetsWithLimits(intent contract.IntentContract, turns []Turn
 				fmt.Sprintf("the request asked for %s, but the answer does not report it", label), label)
 			continue
 		}
-		if facetMentionsIncomplete(mentions) {
+		if facetMentionsIncomplete(pattern, mentions) {
 			// An explicitly unverified facet is a completion gap unless the run
 			// itself established that the offered evidence cannot establish it.
 			// The only accepted shape today is an interface method selector:
@@ -281,7 +353,8 @@ func AssessRequiredFacetsWithLimits(intent contract.IntentContract, turns []Turn
 			// narrower because it is inferred from turn history and must not
 			// excuse ignoring positive evidence.
 			if limits.Allows(facet.Facet) ||
-				(observedFacetItems(facet, turns) == 0 && facetUnresolvableByRun(facet, turns)) {
+				(observedFacetItems(facet, turns) == 0 && facetUnresolvableByRun(facet, turns)) ||
+				facetLimitationResolvedInAnswer(facet, answer) {
 				continue
 			}
 			add("required_facet_unverified",
@@ -312,18 +385,73 @@ func facetSentences(pattern *regexp.Regexp, answer string) []string {
 	return out
 }
 
-// facetMentionsIncomplete reports whether any sentence that mentions the facet
-// also marks it as unverified or incomplete. A heading with a complete list and
-// a separate caveat about another facet is not rejected: the caveat sentence
-// does not mention this facet. A partial list that admits it is partial is a
-// material gap for a deliverable the user asked for.
-func facetMentionsIncomplete(sentences []string) bool {
-	for _, sentence := range sentences {
-		if facetUncertaintyPattern.MatchString(sentence) {
+// facetLimitationResolvedInAnswer reports a capability limitation the answer
+// resolves from source. A model may report that a structural lookup returned
+// not_found or its symbol resolution was incomplete while establishing the
+// requested relationship from directly read call sites and cited coordinates.
+// That is a complete, truthful answer; a direct statement that the facet
+// itself remains unverified is still a gap.
+func facetLimitationResolvedInAnswer(facet contract.RequiredFacet, answer string) bool {
+	if answerSourceCoordinates(facet, answer) == 0 {
+		return false
+	}
+	pattern := facetTermPatterns[facet.Facet]
+	if pattern == nil {
+		return false
+	}
+	// Only uncertainties that qualify the facet can excuse the run: a
+	// capability limitation is honest scope reporting, and the same clause and
+	// narration scoping that decides materiality decides exemption.
+	sawLimitation := false
+	for _, mention := range facetQualifyingUncertainty(pattern, facetSentences(pattern, answer)) {
+		if !facetCapabilityLimitationPattern.MatchString(mention) &&
+			!facetCapabilityLineContext(answer, mention) {
+			return false
+		}
+		sawLimitation = true
+	}
+	if !sawLimitation {
+		return false
+	}
+	for _, raw := range claimSentenceBoundary.Split(strings.TrimSpace(answer), -1) {
+		if facetSourceRecoveryPattern.MatchString(strings.TrimSpace(raw)) {
 			return true
 		}
 	}
 	return false
+}
+
+// facetQualifyingUncertainty returns the facet sentences whose uncertainty
+// qualifies the facet itself. An uncertainty is material only when it shares a
+// clause with the facet term: "references remain unverified" is a gap claim
+// about the deliverable, while a facet word inside a causal explanation of an
+// unrelated subject is not. Process narration states work in progress, not
+// the facet's state, and never qualifies.
+func facetQualifyingUncertainty(pattern *regexp.Regexp, sentences []string) []string {
+	var out []string
+	for _, sentence := range sentences {
+		if facetProcessNarrationPattern.MatchString(sentence) {
+			continue
+		}
+		for _, clause := range facetClauseBoundary.Split(sentence, -1) {
+			if pattern.MatchString(clause) && facetUncertaintyPattern.MatchString(clause) {
+				out = append(out, sentence)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// facetMentionsIncomplete reports whether any sentence that mentions the facet
+// also marks it as unverified or incomplete. A heading with a complete list and
+// a separate caveat about another facet is not rejected: the caveat sentence
+// does not mention this facet. A partial list that admits it is partial is a
+// material gap for a deliverable the user asked for. The check is clause-
+// scoped: an uncertainty qualifies the facet only when it shares a clause with
+// the facet term, and process narration never does.
+func facetMentionsIncomplete(pattern *regexp.Regexp, sentences []string) bool {
+	return len(facetQualifyingUncertainty(pattern, sentences)) > 0
 }
 
 // facetListOmission reports an answer that names fewer observed items than the
@@ -336,11 +464,11 @@ func facetListOmission(facet contract.RequiredFacet, answer string, turns []Turn
 	default:
 		return ""
 	}
-	observed := observedFacetItems(facet, turns)
+	observed := facetListTotal(facet, turns)
 	if observed <= 1 {
 		return ""
 	}
-	named := answerFacetItems(facet, answer)
+	named := answerFacetItems(facet, answer, turns)
 	if named >= observed {
 		return ""
 	}
@@ -356,11 +484,83 @@ func facetListOmission(facet contract.RequiredFacet, answer string, turns []Turn
 		named, label, observed)
 }
 
+// facetListTotal returns the observed item total a completeness check may
+// attribute to the requested facet. A subject named by the request must be
+// present in the observation, so another symbol's count is never reused. When
+// the request names no subject, observations about distinct symbols are
+// separate inventories: the largest query is not one facet total, so no count
+// is attributable (session 3090 attributed FuzzyMatchV2's 9-edge query to a
+// subjectless callers facet after queries for other symbols). A single
+// observed subject still carries a total.
+func facetListTotal(facet contract.RequiredFacet, turns []Turn) int {
+	counts := observedFacetCounts(facet, turns)
+	if facet.Subject == "" && len(counts) > 1 {
+		return 0
+	}
+	largest := 0
+	for _, count := range counts {
+		if count > largest {
+			largest = count
+		}
+	}
+	return largest
+}
+
 // observedFacetItems returns the largest item count a trusted structural
-// observation reported for the facet. A subject named by the request must be
-// present in the observation, so another symbol's count is never reused.
+// observation reported for the facet. It answers whether any positive
+// evidence exists; completeness attribution uses facetListTotal.
 func observedFacetItems(facet contract.RequiredFacet, turns []Turn) int {
 	largest := 0
+	for _, count := range observedFacetCounts(facet, turns) {
+		if count > largest {
+			largest = count
+		}
+	}
+	return largest
+}
+
+// facetObservation is one trusted structural outcome that reported a count for
+// the facet, grouped by the queried subject. The items are the entries the
+// outcome itself returned alongside the count; a totals-only render carries
+// none, and the answer counter falls back to the coordinates it presents.
+type facetObservation struct {
+	subject string
+	count   int
+	items   []facetObservedItem
+}
+
+// facetObservedItem is one item a trusted structural observation reported for
+// a facet. An answer names it by a coordinate (the caller declaration or the
+// call site), its path, or its symbol/test name; counting one rendering
+// measured the answer's formatting instead of the evidence it presented.
+type facetObservedItem struct {
+	key         string
+	coordinates []string
+	paths       []string
+	symbols     []string
+}
+
+// observedFacetCounts returns the largest item count per observation subject
+// for the facet. The map key is the query's symbol (empty for a
+// repository-scoped observation such as the test inventory).
+func observedFacetCounts(facet contract.RequiredFacet, turns []Turn) map[string]int {
+	counts := map[string]int{}
+	for _, observation := range facetObservations(facet, turns) {
+		previous, seen := counts[observation.subject]
+		if !seen || observation.count > previous {
+			counts[observation.subject] = observation.count
+		}
+	}
+	return counts
+}
+
+// facetObservations collects the trusted structural outcomes that report a
+// count for the facet. The count semantics are the contract: refs callers
+// count bound call edges, refs references count reference sites, and the
+// structural impact view counts its own lists. Every other outcome is not a
+// facet observation.
+func facetObservations(facet contract.RequiredFacet, turns []Turn) []facetObservation {
+	var out []facetObservation
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
 			if outcome.Result.IsError || outcome.Refused() {
@@ -370,24 +570,28 @@ func observedFacetItems(facet contract.RequiredFacet, turns []Turn) int {
 			if !ok {
 				continue
 			}
+			subject := detailValueString(details, "symbol")
 			if facet.Subject != "" &&
 				!strings.Contains(strings.ToLower(outcome.Result.Text), strings.ToLower(facet.Subject)) &&
-				!strings.Contains(strings.ToLower(detailValueString(details, "symbol")), strings.ToLower(facet.Subject)) {
+				!strings.Contains(strings.ToLower(subject), strings.ToLower(facet.Subject)) {
 				continue
 			}
-			count := 0
+			observation := facetObservation{subject: subject}
 			switch outcome.ToolName {
 			case "refs":
 				relation := detailValueString(details, "relation")
 				switch facet.Facet {
 				case contract.FacetCallers:
 					if relation == "callers" {
-						count = detailValueInt(details, "total_edges")
+						observation.count = detailValueInt(details, "total_edges")
+						observation.items = facetItemsFromCallGraph(details)
 					} else {
-						count = detailValueInt(details, "total_references")
+						observation.count = detailValueInt(details, "total_references")
+						observation.items = facetItemsFromReferences(details)
 					}
 				case contract.FacetReferences, contract.FacetCallSites:
-					count = detailValueInt(details, "total_references")
+					observation.count = detailValueInt(details, "total_references")
+					observation.items = facetItemsFromReferences(details)
 				}
 			case "structure":
 				if detailValueString(details, "view") != "impact" {
@@ -395,30 +599,307 @@ func observedFacetItems(facet contract.RequiredFacet, turns []Turn) int {
 				}
 				switch facet.Facet {
 				case contract.FacetCallers:
-					count = detailValueListLen(details, "callers")
+					observation.count = detailValueListLen(details, "callers")
+					observation.items = facetItemsFromCallEdges(detailValueMaps(details, "callers"))
 				case contract.FacetReferences, contract.FacetCallSites:
-					count = detailValueListLen(details, "references")
+					observation.count = detailValueListLen(details, "references")
+					observation.items = facetItemsFromReferenceMaps(detailValueMaps(details, "references"))
 				case contract.FacetTests:
-					count = detailValueListLen(details, "tests")
+					observation.count = detailValueListLen(details, "tests")
+					observation.items = facetItemsFromTestAssociations(detailValueMaps(details, "tests"))
 				}
 			default:
 				continue
 			}
-			if count > largest {
-				largest = count
-			}
+			out = append(out, observation)
 		}
 	}
-	return largest
+	return out
 }
 
-// answerFacetItems counts the distinct coordinates or test names an answer
-// presents for a facet.
-func answerFacetItems(facet contract.RequiredFacet, answer string) int {
+// observedFacetItemsForAnswer returns the observed items a completeness check
+// may count against the answer. Items follow the total's attribution: a
+// subjectless facet whose queries span several symbols owns no single list,
+// and a subject with only a total returns no items so the answer counter falls
+// back to the coordinates it presents.
+func observedFacetItemsForAnswer(facet contract.RequiredFacet, turns []Turn) []facetObservedItem {
+	observations := facetObservations(facet, turns)
+	if len(observations) == 0 {
+		return nil
+	}
+	subjects := map[string]bool{}
+	for _, observation := range observations {
+		subjects[observation.subject] = true
+	}
+	if facet.Subject == "" && len(subjects) > 1 {
+		return nil
+	}
+	target := ""
+	largest := -1
+	for _, observation := range observations {
+		if observation.count > largest {
+			largest = observation.count
+			target = observation.subject
+		}
+	}
+	seen := map[string]bool{}
+	var items []facetObservedItem
+	for _, observation := range observations {
+		if observation.subject != target {
+			continue
+		}
+		for _, item := range observation.items {
+			if item.key == "" || seen[item.key] {
+				continue
+			}
+			seen[item.key] = true
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+// facetItemsFromCallGraph returns the caller items a refs call-graph result
+// reported. Edges are the direct/traversed caller calls; nodes are the
+// callers reached, used only when the edge page is empty.
+func facetItemsFromCallGraph(details map[string]any) []facetObservedItem {
+	if items := facetItemsFromCallEdges(detailValueMaps(details, "edges")); len(items) > 0 {
+		return items
+	}
+	return facetItemsFromCallNodes(detailValueMaps(details, "nodes"))
+}
+
+func facetItemsFromCallEdges(edges []map[string]any) []facetObservedItem {
+	items := make([]facetObservedItem, 0, len(edges))
+	for _, edge := range edges {
+		caller, _ := edge["caller"].(map[string]any)
+		callPath := detailValueString(edge, "call_path")
+		callLine := detailValueInt(edge, "call_line")
+		var callCoordinates []string
+		if callPath != "" && callLine > 0 {
+			callCoordinates = append(callCoordinates, facetCoordinate(callPath, callLine))
+		}
+		item := facetNodeItem(caller)
+		item.coordinates = append(item.coordinates, callCoordinates...)
+		if callPath != "" && !facetPathListed(item.paths, callPath) {
+			item.paths = append(item.paths, callPath)
+		}
+		item.key = facetItemKey(item)
+		if item.key != "" {
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+func facetItemsFromCallNodes(nodes []map[string]any) []facetObservedItem {
+	items := make([]facetObservedItem, 0, len(nodes))
+	for _, node := range nodes {
+		item := facetNodeItem(node)
+		if item.key == "" {
+			continue
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+// facetNodeItem builds an item from a declaration-shaped map (caller, callee,
+// call node, or test). The coordinate is the declaration; the symbol and its
+// package-qualified spelling are the names an answer may use.
+func facetNodeItem(node map[string]any) facetObservedItem {
+	var item facetObservedItem
+	if node == nil {
+		return item
+	}
+	path := detailValueString(node, "path")
+	line := detailValueInt(node, "line")
+	if path != "" && line > 0 {
+		item.coordinates = append(item.coordinates, facetCoordinate(path, line))
+	}
+	if path != "" {
+		item.paths = append(item.paths, path)
+	}
+	symbol := detailValueString(node, "symbol")
+	if symbol != "" {
+		item.symbols = append(item.symbols, symbol)
+		if qualified := detailValueString(node, "qualified_name"); qualified != "" && qualified != symbol {
+			item.symbols = append(item.symbols, qualified)
+		}
+		if pkg := detailValueString(node, "package"); pkg != "" && !strings.HasPrefix(symbol, pkg+".") {
+			item.symbols = append(item.symbols, pkg+"."+symbol)
+		}
+	}
+	item.key = facetItemKey(item)
+	return item
+}
+
+func facetItemsFromReferences(details map[string]any) []facetObservedItem {
+	return facetItemsFromReferenceMaps(detailValueMaps(details, "references"))
+}
+
+func facetItemsFromReferenceMaps(references []map[string]any) []facetObservedItem {
+	items := make([]facetObservedItem, 0, len(references))
+	for _, reference := range references {
+		path := detailValueString(reference, "path")
+		line := detailValueInt(reference, "line")
+		if path == "" || line <= 0 {
+			continue
+		}
+		coordinate := facetCoordinate(path, line)
+		items = append(items, facetObservedItem{
+			key:         coordinate,
+			coordinates: []string{coordinate},
+			paths:       []string{path},
+		})
+	}
+	return items
+}
+
+func facetItemsFromTestAssociations(associations []map[string]any) []facetObservedItem {
+	items := make([]facetObservedItem, 0, len(associations))
+	for _, association := range associations {
+		test, _ := association["test"].(map[string]any)
+		item := facetNodeItem(test)
+		if path := detailValueString(association, "path"); path != "" {
+			if line := detailValueInt(association, "line"); line > 0 {
+				item.coordinates = append(item.coordinates, facetCoordinate(path, line))
+			}
+			if !facetPathListed(item.paths, path) {
+				item.paths = append(item.paths, path)
+			}
+		}
+		item.key = facetItemKey(item)
+		if item.key == "" {
+			continue
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+func facetCoordinate(path string, line int) string {
+	return strings.ToLower(path) + ":" + strconv.Itoa(line)
+}
+
+func facetPathListed(paths []string, want string) bool {
+	for _, path := range paths {
+		if strings.EqualFold(path, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func facetItemKey(item facetObservedItem) string {
+	if len(item.coordinates) > 0 {
+		return item.coordinates[0]
+	}
+	if len(item.symbols) > 0 {
+		return strings.ToLower(strings.Join(item.paths, ",")) + "|" + item.symbols[0]
+	}
+	if len(item.paths) > 0 {
+		return strings.ToLower(item.paths[0])
+	}
+	return ""
+}
+
+// answerFacetItems counts the distinct observed items of the facet that the
+// answer names. An item counts when the answer names it by coordinate (the
+// caller declaration or the call site), by its path, or by its symbol/test
+// name: a complete list rendered as paths or symbols is the same evidence as
+// one rendered as path:line coordinates, and the previous coordinate-only
+// count read the formatting instead of the evidence. When the observation
+// carries only a total and no item identities, the count falls back to the
+// concrete coordinates the answer presents.
+func answerFacetItems(facet contract.RequiredFacet, answer string, turns []Turn) int {
+	items := observedFacetItemsForAnswer(facet, turns)
+	if len(items) == 0 {
+		return answerSourceCoordinates(facet, answer)
+	}
+	return answerNamedObservedItems(items, answer)
+}
+
+func answerNamedObservedItems(items []facetObservedItem, answer string) int {
+	coordinates := map[string]bool{}
+	for _, match := range answerSitePattern.FindAllStringSubmatch(answer, -1) {
+		if len(match) < 3 {
+			continue
+		}
+		line, err := strconv.Atoi(match[2])
+		if err != nil {
+			continue
+		}
+		coordinates[facetCoordinate(match[1], line)] = true
+	}
+	named := 0
+	for _, item := range items {
+		if facetItemNamedInAnswer(item, answer, coordinates) {
+			named++
+		}
+	}
+	return named
+}
+
+func facetItemNamedInAnswer(item facetObservedItem, answer string, coordinates map[string]bool) bool {
+	for _, coordinate := range item.coordinates {
+		if coordinates[coordinate] {
+			return true
+		}
+	}
+	for _, symbol := range item.symbols {
+		if containsIdentifier(answer, symbol) {
+			return true
+		}
+	}
+	for _, path := range item.paths {
+		if contentMentionsPath(answer, path) {
+			return true
+		}
+	}
+	return false
+}
+
+// containsIdentifier reports an exact identifier token in the answer, never a
+// substring of a longer identifier ("Match" does not match "MatchItem").
+func containsIdentifier(text, identifier string) bool {
+	if identifier == "" {
+		return false
+	}
+	for offset := 0; ; {
+		index := strings.Index(text[offset:], identifier)
+		if index < 0 {
+			return false
+		}
+		index += offset
+		offset = index + len(identifier)
+		if index > 0 && identifierByte(text[index-1]) {
+			continue
+		}
+		if offset < len(text) && identifierByte(text[offset]) {
+			continue
+		}
+		return true
+	}
+}
+
+func identifierByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_'
+}
+
+// answerSourceCoordinates counts the distinct source coordinates or test names
+// the answer presents. It is the concrete-coordinate evidence requirement for
+// a capability limitation resolved from source, and the completeness fallback
+// when an observation reports only a total.
+func answerSourceCoordinates(facet contract.RequiredFacet, answer string) int {
 	seen := map[string]bool{}
 	for _, match := range answerSitePattern.FindAllStringSubmatch(answer, -1) {
 		if len(match) > 2 {
-			seen[strings.ToLower(match[1])+":"+match[2]] = true
+			line, err := strconv.Atoi(match[2])
+			if err != nil {
+				continue
+			}
+			seen[facetCoordinate(match[1], line)] = true
 		}
 	}
 	if facet.Facet == contract.FacetTests {
@@ -430,10 +911,51 @@ func answerFacetItems(facet contract.RequiredFacet, answer string) int {
 }
 
 // answerReportsCount reports whether the answer names the observed total. A
-// count plus a bounded example list is a summary, not a silent omission.
+// count plus a bounded example list is a summary, not a silent omission. The
+// total may be written as digits or as a number word: "nine callers" states
+// the same total as "9 callers".
 func answerReportsCount(answer string, count int) bool {
-	pattern := regexp.MustCompile(`\b` + strconv.Itoa(count) + `\b`)
-	return pattern.MatchString(answer)
+	digits := strconv.Itoa(count)
+	for offset := 0; ; {
+		index := strings.Index(answer[offset:], digits)
+		if index < 0 {
+			break
+		}
+		index += offset
+		offset = index + len(digits)
+		if numberCountToken(answer, index, offset) {
+			return true
+		}
+	}
+	for _, field := range strings.FieldsFunc(answer, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z')
+	}) {
+		if wordCounts[strings.ToLower(field)] == count {
+			return true
+		}
+	}
+	return false
+}
+
+// numberCountToken rejects a digit run that belongs to a coordinate, path, or
+// longer number: "backend/a_test.go:13" and "130" do not state the total 13.
+func numberCountToken(answer string, start, end int) bool {
+	if start > 0 && numberTokenByte(answer[start-1]) {
+		return false
+	}
+	if end < len(answer) && numberTokenByte(answer[end]) {
+		return false
+	}
+	if end+1 < len(answer) && answer[end] == '.' &&
+		answer[end+1] >= '0' && answer[end+1] <= '9' {
+		return false
+	}
+	return true
+}
+
+func numberTokenByte(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' ||
+		b == '_' || b == ':' || b == '.' || b == '/' || b == '-'
 }
 
 var answerSitePattern = regexp.MustCompile(
@@ -455,6 +977,26 @@ func detailValueListLen(details map[string]any, key string) int {
 	}
 }
 
+// detailValueMaps reads a structured list of maps from tool details. A
+// tool-defined list holds []map[string]any; a decoded JSON payload holds
+// []any of map[string]any. Anything else contributes no items.
+func detailValueMaps(details map[string]any, key string) []map[string]any {
+	switch value := details[key].(type) {
+	case []map[string]any:
+		return value
+	case []any:
+		out := make([]map[string]any, 0, len(value))
+		for _, entry := range value {
+			if item, ok := entry.(map[string]any); ok {
+				out = append(out, item)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
 // facetContradiction reports an absence claim the run's own tool output
 // contradicts. It is limited to facets with a countable observation and to
 // sentences that assert zero. A subject named by the request must appear in
@@ -466,7 +1008,8 @@ func facetContradiction(facet contract.RequiredFacet, answer string, turns []Tur
 	}
 	claimedAbsent := false
 	for _, sentence := range facetSentences(pattern, answer) {
-		if facetExecutionOnlyAbsencePattern.MatchString(sentence) {
+		if facetExecutionOnlyAbsencePattern.MatchString(sentence) ||
+			facetReportedZeroPattern.MatchString(sentence) {
 			continue
 		}
 		if facetAbsencePattern.MatchString(sentence) && !facetUncertaintyPattern.MatchString(sentence) {

@@ -126,6 +126,7 @@ type checkResult struct {
 	Output       string
 	Truncated    bool
 	TimedOut     bool
+	Precondition string
 	Verification *agent.VerificationEvidence
 }
 
@@ -194,6 +195,45 @@ func (t *CheckTool) Capability(args map[string]any) agent.Tier {
 		return agent.TierExec
 	}
 	return agent.TierRead
+}
+
+// VerificationSignature identifies one canonical run-mode plan so an identical
+// check on the same scope, kinds, and explicit/fallback selection is replayed
+// instead of re-executing while the workspace is unchanged. Discovery is not a
+// verification plan and returns false.
+func (t *CheckTool) VerificationSignature(args map[string]any) (string, bool) {
+	mode, err := strArg(args, "mode", "discover")
+	if err != nil {
+		return "", false
+	}
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode != "run" {
+		return "", false
+	}
+	kinds, explicit, err := checkKindsArg(args, mode)
+	if err != nil {
+		return "", false
+	}
+	pathRaw, err := strArg(args, "path", "")
+	if err != nil {
+		return "", false
+	}
+	scopeRel := "."
+	if strings.TrimSpace(pathRaw) != "" {
+		scope, err := checkPathScope(t.Root, pathRaw)
+		if err != nil || scope == nil {
+			return "", false
+		}
+		scopeRel = scope.rel
+	}
+	names := make([]string, 0, 3)
+	for _, kind := range []checkKind{checkTest, checkStatic, checkBuild} {
+		if kinds[kind] {
+			names = append(names, string(kind))
+		}
+	}
+	return fmt.Sprintf("check:%s:%s:explicit=%t:kinds=%s",
+		mode, scopeRel, explicit, strings.Join(names, ",")), true
 }
 
 // Execute implements agent.Tool.
@@ -995,6 +1035,16 @@ func (t *CheckTool) runPlan(ctx agent.Context, plan checkPlan, timeout time.Dura
 			result.Status, result.Counts = classifyCheck(command.kind, execution.exitCode, execution.output)
 		}
 		result.Output, result.Truncated = tailCheckOutput(execution.output, checkDisplayBytes)
+		if result.Status == "FAIL" && !result.TimedOut {
+			if reason := missingBuildPrecondition(execution.output); reason != "" {
+				// The check could not start/compile packages that depend on a
+				// generated artifact tree. Label it as a workspace
+				// precondition instead of a source failure and never record a
+				// diagnosis target from a build step that never ran.
+				result.Status = "SKIPPED_PRECONDITION"
+				result.Precondition = reason
+			}
+		}
 		if result.Status == "FAIL" && result.Executed && !result.TimedOut {
 			if reason := brokenScriptReason(command, result.Output); reason != "" {
 				t.noteBrokenScript(command, reason)
@@ -1177,13 +1227,15 @@ func strongestFailedCheckDiagnosis(results []checkResult) *agent.VerificationEvi
 }
 
 func checkRunResult(plan checkPlan, results []checkResult) agent.Result {
-	passed, failed, notRun := 0, 0, 0
+	passed, failed, notRun, skippedPrecondition := 0, 0, 0, 0
 	for _, result := range results {
-		switch result.Status {
-		case "PASS":
+		switch {
+		case result.Status == "PASS":
 			passed++
-		case "FAIL":
+		case result.Status == "FAIL":
 			failed++
+		case PreconditionSkipped(result.Status):
+			skippedPrecondition++
 		default:
 			notRun++
 		}
@@ -1194,6 +1246,8 @@ func checkRunResult(plan checkPlan, results []checkResult) agent.Result {
 		overall = "FAIL"
 	case passed > 0:
 		overall = "PASS"
+	case skippedPrecondition > 0:
+		overall = "SKIPPED_PRECONDITION"
 	}
 	verification := strongestCheckVerification(results)
 	diagnosis := strongestFailedCheckDiagnosis(results)
@@ -1239,20 +1293,25 @@ func checkRunResult(plan checkPlan, results []checkResult) agent.Result {
 				fmt.Fprintf(&text, "  | %s\n", line)
 			}
 		}
+		if PreconditionSkipped(result.Status) {
+			fmt.Fprintf(&text, "  skipped_precondition: %s\n", boundPrecondition(result.Precondition))
+		}
 	}
 	for _, note := range plan.Notes {
 		fmt.Fprintf(&text, "note: %s\n", note)
 	}
 	details := map[string]any{
-		"status":       overall,
-		"mode":         "run",
-		"ecosystems":   plan.Ecosystems,
-		"checks":       checkResultDetails(results, plan.scopeRoot),
-		"notes":        plan.Notes,
-		"scope":        plan.Scope,
-		"verifies":     verifies,
-		"executed":     executed,
-		"verification": verificationDetail(verification),
+		"status":               overall,
+		"mode":                 "run",
+		"ecosystems":           plan.Ecosystems,
+		"checks":               checkResultDetails(results, plan.scopeRoot),
+		"notes":                plan.Notes,
+		"scope":                plan.Scope,
+		"verifies":             verifies,
+		"executed":             executed,
+		"skipped_precondition": skippedPrecondition,
+		"precondition_only":    overall == "SKIPPED_PRECONDITION",
+		"verification":         verificationDetail(verification),
 	}
 	result := agent.Result{
 		Text:         strings.TrimRight(text.String(), "\n"),
@@ -1310,22 +1369,32 @@ func checkRank(check contract.VerificationCheck) int {
 	}
 }
 
+// boundPrecondition keeps a precondition explanation bounded in rendered output.
+func boundPrecondition(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if len(reason) > 300 {
+		return reason[:300] + "…"
+	}
+	return reason
+}
+
 func checkResultDetails(results []checkResult, root string) []map[string]any {
 	out := make([]map[string]any, 0, len(results))
 	for _, result := range results {
 		out = append(out, map[string]any{
-			"kind":        string(result.Command.kind),
-			"name":        result.Command.name,
-			"command":     result.Command.String(),
-			"dir":         checkDisplayDir(root, result.Command.dir),
-			"scope":       result.Command.scope,
-			"status":      result.Status,
-			"executed":    result.Executed,
-			"exit_code":   result.ExitCode,
-			"duration_ms": result.Duration.Milliseconds(),
-			"timed_out":   result.TimedOut,
-			"output":      result.Output,
-			"output_cut":  result.Truncated,
+			"kind":         string(result.Command.kind),
+			"name":         result.Command.name,
+			"command":      result.Command.String(),
+			"dir":          checkDisplayDir(root, result.Command.dir),
+			"scope":        result.Command.scope,
+			"status":       result.Status,
+			"executed":     result.Executed,
+			"exit_code":    result.ExitCode,
+			"duration_ms":  result.Duration.Milliseconds(),
+			"timed_out":    result.TimedOut,
+			"precondition": result.Precondition,
+			"output":       result.Output,
+			"output_cut":   result.Truncated,
 			"test_counts": map[string]any{
 				"known":   result.Counts.Known,
 				"passed":  result.Counts.Passed,

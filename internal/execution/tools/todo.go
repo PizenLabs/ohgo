@@ -319,6 +319,24 @@ func (t *TodoTool) OpenPlanItems() []string {
 	return out
 }
 
+// CloseOnConclusion retires open todo items when the investigation records a
+// terminal conclusion. Items are abandoned rather than completed: the verdict
+// ends the work, it does not prove the remaining steps ran.
+func (t *TodoTool) CloseOnConclusion() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for pi := range t.list.Phases {
+		for ti := range t.list.Phases[pi].Tasks {
+			task := &t.list.Phases[pi].Tasks[ti]
+			if task.Status == TaskCompleted || task.Status == TaskAbandoned {
+				continue
+			}
+			task.Status = TaskAbandoned
+			task.Blocker = ""
+		}
+	}
+}
+
 // Snapshot returns a deep copy of the current list.
 //
 // It is the read seam for a projection (the task continuity layer records a

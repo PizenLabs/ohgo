@@ -274,6 +274,11 @@ var (
 	// sentence. It requires a colon or the word "port" so a version, a count,
 	// or a timestamp is not mistaken for a service coordinate.
 	claimedPortPattern = regexp.MustCompile(`(?i)(?::|\bport\s+)(\d{2,5})\b`)
+
+	// behaviorIdentifierPattern extracts explicit code identifiers from the
+	// object of a behavior claim, so a source observation can support an
+	// internal-code paraphrase such as "publishes EvtSearchFin".
+	behaviorIdentifierPattern = regexp.MustCompile(`\b[A-Z][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\b`)
 )
 
 // claimScopeIssues returns the answer claims the run's observations cannot
@@ -282,6 +287,7 @@ var (
 func claimScopeIssues(answer string, turns []Turn) []claimIssue {
 	answer = stripFencedCode(answer)
 	observed := successfulObservationText(turns)
+	sources := successfulSourceObservations(turns)
 	var issues []claimIssue
 	for _, raw := range claimSentenceBoundary.Split(strings.TrimSpace(answer), -1) {
 		sentence := strings.TrimSpace(raw)
@@ -313,7 +319,7 @@ func claimScopeIssues(answer string, turns []Turn) []claimIssue {
 			issues = append(issues, *issue)
 		}
 		issues = append(issues, codeClaimIssues(sentence, turns)...)
-		issues = append(issues, entityClaimIssues(sentence, observed)...)
+		issues = append(issues, entityClaimIssues(sentence, observed, sources)...)
 		if issue := citationClaimIssue(sentence, turns); issue != nil {
 			issues = append(issues, *issue)
 		}
@@ -556,7 +562,9 @@ func behaviorClaimIssue(sentence string, turns []Turn) *claimIssue {
 	// cart is not supported by reading product, even when both contain the
 	// same behavior word.
 	subject := ComponentSubject(sentence, matchIndex[0])
-	if stem == "" || behaviorClaimObserved(subject, stem, ports, turns) {
+	if stem == "" || behaviorClaimObserved(subject, stem, ports, turns) ||
+		(stem == "publish" && len(ports) == 0 &&
+			sourcePublicationObserved(turns, subject, sentence[matchIndex[1]:])) {
 		return nil
 	}
 	detail := "the answer states %q as runtime behavior without a source observation; configuration declares topology, not execution. Verify it or mark it unverified"
@@ -587,17 +595,119 @@ func behaviorLabelAt(sentence string, match []int) bool {
 }
 
 // claimedPorts returns the concrete port literals a behavior sentence names.
+// A colon in a source citation (`matcher.go:147`) is a line number, not a
+// port; the preceding path token excludes it.
 func claimedPorts(sentence string) []string {
 	seen := map[string]bool{}
 	var out []string
-	for _, match := range claimedPortPattern.FindAllStringSubmatch(sentence, -1) {
-		if len(match) < 2 || seen[match[1]] {
+	for _, match := range claimedPortPattern.FindAllStringSubmatchIndex(sentence, -1) {
+		if len(match) < 4 {
 			continue
 		}
-		seen[match[1]] = true
-		out = append(out, match[1])
+		if strings.HasPrefix(sentence[match[0]:match[2]], ":") &&
+			fileCoordinateIdentifier(precedingSentenceToken(sentence, match[0])) {
+			continue
+		}
+		value := sentence[match[2]:match[3]]
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
 	}
 	return out
+}
+
+// precedingSentenceToken returns the path- or host-shaped token immediately
+// before before. It distinguishes a port colon from a source line citation.
+func precedingSentenceToken(sentence string, before int) string {
+	if before > len(sentence) {
+		before = len(sentence)
+	}
+	start := before
+	for start > 0 {
+		c := sentence[start-1]
+		if c == '/' || c == '\\' || c == '.' || c == '-' || c == '_' ||
+			c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' {
+			start--
+			continue
+		}
+		break
+	}
+	return sentence[start:before]
+}
+
+// sourcePublicationObserved reports a source observation of an internal event
+// publication. An answer may paraphrase `eventBox.Set(EvtSearchFin, result)`
+// as "publishes EvtSearchFin"; requiring the literal English stem in Go source
+// would reject an observed relationship. The named code identifier and the
+// emission call must appear in the same source observation.
+func sourcePublicationObserved(turns []Turn, subject, tail string) bool {
+	identifiers := codeShapeIdentifiers(tail)
+	if len(identifiers) == 0 {
+		return false
+	}
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			if outcome.Result.IsError || outcome.Refused() || !sourceObservationOutcome(outcome) {
+				continue
+			}
+			if subject != "" && !ComponentMatchesPath(subject, outcomePath(outcome)) {
+				continue
+			}
+			text := outcome.Result.Text
+			if !publicationOperationObserved(strings.ToLower(text)) {
+				continue
+			}
+			for _, identifier := range identifiers {
+				if tokenObservedBoundary(text, identifier) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// codeShapeIdentifiers extracts explicit code identifiers from a clause. A
+// plain capitalised English word is not enough; the token must carry an
+// underscore, a qualifier, or an internal capital.
+func codeShapeIdentifiers(text string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, match := range behaviorIdentifierPattern.FindAllString(text, -1) {
+		if seen[match] || fileCoordinateIdentifier(match) || !explicitCodeShape(match) {
+			continue
+		}
+		seen[match] = true
+		out = append(out, match)
+	}
+	return out
+}
+
+func explicitCodeShape(identifier string) bool {
+	if strings.ContainsAny(identifier, "._") {
+		return true
+	}
+	for i := 1; i < len(identifier); i++ {
+		if identifier[i] >= 'A' && identifier[i] <= 'Z' &&
+			identifier[i-1] >= 'a' && identifier[i-1] <= 'z' {
+			return true
+		}
+	}
+	return false
+}
+
+func publicationOperationObserved(lower string) bool {
+	for _, marker := range []string{
+		".publish(", ".emit(", ".send(", ".notify(", ".broadcast(",
+		".post(", ".trigger(", ".set(",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // behaviorClaimObserved reports whether source observations contain the
@@ -1280,6 +1390,13 @@ func boundedNegativeReport(sentence string) bool {
 		"not searched", "in the inspected scope", "in the inspected source",
 		"in the inspected files", "for the inspected scope",
 		"for the inspected source", "for the inspected files",
+		"not found in the inspected", "not found in the searched",
+		"not found in the observed", "not present in the inspected",
+		"in the inspected excerpts", "in the inspected code",
+		"in the inspected material", "from the inspected excerpts",
+		"in the observed source", "in the observed code",
+		"in the observed excerpts", "in the read excerpts",
+		"in the source read", "in the code read", "in the excerpts read",
 		"limited to the inspected", "limited to the tested",
 		"limited to the searched", "worth verifying", "would need to check",
 		"would need to verify", "would need to inspect", "would need to search",

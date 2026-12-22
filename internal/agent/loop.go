@@ -1033,8 +1033,11 @@ func (l *Loop) priorObservation(call ai.ToolCall, turnIndex int) (string, bool) 
 }
 
 // noteObservation adds a successful read-only observation to the current
-// index. A definite change or any process execution invalidates the index,
-// because the workspace state the observations described may be gone.
+// index. A definite change or failed change attempt invalidates the index,
+// because the workspace state the observations described may be gone. A
+// read-only execution or passing check does not invalidate it: test runs and
+// git inspection do not rewrite source files, and clearing the cache on every
+// command forced the model to re-read the same files after each verification.
 func (l *Loop) noteObservation(call ai.ToolCall, result Result, turnIndex int) {
 	if l == nil {
 		return
@@ -1044,7 +1047,7 @@ func (l *Loop) noteObservation(call ai.ToolCall, result Result, turnIndex int) {
 	}
 	l.observationMu.Lock()
 	defer l.observationMu.Unlock()
-	if result.Mutates || result.Executes || result.Verifies {
+	if result.Mutates || result.MutationAttempt {
 		l.observations = map[string]observationRecord{}
 		return
 	}
@@ -1476,6 +1479,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// closing the conclusion window on the first invalid_argument.
 	const maxConcludeInvalidAttempts = 3
 	const maxConcludeNoValidAttempts = 3
+	const maxConcludeCorrectiveTurns = 2
 
 	tools := l.cfg.Tools
 	// A plan without an audit has nothing to decide and cannot close the
@@ -1500,11 +1504,24 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// conclusion answers under the ordinary publication review instead of
 	// deferring forever.
 	conclusionDeferred := false
+	// conclusionDeferredTurns counts corrective turns after a deferred FINAL
+	// conclusion; a conclusion that named unresolved targets needs room for one
+	// observation and the re-recorded verdict before the surface closes.
+	conclusionDeferredTurns := 0
+	// projectedMissing is the last request's projection evidence frontier.
+	projectedMissing := []string(nil)
 	// conclusionFinal records that a FINAL conclusion opened the answer
 	// boundary. Conclude is single-shot from then on: it leaves the offered
 	// surface, so a correction cannot be spent re-recording the same verdict
 	// instead of writing the answer.
 	conclusionFinal := false
+	// conclusionRecorded records that a successful FINAL conclusion exists.
+	// Bookkeeping stays withheld while a pending target is re-observed or a
+	// repaired verdict is re-recorded.
+	conclusionRecorded := false
+	// conclusionTargetTurns bounds corrective observation turns granted after
+	// a FINAL conclusion still names an unobserved investigation target.
+	conclusionTargetTurns := 0
 	conclusionInvalidAttempts := 0
 	conclusionNoValidAttempts := 0
 	// timeAnswerWindow marks the grant's closing turns, distinct from a
@@ -2091,6 +2108,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		requestMessages := live
 		requestSystem := l.system()
 		lastEvidenceReview = ""
+		projectedMissing = nil
 		// runtimeBlocks is the volatile tail of this request: caller-supplied
 		// per-turn state first, then the projection's briefing, then any
 		// one-shot directive, so the directive is the last thing read. It is
@@ -2104,8 +2122,15 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// from any correction that reopens evidence tools), so a model cannot
 		// keep re-recording the verdict instead of writing the answer.
 		requestTools := tools
+		if conclusionRecorded {
+			// Task bookkeeping cannot change a recorded terminal outcome.
+			requestTools = withoutToolNamed(requestTools, "todo")
+		}
 		if conclusionFinal {
-			requestTools = withoutToolNamed(tools, "conclude")
+			// The conclusion is a single terminal transition once its targets
+			// are satisfied. Conclude cannot be re-recorded after that;
+			// before that a pending target still earns a re-conclusion turn.
+			requestTools = withoutToolNamed(requestTools, "conclude")
 		}
 		activeTools := requestTools
 		// planEvidenceSurface is the pre-closure action surface for a plan
@@ -2194,6 +2219,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			stopReason = report.StopReason
 			refusals = projected.Refusals
 			lastEvidenceReview = report.EvidenceReview()
+			projectedMissing = append(projectedMissing[:0], report.Missing...)
 			if projected.ToolChoice.Type != "" || projected.ToolChoice.ToolName != "" {
 				projectedToolChoice = projected.ToolChoice
 			}
@@ -2259,6 +2285,29 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				closed = false
 				answerEligible = false
 				forceAnswer = false
+			}
+			if conclusionFinal && !terminal && !correcting && hasPendingTargetGap(projectedMissing) &&
+				conclusionTargetTurns < maxConcludeCorrectiveTurns &&
+				conclusionDeferredTurns < maxConcludeCorrectiveTurns {
+				// The terminal verdict named a target the projection has not
+				// observed yet. Do not force prose over that gap: grant a
+				// bounded observation turn, then let the model re-record its
+				// verdict. The projection already selected the evidence tools;
+				// conclude returns on the following request.
+				conclusionFinal = false
+				conclusionDeferred = true
+				conclusionTargetTurns++
+				forceAnswer = false
+				answerEligible = false
+			} else if conclusionFinal && !correcting && len(projectedMissing) == 0 && !terminal {
+				// The projection confirmed the recorded verdict has no pending
+				// target or other evidence obligation. Close the surface even
+				// when the shape's answer predicate is narrower than the
+				// conclusion boundary; the verdict is terminal.
+				forceAnswer = true
+				activeTools = []Tool{}
+				closed = true
+				answerEligible = true
 			}
 			// ForceAnswer is loop policy, not a projector hint. Withdraw the
 			// surface even when the projector does not: the model already
@@ -2846,6 +2895,35 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				return turns, fmt.Errorf("%w: the response reached the %d-token completion ceiling before emitting a tool call or answer",
 					ErrOutputTruncated, completionBudget)
 			}
+			// The same ceiling with partial visible prose is a truncated
+			// answer, not a finished one. Publishing it would turn a transport
+			// truncation into a misleading missing-evidence review; discard
+			// the partial prose, raise the budget once, and ask for the
+			// complete output. A second truncation is a truthful budget stop.
+			if strings.TrimSpace(assistant.Text()) != "" &&
+				assistant.StopReason == ai.StopMaxTokens {
+				turns[len(turns)-1].Answer = AnswerNarration
+				turns[len(turns)-1].AnswerReview = ""
+				if !outputLimitRetried && len(turns) < l.cfg.MaxTurns &&
+					strings.TrimSpace(l.cfg.OutputRecoveryRequest) != "" {
+					outputLimitRetried = true
+					completionBudget = l.escalateCompletionBudget(completionBudget)
+					live = live[:len(live)-1]
+					origins = origins[:len(origins)-1]
+					if closed || forceAnswer {
+						if strings.TrimSpace(l.cfg.AnswerRequest) != "" {
+							nudges = append(nudges, l.cfg.AnswerRequest)
+						}
+					} else {
+						nudges = append(nudges, l.cfg.OutputRecoveryRequest)
+					}
+					reportTurn()
+					continue
+				}
+				reportTurn()
+				return turns, fmt.Errorf("%w: the response reached the %d-token completion ceiling mid-answer",
+					ErrOutputTruncated, completionBudget)
+			}
 			// A model can stop without any visible text immediately after a
 			// refusal-only turn. The refusal is feedback it has not answered
 			// yet, and silence is not an answer. Close the surface once and ask
@@ -3136,22 +3214,36 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// missing observation; the conclude result names the same gap.
 			// Without the gap hook (an embedder, a bench) the historical
 			// behavior is unchanged.
+			conclusionRecorded = true
+			closePlanForConclusion(tools)
 			gap := l.evidenceGap()
 			if gap != "" && !conclusionDeferred && !conclusionOnlyGap(gap) {
 				conclusionDeferred = true
 			} else {
 				conclusionFinal = true
-				forceAnswer = true
+				// With a projector, the next request's projection decides
+				// whether the conclusion's named targets are already observed
+				// (answer-ready) or still need one corrective observation.
+				// Forcing prose here skipped that check and turned a fixable
+				// target gap into a withheld draft.
+				if l.cfg.Project == nil {
+					forceAnswer = true
+				}
 			}
 		} else if conclusionDeferred {
-			// The one corrective turn the deferred conclusion granted has been
-			// spent. Waiting for a second terminal conclusion is not a bound:
-			// a model that keeps surveying after FINAL runs to the turn budget
-			// while the verdict it already recorded sits unused. Close the
-			// action surface and ask for the synthesis; completion still judges
-			// whether the answer is sufficient.
-			conclusionFinal = true
-			forceAnswer = true
+			// The deferred conclusion granted corrective turns. A conclusion
+			// that named unresolved targets must allow the model to observe
+			// one such target and then re-record its terminal verdict; closing
+			// after the observation turn made that re-record impossible and
+			// turned a settled investigation into NEEDS_REVIEW. The extension
+			// is bounded to the target-gap shape and two corrective turns.
+			conclusionDeferredTurns++
+			if conclusionDeferredTurns < maxConcludeCorrectiveTurns && hasPendingTargetGap(projectedMissing) {
+				// Keep the surface open for the re-recorded conclusion.
+			} else {
+				conclusionFinal = true
+				forceAnswer = true
+			}
 		}
 		if len(planGaps) > 0 {
 			for _, outcome := range outcomes {
@@ -3652,6 +3744,30 @@ func turnBudgetError(err error) error {
 		return fmt.Errorf("%w: %w", ErrTurnLimit, err)
 	}
 	return err
+}
+
+// closePlanForConclusion closes open todo items when a terminal conclusion is
+// recorded. Abandoning rather than completing keeps the record truthful while
+// removing the active item that would otherwise keep the task rail claiming
+// work after the verdict.
+func closePlanForConclusion(tools []Tool) {
+	for _, tool := range tools {
+		if closer, ok := tool.(interface{ CloseOnConclusion() }); ok {
+			closer.CloseOnConclusion()
+		}
+	}
+}
+
+// hasPendingTargetGap reports a projection frontier that still names an
+// unresolved conclusion coordinate. It is the one deferred-conclusion shape
+// that earns an extra corrective turn to re-record the verdict.
+func hasPendingTargetGap(missing []string) bool {
+	for _, key := range missing {
+		if strings.HasPrefix(key, "investigation_target:") {
+			return true
+		}
+	}
+	return false
 }
 
 // conclusionOnlyGap reports whether the pre-observation evidence review names

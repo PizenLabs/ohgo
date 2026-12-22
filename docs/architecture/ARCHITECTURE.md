@@ -955,7 +955,9 @@ the model said. Two properties keep the loop honest and small:
   diagnostic command logs before content-bearing file reads and listings,
   because those observations are what the declared needs are satisfied by; a
   long investigation must not erase its own answer evidence while retaining
-  dozens of shell transcripts.
+  dozens of shell transcripts. The newest observation satisfying each required
+  evidence facet is retained alongside proof and conflict items, so later file
+  reads cannot turn an established structural relationship back into `MISSING`.
 - **Known workspace facts are surfaced before they are re-queried.** The cheap,
   model-free root probe already knows the project's markers, detected
   languages, root entry count, and a bounded list of text sources (root first);
@@ -1983,13 +1985,17 @@ returning the full text after scratch is removed.
 `~/.ohgo/settings.json`; it never overwrites without `--force`. `ohgo
 doctor` checks workdir, config, sessions, catalog, endpoints, model
 resolution, credentials, tool set, structural adapters, grep, semantic
-servers, and runtime, grouped by domain and classified `OK`, `FALLBACK`,
-`OPTIONAL`, `WARN`, or `ERROR`. Only `ERROR` sets a non-zero exit status;
-`--verbose` expands the compact counts and `--json` emits the same ordered
-report for machines. `--tools` projects the live tool registry (group, safety,
-active backend, purpose) and `--intelligence` (alias `--lsp`) maps workspace
-languages to structural adapters and resolved language-server binaries,
-including unsupported extensions. Both compose with `--json`, and the same
+servers, runtime, and configured MCP servers, grouped by domain and classified
+`OK`, `FALLBACK`, `OPTIONAL`, `WARN`, or `ERROR`. The default check reports MCP
+configuration without connecting; `--mcp` probes enabled servers concurrently
+under a bounded discovery timeout and reports healthy, disabled, misconfigured,
+unavailable, unauthorized, unsupported, or failed states. Only `ERROR` sets a
+non-zero exit status; `--verbose` expands the compact counts and `--json` emits
+the same ordered report for machines. `--tools` projects the live tool
+registry (group, safety, active backend, purpose), `--intelligence` (alias
+`--lsp`) maps workspace languages to structural adapters and resolved
+language-server binaries, including unsupported extensions, and `--mcp` adds
+the structured MCP server drill-down. All compose with `--json`, and the same
 option words reach the in-TUI/REPL doctor. Recommendations carry OS-specific
 install commands for missing optional accelerators, scoped to languages
 detected in the workdir. The structured reports are shared with the in-TUI

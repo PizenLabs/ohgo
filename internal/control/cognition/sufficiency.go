@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
@@ -174,6 +175,43 @@ func ConclusionObservationAllowance(shape TaskShape) int {
 		return max(0, remaining-3)
 	}
 	return MaxConclusionObservationTurns
+}
+
+// MaxInvestigationObservationTurns bounds a read-only informational
+// investigation independently of how many distinct files it finds. Novelty is
+// progress, but an audit that keeps reading for dozens of turns without closing
+// its frontier is a runaway: the user pays for every model turn and the answer
+// boundary never arrives. The ceiling is derived from the remaining grant,
+// leaving room for a forced conclusion and the final answer.
+const MaxInvestigationObservationTurns = 24
+
+// MaxInvestigationWallTime bounds the wall-clock span of one read-only
+// informational investigation before the runtime forces the terminal
+// conclusion. A model that batches many reads per turn can stay under a turn
+// count while still spending many minutes and large context; this bound makes
+// the investigation finite in time as well as turns.
+const MaxInvestigationWallTime = 5 * time.Minute
+
+// MaxInvestigationNoProgressTurns bounds consecutive completed turns that add
+// no new evidence. Re-reading the same files, repeating controls, or cycling
+// through bookkeeping is not investigation progress; once the streak reaches
+// this bound the runtime forces the terminal conclusion instead of letting the
+// loop run to the generic turn limit.
+const MaxInvestigationNoProgressTurns = 8
+
+// InvestigationObservationAllowance returns how many completed turns one
+// read-only informational investigation may spend before the runtime forces the
+// terminal conclusion. A tight grant keeps three turns for the verdict and its
+// answer.
+func InvestigationObservationAllowance(shape TaskShape) int {
+	remaining := shape.Budget.MaxTurns - shape.Budget.TurnsUsed
+	if remaining <= 0 {
+		return MaxInvestigationObservationTurns
+	}
+	if remaining-3 < MaxInvestigationObservationTurns {
+		return max(0, remaining-3)
+	}
+	return MaxInvestigationObservationTurns
 }
 
 // MaxVerifyObservationTurns bounds how long a change may remain at the
@@ -1572,6 +1610,21 @@ func missingForAction(shape TaskShape, evidence *EvidenceState, execution Execut
 			continue
 		}
 		if evidence.Satisfied(requirement.Key, execution) {
+			continue
+		}
+		if shape.Kind == contract.ObjectiveInformational &&
+			requirement.Key != "investigation_conclusion" &&
+			evidence.unresolvedConclusionRecorded() {
+			// The investigation recorded a terminal UNRESOLVED verdict. Its
+			// remaining acquisition gaps are the material limitations of that
+			// outcome, not reasons to keep searching or to refuse a report
+			// that names them honestly. A satisfied requirement is skipped
+			// above, so only genuinely missing facts become limitations.
+			missing = append(missing, Requirement{
+				Key:        requirement.Key,
+				Reason:     requirement.Reason,
+				Unresolved: "not established before the terminal UNRESOLVED conclusion: " + requirement.Key,
+			})
 			continue
 		}
 		missing = append(missing, requirement)

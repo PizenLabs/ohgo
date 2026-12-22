@@ -290,7 +290,11 @@ did to the workspace. It is not an absence
 claim about repository contents, and no file scan could ever cover it. An
 inspection report follows the same rule: “no source files were read beyond the
 README” reports this run's observations, not that the repository has no source
-files.
+files. A negative observation scoped to inspected source (“not found in the
+inspected excerpts”, “not found in the observed source”) is the same bounded
+report; a zero count that the answer attributes to a specific tool query is an
+observation of that query, not an absence claim about the repository, and a
+positive count from another query or subject does not contradict it.
 
 A behavior condition ("redirects to `/cart` when the cart is missing") is a
 branch description, not a repository absence. A package directory does not
@@ -370,8 +374,13 @@ events”, “delivery fulfills”, “code listens on :8082”, “the worker c
 Redis”) needs source content that carries the behavior, or a live runtime
 observation that carries it. A named port must appear in the same source
 observation or runtime address; reading product-service's listener does not
-prove that cart-service uses a different port. A runtime observation without a
-port can support “connects” only when the observed process output carries that
+prove that cart-service uses a different port. A colon followed by digits in a
+source citation (`matcher.go:147`) is a line number, not a port. An internal
+event-publication paraphrase (`publishes EvtSearchFin`) is supported by a
+source observation that names the event identifier and an emission call
+(`eventBox.Set(EvtSearchFin, result)`); the literal English verb need not
+appear in Go source. A runtime observation without a port can support
+“connects” only when the observed process output carries that
 behavior. A dependency, topology, or documentation declaration is not enough.
 A transitive “is running the job” claim is behavior evidence, not the live
 process predicate. A slash-separated token (“test-impact selection/publishing”,
@@ -642,7 +651,16 @@ to observe that type or state the concrete dispatch as `UNKNOWN`, and a later
 observation of the interface type clears the limitation. A `not_found` with no base type stays an
 absent-symbol lookup and does not open the answer boundary.
 
-The answer-side facet audit has two exceptions, in order of strength.
+The answer-side facet audit has three exceptions, in order of strength.
+
+**A capability limitation resolved from source is not a gap.** A report that a
+structural lookup returned `not_found` or that a provider's symbol resolution
+was incomplete is an honest tool limitation, not an answer that leaves the
+requested facet unverified, when the answer names the facet with concrete
+source coordinates and states that the relationships were confirmed directly
+from source. The literal tool word `refs` counts as reporting the references
+facet. A direct statement that the facet itself remains unverified is still a
+gap.
 
 **A projection-time relationship or flow limitation is authoritative.** The
 projector records `facet:relationship` or `facet:flow` in

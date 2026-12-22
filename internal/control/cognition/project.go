@@ -3,6 +3,7 @@ package cognition
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
@@ -101,6 +102,12 @@ type Projector struct {
 	// session-shaped run with no task identity; predictions then use the
 	// engine's configured identity.
 	TaskID string
+	// Now is the clock seam for the investigation wall-clock budget. Nil uses
+	// time.Now.
+	Now func() time.Time
+	// startedAt records the first projection time of this run's wall-clock
+	// investigation budget.
+	startedAt time.Time
 
 	// progress tracks consecutive completed turns that did not advance the
 	// task. It is runtime-only state for one run; a new run starts fresh.
@@ -145,6 +152,14 @@ type Projector struct {
 	// credited as progress. Repeated views of the same unchanged child state
 	// are not progress.
 	delegationSeq int
+	// noNewEvidenceTurns counts consecutive completed investigation turns that
+	// added no novel evidence and executed no probe. It is the semantic
+	// no-new-evidence bound; repeated reads and bookkeeping cannot reset it.
+	noNewEvidenceTurns int
+	// investigationBudgetExhausted latches once the read-only investigation
+	// observation budget is spent, so the terminal conclusion is forced even
+	// if a later projection would otherwise look like new progress.
+	investigationBudgetExhausted bool
 }
 
 // progressTracker is the semantic no-progress circuit breaker.
@@ -381,7 +396,13 @@ func onlyInvestigationConclusionMissing(missing []string) bool {
 // conclusionWindowExhausted reports that the bounded investigation observation
 // window is spent and the terminal verdict is the only required next action.
 func conclusionWindowExhausted(shape TaskShape, p *Projector, suff Sufficiency) bool {
-	if p == nil || suff.State != Insufficient || !onlyInvestigationConclusionMissing(suff.Missing) {
+	if p == nil || suff.State == Sufficient || suff.Stage == StageAnswer || suff.Stage == StageComplete {
+		return false
+	}
+	if p.investigationBudgetExhausted && suff.Kind == BlockNone {
+		return true
+	}
+	if suff.State != Insufficient || !onlyInvestigationConclusionMissing(suff.Missing) {
 		return false
 	}
 	return p.conclusionTurns >= ConclusionObservationAllowance(shape)
@@ -528,6 +549,18 @@ func (p *Projector) stall(suff *Sufficiency, execution ExecutionState) bool {
 	if suff == nil || p.progress.stalled < MaxConsecutiveNoProgress {
 		return false
 	}
+	if suff.State == Sufficient || suff.Stage == StageAnswer || suff.Stage == StageComplete {
+		// A complete evidence state is the answer boundary, not a progress
+		// stall. Bookkeeping after a recorded conclusion must never overwrite
+		// a truthful SUFFICIENT verdict.
+		return false
+	}
+	if suff.Kind != BlockNone && suff.Kind != BlockProgressStalled {
+		// Capability, refusal, and verification boundaries keep their own
+		// truthful classification; the generic no-progress breaker must not
+		// overwrite a more specific blocker.
+		return false
+	}
 	if onlyInvestigationConclusionMissing(suff.Missing) {
 		// The bounded conclusion window owns this state: it forces conclude
 		// while keeping conclude offered, instead of closing the surface and
@@ -650,6 +683,13 @@ func preActionDeliverable(shape TaskShape) string {
 	return "change"
 }
 
+func (p *Projector) now() time.Time {
+	if p != nil && p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
+}
+
 // NewProjector returns a projector for one turn.
 func NewProjector(shape TaskShape, evidence *EvidenceState, facts RepositoryFacts) *Projector {
 	if evidence == nil {
@@ -676,6 +716,10 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	shape.Budget.ToolCallsUsed += executionToolCalls(req.Turns)
 
 	observed, novel := p.Evidence.ObserveTurns(shape, req.Turns)
+	finalConclusion := p.Evidence.FinalConclusionRecorded()
+	if p.startedAt.IsZero() {
+		p.startedAt = p.now()
+	}
 	// The durable evidence, not the current run alone, is the execution state.
 	// A resumed task that already applied a change must stay in verification
 	// even though this run starts with no mutation of its own.
@@ -782,7 +826,63 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		}
 	}
 	activity := p.trackProgress(shape, req.Turns, suff, novel)
-	p.stall(&suff, execution)
+	canConclude := toolNamed(req.Tools, "conclude") != nil
+	investigationTask := shape.Kind == contract.ObjectiveInformational && shape.Investigation && canConclude
+	// A read-only investigation needs a semantic bound of its own: reading
+	// every file in a repository is still progress, but it must not run until
+	// the generic turn grant is spent. Two conditions force the terminal
+	// conclusion window: a streak of turns that added no evidence, and the
+	// total observation allowance derived from the grant. Both are reset only
+	// by the final conclusion, not by bookkeeping or re-reading trimmed files.
+	informational := shape.Kind == contract.ObjectiveInformational && !shape.Conversational()
+	if informational {
+		if !activity.seeded && !activity.onlyProtocolFailure && !activity.refusedOnly {
+			if novel > 0 || activity.executed || activity.mutated || activity.actionSucceeded {
+				p.noNewEvidenceTurns = 0
+			} else {
+				p.noNewEvidenceTurns++
+			}
+		}
+		if finalConclusion {
+			p.noNewEvidenceTurns = 0
+			p.investigationBudgetExhausted = false
+		} else if suff.State != Sufficient && suff.Stage != StageAnswer && suff.Stage != StageComplete &&
+			suff.Kind == BlockNone && !p.investigationBudgetExhausted {
+			observedTurns := len(req.Turns)
+			elapsed := p.now().Sub(p.startedAt)
+			if p.noNewEvidenceTurns >= MaxInvestigationNoProgressTurns ||
+				(observedTurns > 0 && observedTurns >= InvestigationObservationAllowance(shape)) ||
+				(!p.startedAt.IsZero() && elapsed >= MaxInvestigationWallTime) {
+				p.investigationBudgetExhausted = true
+			}
+		}
+		if p.investigationBudgetExhausted && !finalConclusion {
+			suff.Reasons = append(suff.Reasons, fmt.Sprintf(
+				"investigation observation budget exhausted after %d turn(s) (%d without new evidence, %s elapsed); record the terminal conclusion",
+				len(req.Turns), p.noNewEvidenceTurns, p.now().Sub(p.startedAt).Round(time.Second)))
+			suff.Next = append([]string{
+				"call conclude with status FINAL, verdict UNRESOLVED (or SAFE if no defect was reproducible), and the remaining gap; no further survey is required",
+			}, suff.Next...)
+		}
+	}
+	if finalConclusion {
+		// A recorded terminal conclusion is a settled boundary. Bookkeeping or
+		// repeated progress markers cannot turn it into a progress stall; the
+		// only remaining work is either the missing conclusion obligation or
+		// the answer synthesis the loop already forces.
+		p.progress.stalled = 0
+		if len(suff.Missing) == 0 {
+			suff.State = Sufficient
+			suff.Stage = StageAnswer
+			suff.Kind = BlockNone
+		}
+	} else if !investigationTask {
+		// The investigation budget below owns the stop for a verdict-shaped
+		// task: a generic progress stall would close the surface with
+		// NEEDS_REVIEW before the forced conclude transition can record a
+		// truthful verdict.
+		p.stall(&suff, execution)
+	}
 	p.blockFailedActions(&suff)
 	allowance := ConclusionObservationAllowance(shape)
 	if onlyInvestigationConclusionMissing(suff.Missing) &&
@@ -940,7 +1040,15 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// wait, failed-action block, capability failure, or baseline limitation
 	// keeps its own truthful classification. Only a confirmed failure-backed
 	// repeated strategy/oscillation/no-progress trajectory is stopped here.
-	liveness := p.resolveLiveness(shape, &suff, execution)
+	var liveness *agent.TrajectoryLiveness
+	if finalConclusion || investigationTask {
+		// The conclusion boundary owns the stop. The liveness breaker must not
+		// relabel a verdict-shaped investigation as a stalled trajectory before
+		// the forced conclusion transition can record its verdict.
+		liveness = p.liveness.snapshot(p.liveness.status())
+	} else {
+		liveness = p.resolveLiveness(shape, &suff, execution)
+	}
 	failures := p.Evidence.FailureState()
 	// The pre-prose plan is a control observation, not evidence. Remove it
 	// from the set handed to the evidence-complete closure and add it back
@@ -1241,6 +1349,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		report.StopReason = "the task is blocked: " + strings.Join(suff.Reasons, "; ")
 	}
 	report.Provenance = p.Evidence.Provenance(shape)
+	report.RecordedVerdict = string(p.Evidence.RecordedVerdict())
 	report.Shape = shape.Summary()
 	report.Evidence = evidenceSummary(p.Evidence, suff, execution)
 	report.RetentionPolicy = fmt.Sprintf(

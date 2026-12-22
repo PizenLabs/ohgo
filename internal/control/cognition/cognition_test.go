@@ -1285,6 +1285,84 @@ func TestEvidenceTrimKeepsContentThatSatisfiesRepositoryNeeds(t *testing.T) {
 	}
 }
 
+// Required facet evidence must survive trimming when later source reads fill
+// the byte bound. A long investigation established target, relationship, and
+// flow from refs, then read many large files; evicting the structural items
+// reported the facets MISSING and withheld an otherwise complete answer.
+func TestEvidenceTrimKeepsRequiredFacetEvidence(t *testing.T) {
+	shape := TaskShape{
+		Kind:            contract.ObjectiveInformational,
+		Objective:       "investigate the call flow of Pattern.MatchItem",
+		RepositoryScope: true,
+		RequiredFacets: []FacetRequirement{
+			{Facet: FacetTarget, Key: FacetKey(FacetTarget), Reason: "test"},
+			{Facet: FacetRelationship, Key: FacetKey(FacetRelationship), Reason: "test"},
+			{Facet: FacetFlow, Key: FacetKey(FacetFlow), Reason: "test"},
+		},
+		RequiredKnowledge: []KnowledgeNeed{
+			{Key: FacetKey(FacetTarget)},
+			{Key: FacetKey(FacetRelationship)},
+			{Key: FacetKey(FacetFlow)},
+		},
+	}
+	state := NewEvidenceState()
+	state.ensureRequirements(shape)
+	state.ObserveOutcome(agent.ToolOutcome{
+		CallID:   "refs-1",
+		ToolName: "refs",
+		Args:     map[string]any{"symbol": "Pattern.MatchItem", "relation": "callers"},
+		Result: agent.Result{
+			Text: "status: ok",
+			Details: map[string]any{
+				"status":      "ok",
+				"found":       true,
+				"complete":    false,
+				"truncated":   true,
+				"total_edges": 4,
+				"nodes": []map[string]any{{
+					"path": "src/pattern.go", "line": 429,
+					"symbol": "Pattern.MatchItem", "kind": "method",
+				}},
+				"edges": []map[string]any{{
+					"caller": map[string]any{"symbol": "Run"},
+					"callee": map[string]any{"symbol": "MatchItem"},
+					"call":   "src/core.go:626:1",
+				}},
+				"coordinates": []map[string]any{
+					{"path": "src/pattern.go", "line": 429, "symbol": "fzf.Pattern.MatchItem", "kind": "target"},
+					{"path": "src/core.go", "line": 626, "symbol": "fzf.Run", "kind": "call"},
+				},
+			},
+		},
+	})
+	if !state.facetSatisfied(FacetTarget) || !state.facetSatisfied(FacetRelationship) || !state.facetSatisfied(FacetFlow) {
+		t.Fatal("the structural observation did not establish the required facets")
+	}
+	large := strings.Repeat("source line\n", 1400)
+	for i := range 12 {
+		path := "src/large" + itoa(i) + ".go"
+		state.ObserveOutcome(agent.ToolOutcome{
+			CallID:   "read-" + itoa(i),
+			ToolName: "read",
+			Args:     map[string]any{"path": path},
+			Result: agent.Result{
+				Text: large,
+				Details: map[string]any{
+					"path": path, "totalLines": 1400, "offset": 1, "limit": 2000,
+				},
+			},
+		})
+	}
+	if got := state.Bytes(); got > MaxEvidenceBytes {
+		t.Fatalf("evidence bytes = %d, over cap %d", got, MaxEvidenceBytes)
+	}
+	for _, facet := range []EvidenceFacet{FacetTarget, FacetRelationship, FacetFlow} {
+		if !state.facetSatisfied(facet) {
+			t.Fatalf("trimming evicted evidence for required facet %s", facet)
+		}
+	}
+}
+
 func TestEvidenceObservationIsIdempotentPerCall(t *testing.T) {
 	state := NewEvidenceState()
 	turn := agent.Turn{Results: []agent.ToolOutcome{{

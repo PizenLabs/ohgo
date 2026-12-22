@@ -35,10 +35,14 @@ const (
 // verbatim.
 func CompactionProjection(shape TaskShape, evidence *EvidenceState, completionState, nextAction string, blocks []string) agent.ContextProjection {
 	authority := compactionAuthority(shape)
+	conclusionBlock := compactionConclusionBlock(evidence)
 	if len(blocks) == 0 {
 		blocks = compactionBlocks(shape, evidence, nextAction)
 	} else {
 		blocks = append([]string(nil), blocks...)
+		if conclusionBlock != "" {
+			blocks = append([]string{conclusionBlock}, blocks...)
+		}
 		if evidenceBlock := compactionEvidenceBlock(evidence); evidenceBlock != "" {
 			blocks = append(blocks, evidenceBlock)
 		}
@@ -85,6 +89,10 @@ func compactionBlocks(shape TaskShape, evidence *EvidenceState, nextAction strin
 	if len(shape.NamedEntities) > 0 {
 		fmt.Fprintf(&contract, "\nNamed entities: %s", strings.Join(shape.NamedEntities, ", "))
 	}
+	if len(shape.RepositoryFacts.DirtyPaths) > 0 {
+		fmt.Fprintf(&contract, "\nWorking tree at turn start (pre-existing, not this run's edits): %s",
+			bound(strings.Join(shape.RepositoryFacts.DirtyPaths, ", "), 360))
+	}
 	if shape.RequestedAction != "" {
 		fmt.Fprintf(&contract, "\nRequested action: %s", shape.RequestedAction)
 	}
@@ -106,6 +114,9 @@ func compactionBlocks(shape TaskShape, evidence *EvidenceState, nextAction strin
 	}
 	if contract.Len() > 0 {
 		blocks = append(blocks, bound(contract.String(), 2400))
+	}
+	if block := compactionConclusionBlock(evidence); block != "" {
+		blocks = append(blocks, block)
 	}
 
 	if block := compactionEvidenceBlock(evidence); block != "" {
@@ -169,6 +180,75 @@ func compactionEvidenceBlock(evidence *EvidenceState) string {
 		return ""
 	}
 	return bound(facts.String(), CompactionBlockBytes)
+}
+
+// compactionConclusionBlock renders the immutable terminal record as its own
+// block. The evidence list is bounded and can shed older entries; the verdict,
+// its scope, and the stated uncertainty must survive compaction intact so the
+// reconstructed model cannot reverse a settled SAFE/BUG/UNRESOLVED outcome or
+// narrow the investigation to the last few files.
+func compactionConclusionBlock(evidence *EvidenceState) string {
+	item, ok := evidence.RecordedConclusion()
+	if !ok {
+		return ""
+	}
+	pathSet := map[string]bool{}
+	addPath := func(path string) {
+		path = strings.TrimSpace(path)
+		if path != "" && !strings.Contains(path, "\n") && len(pathSet) < 24 {
+			pathSet[path] = true
+		}
+	}
+	for _, observed := range evidence.Items {
+		if observed.Status == StatusRequired || observed.Status == StatusUnknown {
+			continue
+		}
+		if path := strings.TrimSpace(observed.Source.Path); path != "" {
+			addPath(path)
+			continue
+		}
+		if path := strings.TrimPrefix(observed.ID, "file:"); path != observed.ID {
+			addPath(path)
+		}
+	}
+	for id := range evidence.ObservedDigests {
+		if path := strings.TrimPrefix(id, "file:"); path != id {
+			addPath(path)
+		}
+	}
+	pathList := make([]string, 0, len(pathSet))
+	for path := range pathSet {
+		pathList = append(pathList, path)
+	}
+	sort.Strings(pathList)
+	var checks []string
+	seenChecks := map[string]bool{}
+	for _, observed := range evidence.Items {
+		if !isVerificationEvidenceItem(observed) {
+			continue
+		}
+		line := strings.TrimSpace(observed.Summary)
+		if line == "" || seenChecks[line] {
+			continue
+		}
+		seenChecks[line] = true
+		checks = append(checks, line)
+		if len(checks) >= 6 {
+			break
+		}
+	}
+	var b strings.Builder
+	b.WriteString("Recorded investigation conclusion (authoritative; do not reverse without new evidence):\n")
+	b.WriteString(bound(strings.TrimSpace(item.Value), 2400))
+	if len(pathList) > 0 {
+		b.WriteString("\nObserved paths: ")
+		b.WriteString(bound(strings.Join(pathList, ", "), 600))
+	}
+	if len(checks) > 0 {
+		b.WriteString("\nChecks recorded: ")
+		b.WriteString(bound(strings.Join(checks, "; "), 600))
+	}
+	return b.String()
 }
 
 // compactionProvenance names what one observation observes.

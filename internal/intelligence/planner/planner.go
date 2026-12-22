@@ -90,7 +90,7 @@ type StopReason string
 const (
 	StopConfidenceReached StopReason = "estimated_confidence_reached"
 	StopBudgetExhausted   StopReason = "step_budget_exhausted"
-	StopPartial           StopReason = "partial_provider_availability"
+	StopPartial           StopReason = "partial_confidence"
 )
 
 // Plan is one deterministic provider plan.
@@ -317,13 +317,28 @@ func build(intent Intent, availability Availability, budget Budget, progress *Pr
 		}
 		plan.Skips = append(plan.Skips, Skip{ProviderRuntime, reason})
 	}
-	if len(plan.Steps) == 0 && plan.Confidence < spec.target {
+	if len(plan.Steps) == 0 && plan.Confidence < spec.target && !anyExecuted(progress) {
 		return plan, fmt.Errorf("%w: %q", ErrNoProvider, intent)
 	}
 	sort.SliceStable(plan.Skips, func(i, j int) bool {
 		return plan.Skips[i].Provider < plan.Skips[j].Provider
 	})
 	return plan, nil
+}
+
+// anyExecuted reports whether at least one provider already ran. Reassessment
+// after executed work is an exhaustion of useful evidence, not an absence of
+// providers: the engine reports a partial result with the provider skips.
+func anyExecuted(progress *Progress) bool {
+	if progress == nil {
+		return false
+	}
+	for _, done := range progress.Executed {
+		if done {
+			return true
+		}
+	}
+	return false
 }
 
 // makeStep computes the confidence after one step with diminishing returns.

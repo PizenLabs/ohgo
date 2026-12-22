@@ -431,3 +431,29 @@ func TestTodoRenderMarksEveryStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestTodoCloseOnConclusionRetiresOpenItems(t *testing.T) {
+	tool := NewTodoTool()
+	tool.list = TodoList{Phases: []Phase{{Name: "p", Tasks: []Task{
+		{Content: "done", Status: TaskCompleted},
+		{Content: "active", Status: TaskInProgress},
+		{Content: "pending", Status: TaskPending},
+		{Content: "blocked", Status: TaskBlocked, Blocker: "x"},
+	}}}}
+	tool.CloseOnConclusion()
+	list := tool.Snapshot()
+	if got := list.Progress(); got.Done != 4 || got.InProgress != 0 {
+		t.Fatalf("progress = %+v, want every item retired and none active", got)
+	}
+	for _, task := range list.Phases[0].Tasks {
+		if task.Content == "done" && task.Status != TaskCompleted {
+			t.Errorf("completed item changed to %s", task.Status)
+		}
+		if task.Content != "done" && task.Status != TaskAbandoned {
+			t.Errorf("open item %q = %s, want abandoned", task.Content, task.Status)
+		}
+	}
+	if open := tool.OpenPlanItems(); len(open) != 0 {
+		t.Fatalf("open plan = %v, want no open items after conclusion", open)
+	}
+}

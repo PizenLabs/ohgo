@@ -53,6 +53,13 @@ var (
 	shellNumericArg    = regexp.MustCompile(`^-?[0-9]+$`)
 )
 
+// claimClauseBoundary splits a sentence into the list clauses a path's content
+// claim can be attributed to. A compound sentence ("script.js owns note
+// persistence, and tui/approval.go is a small Go component") states one thing
+// per clause; the predicate that makes a bare path mention evidence-pointing
+// must belong to the clause the path appears in.
+var claimClauseBoundary = regexp.MustCompile(`,\s+(?:and\s+|or\s+)?|\s+and\s+|\s+or\s+|;\s+`)
+
 // ShellSourceReads returns the file paths a shell command opens as content.
 //
 // Models page large source files through sed/head/tail instead of the read
@@ -173,9 +180,18 @@ func joinShellPath(base, name string) string {
 // proof because the coordinate looks inspected, but a listing proves only that
 // the path exists. The run never opened the file, so the answer cannot tell a
 // wired mechanism from a declared dependency — and the reader has no way to
-// notice. This audit is deliberately narrow: it fires on an explicit citation
-// form (a parenthesized or bracketed source file), never on a path mentioned in
-// prose, so a route table or an inventory answer is not forced into a review.
+// notice.
+//
+// Evidence-pointing is a property of the sentence's substance, not of its
+// punctuation. A sentence that asserts content about a path (a behavior
+// predicate or a role noun) points at that path as its evidence whether or not
+// the path is wrapped in parentheses; keying the rule on the citation form let
+// the answer plan accept "src/pattern.go defines Pattern.Match at lines
+// 343-361" and the prose audit refuse the same path wrapped as
+// "(src/pattern.go:343)" — the same claim, judged by formatting. Headings,
+// inventories, and honest capability reports carry no content predicate and
+// stay exempt, so a route table or an inventory answer is not forced into a
+// review.
 
 // citationClaimIssue checks every source file the answer cites as evidence.
 func citationClaimIssue(sentence string, turns []Turn) *claimIssue {
@@ -189,15 +205,37 @@ func citationClaimIssue(sentence string, turns []Turn) *claimIssue {
 	existenceClassified := false
 	for _, match := range claimPathPattern.FindAllStringIndex(sentence, -1) {
 		path := strings.Trim(sentence[match[0]:match[1]], "`'\" ")
-		if !isImplementationPath(path) || !citedAsEvidence(sentence, match[0]) {
+		if !isImplementationPath(path) {
 			continue
+		}
+		if !citedAsEvidence(sentence, match[0]) {
+			// A bare mention is evidence-pointing only when a behavior
+			// predicate shares the path's own clause: "script.js owns note
+			// persistence, and tui/approval.go is a small Go component" is one
+			// sentence, but the predicate belongs to script.js. Role nouns
+			// stay citation-form-only: they are too polysemous for a
+			// bare-mention gate ("App Router" reads as the role noun "app").
+			if !bareMentionContentClaim(sentence, match[0]) {
+				continue
+			}
 		}
 		if citationSourceObserved(turns, path) || shellSourceCitationObserved(turns, path) {
 			continue
 		}
 		start, end := citationLineWindow(sentence, match[1])
-		if citationSearchObserved(turns, path, start, end) {
+		if coordinateObserved(turns, path, start, end) {
 			continue
+		}
+		if !citedAsEvidence(sentence, match[0]) {
+			// A bare content claim may be supported by another opened file's
+			// content: "the job runs scripts/telemetry.py" is observed in the
+			// workflow file the run read, not in the script. A listing of the
+			// cited path (symbols, structure, inventory) is not that
+			// observation — it names the path wholesale, which is exactly the
+			// declared-dependency trap this audit exists for.
+			if relatedContentObserved(turns, path) {
+				continue
+			}
 		}
 		// An existence claim is the one fact a listing establishes: the path is
 		// present. Only a sentence that asserts nothing beyond presence may
@@ -237,6 +275,98 @@ func citedAsEvidence(sentence string, start int) bool {
 	return i >= 0 && (sentence[i] == '(' || sentence[i] == '[')
 }
 
+// stripClaimPathProse removes path tokens and directory fragments from a
+// sentence so the remaining prose can be classified without a filename reading
+// as a behavior verb ("install.sh" is not "installs").
+func stripClaimPathProse(sentence string) string {
+	prose := claimPathPattern.ReplaceAllString(sentence, " ")
+	return claimDirectoryPattern.ReplaceAllString(prose, " ")
+}
+
+// bareMentionContentClaim reports whether the clause containing the path
+// position asserts content with a behavior predicate. Clauses are the list
+// separators a compound sentence uses; a predicate in a sibling clause ("X
+// owns Y, and path is a component") does not turn the path into evidence.
+func bareMentionContentClaim(sentence string, start int) bool {
+	offset := 0
+	for _, clause := range claimClauseBoundary.Split(sentence, -1) {
+		next := offset + len(clause)
+		if start < next {
+			return citationContentPredicate.MatchString(stripClaimPathProse(clause))
+		}
+		offset = next
+	}
+	return false
+}
+
+// relatedContentObserved reports a successful read of a DIFFERENT file whose
+// text names the cited path, or a source-scoped grep doing the same. A
+// workflow that names the script it runs, or a caller that names its callee,
+// is an observation of that relationship made in opened content — the
+// observation class is the opened file, not the cited one. A listing of the
+// cited path (symbols, structure, inventory) is excluded: it names the path
+// wholesale, which is exactly the declared-dependency trap this audit exists
+// for.
+func relatedContentObserved(turns []Turn, path string) bool {
+	needle := strings.ToLower(filepath.ToSlash(strings.TrimSpace(path)))
+	if needle == "" {
+		return false
+	}
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			if outcome.Result.IsError || outcome.Refused() || outcome.Result.Rejected() {
+				continue
+			}
+			if outcome.ToolName != "read" && !sourceObservationOutcome(outcome) {
+				continue
+			}
+			if claimPathsMatch(outcomePath(outcome), path) {
+				continue
+			}
+			if contentMentionsPath(outcome.Result.Text, needle) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// contentMentionsPath reports a path token inside observation content. A byte
+// that continues a longer path token ("scripts" inside "myscripts") is not the
+// named path; a directory separator is, because relative renders prefix "./".
+func contentMentionsPath(text, needle string) bool {
+	lower := strings.ToLower(text)
+	for offset := 0; ; {
+		index := strings.Index(lower[offset:], needle)
+		if index < 0 {
+			return false
+		}
+		index += offset
+		offset = index + 1
+		if index > 0 && contentPathByte(lower[index-1]) {
+			continue
+		}
+		end := index + len(needle)
+		if end < len(lower) && contentPathByte(lower[end]) {
+			// A trailing period at the end of a sentence ("in src/foo.go.")
+			// is punctuation, not an extension; it continues the path token
+			// only when a path character follows it ("src/foo.go.bak").
+			if lower[end] != '.' || end+1 < len(lower) && contentPathByte(lower[end+1]) {
+				continue
+			}
+		}
+		return true
+	}
+}
+
+// contentPathByte reports a byte that can extend a path token. The directory
+// separator is excluded: "bin/scripts/x.sh" legitimately contains
+// "scripts/x.sh".
+func contentPathByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' ||
+		b == '_' || b == '.' || b == '-'
+}
+
 // citationExistenceOnly reports a sentence whose claim stops at the presence of
 // the cited paths.
 //
@@ -245,8 +375,7 @@ func citedAsEvidence(sentence string, start int) bool {
 // behavior verb in the remaining prose keeps the sentence a content claim, so
 // "contains a search wrapper (lib/search.ts)" still needs the file.
 func citationExistenceOnly(sentence string) bool {
-	prose := claimPathPattern.ReplaceAllString(sentence, " ")
-	prose = claimDirectoryPattern.ReplaceAllString(prose, " ")
+	prose := stripClaimPathProse(sentence)
 	if citationContentPredicate.MatchString(prose) || citationContentNoun.MatchString(prose) {
 		return false
 	}
@@ -393,12 +522,18 @@ func citationLineWindow(sentence string, afterPath int) (int, int) {
 	return first, last
 }
 
-// citationSearchObserved reports a grep-shaped observation of the cited path.
-// A search that returned "path:line: content" did open those lines; a listing
-// or find result that only names the path did not. When the answer gives a
-// line window, at least one observed match must fall inside it, so a citation
-// cannot borrow an unrelated match from the same file.
-func citationSearchObserved(turns []Turn, path string, windowStart, windowEnd int) bool {
+// coordinateObserved reports an observation that binds the cited path to a
+// specific line. The tools render that binding in three shapes: an inline
+// "path:line:" hit, a grouped search block ("path:" header followed by
+// "  line: content" lines), and a structural edge ("path: P" with a sibling
+// "line: N"). Recognition was first keyed on tool name and wire format, so
+// the audit read the repository's own grep renderer and structural index as
+// "the file was never opened" and demanded reads of evidence the run already
+// held. A line binding is line-scoped evidence: when the answer cites a line
+// window, the bound line must fall inside it, so a citation cannot borrow an
+// unrelated coordinate from the same file. A path named without a line
+// binding is still only a name — that remains a listing's worth of evidence.
+func coordinateObserved(turns []Turn, path string, windowStart, windowEnd int) bool {
 	needle := strings.ToLower(filepath.ToSlash(strings.TrimSpace(path)))
 	if needle == "" {
 		return false
@@ -408,35 +543,7 @@ func citationSearchObserved(turns []Turn, path string, windowStart, windowEnd in
 			if outcome.Result.IsError || outcome.Refused() || outcome.Result.Rejected() {
 				continue
 			}
-			switch outcome.ToolName {
-			case "grep", "bash", "search":
-			default:
-				continue
-			}
-			for _, line := range strings.Split(outcome.Result.Text, "\n") {
-				lower := strings.ToLower(line)
-				index := strings.Index(lower, needle)
-				if index < 0 {
-					continue
-				}
-				rest := line[index+len(needle):]
-				if rest == "" || (rest[0] != ':' && rest[0] != '-') {
-					continue
-				}
-				digits := 1
-				for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
-					digits++
-				}
-				if digits == 1 {
-					continue
-				}
-				number, ok := claimCountAllowZero(rest[1:digits])
-				if !ok || number <= 0 {
-					continue
-				}
-				if windowStart > 0 && (number < windowStart || number > windowEnd) {
-					continue
-				}
+			if bindsPathLine(outcome.Result.Text, needle, windowStart, windowEnd) {
 				return true
 			}
 		}
@@ -444,9 +551,156 @@ func citationSearchObserved(turns []Turn, path string, windowStart, windowEnd in
 	return false
 }
 
-// citationSourceObserved reports a source observation of the cited path. A
-// structural coordinate or a manifest entry is not source content: it says the
-// file exists, not what the file does.
+// bindsPathLine scans one observation's text for a line the text binds to
+// needle, in any rendered coordinate shape.
+func bindsPathLine(text, needle string, windowStart, windowEnd int) bool {
+	lines := strings.Split(strings.ToLower(text), "\n")
+	for index := range lines {
+		line := lines[index]
+		if inlineLineBinding(line, needle, windowStart, windowEnd) {
+			return true
+		}
+		if pathKeyValue(line, needle) {
+			if siblingLineBinding(lines, index, windowStart, windowEnd) {
+				return true
+			}
+			continue
+		}
+		if groupedSearchHeader(line, needle) {
+			if groupedSearchBinding(lines, index, windowStart, windowEnd) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// inlineLineBinding reports a "path:line:" coordinate on a single line.
+// A byte before the needle that continues a longer path ("myapp.ts" inside
+// "yourapp.ts") is not an observation of the claimed path; a directory
+// separator is, because the tools render relative paths under "./" or a
+// scope prefix.
+func inlineLineBinding(line, needle string, windowStart, windowEnd int) bool {
+	for offset := 0; ; {
+		index := strings.Index(line[offset:], needle)
+		if index < 0 {
+			return false
+		}
+		index += offset
+		offset = index + 1
+		if index > 0 && inlinePathByte(line[index-1]) {
+			continue
+		}
+		rest := line[index+len(needle):]
+		if rest == "" || (rest[0] != ':' && rest[0] != '-') {
+			continue
+		}
+		digits := 1
+		for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+			digits++
+		}
+		if digits == 1 {
+			continue
+		}
+		number, ok := claimCountAllowZero(rest[1:digits])
+		if !ok || number <= 0 {
+			continue
+		}
+		if windowStart > 0 && (number < windowStart || number > windowEnd) {
+			continue
+		}
+		return true
+	}
+}
+
+// inlinePathByte reports a byte that can extend a path token backwards. The
+// directory separator is excluded: "./src/x.go" legitimately contains
+// "src/x.go".
+func inlinePathByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' ||
+		b == '_' || b == '.' || b == '-'
+}
+
+// pathKeyValue reports a line that names a path as the value of a path key,
+// as the structural renderers emit: "- path: src/result.go" and
+// "- callee_path: src/result.go" both end in "path: <needle>".
+func pathKeyValue(line, needle string) bool {
+	_, ok := strings.CutSuffix(line, "path: "+needle)
+	return ok
+}
+
+// siblingLineBinding reports a line coordinate bound to the path key at
+// pathIndex. The scan stays inside the entry: a blank line or the next "-"
+// entry ends it, so an entry's line is never borrowed by another.
+func siblingLineBinding(lines []string, pathIndex, windowStart, windowEnd int) bool {
+	for i := pathIndex + 1; i < len(lines) && i <= pathIndex+8; i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" || strings.HasPrefix(trimmed, "- ") {
+			return false
+		}
+		for _, key := range []string{"line:", "caller_line:", "callee_line:"} {
+			if !strings.HasPrefix(trimmed, key) {
+				continue
+			}
+			raw := strings.TrimSpace(trimmed[len(key):])
+			digits := 0
+			for digits < len(raw) && raw[digits] >= '0' && raw[digits] <= '9' {
+				digits++
+			}
+			if digits == 0 {
+				break
+			}
+			number, ok := claimCountAllowZero(raw[:digits])
+			if !ok || number <= 0 {
+				break
+			}
+			if windowStart > 0 && (number < windowStart || number > windowEnd) {
+				break
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// groupedSearchHeader reports a search block header: the path alone on its
+// line, terminated by the colon the grouped grep renderer writes.
+func groupedSearchHeader(line, needle string) bool {
+	return strings.TrimSuffix(line, ":") == needle
+}
+
+// groupedSearchBinding reports a line bound by the block under a grouped
+// header: "  744: content" lines belong to the header's path until a blank
+// line or the next header ends the block.
+func groupedSearchBinding(lines []string, headerIndex, windowStart, windowEnd int) bool {
+	for i := headerIndex + 1; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" || strings.HasSuffix(trimmed, ":") {
+			return false
+		}
+		digits := 0
+		for digits < len(trimmed) && trimmed[digits] >= '0' && trimmed[digits] <= '9' {
+			digits++
+		}
+		if digits == 0 || digits == len(trimmed) || trimmed[digits] != ':' {
+			continue
+		}
+		number, ok := claimCountAllowZero(trimmed[:digits])
+		if !ok || number <= 0 {
+			continue
+		}
+		if windowStart > 0 && (number < windowStart || number > windowEnd) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// citationSourceObserved reports a whole-path source observation: a read or a
+// path-scoped grep of the cited file itself. A manifest entry or a path named
+// without a coordinate is not source content; a line binding is, and
+// coordinateObserved covers it.
 func citationSourceObserved(turns []Turn, path string) bool {
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {

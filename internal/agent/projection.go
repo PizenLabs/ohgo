@@ -224,6 +224,10 @@ type ProjectionReport struct {
 	// observed implementation, documentation, or external content. Completion
 	// uses it to keep documentation claims distinguishable from observed facts.
 	Provenance EvidenceProvenance `json:"provenance,omitempty"`
+	// RecordedVerdict is the verdict of the latest complete investigation
+	// conclusion, when the control plane recorded one. It is durable state, not
+	// model text, and gives answer review a reference to prevent reversal.
+	RecordedVerdict string `json:"recorded_verdict,omitempty"`
 	// Shape is a one-line task-shape summary.
 	Shape string `json:"shape,omitempty"`
 	// Evidence is a bounded evidence-state summary.

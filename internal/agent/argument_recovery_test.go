@@ -481,6 +481,103 @@ func TestTruncatedTurnStaysBoundedAfterRecovery(t *testing.T) {
 	}
 }
 
+// A visible answer cut off at the completion ceiling is partial, not final.
+// Publishing it would turn a transport truncation into a false missing-
+// evidence review. One recovery raises the budget and asks for the complete
+// answer; the partial prose is never left as the answer.
+func TestTruncatedVisibleAnswerRecoversInsteadOfPublishingPartial(t *testing.T) {
+	model := catalog.MustResolve("anthropic/claude-sonnet-4-5")
+	partial := "The pipeline starts at Run and continues through"
+	complete := "The pipeline starts at Run and ends in UpdateList."
+	var (
+		mu       sync.Mutex
+		requests []ai.Request
+		attempt  int
+	)
+	streamFn := func(ctx context.Context, req ai.Request) (*ai.Stream, error) {
+		mu.Lock()
+		requests = append(requests, req)
+		position := attempt
+		attempt++
+		mu.Unlock()
+		if position == 0 {
+			return ai.NewCompletedStream(ai.AssistantMessage{
+				Content:    []ai.ContentBlock{ai.TextContent{Text: partial}},
+				StopReason: ai.StopMaxTokens,
+			}), nil
+		}
+		return ai.NewCompletedStream(ai.AssistantMessage{
+			Content:    []ai.ContentBlock{ai.TextContent{Text: complete}},
+			StopReason: ai.StopEndTurn,
+		}), nil
+	}
+	loop, err := New(Config{
+		Model:                 model,
+		Stream:                streamFn,
+		Tools:                 []Tool{newScriptedTool("read", "package main")},
+		MaxTurns:              5,
+		MaxTokens:             1024,
+		OutputRecoveryRequest: "emit the complete output",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "explain the pipeline"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	last := turns[len(turns)-1]
+	if last.Assistant.Text() != complete {
+		t.Fatalf("answer = %q, want the complete recovered answer", last.Assistant.Text())
+	}
+	for _, turn := range turns {
+		if turn.Assistant.Text() == partial && turn.Answer != AnswerNarration {
+			t.Fatalf("partial answer disposition = %s, want narration", turn.Answer)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 2 {
+		t.Fatalf("requests = %d, want the truncated turn and one recovery", len(requests))
+	}
+	if requests[1].MaxTokens != model.MaxOutputTokens {
+		t.Fatalf("recovery budget = %d, want the model ceiling %d", requests[1].MaxTokens, model.MaxOutputTokens)
+	}
+}
+
+// A second mid-answer truncation at the raised ceiling is a truthful budget
+// stop, not a published partial answer.
+func TestVisibleTruncationStaysBoundedAsOutputTruncated(t *testing.T) {
+	model := catalog.MustResolve("anthropic/claude-sonnet-4-5")
+	partial := "The pipeline starts at Run and continues"
+	streamFn := func(ctx context.Context, req ai.Request) (*ai.Stream, error) {
+		return ai.NewCompletedStream(ai.AssistantMessage{
+			Content:    []ai.ContentBlock{ai.TextContent{Text: partial}},
+			StopReason: ai.StopMaxTokens,
+		}), nil
+	}
+	loop, err := New(Config{
+		Model:                 model,
+		Stream:                streamFn,
+		Tools:                 []Tool{newScriptedTool("read", "package main")},
+		MaxTurns:              5,
+		MaxTokens:             1024,
+		OutputRecoveryRequest: "emit the complete output",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "explain the pipeline"}})
+	if !errors.Is(err, ErrOutputTruncated) {
+		t.Fatalf("err = %v, want %v", err, ErrOutputTruncated)
+	}
+	for _, turn := range turns {
+		if turn.Assistant.Text() == partial && turn.Answer != AnswerNarration {
+			t.Fatalf("partial answer disposition = %s, want narration", turn.Answer)
+		}
+	}
+}
+
 // A zero completion budget means "provider decides from the model ceiling".
 // The loop must not substitute a flat default: a reasoning model can spend it
 // on hidden reasoning and stop before any action.

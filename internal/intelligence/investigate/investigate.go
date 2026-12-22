@@ -17,8 +17,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/PizenLabs/ohgo/internal/intelligence/ast"
 	"github.com/PizenLabs/ohgo/internal/intelligence/evidence"
 	"github.com/PizenLabs/ohgo/internal/intelligence/planner"
+	"github.com/PizenLabs/ohgo/internal/intelligence/structural"
 )
 
 // Budget bounds one investigation. Zero fields use the defaults.
@@ -48,7 +50,7 @@ const (
 	DefaultMaxLSP      = 24
 	DefaultMaxDAP      = 24
 	DefaultMaxExternal = 8
-	DefaultMaxDuration = 20 * time.Second
+	DefaultMaxDuration = 8 * time.Second
 	DefaultMaxOutput   = 8000
 	maxQuestionsChars  = 512
 	maxSummaryChars    = 240
@@ -363,8 +365,16 @@ func (e *Engine) Run(ctx context.Context, req Request) (Result, error) {
 
 	for len(result.Steps) < budget.MaxSteps {
 		if err := runCtx.Err(); err != nil {
-			stop = "cancelled: " + err.Error()
-			result.Status = StatusCancelled
+			if len(result.Steps) > 0 || len(result.Facts) > 0 {
+				// Work already completed is usable evidence. Returning the
+				// partial result lets the caller incorporate it instead of
+				// discarding every observation because the budget expired.
+				stop = fmt.Sprintf("time budget reached after %d step(s); returned partial evidence", len(result.Steps))
+				result.Status = StatusPartial
+			} else {
+				stop = "cancelled: " + err.Error()
+				result.Status = StatusCancelled
+			}
 			break
 		}
 		var avail planner.Availability
@@ -457,6 +467,28 @@ func (e *Engine) Run(ctx context.Context, req Request) (Result, error) {
 					continue
 				}
 				result.Records++
+			}
+			// A selector-shaped question without an explicit focus was the
+			// recurring investigation failure: retrieval surfaced the
+			// coordinates, and the structural step then died for lack of a
+			// selector the run already held. The top-ranked hit the structural
+			// tools can parse is the deterministic focus. The derivation is a
+			// recorded fact, never proof: a focus that does not resolve still
+			// reports honestly downstream.
+			if step.Provider == planner.ProviderRetrieval && req.Focus == "" {
+				if sIntent, _, ok := structuralRequest(req); ok && structural.RequiresFocus(sIntent) {
+					if focus := retrievalFocus(observation); focus != "" {
+						req.Focus = focus
+						result.Focus = focus
+						result.Facts = append(result.Facts, Fact{
+							Provider:  string(planner.ProviderRetrieval),
+							Source:    "retrieval",
+							Subject:   "focus",
+							Detail:    "derived from the top-ranked parsable hit: " + focus,
+							Freshness: evidence.FreshnessCurrent,
+						})
+					}
+				}
 			}
 			result.Confidence = combine(result.Confidence, clamp01(observation.Confidence))
 			result.Coverage = max(result.Coverage, clamp01(observation.Coverage))
@@ -600,4 +632,33 @@ func capText(text string, limit int) string {
 		return text
 	}
 	return text[:limit] + "…"
+}
+
+// retrievalFocus returns the top-ranked retrieval hit the structural tools can
+// parse, for use as a derived focus.
+//
+// Parsing ownership is the ast adapter registry's existing knowledge, not a
+// second extension table: a path no adapter claims (shell scripts, docs,
+// manifests) cannot anchor a structural query, so it is skipped even when it
+// ranked first.
+func retrievalFocus(observation Observation) string {
+	set, err := ast.NewAdapterSet(ast.DefaultAdapters()...)
+	if err != nil {
+		return ""
+	}
+	for _, record := range observation.Records {
+		if record.Kind != evidence.KindRetrieval {
+			continue
+		}
+		path := record.Scope.Path
+		if path == "" && len(record.Refs) > 0 {
+			path = record.Refs[0].Path
+		}
+		if path != "" {
+			if _, ok := set.AdapterFor(path); ok {
+				return path
+			}
+		}
+	}
+	return ""
 }

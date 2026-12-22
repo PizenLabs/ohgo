@@ -51,9 +51,10 @@ command for this operating system when one is missing. Only ERROR sets a
 non-zero exit status.
 
 Use --tools for a grouped breakdown of every registered tool (functional
-group, approval safety, active backend, and purpose), and --intelligence (or
+group, approval safety, active backend, and purpose), --intelligence (or
 --lsp) for structural adapters, workspace language-to-LSP mappings, and
-unsupported extensions. Both compose with --json.`,
+unsupported extensions, and --mcp for configured MCP servers with live,
+bounded discovery health. All compose with --json.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runDoctor(cmd)
 		},
@@ -63,6 +64,7 @@ unsupported extensions. Both compose with --json.`,
 	cmd.Flags().Bool("tools", false, "show every registered tool with group, safety, backend, and purpose")
 	cmd.Flags().Bool("intelligence", false, "show structural adapters, workspace language mappings, and unsupported extensions")
 	cmd.Flags().Bool("lsp", false, "alias for --intelligence")
+	cmd.Flags().Bool("mcp", false, "probe configured MCP servers and show their discovery health")
 	return cmd
 }
 
@@ -141,6 +143,8 @@ type doctorView struct {
 	Tools bool
 	// Intelligence adds structural adapter and language-server mappings.
 	Intelligence bool
+	// MCP adds configured MCP servers and their live discovery health.
+	MCP bool
 	// Verbose expands check details.
 	Verbose bool
 	// JSON selects the machine-readable document.
@@ -150,7 +154,7 @@ type doctorView struct {
 // compact reports whether the default summary is being rendered without a
 // drill-down or verbose expansion. Only that form earns the footer hint.
 func (v doctorView) compact() bool {
-	return !v.Tools && !v.Intelligence && !v.Verbose && !v.JSON
+	return !v.Tools && !v.Intelligence && !v.MCP && !v.Verbose && !v.JSON
 }
 
 // doctorDiagnosis is the complete evidence a view may render. Reports are the
@@ -160,6 +164,15 @@ type doctorDiagnosis struct {
 	Reports      []doctorReport
 	Tools        []doctorTool
 	Intelligence doctorIntelligence
+	MCP          doctorMCP
+}
+
+// doctorDiagnosisOptions injects the live-probe behavior without global
+// mutable state. The plain collectDiagnosis path reports configuration only;
+// --mcp opts into bounded discovery and tests can supply a probe seam.
+type doctorDiagnosisOptions struct {
+	probeMCP bool
+	mcpProbe mcpDoctorProbe
 }
 
 // doctorTool is one live tool registration.
@@ -286,6 +299,9 @@ func runDoctor(cmd *cobra.Command) error {
 		if view.Intelligence {
 			renderDoctorIntelligenceDetails(out, diagnosis.Intelligence)
 		}
+		if view.MCP {
+			renderDoctorMCPDetails(out, diagnosis.MCP)
+		}
 		if view.compact() {
 			renderDoctorHint(out)
 		}
@@ -298,11 +314,13 @@ func doctorViewFromCmd(cmd *cobra.Command) doctorView {
 	toolDetail, _ := cmd.Flags().GetBool("tools")
 	intelligence, _ := cmd.Flags().GetBool("intelligence")
 	lsp, _ := cmd.Flags().GetBool("lsp")
+	mcp, _ := cmd.Flags().GetBool("mcp")
 	verbose, _ := cmd.Flags().GetBool("verbose")
 	jsonOut, _ := cmd.Flags().GetBool("json")
 	return doctorView{
 		Tools:        toolDetail,
 		Intelligence: intelligence || lsp,
+		MCP:          mcp,
 		Verbose:      verbose,
 		JSON:         jsonOut,
 	}
@@ -318,6 +336,8 @@ func parseDoctorViewArgs(args []string) (doctorView, error) {
 			view.Tools = true
 		case "intelligence", "--intelligence", "intel", "lsp", "--lsp":
 			view.Intelligence = true
+		case "mcp", "--mcp":
+			view.MCP = true
 		case "verbose", "--verbose", "-v":
 			view.Verbose = true
 		case "json", "--json":
@@ -325,7 +345,7 @@ func parseDoctorViewArgs(args []string) (doctorView, error) {
 		case "":
 			// An extra space is not an option.
 		default:
-			return view, fmt.Errorf("unknown doctor option %q; use --tools, --intelligence, --verbose, or --json", arg)
+			return view, fmt.Errorf("unknown doctor option %q; use --tools, --intelligence, --mcp, --verbose, or --json", arg)
 		}
 	}
 	return view, nil
@@ -368,19 +388,27 @@ func collectDoctorReports(cmd *cobra.Command) []doctorReport {
 }
 
 // collectDoctorDiagnosis runs every check and collects the drill-down detail
-// from the same live composition.
+// from the same live composition. --mcp opts into live MCP discovery.
 func collectDoctorDiagnosis(cmd *cobra.Command) doctorDiagnosis {
-	return collectDiagnosis(flagValue(cmd, "model"), ai.NewRegistry(), flagValue(cmd, "dir"))
+	view := doctorViewFromCmd(cmd)
+	return collectDiagnosisWith(flagValue(cmd, "model"), ai.NewRegistry(), flagValue(cmd, "dir"),
+		doctorDiagnosisOptions{probeMCP: view.MCP})
 }
 
-// collectDiagnosis returns the checks plus the tool and intelligence detail a
-// drill-down may render. The harness and the CLI both call it, so the summary
+// collectDiagnosis returns the checks with configured-only diagnostics. It is
+// the shared harness/CLI builder when no live MCP probe was requested.
+func collectDiagnosis(modelFlag string, registry *ai.Registry, rootFlag string) doctorDiagnosis {
+	return collectDiagnosisWith(modelFlag, registry, rootFlag, doctorDiagnosisOptions{})
+}
+
+// collectDiagnosisWith returns the checks plus the tool and intelligence detail
+// a drill-down may render. The harness and the CLI both call it, so the summary
 // and the drill-down describe the same live composition.
 //
 // rootFlag is the global --dir value. An empty value means the process working
 // directory. Doctor must diagnose the directory the user selected: a report
 // that names one directory while inspecting another is worse than no report.
-func collectDiagnosis(modelFlag string, registry *ai.Registry, rootFlag string) doctorDiagnosis {
+func collectDiagnosisWith(modelFlag string, registry *ai.Registry, rootFlag string, diagnosisOptions doctorDiagnosisOptions) doctorDiagnosis {
 	var reports []doctorReport
 	add := func(section doctorSection, name string, status doctorStatus, detail, verbose string) {
 		reports = append(reports, doctorReport{
@@ -533,8 +561,11 @@ func collectDiagnosis(modelFlag string, registry *ai.Registry, rootFlag string) 
 	host := defaultDoctorHost()
 	reports = append(reports, searchReport(host), semanticReport(host, languages, inventoryErr), runtimeReport())
 
-	opts := options{root: cwd, maxDepth: 1, settings: settings}
+	runtime := &mcpRuntime{}
+	defer func() { _ = runtime.close() }()
+	opts := options{root: cwd, maxDepth: 1, settings: settings, mcpRuntime: runtime}
 	toolSet := buildTools(opts, registry)
+	mcpConfigErr := ""
 	if len(toolSet) == 0 {
 		add(doctorSectionIntelligence, "tools", doctorStatusError,
 			"no tools built; check --no-tools is not set", "")
@@ -551,6 +582,9 @@ func collectDiagnosis(modelFlag string, registry *ai.Registry, rootFlag string) 
 			}
 			external++
 			message := reporter.ConfigError()
+			if strings.HasPrefix(tool.Name(), "mcp_") && message != "" && mcpConfigErr == "" {
+				mcpConfigErr = message
+			}
 			if message == "" || seenErrors[message] {
 				continue
 			}
@@ -574,10 +608,15 @@ func collectDiagnosis(modelFlag string, registry *ai.Registry, rootFlag string) 
 		}
 	}
 
+	mcpReport, mcpDetail := collectMCPDoctorReport(settings, opts, mcpConfigErr,
+		diagnosisOptions.probeMCP, diagnosisOptions.mcpProbe)
+	reports = append(reports, mcpReport)
+
 	return doctorDiagnosis{
 		Reports:      reports,
 		Tools:        collectToolDetails(toolSet),
 		Intelligence: collectIntelligence(host, inventory, inventoryErr),
+		MCP:          mcpDetail,
 	}
 }
 
@@ -1389,7 +1428,7 @@ func renderDoctorIntelligenceDetails(out io.Writer, detail doctorIntelligence) {
 }
 
 // doctorHintText is the compact-view footer shown by every interface.
-const doctorHintText = "--tools shows every tool's group, safety, and backend; --intelligence shows language mappings; --verbose expands checks"
+const doctorHintText = "--tools shows every tool's group, safety, and backend; --intelligence shows language mappings; --mcp probes MCP servers; --verbose expands checks"
 
 // renderDoctorHint points at the targeted views without forcing --verbose.
 func renderDoctorHint(out io.Writer) {
@@ -1421,6 +1460,7 @@ type doctorJSON struct {
 	Sections     []doctorJSONSection `json:"sections"`
 	Tools        *[]doctorTool       `json:"tools,omitempty"`
 	Intelligence *doctorIntelligence `json:"intelligence,omitempty"`
+	MCP          *doctorMCP          `json:"mcp,omitempty"`
 }
 
 func renderDoctorJSON(out io.Writer, diagnosis doctorDiagnosis, view doctorView) error {
@@ -1450,6 +1490,13 @@ func renderDoctorJSON(out io.Writer, diagnosis doctorDiagnosis, view doctorView)
 	if view.Intelligence {
 		intelligence := diagnosis.Intelligence
 		document.Intelligence = &intelligence
+	}
+	if view.MCP {
+		mcp := diagnosis.MCP
+		if mcp.Servers == nil {
+			mcp.Servers = []doctorMCPServer{}
+		}
+		document.MCP = &mcp
 	}
 	encoder := json.NewEncoder(out)
 	encoder.SetIndent("", "  ")

@@ -524,7 +524,7 @@ func TestDoctorDrillDownTextAndHint(t *testing.T) {
 	if !(doctorView{}).compact() {
 		t.Fatal("the default view is not compact")
 	}
-	for _, view := range []doctorView{{Tools: true}, {Intelligence: true}, {Verbose: true}, {JSON: true}} {
+	for _, view := range []doctorView{{Tools: true}, {Intelligence: true}, {MCP: true}, {Verbose: true}, {JSON: true}} {
 		if view.compact() {
 			t.Fatalf("view %+v reported compact", view)
 		}
@@ -532,11 +532,11 @@ func TestDoctorDrillDownTextAndHint(t *testing.T) {
 }
 
 func TestParseDoctorViewArgs(t *testing.T) {
-	view, err := parseDoctorViewArgs([]string{"--tools", "--lsp", "--verbose", "--json"})
+	view, err := parseDoctorViewArgs([]string{"--tools", "--lsp", "--mcp", "--verbose", "--json"})
 	if err != nil {
 		t.Fatalf("parseDoctorViewArgs: %v", err)
 	}
-	if !view.Tools || !view.Intelligence || !view.Verbose || !view.JSON {
+	if !view.Tools || !view.Intelligence || !view.MCP || !view.Verbose || !view.JSON {
 		t.Fatalf("view = %+v, want every selector", view)
 	}
 	if _, err := parseDoctorViewArgs([]string{"--nope"}); err == nil {
@@ -544,18 +544,18 @@ func TestParseDoctorViewArgs(t *testing.T) {
 	}
 
 	cmd := doctorCmd()
-	for _, flag := range []string{"tools", "intelligence", "lsp", "verbose", "json"} {
+	for _, flag := range []string{"tools", "intelligence", "lsp", "mcp", "verbose", "json"} {
 		if cmd.Flags().Lookup(flag) == nil {
 			t.Fatalf("doctor is missing --%s", flag)
 		}
 	}
-	for flag, value := range map[string]string{"tools": "true", "lsp": "true", "verbose": "true", "json": "true"} {
+	for flag, value := range map[string]string{"tools": "true", "lsp": "true", "mcp": "true", "verbose": "true", "json": "true"} {
 		if err := cmd.Flags().Set(flag, value); err != nil {
 			t.Fatalf("set --%s: %v", flag, err)
 		}
 	}
 	cliView := doctorViewFromCmd(cmd)
-	if !cliView.Tools || !cliView.Intelligence || !cliView.Verbose || !cliView.JSON {
+	if !cliView.Tools || !cliView.Intelligence || !cliView.MCP || !cliView.Verbose || !cliView.JSON {
 		t.Fatalf("CLI view = %+v, want every selector", cliView)
 	}
 }

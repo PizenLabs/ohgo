@@ -271,3 +271,62 @@ func TestAcceptedPlanIsNotReopenedWithoutAProjector(t *testing.T) {
 		t.Fatalf("provider requests = %d, want the three scripted turns", requests.Load())
 	}
 }
+
+// The accepted plan also closes evidence tools, not only prepare_answer. A
+// model that tries to keep reading after acceptance must get a refusal and
+// then write the answer instead of spending the run in exploration.
+func TestAcceptedPlanClosesEvidenceToolsWithoutAProjector(t *testing.T) {
+	root := t.TempDir()
+	for name, body := range map[string]string{
+		"go.mod":    "module example.com/ohgo\n\ngo 1.24\n",
+		"README.md": "# ohgo\n",
+		"main.go":   "package main\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := []ai.AssistantMessage{
+		answerPlanCall("first-plan", "The project has a README."),
+		{Content: readCall("post-plan-read"), StopReason: ai.StopToolUse},
+		textAnswer("The project is a small Go coding agent."),
+	}
+	var requests atomic.Int64
+	loop, err := agent.New(agent.Config{
+		Model: ai.Model{ID: "m", Provider: "p"},
+		Stream: func(context.Context, ai.Request) (*ai.Stream, error) {
+			index := int(requests.Add(1)) - 1
+			if index >= len(script) {
+				t.Fatalf("provider request %d exceeded the script", index+1)
+			}
+			return ai.NewCompletedStream(script[index]), nil
+		},
+		Tools:                   []agent.Tool{evidenceReadTool{}, evidenceListTool{}, exectools.NewPrepareAnswerTool()},
+		Authorize:               allowRead{},
+		MaxTurns:                8,
+		AnswerPlanRequest:       "Call prepare_answer before writing the answer.",
+		CompletionReviewRequest: "Runtime completion review: {{reason}}.",
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	loop.SetAnswerPlanReview(func([]agent.Turn, agent.AnswerPlan) []contract.GroundingIssue { return nil })
+	defer loop.SetAnswerPlanReview(nil)
+
+	turns, runErr := loop.Run(context.Background(), []agent.Message{
+		agent.UserMessage{Text: "check this project and analyze what this project is about?"},
+	})
+	if runErr != nil {
+		t.Fatalf("Run: %v", runErr)
+	}
+	read := outcomeByCallID(turns, "post-plan-read")
+	if read == nil || !read.Result.IsError {
+		t.Fatalf("evidence read after accepted plan executed: %+v", read)
+	}
+	if len(turns) == 0 || turns[len(turns)-1].Answer != agent.AnswerCommitted {
+		t.Fatalf("the run did not publish the answer after the accepted plan: %+v", turns)
+	}
+	if requests.Load() != 3 {
+		t.Fatalf("provider requests = %d, want the three scripted turns", requests.Load())
+	}
+}

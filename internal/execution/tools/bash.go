@@ -478,6 +478,12 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 
 	if exitCode != 0 {
 		absence := CommandAbsence(command, exitCode)
+		precondition := missingBuildPrecondition(combined)
+		if precondition != "" {
+			details["skipped_precondition"] = precondition
+			text += "\n\n[skipped_precondition] " + boundPrecondition(precondition) +
+				" — a generated build artifact is absent; this is a workspace precondition, not a failing source test."
+		}
 		text += shellRewriteHint(mutationAttempt, exitCode)
 		if haveDelegatedResult {
 			details["delegated_result"] = delegatedResult
@@ -501,6 +507,12 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		case absence || len(gitAbsent) > 0:
 			// Exit 1 from a search program, or a git invocation that named an
 			// empty namespace ("No commits yet"), is a successful empty result.
+		case precondition != "":
+			// The recognized check could not compile packages whose generated
+			// artifact tree is absent. It is a workspace precondition, not a
+			// diagnosis of the source, so it must not enter the diagnosis or
+			// verification-failure ledger.
+			result.FailureClass = agent.ToolFailureCommand
 		case VerificationForIn(t.Root, command) != nil:
 			// A recognised check that exits non-zero contradicts the final
 			// state it was meant to prove, so it stays a hard failure that

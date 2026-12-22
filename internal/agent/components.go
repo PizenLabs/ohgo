@@ -460,9 +460,11 @@ func componentCandidatesFromText(text string) []string {
 		seen[value] = true
 		out = append(out, value)
 	}
-	for _, token := range kebabComponentPattern.FindAllString(text, -1) {
+	for _, loc := range kebabComponentPattern.FindAllStringIndex(text, -1) {
+		token := text[loc[0]:loc[1]]
 		if componentTokenIsRole(token) || componentTokenIsQualifier(token) ||
-			componentTokenIsFileName(text, token) || !componentKebabQualifies(token) {
+			componentTokenIsFileName(text, token) || componentKebabModifiesHeadNoun(text, loc[1]) ||
+			!componentKebabQualifies(token) {
 			continue
 		}
 		add(token)
@@ -768,6 +770,38 @@ func componentTokenIsQualifier(token string) bool {
 		}
 	}
 	return false
+}
+
+// componentKebabModifiesHeadNoun reports a kebab phrase that qualifies a
+// following generic head noun ("push-notification server") rather than naming
+// a component coordinate. A descriptor must not become a component subject:
+// "self-hosted push-notification server ... with a React web UI" does not make
+// the dependency claim about a component named "notification".
+func componentKebabModifiesHeadNoun(text string, end int) bool {
+	if end < 0 || end >= len(text) {
+		return false
+	}
+	rest := text[end:]
+	trimmed := strings.TrimLeft(rest, " \t")
+	if len(trimmed) == len(rest) {
+		return false
+	}
+	i := 0
+	for i < len(trimmed) && ((trimmed[i] >= 'a' && trimmed[i] <= 'z') ||
+		(trimmed[i] >= 'A' && trimmed[i] <= 'Z')) {
+		i++
+	}
+	if i == 0 {
+		return false
+	}
+	switch strings.ToLower(trimmed[:i]) {
+	case "server", "service", "services", "platform", "system",
+		"application", "applications", "app", "apps", "tool", "tools",
+		"website", "site", "backend", "frontend":
+		return true
+	default:
+		return false
+	}
 }
 
 // componentTokenIsFileName reports a kebab fragment that is part of a filename

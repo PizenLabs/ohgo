@@ -2493,7 +2493,11 @@ func requiredFacets(text string, kind ObjectiveKind) []RequiredFacet {
 	}
 	rules := []rule{
 		{FacetCallSites, regexp.MustCompile(`\b(?:call|invocation)s?[ -]sites?\b`), false},
-		{FacetCallers, regexp.MustCompile(`\b(?:callers?|who\s+calls?|called\s+by)\b`), false},
+		// A singular "the caller" is a role in a flow sentence ("the result
+		// propagates back to the caller"), not a request to inventory callers.
+		// The facet needs the plural set noun or an explicit query shape
+		// ("who calls", "called by", "caller of").
+		{FacetCallers, regexp.MustCompile(`\b(?:callers|who\s+calls?|called\s+by|caller\s+of)\b`), false},
 		{FacetImporters, regexp.MustCompile(`\b(?:importers?|who\s+imports?|imported\s+by)\b`), false},
 		{FacetReferences, regexp.MustCompile(`\b(?:references?|usages?|used\s+by|used\s+where)\b`), false},
 		{FacetDependencies, regexp.MustCompile(`\b(?:dependenc(?:y|ies)|depends?\s+on|dependents?)\b`), false},
@@ -2589,7 +2593,9 @@ func facetSubject(text string, facet Facet) string {
 	needle := ""
 	switch facet {
 	case FacetCallers:
-		needle = "callers"
+		// "caller" matches both "callers of X" and "caller of X"; the rest of
+		// the scan skips the plural suffix.
+		needle = "caller"
 	case FacetReferences:
 		needle = "references"
 	case FacetImporters:
