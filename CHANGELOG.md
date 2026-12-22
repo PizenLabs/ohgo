@@ -5,6 +5,8 @@ immutable.
 
 ## [Unreleased]
 
+## [v0.1.9] - 2026-12-23
+
 ### Added
 
 - Interactive live browser capability (`browser_live`), registered in every
