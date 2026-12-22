@@ -113,9 +113,10 @@ const (
 	// verification-gap observation; version 10 adds the verification class and
 	// the explicit open verification conflict; version 11 adds the explicit
 	// rework boundary; version 12 adds the parent-observed delegation
-	// lifecycle. Older records stay readable because every new field is
-	// optional and additive.
-	EvidenceVersion = 12
+	// lifecycle; version 13 adds the bounded observed-digest index so a
+	// re-read after trim does not count as new evidence again. Older records
+	// stay readable because every new field is optional and additive.
+	EvidenceVersion = 13
 )
 
 // Source records where one observation came from.
@@ -658,6 +659,19 @@ type EvidenceState struct {
 	// mutation per path, so a later differing read is not mistaken for a
 	// conflict when the runtime itself changed the file.
 	LastMutationSeq map[string]int `json:"lastMutationSeq,omitempty"`
+	// ObservedDigests remembers the content digest last recorded for an item
+	// id, even after that item was trimmed from Items. Trimming must bound the
+	// retained payload, but losing the identity of an already-observed file
+	// must not make its next read look like new evidence and reset every
+	// investigation budget. The map is metadata, bounded like ObservedCalls.
+	ObservedDigests map[string]string `json:"observedDigests,omitempty"`
+	// CompleteReadSeq remembers the last complete read observation for each
+	// repository path, even if the payload was later trimmed to stay inside the
+	// byte bound. A conclusion that names an already-read file as an
+	// unresolved target must not force a reread merely because the evidence
+	// ledger shed that payload; the mutation clock still invalidates a read
+	// that predates a later repository change.
+	CompleteReadSeq map[string]int `json:"completeReadSeq,omitempty"`
 	// Failures is the durable capability-failure ledger. It is separate from
 	// Items because a failure is not a repository fact: it is a control
 	// observation that decides whether the same proposal may execute again.
@@ -706,6 +720,8 @@ func NewEvidenceState() *EvidenceState {
 		Version:         EvidenceVersion,
 		ObservedCalls:   map[string]bool{},
 		LastMutationSeq: map[string]int{},
+		ObservedDigests: map[string]string{},
+		CompleteReadSeq: map[string]int{},
 	}
 }
 
@@ -753,6 +769,14 @@ func (s *EvidenceState) Clone() *EvidenceState {
 	out.LastMutationSeq = make(map[string]int, len(s.LastMutationSeq))
 	for key, value := range s.LastMutationSeq {
 		out.LastMutationSeq[key] = value
+	}
+	out.ObservedDigests = make(map[string]string, len(s.ObservedDigests))
+	for key, value := range s.ObservedDigests {
+		out.ObservedDigests[key] = value
+	}
+	out.CompleteReadSeq = make(map[string]int, len(s.CompleteReadSeq))
+	for key, value := range s.CompleteReadSeq {
+		out.CompleteReadSeq[key] = value
 	}
 	out.Failures = append([]FailureRecord(nil), s.Failures...)
 	out.DocumentationConflicts = append([]DocumentationManifestConflict(nil), s.DocumentationConflicts...)
@@ -913,7 +937,13 @@ func (s *EvidenceState) Satisfied(key string, execution ExecutionState) bool {
 	case key == "verification":
 		return execution.VerifiedAfterMutation || len(execution.Verifications) > 0
 	case key == "execution_result":
-		return execution.Executed
+		// A static source finding is a legitimate limited outcome when the
+		// runtime could not reproduce the behaviour: conclude already marks a
+		// SAFE/BUG verdict without execution as a candidate finding, and the
+		// completion layer carries the limitation. Requiring a probe forever
+		// while grounding refuses the scratch write turned the frontier into an
+		// unreachable obligation.
+		return execution.Executed || s.staticDefectConclusionRecorded()
 	default:
 		if strings.HasPrefix(key, "facet:") {
 			return s.facetSatisfied(EvidenceFacet(strings.TrimPrefix(key, "facet:")))
@@ -1549,7 +1579,19 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 	if outcome.Result.Reused {
 		// A reuse notice restates an observation that is already current. It
 		// is not a new repository fact, and recording it as a read would make
-		// the notice look like changed file content.
+		// the notice look like changed file content. It can still satisfy a
+		// pending conclusion target: the model re-inspected the named
+		// coordinate and saw its full payload, so the target observation must
+		// count even though the file item was cached.
+		if latest, ok := s.latestConclusion(); ok && !latest.Complete && len(latest.Unresolved) > 0 {
+			path := detailString(detailsMap(outcome.Result.Details), "path")
+			if path == "" {
+				path = argString(outcome.Args, "path")
+			}
+			s.Seq++
+			s.settlePendingTargets(outcome, path, s.Seq)
+			s.trim()
+		}
 		return false, false
 	}
 	defer s.trim()
@@ -2103,7 +2145,48 @@ func (s *EvidenceState) addRead(outcome agent.ToolOutcome, path string, details 
 			}
 		}
 	}
+	if item.Status == StatusConflicting {
+		delete(s.CompleteReadSeq, path)
+	} else if item.Complete {
+		s.recordCompleteRead(path, item.Seq)
+	}
 	return s.upsert(item)
+}
+
+// recordCompleteRead remembers a complete file observation independently of
+// the bounded payload ledger. Trimming may evict the file item, but the fact
+// that the run read the whole file remains true until a recorded mutation.
+func (s *EvidenceState) recordCompleteRead(path string, seq int) {
+	if s == nil {
+		return
+	}
+	path = cleanPath(path)
+	if path == "" || seq <= 0 {
+		return
+	}
+	if s.CompleteReadSeq == nil {
+		s.CompleteReadSeq = map[string]int{}
+	}
+	if seq > s.CompleteReadSeq[path] {
+		s.CompleteReadSeq[path] = seq
+	}
+}
+
+// completeReadObservation returns the observation sequence of a complete read
+// for path, preferring the retained item when it is still present.
+func (s *EvidenceState) completeReadObservation(path string) (int, bool) {
+	if s == nil {
+		return 0, false
+	}
+	path = cleanPath(path)
+	if path == "" {
+		return 0, false
+	}
+	if item, ok := s.Find("file:" + path); ok && item.Complete && item.Status != StatusConflicting {
+		return item.Seq, true
+	}
+	seq, ok := s.CompleteReadSeq[path]
+	return seq, ok
 }
 
 // sameReadWindow reports whether two reads cover the same source range.
@@ -2469,6 +2552,73 @@ func (s *EvidenceState) latestConclusion() (EvidenceItem, bool) {
 	return latest, found
 }
 
+// RecordedConclusion returns the latest complete, non-provisional conclusion.
+// It is the durable terminal record, not a model summary, so compaction and
+// answer review can preserve and enforce the same verdict.
+func (s *EvidenceState) RecordedConclusion() (EvidenceItem, bool) {
+	if s == nil {
+		return EvidenceItem{}, false
+	}
+	latest, ok := s.latestConclusion()
+	if !ok || !latest.Complete || latest.Status == StatusConflicting ||
+		latest.Status == StatusRequired || latest.Status == StatusUnknown ||
+		contract.IsProvisionalConclusion(latest.Value) {
+		return EvidenceItem{}, false
+	}
+	return latest, true
+}
+
+// FinalConclusionRecorded reports whether a complete terminal conclusion has
+// been recorded. It is the control-plane terminal boundary: once true, the
+// investigation has a verdict that a model draft cannot silently reverse.
+func (s *EvidenceState) FinalConclusionRecorded() bool {
+	_, ok := s.RecordedConclusion()
+	return ok
+}
+
+// RecordedVerdict returns the verdict of the latest complete conclusion, or
+// the empty string when none has been recorded.
+func (s *EvidenceState) RecordedVerdict() contract.ConclusionVerdict {
+	item, ok := s.RecordedConclusion()
+	if !ok {
+		return ""
+	}
+	return conclusionVerdictOf(item)
+}
+
+// conclusionVerdictOf parses the verdict line from a conclusion item's value.
+func conclusionVerdictOf(item EvidenceItem) contract.ConclusionVerdict {
+	for _, line := range strings.Split(item.Value, "\n") {
+		line = strings.TrimSpace(line)
+		after, ok := strings.CutPrefix(line, "verdict:")
+		if !ok {
+			continue
+		}
+		verdict := contract.ConclusionVerdict(strings.ToUpper(strings.TrimSpace(after)))
+		if verdict.Known() {
+			return verdict
+		}
+	}
+	return ""
+}
+
+// staticDefectConclusionRecorded reports a terminal SAFE/BUG verdict recorded
+// without execution. The conclusion tool has already qualified it as a static
+// candidate finding; the missing execution requirement is that limitation,
+// not an obligation that makes the answer frontier unreachable.
+func (s *EvidenceState) staticDefectConclusionRecorded() bool {
+	verdict := s.RecordedVerdict()
+	return verdict == contract.VerdictSafe || verdict == contract.VerdictBug
+}
+
+// unresolvedConclusionRecorded reports a terminal UNRESOLVED verdict. A model
+// that explicitly settles the investigation as unresolved has named the gap as
+// its outcome; remaining acquisition requirements are limitations of that
+// outcome, not a reason to keep searching or refuse every answer.
+func (s *EvidenceState) unresolvedConclusionRecorded() bool {
+	return s.RecordedVerdict() == contract.VerdictUnresolved
+}
+
 // PendingConclusionTargets returns the named unresolved code coordinates of the
 // latest conclusion. It is empty once the conclusion is admissible, including
 // a bounded UNRESOLVED settlement.
@@ -2607,19 +2757,23 @@ func (s *EvidenceState) dropPreReadPathTargets(targets []string) []string {
 			out = append(out, target)
 			continue
 		}
-		item, ok := s.Find("file:" + path)
-		if !ok && !strings.Contains(path, "/") {
+		seq, complete := s.completeReadObservation(path)
+		observedPath := path
+		if !complete && !strings.Contains(path, "/") {
 			// A persisted conclusion may predate the path rule and name only a
 			// basename. If any complete pre-read has that basename, the model
 			// already observed the file it meant; an ambiguous name cannot be
 			// turned into an unsatisfiable obligation.
-			item, ok = s.preReadByBasename(path)
+			if item, ok := s.preReadByBasename(path); ok {
+				seq, complete = item.Seq, item.Complete
+				observedPath = cleanPath(item.Source.Path)
+			}
 		}
-		if !ok || !item.Complete || item.Status == StatusConflicting {
+		if !complete {
 			out = append(out, target)
 			continue
 		}
-		if mutationSeq, mutated := s.LastMutationSeq[cleanPath(item.Source.Path)]; mutated && mutationSeq > item.Seq {
+		if mutationSeq, mutated := s.LastMutationSeq[observedPath]; mutated && mutationSeq > seq {
 			out = append(out, target)
 			continue
 		}
@@ -2651,6 +2805,26 @@ func (s *EvidenceState) preReadByBasename(name string) (EvidenceItem, bool) {
 		}
 		foundPath = path
 		found = item
+	}
+	if foundPath != "" {
+		return found, true
+	}
+	for path, seq := range s.CompleteReadSeq {
+		cleaned := cleanPath(path)
+		if cleaned == "" || filepath.Base(filepath.ToSlash(cleaned)) != name {
+			continue
+		}
+		if foundPath != "" && foundPath != cleaned {
+			return EvidenceItem{}, false
+		}
+		foundPath = cleaned
+		found = EvidenceItem{
+			ID:       "file:" + cleaned,
+			Status:   StatusKnown,
+			Complete: true,
+			Source:   Source{Path: cleaned},
+			Seq:      seq,
+		}
 	}
 	return found, foundPath != ""
 }
@@ -3251,10 +3425,14 @@ func (s *EvidenceState) addBash(outcome agent.ToolOutcome, details map[string]an
 	if exit != 0 {
 		summary += fmt.Sprintf(" (exit %d)", exit)
 	}
-	executed := outcome.Result.Executes && outcome.Result.Finished && !outcome.Result.IsError
+	executed := outcome.Result.Executes && outcome.Result.Finished && !outcome.Result.IsError &&
+		!detailBool(details, "precondition_only")
 	runtime := outcome.Result.Runtime != nil
 	if runtime {
 		summary += fmt.Sprintf(" (runtime observed: %d check(s))", outcome.Result.Runtime.Checks)
+	}
+	if reason := detailString(details, "skipped_precondition"); reason != "" {
+		summary += " (skipped_precondition)"
 	}
 	changed := s.upsert(EvidenceItem{
 		ID:         "command:" + digest(idKey),
@@ -3560,7 +3738,19 @@ func (s *EvidenceState) addGeneric(outcome agent.ToolOutcome, seq int) {
 // upsert replaces an item with the same id, preserving observation order. It
 // reports whether the item is new or its observed content changed: replaying the
 // same observation is not new evidence.
+//
+// The digest index outlives trimming: when an old item was evicted only to keep
+// the payload bound, observing the identical content again restores the item
+// without claiming new evidence. Without this, each re-read after trimming
+// reset every progress and conclusion budget and let an investigation loop.
 func (s *EvidenceState) upsert(item EvidenceItem) bool {
+	if s.ObservedDigests == nil {
+		s.ObservedDigests = map[string]string{}
+	}
+	knownDigest := ""
+	if item.Digest != "" {
+		knownDigest = s.ObservedDigests[item.ID]
+	}
 	for i := range s.Items {
 		if s.Items[i].ID != item.ID {
 			continue
@@ -3571,10 +3761,38 @@ func (s *EvidenceState) upsert(item EvidenceItem) bool {
 			s.Items[i].Value != item.Value ||
 			!equalCounts(s.Items[i].Counts, item.Counts)
 		s.Items[i] = item
+		s.rememberDigest(item.ID, item.Digest)
 		return changed
 	}
 	s.Items = append(s.Items, item)
+	s.rememberDigest(item.ID, item.Digest)
+	if item.Digest != "" && knownDigest == item.Digest {
+		return false
+	}
 	return true
+}
+
+// rememberDigest records the last observed content digest for an item id and
+// keeps the index bounded so bookkeeping cannot grow the checkpoint.
+func (s *EvidenceState) rememberDigest(id, digestValue string) {
+	if id == "" || digestValue == "" {
+		return
+	}
+	if s.ObservedDigests == nil {
+		s.ObservedDigests = map[string]string{}
+	}
+	s.ObservedDigests[id] = digestValue
+	if len(s.ObservedDigests) <= MaxEvidenceItems*4 {
+		return
+	}
+	keys := make([]string, 0, len(s.ObservedDigests))
+	for key := range s.ObservedDigests {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for i := 0; i < len(keys)-MaxEvidenceItems*4; i++ {
+		delete(s.ObservedDigests, keys[i])
+	}
 }
 
 // Bytes returns the retained payload size, for checkpoints and tests.
@@ -3652,32 +3870,121 @@ func (s *EvidenceState) facetEvidenceToRetain() map[string]bool {
 	return out
 }
 
+// requirementEvidenceToRetain names the items that currently satisfy the
+// evidence frontier, so trimming cannot make an established requirement flip
+// back to missing. A conclusion is handled separately as immutable; this set
+// keeps the newest content/survey, executed command, VCS, and structural facts
+// that the requirements already read. Keeping one frontier per kind leaves the
+// rest of the byte budget free for ordinary observations.
+func (s *EvidenceState) requirementEvidenceToRetain() map[string]bool {
+	if s == nil || len(s.Requirements) == 0 {
+		return nil
+	}
+	out := map[string]bool{}
+	addNewest := func(match func(EvidenceItem) bool, limit int) {
+		chosen := make([]int, 0, limit)
+		for i := range s.Items {
+			item := s.Items[i]
+			if item.Status == StatusRequired || item.Status == StatusUnknown || item.Status == StatusConflicting {
+				continue
+			}
+			if !match(item) {
+				continue
+			}
+			// Keep the newest items by Seq.
+			inserted := false
+			for j := len(chosen); j > 0; j-- {
+				if s.Items[chosen[j-1]].Seq <= item.Seq {
+					chosen = append(chosen, 0)
+					copy(chosen[j:], chosen[j-1:])
+					chosen[j-1] = i
+					inserted = true
+					break
+				}
+			}
+			if !inserted {
+				chosen = append(chosen, i)
+			}
+			if len(chosen) > limit {
+				chosen = chosen[:limit]
+			}
+		}
+		for _, index := range chosen {
+			out[s.Items[index].ID] = true
+		}
+	}
+	needsSurvey := false
+	for _, requirement := range s.Requirements {
+		if requirement.Unresolved != "" {
+			continue
+		}
+		switch requirement.Key {
+		case "repository_overview", "repository_survey":
+			needsSurvey = true
+		case "execution_result":
+			addNewest(func(item EvidenceItem) bool { return item.Executed || item.Runtime }, 1)
+		case "vcs_observation":
+			addNewest(func(item EvidenceItem) bool { return strings.HasPrefix(item.ID, "vcs:") }, 1)
+		case "test_inventory", "test_inventory_observed", "test_behavior":
+			addNewest(func(item EvidenceItem) bool {
+				return strings.HasPrefix(item.ID, "structure:") || strings.HasPrefix(item.ID, "symbols:")
+			}, 2)
+		}
+	}
+	if needsSurvey {
+		addNewest(func(item EvidenceItem) bool {
+			if strings.TrimSpace(item.Value) == "" {
+				return false
+			}
+			return strings.HasPrefix(item.ID, "file:") ||
+				strings.HasPrefix(item.ID, "search:grep:") ||
+				strings.HasPrefix(item.ID, "symbols:")
+		}, 4)
+		addNewest(func(item EvidenceItem) bool {
+			return strings.HasPrefix(item.ID, "dir:") ||
+				(strings.HasPrefix(item.ID, "structure:") && structuralObservationIsFactual(item)) ||
+				strings.HasPrefix(item.ID, "graph:") ||
+				strings.HasPrefix(item.ID, "refs:")
+		}, 2)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // trim bounds the state by item count and payload bytes, dropping low-value
 // evidence first.
 func (s *EvidenceState) trim() {
-	// Content-bearing observations are retained longest because they are what
-	// the request's declared needs are satisfied by. A long run of command
-	// diagnostics must not evict the file reads and listings that made the
-	// repository knowable. Within one priority the oldest observation goes
-	// first, so the newest content survives when the byte bound is tight.
+	// Content-bearing observations and the frontier that satisfies declared
+	// requirements are retained longest. Diagnostics and transient results are
+	// evicted first; conclusion records are immutable terminal state and are
+	// never sacrificed while another item remains.
 	protected := s.facetEvidenceToRetain()
+	required := s.requirementEvidenceToRetain()
+	isImmutableConclusion := func(id string) bool {
+		return strings.HasPrefix(id, "conclusion:")
+	}
 	priority := func(item EvidenceItem) int {
-		if item.Status == StatusConflicting || isProofItem(item) || protected[item.ID] {
+		if item.Status == StatusConflicting || isProofItem(item) || protected[item.ID] ||
+			required[item.ID] || isImmutableConclusion(item.ID) ||
+			strings.HasPrefix(item.ID, "target_observed:") ||
+			strings.HasPrefix(item.ID, "mutation:") {
 			return 0
 		}
 		switch {
 		case item.Retention == RetentionExternal:
 			return 1
-		case strings.HasPrefix(item.ID, "file:"), strings.HasPrefix(item.ID, "mutation:"):
+		case strings.HasPrefix(item.ID, "file:"), strings.HasPrefix(item.ID, "dir:"),
+			strings.HasPrefix(item.ID, "search:"), strings.HasPrefix(item.ID, "symbols:"),
+			strings.HasPrefix(item.ID, "symbol:"), strings.HasPrefix(item.ID, "structure:"),
+			strings.HasPrefix(item.ID, "graph:"), strings.HasPrefix(item.ID, "refs:"):
 			return 1
-		case strings.HasPrefix(item.ID, "dir:"), strings.HasPrefix(item.ID, "search:"),
-			strings.HasPrefix(item.ID, "symbols:"), strings.HasPrefix(item.ID, "symbol:"):
-			return 2
 		case item.Retention == RetentionDerived, item.Retention == RetentionStructural:
 			return 2
-		case item.Retention == RetentionDiagnostic:
-			return 3
 		case item.Retention == RetentionExact:
+			return 3
+		case item.Retention == RetentionDiagnostic:
 			return 4
 		default:
 			return 5
@@ -3694,15 +4001,47 @@ func (s *EvidenceState) trim() {
 	})
 	total := s.Bytes()
 	for len(s.Items) > 1 && (len(s.Items) > MaxEvidenceItems || total > MaxEvidenceBytes) {
-		total -= s.Items[0].retainedBytes()
-		s.Items = s.Items[1:]
+		drop := -1
+		for i := range s.Items {
+			if isImmutableConclusion(s.Items[i].ID) {
+				continue
+			}
+			if priority(s.Items[i]) > 0 {
+				drop = i
+				break
+			}
+		}
+		if drop < 0 {
+			for i := range s.Items {
+				if !isImmutableConclusion(s.Items[i].ID) {
+					drop = i
+					break
+				}
+			}
+		}
+		if drop < 0 {
+			drop = 0
+		}
+		total -= s.Items[drop].retainedBytes()
+		s.Items = append(s.Items[:drop], s.Items[drop+1:]...)
 	}
-	// The replay guard and mutation clock are metadata, not facts. Cap them so
-	// a long session cannot grow the checkpoint through bookkeeping alone.
+	// The replay guard, observed-digest index, and mutation clock are metadata,
+	// not facts. Cap them so a long session cannot grow the checkpoint through
+	// bookkeeping alone.
 	for len(s.ObservedCalls) > MaxEvidenceItems*4 {
 		for key := range s.ObservedCalls {
 			delete(s.ObservedCalls, key)
 			break
+		}
+	}
+	if len(s.ObservedDigests) > MaxEvidenceItems*4 {
+		keys := make([]string, 0, len(s.ObservedDigests))
+		for key := range s.ObservedDigests {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for i := 0; i < len(keys)-MaxEvidenceItems*4; i++ {
+			delete(s.ObservedDigests, keys[i])
 		}
 	}
 	if len(s.LastMutationSeq) > MaxEvidenceItems {
@@ -3717,6 +4056,20 @@ func (s *EvidenceState) trim() {
 		sort.Slice(entries, func(i, j int) bool { return entries[i].seq < entries[j].seq })
 		for _, item := range entries[:len(entries)-MaxEvidenceItems] {
 			delete(s.LastMutationSeq, item.key)
+		}
+	}
+	if len(s.CompleteReadSeq) > MaxEvidenceItems {
+		type entry struct {
+			key string
+			seq int
+		}
+		entries := make([]entry, 0, len(s.CompleteReadSeq))
+		for key, seq := range s.CompleteReadSeq {
+			entries = append(entries, entry{key: key, seq: seq})
+		}
+		sort.Slice(entries, func(i, j int) bool { return entries[i].seq < entries[j].seq })
+		for _, item := range entries[:len(entries)-MaxEvidenceItems] {
+			delete(s.CompleteReadSeq, item.key)
 		}
 	}
 	s.trimFailures()

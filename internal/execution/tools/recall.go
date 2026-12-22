@@ -52,8 +52,11 @@ func (t *RecallTool) Execute(ctx agent.Context, args map[string]any) agent.Resul
 	}
 	item, ok := t.store.Get(id)
 	if !ok {
+		// A missing archive entry is a control-state fact, not a repository
+		// failure. State the recovery action without leaking archive-internal
+		// eviction vocabulary into the visible transcript or the failure ledger.
 		return agent.Result{
-			Text:            fmt.Sprintf("recall: no archived observation %q; it may have been evicted or never existed", id),
+			Text:            fmt.Sprintf("recall: no archived observation %q in the current context archive; re-observe the coordinate with its original tool if it is still needed", id),
 			IsError:         true,
 			ObservedAbsence: true,
 		}

@@ -121,9 +121,18 @@ func (t *InvestigateTool) Execute(ctx agent.Context, args map[string]any) agent.
 	if err != nil {
 		return requestError(agent.ToolFailureInvalidArgument, "%v; nothing executed.", err)
 	}
+	intentName = strings.ToLower(strings.TrimSpace(intentName))
 	intent := planner.Intent("")
 	if intentName != "" && intentName != "auto" {
-		intent = planner.Intent(intentName)
+		switch planner.Intent(intentName) {
+		case planner.IntentProject, planner.IntentArchitecture, planner.IntentLocate,
+			planner.IntentFlow, planner.IntentImpact, planner.IntentDebug,
+			planner.IntentVerify, planner.IntentDrift:
+			intent = planner.Intent(intentName)
+		default:
+			return requestError(agent.ToolFailureInvalidSelector,
+				"unsupported intent %q; nothing executed. Valid intents: auto, project, architecture, locate, flow, impact, debug, verify, drift.", intentName)
+		}
 	}
 	providerName, err := strArg(args, "provider", "auto")
 	if err != nil {

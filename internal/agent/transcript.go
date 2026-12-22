@@ -6,6 +6,14 @@ import (
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
 
+// suppressTranscriptOutcome reports an internal control result that carries no
+// user-facing work: a recall miss on a stale archive id is an archive-internal
+// fact the model can recover from by re-observing, and showing it in the
+// transcript exposed "evicted" bookkeeping as a failed repository operation.
+func suppressTranscriptOutcome(outcome ToolOutcome) bool {
+	return outcome.ToolName == "recall" && outcome.Result.ObservedAbsence
+}
+
 // TranscriptTurn projects a completed turn into what a host may show and
 // persist as the conversation record.
 //
@@ -130,7 +138,7 @@ func TranscriptTurn(turn Turn) Turn {
 	}
 	refused := make(map[string]bool)
 	for _, outcome := range turn.Results {
-		if outcome.Result.AnswerRequired {
+		if outcome.Result.AnswerRequired || suppressTranscriptOutcome(outcome) {
 			refused[outcome.CallID] = true
 		}
 	}

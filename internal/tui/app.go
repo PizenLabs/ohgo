@@ -381,8 +381,11 @@ type Program struct {
 	// semantic completion wiring; a targeted mutation then becomes reviewable
 	// rather than being trusted. They are installed by the host, which owns
 	// the workspace root and the existing symbol index.
-	completionRoot     string
-	completionResolver agent.StructuralResolver
+	completionRoot string
+	// workspaceDirtyPaths lists pre-existing working-tree changes measured at
+	// startup for the runtime orientation block; never evidence or authority.
+	workspaceDirtyPaths []string
+	completionResolver  agent.StructuralResolver
 	// lastJobs remembers the listed jobs so choosing one can show its
 	// output. It is only touched from the update goroutine.
 	lastJobs []JobItem
@@ -6518,6 +6521,9 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	}
 
 	facts := cognition.ProbeFacts(p.completionRoot)
+	if len(p.workspaceDirtyPaths) > 0 {
+		facts.DirtyPaths = append([]string(nil), p.workspaceDirtyPaths...)
+	}
 
 	// A persisted task is resumable, never mandatory. An explicit continuation
 	// reuses the persisted contract and its pre-run target baseline; any other
@@ -6986,6 +6992,13 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 		publishedMu.Unlock()
 	}
 	p.loop.SetToolProgressHook(func(progress agent.ToolProgress) {
+		if progress.ToolName == "recall" {
+			// Recall retrieves internal archive ids. A miss is
+			// suppressed from the transcript in agent.TranscriptTurn, so a live
+			// card would leave an orphan spinner or expose archive internals;
+			// successful hits are published by the settled turn pass instead.
+			return
+		}
 		switch progress.Stage() {
 		case agent.ProgressFinished:
 			text, truncated := TruncateForDisplay(progress.Result.Text, toolOutputLimit)
@@ -8311,6 +8324,13 @@ func (p *Program) SetMentionImageReader(reader func(path string) (ai.ImageConten
 func (p *Program) SetCompletionContext(root string, resolver agent.StructuralResolver) {
 	p.completionRoot = root
 	p.completionResolver = resolver
+}
+
+// SetWorkspaceDirtyPaths records the bounded pre-existing working-tree change
+// list measured at startup. It is orientation data injected into the runtime
+// state block, never evidence or authority.
+func (p *Program) SetWorkspaceDirtyPaths(paths []string) {
+	p.workspaceDirtyPaths = append([]string(nil), paths...)
 }
 
 // AttachSession wires the program to a persistent transcript.

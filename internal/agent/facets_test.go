@@ -543,3 +543,201 @@ func TestNoTestsExecutedIsNotATestInventoryAbsence(t *testing.T) {
 		t.Fatal("a false test-inventory absence was accepted")
 	}
 }
+
+// Session 3090: the request named no symbol, the run queried callers of four
+// different symbols (0, 4, 0 and 9 edges), and the answer reported every query
+// outcome without enumerating one query's edges. The largest single-symbol
+// query was attributed to the facet as "the run observed 9", refusing an
+// accurate per-query report as a partial list of a list nobody requested.
+func TestRequiredFacetDoesNotAttributeCountAcrossDistinctSymbolQueries(t *testing.T) {
+	intent := facetIntent(contract.FacetCallers)
+	answer := "- Structural `refs` bound `Run` → `BuildPattern` lexically, but returned **zero edges** for callers of `Pattern.MatchItem` and of `Matcher.Reset`, and only test callers for `FuzzyMatchV2`. " +
+		"Those gaps are incomplete evidence, not proof of absence."
+	query := func(symbol string, edges int) ToolOutcome {
+		return ToolOutcome{
+			ToolName: "refs",
+			Args:     map[string]any{"relation": "callers", "symbol": symbol},
+			Result: Result{
+				Text: "query: callers " + symbol + "\ntarget_symbol: " + symbol,
+				Details: map[string]any{
+					"relation": "callers", "symbol": symbol,
+					"total_edges": edges, "total_references": 0,
+				},
+			},
+		}
+	}
+	turns := facetTurns("",
+		query("Pattern.MatchItem", 0),
+		query("BuildPattern", 4),
+		query("Matcher.Reset", 0),
+		query("FuzzyMatchV2", 9),
+	)
+	if assessment := AssessRequiredFacets(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("distinct symbol queries were attributed to the facet: %s", assessment.Reason())
+	}
+}
+
+// The narrowing is attribution, not a disabled completeness check: a
+// subjectless request whose run observed one subject still owes the full list
+// or the total.
+func TestRequiredFacetStillCatchesPartialListForSingleObservedSubject(t *testing.T) {
+	intent := facetIntent(contract.FacetCallers)
+	outcome := ToolOutcome{
+		ToolName: "refs",
+		Args:     map[string]any{"symbol": "NewOrder", "relation": "callers"},
+		Result: Result{
+			Text: "query: callers NewOrder\ntarget_symbol: NewOrder",
+			Details: map[string]any{
+				"relation": "callers", "symbol": "NewOrder", "total_edges": 13,
+			},
+		},
+	}
+	answer := "Callers of NewOrder: backend/a_test.go:1, backend/b_test.go:2, backend/c_test.go:3."
+	assessment := AssessRequiredFacets(intent, facetTurns(answer, outcome), answer)
+	if assessment.Pass() || !strings.Contains(assessment.Reason(), "observed 13") {
+		t.Fatalf("single-subject partial list = %+v, want an incomplete-list review", assessment)
+	}
+}
+
+func facetCallerEdge(path string, line, callLine int, symbol string) map[string]any {
+	return map[string]any{
+		"caller": map[string]any{
+			"path": path, "line": line, "symbol": symbol, "package": "order",
+		},
+		"call_path": path, "call_line": callLine,
+	}
+}
+
+func facetCallerOutcome(symbol string, edges ...map[string]any) ToolOutcome {
+	return ToolOutcome{
+		ToolName: "refs",
+		Args:     map[string]any{"relation": "callers", "symbol": symbol},
+		Result: Result{
+			Text: "query: callers " + symbol + "\ntarget_symbol: " + symbol,
+			Details: map[string]any{
+				"relation":    "callers",
+				"symbol":      symbol,
+				"total_edges": len(edges),
+				"edges":       edges,
+			},
+		},
+	}
+}
+
+// Session 3090: completeness counted the answer's path:line renderings, not
+// the items it presented. A complete caller list written as symbols and paths
+// (or as bare paths, or at the call-site lines instead of the declaration
+// lines) counted as zero and was refused as a partial list.
+func TestRequiredFacetCountsCallerItemsInAnyRendering(t *testing.T) {
+	intent := contract.IntentContract{Kind: contract.ObjectiveInformational}
+	intent.RequiredFacets = []contract.RequiredFacet{{Facet: contract.FacetCallers, Subject: "NewOrder"}}
+	outcome := facetCallerOutcome("NewOrder",
+		facetCallerEdge("backend/order/create.go", 42, 55, "CreateOrder"),
+		facetCallerEdge("backend/order/update.go", 17, 20, "UpdateOrder"),
+		facetCallerEdge("backend/order/cancel.go", 9, 12, "CancelOrder"),
+	)
+	renders := map[string]string{
+		"symbol and path": "Callers of NewOrder: `CreateOrder` (backend/order/create.go), `UpdateOrder` (backend/order/update.go), and `CancelOrder` (backend/order/cancel.go).",
+		"paths":           "Callers of NewOrder are in backend/order/create.go, backend/order/update.go, and backend/order/cancel.go.",
+		"call sites":      "Callers of NewOrder: backend/order/create.go:55, backend/order/update.go:20, backend/order/cancel.go:12.",
+		"declarations":    "Callers of NewOrder: backend/order/create.go:42, backend/order/update.go:17, backend/order/cancel.go:9.",
+	}
+	for name, answer := range renders {
+		if assessment := AssessRequiredFacets(intent, facetTurns(answer, outcome), answer); !assessment.Pass() {
+			t.Errorf("%s rendering of the complete caller list was reviewed: %s", name, assessment.Reason())
+		}
+	}
+}
+
+// The item-aware count is still a completeness check: a partial list in any
+// rendering is reviewed, and unrelated coordinates are not credit for items
+// the answer never named.
+func TestRequiredFacetPartialCallerRenderingIsStillReviewed(t *testing.T) {
+	intent := contract.IntentContract{Kind: contract.ObjectiveInformational}
+	intent.RequiredFacets = []contract.RequiredFacet{{Facet: contract.FacetCallers, Subject: "NewOrder"}}
+	outcome := facetCallerOutcome("NewOrder",
+		facetCallerEdge("backend/order/create.go", 42, 55, "CreateOrder"),
+		facetCallerEdge("backend/order/update.go", 17, 20, "UpdateOrder"),
+		facetCallerEdge("backend/order/cancel.go", 9, 12, "CancelOrder"),
+	)
+	partial := "Callers of NewOrder include `CreateOrder` (backend/order/create.go)."
+	assessment := AssessRequiredFacets(intent, facetTurns(partial, outcome), partial)
+	if assessment.Pass() || !strings.Contains(assessment.Reason(), "observed 3") {
+		t.Fatalf("partial caller rendering = %+v, want an incomplete-list review", assessment)
+	}
+	unrelated := "Callers of NewOrder are described next to backend/other.go:10, backend/other.go:20, backend/other.go:30."
+	assessment = AssessRequiredFacets(intent, facetTurns(unrelated, outcome), unrelated)
+	if assessment.Pass() || !strings.Contains(assessment.Reason(), "observed 3") {
+		t.Fatalf("unrelated coordinates were counted as caller items: %+v", assessment)
+	}
+}
+
+// "three call sites" states the observed total as clearly as "3 call sites".
+func TestRequiredFacetAcceptsSpelledOutObservedTotal(t *testing.T) {
+	intent := contract.IntentContract{Kind: contract.ObjectiveInformational}
+	intent.RequiredFacets = []contract.RequiredFacet{{Facet: contract.FacetCallers, Subject: "NewOrder"}}
+	outcome := facetCallerOutcome("NewOrder",
+		facetCallerEdge("backend/order/create.go", 42, 55, "CreateOrder"),
+		facetCallerEdge("backend/order/update.go", 17, 20, "UpdateOrder"),
+		facetCallerEdge("backend/order/cancel.go", 9, 12, "CancelOrder"),
+	)
+	summary := "Callers of NewOrder: three call sites, including `CreateOrder` (backend/order/create.go)."
+	if assessment := AssessRequiredFacets(intent, facetTurns(summary, outcome), summary); !assessment.Pass() {
+		t.Fatalf("a spelled-out total was not recognized: %s", assessment.Reason())
+	}
+	wrong := "Callers of NewOrder: two call sites, including `CreateOrder` (backend/order/create.go)."
+	if assessment := AssessRequiredFacets(intent, facetTurns(wrong, outcome), wrong); assessment.Pass() {
+		t.Fatal("a mismatched spelled-out total passed")
+	}
+}
+
+// A reference list rendered by path is the same evidence as one rendered by
+// coordinate; a partial path list is still reviewed.
+func TestRequiredFacetCountsReferenceItemsByPathOrCoordinate(t *testing.T) {
+	intent := facetIntent(contract.FacetReferences)
+	outcome := ToolOutcome{
+		ToolName: "refs",
+		Args:     map[string]any{"relation": "references", "symbol": "NewOrder"},
+		Result: Result{
+			Text: "query: references NewOrder\ntarget_symbol: NewOrder",
+			Details: map[string]any{
+				"relation": "references", "symbol": "NewOrder", "total_references": 2,
+				"references": []map[string]any{
+					{"path": "backend/a.go", "line": 10},
+					{"path": "backend/b.go", "line": 20},
+				},
+			},
+		},
+	}
+	complete := "References to NewOrder: backend/a.go and backend/b.go."
+	if assessment := AssessRequiredFacets(intent, facetTurns(complete, outcome), complete); !assessment.Pass() {
+		t.Fatalf("path-rendered references were not counted: %s", assessment.Reason())
+	}
+	partial := "References to NewOrder: backend/a.go."
+	assessment := AssessRequiredFacets(intent, facetTurns(partial, outcome), partial)
+	if assessment.Pass() || !strings.Contains(assessment.Reason(), "observed 2") {
+		t.Fatalf("partial references = %+v, want an incomplete-list review", assessment)
+	}
+}
+
+// A coordinate's line number is not a stated total: "backend/a_test.go:13"
+// does not report that the run observed 13 callers.
+func TestRequiredFacetCoordinateLineDoesNotStateObservedTotal(t *testing.T) {
+	intent := contract.IntentContract{Kind: contract.ObjectiveInformational}
+	intent.RequiredFacets = []contract.RequiredFacet{{Facet: contract.FacetCallers, Subject: "NewOrder"}}
+	outcome := ToolOutcome{
+		ToolName: "refs",
+		Args:     map[string]any{"symbol": "NewOrder", "relation": "references"},
+		Result: Result{
+			Text: "query: references NewOrder\ntarget_symbol: NewOrder",
+			Details: map[string]any{
+				"relation": "references", "symbol": "NewOrder", "total_references": 13,
+			},
+		},
+	}
+	answer := "Callers of NewOrder: backend/a_test.go:13."
+	assessment := AssessRequiredFacets(intent, facetTurns(answer, outcome), answer)
+	if assessment.Pass() || !strings.Contains(assessment.Reason(), "observed 13") {
+		t.Fatalf("a coordinate line number was read as the observed total: %+v", assessment)
+	}
+}

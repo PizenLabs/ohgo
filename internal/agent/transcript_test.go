@@ -214,3 +214,32 @@ func TestTranscriptTurnDoesNotMutateTheLoopTurn(t *testing.T) {
 		t.Fatalf("the loop turn was mutated: %q", text)
 	}
 }
+
+// A recall miss on a stale archive id is internal bookkeeping. It stays in the
+// model's live conversation so it can recover, but the displayed and persisted
+// transcript does not show a failed tool card for it.
+func TestTranscriptTurnHidesRecallArchiveMiss(t *testing.T) {
+	turn := Turn{
+		Assistant: ai.AssistantMessage{
+			Content: []ai.ContentBlock{
+				ai.ToolCall{ID: "real", Name: "read", Arguments: map[string]any{"path": "a.go"}},
+				ai.ToolCall{ID: "recall", Name: "recall", Arguments: map[string]any{"id": "E99"}},
+			},
+			StopReason: ai.StopToolUse,
+		},
+		Results: []ToolOutcome{
+			{CallID: "real", ToolName: "read", Result: Result{Text: "package a"}},
+			{CallID: "recall", ToolName: "recall", Result: Result{
+				Text: "recall: observation \"E99\" is not in the current context archive", IsError: true,
+				ObservedAbsence: true,
+			}},
+		},
+	}
+	got := TranscriptTurn(turn)
+	if len(got.Results) != 1 || got.Results[0].CallID != "real" {
+		t.Fatalf("results = %+v, want only the real observation", got.Results)
+	}
+	if calls := got.Assistant.ToolCalls(); len(calls) != 1 || calls[0].ID != "real" {
+		t.Fatalf("calls = %+v, want the recall call removed with its result", calls)
+	}
+}

@@ -44,13 +44,16 @@ func ReviewInformationalAnswerWithLimits(intent contract.IntentContract, turns [
 		return reason
 	}
 	assessment := AssessGroundingWithLimits(intent, turns, answer, limits)
-	if assessment.Pass() {
-		return ""
+	if !assessment.Pass() {
+		if reason := strings.TrimSpace(assessment.Reason()); reason != "" {
+			return reason
+		}
+		return "the answer does not satisfy the request's evidence contract"
 	}
-	if reason := strings.TrimSpace(assessment.Reason()); reason != "" {
-		return reason
+	if consistency := AssessConclusionConsistency(limits.RecordedVerdict, answer); len(consistency) > 0 {
+		return consistency[0].Detail
 	}
-	return "the answer does not satisfy the request's evidence contract"
+	return ""
 }
 
 // withheldDraftReviewReason is the one review boundary for an answer that
@@ -126,7 +129,8 @@ func ReviewInformationalRepairsWithLimits(intent contract.IntentContract, turns 
 	// AssessGrounding already includes the required-facet audit at its end;
 	// appending it again would name the same claim twice and spend two repair
 	// instructions on one gap.
-	return AssessGroundingWithLimits(intent, turns, answer, limits).Repairs()
+	repairs := AssessGroundingWithLimits(intent, turns, answer, limits).Repairs()
+	return append(repairs, AssessConclusionConsistency(limits.RecordedVerdict, answer)...)
 }
 
 // SetInformationalRepairs installs the claim-level planner for one
@@ -937,6 +941,8 @@ func (l *Loop) SetInformationalReviews(intent contract.IntentContract, provenanc
 		// there would spend a turn on a control tool with nothing to decide.
 		l.cfg.AnswerPlanReview = func(turns []Turn, plan AnswerPlan) []contract.GroundingIssue {
 			issues := ReviewAnswerPlan(intent, turns, plan, summary())
+			claims := strings.Join(plan.Claims, "\n")
+			issues = append(issues, AssessConclusionConsistency(limitSet().RecordedVerdict, claims)...)
 			// The plan preflight audits claims; the completion gate audits the
 			// evidence frontier. An accepted plan tells the model to stop
 			// calling tools, so accepting it while the frontier is still open

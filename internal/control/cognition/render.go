@@ -87,6 +87,10 @@ func renderState(shape TaskShape, evidence *EvidenceState, execution ExecutionSt
 	if probe := workspaceProbeSummary(shape.RepositoryFacts); probe != "" {
 		fmt.Fprintf(&head, "Workspace probe: %s\n", probe)
 	}
+	if len(shape.RepositoryFacts.DirtyPaths) > 0 {
+		fmt.Fprintf(&head, "Working tree at turn start (pre-existing changes, not this run's edits): %s\n",
+			bound(strings.Join(shape.RepositoryFacts.DirtyPaths, ", "), 360))
+	}
 	// The first guidance after the objective is the next observation, not the
 	// status vocabulary. A weak model that reads "INSUFFICIENT" first tends to
 	// narrate the gap; one that reads "read index.html next" takes the action.
@@ -158,6 +162,9 @@ func renderState(shape TaskShape, evidence *EvidenceState, execution ExecutionSt
 
 	var verdictLine strings.Builder
 	fmt.Fprintf(&verdictLine, "Sufficiency: %s (%s)\n", suff.State, suff.Stage)
+	if verdict := evidence.RecordedVerdict(); verdict != "" {
+		fmt.Fprintf(&verdictLine, "Recorded verdict: %s (authoritative; do not reverse without new evidence)\n", verdict)
+	}
 	if suff.RequiredFacets > 0 {
 		fmt.Fprintf(&verdictLine, "Evidence facets: %d/%d", suff.SatisfiedFacets, suff.RequiredFacets)
 		if missing := missingFacetLabels(suff.Facets); len(missing) > 0 {

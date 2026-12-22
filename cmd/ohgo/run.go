@@ -534,6 +534,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 		// conversation; the setting decides whether a settled turn asks.
 		program.SetSuggestionMode(opts.settings.SuggestionMode())
 		gitBranch, gitStatus := boot.Git.BranchStatus()
+		program.SetWorkspaceDirtyPaths(boot.Git.DirtyPaths)
 		program.SetSuggestionProvider(suggestionRunner(&opts.settings, registry,
 			gitWorkspaceState(gitBranch, gitStatus), func() string { return loop.Model().Ref() }))
 		program.SetSuggestionModeChangedHandler(func(mode string) {

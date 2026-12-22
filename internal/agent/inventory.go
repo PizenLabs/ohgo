@@ -50,9 +50,11 @@ var inventoryRootWords = map[string]bool{
 // part of the name, not a sentence boundary.
 var inventorySentenceBoundary = regexp.MustCompile(`[.!?]+(?:\s+|$)`)
 
-var wordFileCounts = map[string]int{
-	"one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+var wordCounts = map[string]int{
+	"zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
 	"six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+	"eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+	"sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19, "twenty": 20,
 }
 
 // inventoryClaimIssue checks an exclusive file-count claim against the files
@@ -390,7 +392,7 @@ func inventorySentences(text string) []string {
 // claimedFileCount parses a word or decimal count.
 func claimedFileCount(value string) int {
 	value = strings.ToLower(strings.TrimSpace(value))
-	if count, ok := wordFileCounts[value]; ok {
+	if count, ok := wordCounts[value]; ok {
 		return count
 	}
 	count, err := strconv.Atoi(value)

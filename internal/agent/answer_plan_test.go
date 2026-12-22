@@ -812,3 +812,52 @@ func TestMalformedAnswerPlanArgumentsDoNotStallTheAnswer(t *testing.T) {
 		t.Fatalf("requests = %d, want two invalid plans and one answer", count)
 	}
 }
+
+// Session 3084's plan claimed symbol declarations from listings alone ("defines
+// X at lines 343-361") and was accepted; the final prose then presented the
+// same paths as observed behavior and was withheld. The plan preflight runs the
+// same citation audit the prose gets, so a plan whose claims name unopened
+// paths as their evidence is refused while the action surface can still buy the
+// reads.
+func TestAnswerPlanRefusesUnopenedPathContentClaims(t *testing.T) {
+	symbols := []agent.Turn{{Results: []agent.ToolOutcome{{
+		ToolName: "symbols",
+		Args:     map[string]any{"path": "src/pattern.go"},
+		Result:   agent.Result{Text: "path: src/pattern.go\nsymbol: Match\nstart_line: 343\nend_line: 361\n"},
+	}}}}
+	// The claim audit runs under the grounding the request contract installs;
+	// a nil grounding short-circuits the assessment.
+	intent := contract.IntentContract{
+		Kind:      contract.ObjectiveInformational,
+		Grounding: &contract.IntentGrounding{},
+	}
+	plan := agent.AnswerPlan{
+		Claims: []string{
+			"src/pattern.go defines Pattern.Match at lines 343-361.",
+			"The symbols capability returned exact line ranges for Pattern.Match in src/pattern.go.",
+		},
+	}
+	issues := agent.ReviewAnswerPlan(intent, symbols, plan, agent.EvidenceProvenance{})
+	if len(issues) == 0 {
+		t.Fatal("a plan whose content claim rests on an unopened path was accepted")
+	}
+	found := false
+	for _, issue := range issues {
+		if issue.Code == "unsupported_source_citation" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("refusal = %+v, want the unsupported_source_citation claim", issues)
+	}
+
+	// The same plan passes once the run opened the cited file.
+	opened := []agent.Turn{{Results: append(symbols[0].Results, agent.ToolOutcome{
+		ToolName: "read",
+		Args:     map[string]any{"path": "src/pattern.go"},
+		Result:   agent.Result{Text: "343\tfunc (p *Pattern) Match"},
+	})}}
+	if issues := agent.ReviewAnswerPlan(intent, opened, plan, agent.EvidenceProvenance{}); len(issues) > 0 {
+		t.Fatalf("an opened file did not satisfy the plan: %+v", issues)
+	}
+}

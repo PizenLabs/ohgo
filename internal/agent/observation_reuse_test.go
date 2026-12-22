@@ -144,3 +144,28 @@ func TestSameBatchObservationIsNotReused(t *testing.T) {
 		t.Fatalf("tool invocations = %d, want both same-batch calls to run", got)
 	}
 }
+
+// A read-only execution such as a test run or git inspection does not rewrite
+// source files, so it must not invalidate the observation index. Clearing it on
+// every command made the model re-read the same files after each verification.
+func TestObservationReuseSurvivesReadOnlyExecution(t *testing.T) {
+	read := newScriptedTool("read", "file contents")
+	exec := newScriptedTool("bash", "ok")
+	exec.result = Result{Text: "ok", Executes: true, Finished: true}
+	streamFn, _ := scriptedStream(
+		reuseCallMessage(ai.ToolCall{ID: "read-1", Name: "read", Arguments: map[string]any{"value": "a.go"}}),
+		reuseCallMessage(ai.ToolCall{ID: "bash-1", Name: "bash", Arguments: map[string]any{"value": "go test ./..."}}),
+		reuseCallMessage(ai.ToolCall{ID: "read-2", Name: "read", Arguments: map[string]any{"value": "a.go"}}),
+		reuseAnswerMessage("done"),
+	)
+	loop, err := New(Config{Model: catalog.MustResolve("anthropic/claude-sonnet-4-5"), Stream: streamFn, Tools: []Tool{read, exec}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := loop.Run(context.Background(), []Message{UserMessage{Text: "investigate"}}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := len(read.invoked()); got != 1 {
+		t.Fatalf("read invocations = %d, want the duplicate observation reused across a read-only execution", got)
+	}
+}

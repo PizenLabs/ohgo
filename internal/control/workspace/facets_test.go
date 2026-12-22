@@ -64,3 +64,36 @@ func TestRequiredFacetsDoNotApplyToMutationObjectives(t *testing.T) {
 		t.Fatalf("mutation facets = %+v, want none", intent.RequiredFacets)
 	}
 }
+
+// Session 3090: the request asked how the match result propagates back to
+// "the caller" and for at least one concrete call/reference relationship
+// between stages. "The caller" is a role in the flow sentence, not a caller
+// inventory deliverable; deriving FacetCallers from it made the facet gate
+// demand a complete caller list the user never requested.
+func TestRequiredFacetsDoesNotDeriveCallersFromRoleMention(t *testing.T) {
+	request := "Specifically determine: 7. How the match result propagates back to the caller and affects the final result set. " +
+		"8. Identify at least one concrete call/reference relationship between each major stage."
+	intent := BuildIntentContract(request)
+	for _, facet := range intent.RequiredFacets {
+		if facet.Facet == FacetCallers {
+			t.Fatalf("a role mention of the caller derived a caller inventory: %+v", intent.RequiredFacets)
+		}
+	}
+	// Explicit caller requests keep the facet, including the singular
+	// "caller of" shape.
+	for _, explicit := range []string{
+		"Report the callers of NewOrder.",
+		"Find the caller of NewOrder.",
+	} {
+		intent := BuildIntentContract(explicit)
+		found := false
+		for _, facet := range intent.RequiredFacets {
+			if facet.Facet == FacetCallers && facet.Subject == "NewOrder" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%q facets = %+v, want callers of NewOrder", explicit, intent.RequiredFacets)
+		}
+	}
+}

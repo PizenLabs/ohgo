@@ -50,7 +50,7 @@ const (
 	DefaultMaxLSP      = 24
 	DefaultMaxDAP      = 24
 	DefaultMaxExternal = 8
-	DefaultMaxDuration = 20 * time.Second
+	DefaultMaxDuration = 8 * time.Second
 	DefaultMaxOutput   = 8000
 	maxQuestionsChars  = 512
 	maxSummaryChars    = 240
@@ -365,8 +365,16 @@ func (e *Engine) Run(ctx context.Context, req Request) (Result, error) {
 
 	for len(result.Steps) < budget.MaxSteps {
 		if err := runCtx.Err(); err != nil {
-			stop = "cancelled: " + err.Error()
-			result.Status = StatusCancelled
+			if len(result.Steps) > 0 || len(result.Facts) > 0 {
+				// Work already completed is usable evidence. Returning the
+				// partial result lets the caller incorporate it instead of
+				// discarding every observation because the budget expired.
+				stop = fmt.Sprintf("time budget reached after %d step(s); returned partial evidence", len(result.Steps))
+				result.Status = StatusPartial
+			} else {
+				stop = "cancelled: " + err.Error()
+				result.Status = StatusCancelled
+			}
 			break
 		}
 		var avail planner.Availability

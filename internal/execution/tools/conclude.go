@@ -175,13 +175,16 @@ func (t *ConcludeTool) Execute(ctx agent.Context, args map[string]any) agent.Res
 	}
 	if status == "IN_PROGRESS" {
 		text = "progress: investigation remains open; this observation alone does not close the action surface or satisfy the conclusion"
-	} else if gap := remainingEvidenceGap(ctx.EvidenceGap, status); gap != "" {
+	} else if gap := remainingEvidenceGap(ctx.EvidenceGap, status, verdict); gap != "" {
 		// Recording a verdict is not proof, and the control plane may still
 		// hold the answer boundary closed. Saying "produce the final answer"
 		// here told a model the work was done, so it answered prose the
 		// evidence evaluator then withheld. The gap is the actual next step.
 		text += "\n\nThe terminal observation is recorded, but the answer boundary is still closed: " +
 			truncateForTool(gap, 400) + "\nTake the next evidence action it names; do not restate this conclusion or produce the final answer yet."
+	} else if status == "FINAL" && verdict == contract.VerdictUnresolved {
+		text += "\n\nThe terminal observation is recorded. Answer synthesis is a separate step: " +
+			"produce the final answer from the evidence and name the remaining material gaps as unresolved."
 	} else {
 		text += "\n\nThe terminal observation is recorded. Answer synthesis is a separate step: " +
 			"produce the final answer from the evidence unless the runtime reports an unresolved investigation target."
@@ -212,7 +215,7 @@ func (t *ConcludeTool) Execute(ctx agent.Context, args map[string]any) agent.Res
 // valid verdict had not been recorded, so it repeated the call or stalled in
 // the answer request. Other missing requirements and unresolved targets stay
 // visible and still block the answer boundary.
-func remainingEvidenceGap(gap, status string) string {
+func remainingEvidenceGap(gap, status string, verdict contract.ConclusionVerdict) string {
 	gap = strings.TrimSpace(gap)
 	if gap == "" || status != "FINAL" {
 		return gap
@@ -225,6 +228,13 @@ func remainingEvidenceGap(gap, status string) string {
 	for _, part := range strings.Split(missing, ";") {
 		part = strings.TrimSpace(part)
 		if part == "" || part == "investigation_conclusion" {
+			continue
+		}
+		if verdict == contract.VerdictUnresolved && !strings.HasPrefix(part, "investigation_target:") {
+			// A terminal UNRESOLVED verdict settles the investigation with its
+			// remaining gaps as explicit limitations. The answer boundary is
+			// open for a report that names them; only a named unresolved code
+			// target still requires a targeted observation.
 			continue
 		}
 		kept = append(kept, part)

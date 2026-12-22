@@ -151,6 +151,14 @@ func Candidates(shape TaskShape, evidence *EvidenceState, execution ExecutionSta
 			exclude(tool, "the remaining evidence requires the external capability the request named")
 			continue
 		}
+		if evidence != nil && evidence.FinalConclusionRecorded() && tool.Name() == "todo" {
+			// Bookkeeping is guidance, not evidence, and a recorded terminal
+			// conclusion already decided the outcome. Leaving the todo list
+			// offered here produced whole loops of state transitions after the
+			// verdict, ending in a false progress-stall review.
+			exclude(tool, "the investigation conclusion is already recorded; task bookkeeping cannot change the outcome; write the final answer")
+			continue
+		}
 		if sourceOnlyRemains(shape, evidence, suff) && inventoryOnlyTool(tool) {
 			// Reported, not withdrawn: "Withheld" must stay true to its word.
 			set.Redundant = append(set.Redundant, agent.CandidateExclusion{

@@ -27,6 +27,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -228,6 +229,10 @@ type GitState struct {
 	// Summary counts when known. Known is false when status failed.
 	Summary vcs.Summary
 	Known   bool
+	// DirtyPaths are the repository-relative paths already changed in the
+	// working tree at startup, bounded for display in the runtime context. They
+	// are pre-existing user/workspace state, not edits made by this run.
+	DirtyPaths []string
 }
 
 // DescribeGit inspects the repository containing dir without mutating it.
@@ -263,6 +268,20 @@ func DescribeGit(dir string) GitState {
 	if summary, err := repo.Summary(ctx); err == nil {
 		state.Summary = summary
 		state.Known = true
+	}
+	if entries, err := repo.StatusEntries(ctx, vcs.StatusOptions{Untracked: "normal"}); err == nil {
+		paths := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			if entry.Path == "" {
+				continue
+			}
+			paths = append(paths, entry.Path)
+			if len(paths) >= 20 {
+				break
+			}
+		}
+		sort.Strings(paths)
+		state.DirtyPaths = paths
 	}
 	return state
 }

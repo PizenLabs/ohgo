@@ -279,6 +279,11 @@ type RepositoryFacts struct {
 	// project: it says discovery is impossible, so the runtime must not offer a
 	// repository-wide account as if a tool could still produce one.
 	RootError string `json:"rootError,omitempty"`
+	// DirtyPaths names files already modified in the working tree at turn
+	// start. It is orientation data, not evidence of this run's changes: the
+	// model must not spend turns discovering that a pre-existing diff belongs
+	// to the user rather than to its own work.
+	DirtyPaths []string `json:"dirtyPaths,omitempty"`
 }
 
 // HasLanguage reports whether the probe found the named language.
