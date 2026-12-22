@@ -206,3 +206,82 @@ func TestListingSupportsExistenceCitation(t *testing.T) {
 		})
 	}
 }
+
+// The structural index binds a callee to its declaration coordinate from real
+// source. Treating that edge as "the file was never opened" forced the model
+// to re-read evidence the run already held (session 3069: MatchItem ->
+// buildResult at src/result.go:32 was bound by a refs call and still audited
+// as an unopened citation).
+func TestStructuralEdgeSupportsCitation(t *testing.T) {
+	refs := []Turn{{Results: []ToolOutcome{{
+		ToolName: "refs",
+		Args:     map[string]any{"query": "callees Pattern.MatchItem"},
+		Result: Result{
+			Text: "status: ok\nedges:\n" +
+				"  - caller: MatchItem\n    caller_path: src/pattern.go\n    caller_line: 429\n" +
+				"    callee: buildResult\n    callee_path: src/result.go\n    callee_line: 32\n" +
+				"    call: src/pattern.go:432:9\n    certainty: static\n",
+		},
+	}}}}
+	sentence := "MatchItem delegates the match to buildResult (src/result.go:32)."
+	if issue := citationClaimIssue(sentence, refs); issue != nil {
+		t.Fatalf("a statically bound callee edge was treated as an unopened citation: %+v", issue)
+	}
+
+	// The same output naming the path without a line binding is a name, not
+	// content.
+	nameOnly := []Turn{{Results: []ToolOutcome{{
+		ToolName: "refs",
+		Result:   Result{Text: "module: example.com/repo\nreferences:\n  - path: src/result.go\n"},
+	}}}}
+	if issue := citationClaimIssue(sentence, nameOnly); issue == nil {
+		t.Fatal("a path named without a line binding supported a content citation")
+	}
+}
+
+// The repository's grouped grep renderer puts the path on a header line and
+// the matched lines underneath. The audit's earlier single-line parser never
+// saw those matches, so a grep-backed citation was flagged as unopened even
+// though the matched lines were in the run.
+func TestGroupedGrepSupportsCitation(t *testing.T) {
+	grep := []Turn{{Results: []ToolOutcome{{
+		ToolName: "grep",
+		Result: Result{
+			Text: "src/options.go:\n" +
+				"  744: DefaultFuzzyAlgo = algo.FuzzyMatchV2\n" +
+				"  960: return algo.FuzzyMatchV1\n" +
+				"  962: return algo.FuzzyMatchV2\n",
+		},
+	}}}}
+	sentence := "The default algorithm is FuzzyMatchV2 (src/options.go:744)."
+	if issue := citationClaimIssue(sentence, grep); issue != nil {
+		t.Fatalf("a grouped grep observation was treated as an unopened citation: %+v", issue)
+	}
+
+	// A line bound outside the cited window is not evidence for it.
+	outside := "The default algorithm is FuzzyMatchV2 (src/options.go:100-110)."
+	if issue := citationClaimIssue(outside, grep); issue == nil {
+		t.Fatal("a grouped grep match outside the cited window supported the citation")
+	}
+}
+
+// Recognition is content-based: any observation carrying an exact path:line
+// coordinate counts, whatever tool produced it.
+func TestInlineCoordinateFromAnyToolSupportsCitation(t *testing.T) {
+	structure := []Turn{{Results: []ToolOutcome{{
+		ToolName: "structure",
+		Result:   Result{Text: "src/result.go:32: func buildResult(item *Item, offset Offset, bonus int) Result\n"},
+	}}}}
+	if issue := citationClaimIssue("The match result is built at (src/result.go:32).", structure); issue != nil {
+		t.Fatalf("an exact coordinate was treated as an unopened citation: %+v", issue)
+	}
+
+	// A longer path containing the cited name is not the cited path.
+	prefix := []Turn{{Results: []ToolOutcome{{
+		ToolName: "grep",
+		Result:   Result{Text: "src/myresult.go:32: func other() {}\n"},
+	}}}}
+	if issue := citationClaimIssue("The match result is built at (src/result.go:32).", prefix); issue == nil {
+		t.Fatal("a longer path's coordinate supported a citation of a different path")
+	}
+}

@@ -196,7 +196,7 @@ func citationClaimIssue(sentence string, turns []Turn) *claimIssue {
 			continue
 		}
 		start, end := citationLineWindow(sentence, match[1])
-		if citationSearchObserved(turns, path, start, end) {
+		if coordinateObserved(turns, path, start, end) {
 			continue
 		}
 		// An existence claim is the one fact a listing establishes: the path is
@@ -393,12 +393,18 @@ func citationLineWindow(sentence string, afterPath int) (int, int) {
 	return first, last
 }
 
-// citationSearchObserved reports a grep-shaped observation of the cited path.
-// A search that returned "path:line: content" did open those lines; a listing
-// or find result that only names the path did not. When the answer gives a
-// line window, at least one observed match must fall inside it, so a citation
-// cannot borrow an unrelated match from the same file.
-func citationSearchObserved(turns []Turn, path string, windowStart, windowEnd int) bool {
+// coordinateObserved reports an observation that binds the cited path to a
+// specific line. The tools render that binding in three shapes: an inline
+// "path:line:" hit, a grouped search block ("path:" header followed by
+// "  line: content" lines), and a structural edge ("path: P" with a sibling
+// "line: N"). Recognition was first keyed on tool name and wire format, so
+// the audit read the repository's own grep renderer and structural index as
+// "the file was never opened" and demanded reads of evidence the run already
+// held. A line binding is line-scoped evidence: when the answer cites a line
+// window, the bound line must fall inside it, so a citation cannot borrow an
+// unrelated coordinate from the same file. A path named without a line
+// binding is still only a name — that remains a listing's worth of evidence.
+func coordinateObserved(turns []Turn, path string, windowStart, windowEnd int) bool {
 	needle := strings.ToLower(filepath.ToSlash(strings.TrimSpace(path)))
 	if needle == "" {
 		return false
@@ -408,35 +414,7 @@ func citationSearchObserved(turns []Turn, path string, windowStart, windowEnd in
 			if outcome.Result.IsError || outcome.Refused() || outcome.Result.Rejected() {
 				continue
 			}
-			switch outcome.ToolName {
-			case "grep", "bash", "search":
-			default:
-				continue
-			}
-			for _, line := range strings.Split(outcome.Result.Text, "\n") {
-				lower := strings.ToLower(line)
-				index := strings.Index(lower, needle)
-				if index < 0 {
-					continue
-				}
-				rest := line[index+len(needle):]
-				if rest == "" || (rest[0] != ':' && rest[0] != '-') {
-					continue
-				}
-				digits := 1
-				for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
-					digits++
-				}
-				if digits == 1 {
-					continue
-				}
-				number, ok := claimCountAllowZero(rest[1:digits])
-				if !ok || number <= 0 {
-					continue
-				}
-				if windowStart > 0 && (number < windowStart || number > windowEnd) {
-					continue
-				}
+			if bindsPathLine(outcome.Result.Text, needle, windowStart, windowEnd) {
 				return true
 			}
 		}
@@ -444,9 +422,156 @@ func citationSearchObserved(turns []Turn, path string, windowStart, windowEnd in
 	return false
 }
 
-// citationSourceObserved reports a source observation of the cited path. A
-// structural coordinate or a manifest entry is not source content: it says the
-// file exists, not what the file does.
+// bindsPathLine scans one observation's text for a line the text binds to
+// needle, in any rendered coordinate shape.
+func bindsPathLine(text, needle string, windowStart, windowEnd int) bool {
+	lines := strings.Split(strings.ToLower(text), "\n")
+	for index := range lines {
+		line := lines[index]
+		if inlineLineBinding(line, needle, windowStart, windowEnd) {
+			return true
+		}
+		if pathKeyValue(line, needle) {
+			if siblingLineBinding(lines, index, windowStart, windowEnd) {
+				return true
+			}
+			continue
+		}
+		if groupedSearchHeader(line, needle) {
+			if groupedSearchBinding(lines, index, windowStart, windowEnd) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// inlineLineBinding reports a "path:line:" coordinate on a single line.
+// A byte before the needle that continues a longer path ("myapp.ts" inside
+// "yourapp.ts") is not an observation of the claimed path; a directory
+// separator is, because the tools render relative paths under "./" or a
+// scope prefix.
+func inlineLineBinding(line, needle string, windowStart, windowEnd int) bool {
+	for offset := 0; ; {
+		index := strings.Index(line[offset:], needle)
+		if index < 0 {
+			return false
+		}
+		index += offset
+		offset = index + 1
+		if index > 0 && inlinePathByte(line[index-1]) {
+			continue
+		}
+		rest := line[index+len(needle):]
+		if rest == "" || (rest[0] != ':' && rest[0] != '-') {
+			continue
+		}
+		digits := 1
+		for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+			digits++
+		}
+		if digits == 1 {
+			continue
+		}
+		number, ok := claimCountAllowZero(rest[1:digits])
+		if !ok || number <= 0 {
+			continue
+		}
+		if windowStart > 0 && (number < windowStart || number > windowEnd) {
+			continue
+		}
+		return true
+	}
+}
+
+// inlinePathByte reports a byte that can extend a path token backwards. The
+// directory separator is excluded: "./src/x.go" legitimately contains
+// "src/x.go".
+func inlinePathByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= '0' && b <= '9' ||
+		b == '_' || b == '.' || b == '-'
+}
+
+// pathKeyValue reports a line that names a path as the value of a path key,
+// as the structural renderers emit: "- path: src/result.go" and
+// "- callee_path: src/result.go" both end in "path: <needle>".
+func pathKeyValue(line, needle string) bool {
+	_, ok := strings.CutSuffix(line, "path: "+needle)
+	return ok
+}
+
+// siblingLineBinding reports a line coordinate bound to the path key at
+// pathIndex. The scan stays inside the entry: a blank line or the next "-"
+// entry ends it, so an entry's line is never borrowed by another.
+func siblingLineBinding(lines []string, pathIndex, windowStart, windowEnd int) bool {
+	for i := pathIndex + 1; i < len(lines) && i <= pathIndex+8; i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" || strings.HasPrefix(trimmed, "- ") {
+			return false
+		}
+		for _, key := range []string{"line:", "caller_line:", "callee_line:"} {
+			if !strings.HasPrefix(trimmed, key) {
+				continue
+			}
+			raw := strings.TrimSpace(trimmed[len(key):])
+			digits := 0
+			for digits < len(raw) && raw[digits] >= '0' && raw[digits] <= '9' {
+				digits++
+			}
+			if digits == 0 {
+				break
+			}
+			number, ok := claimCountAllowZero(raw[:digits])
+			if !ok || number <= 0 {
+				break
+			}
+			if windowStart > 0 && (number < windowStart || number > windowEnd) {
+				break
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// groupedSearchHeader reports a search block header: the path alone on its
+// line, terminated by the colon the grouped grep renderer writes.
+func groupedSearchHeader(line, needle string) bool {
+	return strings.TrimSuffix(line, ":") == needle
+}
+
+// groupedSearchBinding reports a line bound by the block under a grouped
+// header: "  744: content" lines belong to the header's path until a blank
+// line or the next header ends the block.
+func groupedSearchBinding(lines []string, headerIndex, windowStart, windowEnd int) bool {
+	for i := headerIndex + 1; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" || strings.HasSuffix(trimmed, ":") {
+			return false
+		}
+		digits := 0
+		for digits < len(trimmed) && trimmed[digits] >= '0' && trimmed[digits] <= '9' {
+			digits++
+		}
+		if digits == 0 || digits == len(trimmed) || trimmed[digits] != ':' {
+			continue
+		}
+		number, ok := claimCountAllowZero(trimmed[:digits])
+		if !ok || number <= 0 {
+			continue
+		}
+		if windowStart > 0 && (number < windowStart || number > windowEnd) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// citationSourceObserved reports a whole-path source observation: a read or a
+// path-scoped grep of the cited file itself. A manifest entry or a path named
+// without a coordinate is not source content; a line binding is, and
+// coordinateObserved covers it.
 func citationSourceObserved(turns []Turn, path string) bool {
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
