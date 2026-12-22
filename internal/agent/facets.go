@@ -69,8 +69,8 @@ func (l GroundingLimits) Allows(facet contract.Facet) bool {
 }
 
 var facetTermPatterns = map[contract.Facet]*regexp.Regexp{
-	contract.FacetCallers:    regexp.MustCompile(`(?i)\b(?:callers?|called\s+by|inbound\s+call\s+graph)\b`),
-	contract.FacetReferences: regexp.MustCompile(`(?i)\b(?:references?|usages?|reference\s+sites?)\b`),
+	contract.FacetCallers:    regexp.MustCompile(`(?i)\b(?:callers?|called\s+by|inbound\s+call\s+graph|call\s+relationships?|call\s+flow)\b`),
+	contract.FacetReferences: regexp.MustCompile(`(?i)\b(?:refs?|references?|usages?|reference\s+sites?)\b`),
 	contract.FacetCallSites:  regexp.MustCompile(`(?i)\b(?:call|invocation)\s+sites?\b`),
 	contract.FacetImporters:  regexp.MustCompile(`(?i)\b(?:importers?|imported\s+by)\b`),
 	contract.FacetDependencies: regexp.MustCompile(
@@ -181,6 +181,39 @@ var facetUncertaintyPattern = regexp.MustCompile(
 		`not\s+exhaustive|incomplete|not\s+all|` +
 		`rest\s+(?:were|was)\s+not|(?:were|was)\s+not\s+retrieved)\b`)
 
+// facetCapabilityLimitationPattern matches a sentence whose subject is a
+// capability or provider query rather than the answer's own evidence claim. A
+// report that a structural lookup returned not_found or a provider's symbol
+// resolution was incomplete is an honest tool limitation, not an unverified
+// deliverable.
+var facetCapabilityLimitationPattern = regexp.MustCompile(
+	`(?i)\b(?:queries|query|lookups?|searches?|tools?|provider|providers|structural|structure|symbols?|index|indexer|server|adapter|capabilit(?:y|ies)|resolution|refs?)\b`)
+
+// facetSourceRecoveryPattern matches a sentence stating that the relationship
+// or declaration was established from source rather than the failed lookup.
+var facetSourceRecoveryPattern = regexp.MustCompile(
+	`(?i)\b(?:confirmed|verified|established|validated|corroborated|recovered|rest(?:s|ed)?|supported)\b` +
+		`[^;\n]{0,160}\b(?:source|directly|read|reads|reading|grep|file|files|call\s+sites?|declarations?)\b|` +
+		`\b(?:read|reads|reading|grep|source\s+(?:reads?|code|content))\b[^;\n]{0,100}\b(?:confirmed|verified|established|recovered)\b|` +
+		`\b(?:limited\s+to|based\s+on|derived\s+from)\b[^;\n]{0,80}\b(?:directly\s+read|read\s+(?:call\s+)?sites?|source\s+reads?|observed\s+source)\b`)
+
+// facetCapabilityLineContext allows a semicolon-separated clause to inherit the
+// capability report from the sentence that contains it: a bullet that starts
+// "refs:" may then say the remaining caller edges are limited to directly read
+// sites. A separate sentence on the same line does not lend its capability.
+func facetCapabilityLineContext(answer, mention string) bool {
+	for _, line := range strings.Split(answer, "\n") {
+		for _, sentence := range facetSentencePeriodBoundary.Split(line, -1) {
+			if strings.Contains(sentence, mention) && facetCapabilityLimitationPattern.MatchString(sentence) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var facetSentencePeriodBoundary = regexp.MustCompile(`[.!?]+[ \t]+`)
+
 // facetAbsencePattern marks a sentence that asserts the requested relationship
 // does not exist. It is only used to detect a contradiction with a positive
 // observation; a supported absence remains a valid answer.
@@ -194,6 +227,16 @@ var facetAbsencePattern = regexp.MustCompile(
 var facetExecutionOnlyAbsencePattern = regexp.MustCompile(
 	`(?i)\b(?:no|zero|0)\s+(?:direct\s+|indirect\s+|static\s+)?(?:tests?|call\s+sites?|references?)\s+` +
 		`(?:were|was|are|is|have|has|had)?\s*(?:executed|run|performed|invoked)\b`)
+
+// facetReportedZeroPattern marks a zero count the answer attributes to a
+// specific tool result or observation ("the query reported 0 callers"). That
+// is a truthful report of one capability's output, not a repository-wide
+// absence conclusion; a positive count from a different query or subject does
+// not contradict it.
+var facetReportedZeroPattern = regexp.MustCompile(
+	`(?i)\b(?:reported|reports?|returned|returns?|showed|shows?|observed|observes?|measured|yielded)\b` +
+		`[^;\n]{0,120}\b(?:no|zero|0)\s+(?:direct\s+|indirect\s+|static\s+)?` +
+		`(?:callers?|references?|call\s+sites?|importers?|tests?|dependencies)\b`)
 
 // facetCountPattern extracts a positive relationship count from tool output.
 var facetCountPattern = regexp.MustCompile(
@@ -281,7 +324,8 @@ func AssessRequiredFacetsWithLimits(intent contract.IntentContract, turns []Turn
 			// narrower because it is inferred from turn history and must not
 			// excuse ignoring positive evidence.
 			if limits.Allows(facet.Facet) ||
-				(observedFacetItems(facet, turns) == 0 && facetUnresolvableByRun(facet, turns)) {
+				(observedFacetItems(facet, turns) == 0 && facetUnresolvableByRun(facet, turns)) ||
+				facetLimitationResolvedInAnswer(facet, answer) {
 				continue
 			}
 			add("required_facet_unverified",
@@ -310,6 +354,42 @@ func facetSentences(pattern *regexp.Regexp, answer string) []string {
 		out = append(out, sentence)
 	}
 	return out
+}
+
+// facetLimitationResolvedInAnswer reports a capability limitation the answer
+// resolves from source. A model may report that a structural lookup returned
+// not_found or its symbol resolution was incomplete while establishing the
+// requested relationship from directly read call sites and cited coordinates.
+// That is a complete, truthful answer; a direct statement that the facet
+// itself remains unverified is still a gap.
+func facetLimitationResolvedInAnswer(facet contract.RequiredFacet, answer string) bool {
+	if answerFacetItems(facet, answer) == 0 {
+		return false
+	}
+	pattern := facetTermPatterns[facet.Facet]
+	if pattern == nil {
+		return false
+	}
+	sawLimitation := false
+	for _, mention := range facetSentences(pattern, answer) {
+		if !facetUncertaintyPattern.MatchString(mention) {
+			continue
+		}
+		if !facetCapabilityLimitationPattern.MatchString(mention) &&
+			!facetCapabilityLineContext(answer, mention) {
+			return false
+		}
+		sawLimitation = true
+	}
+	if !sawLimitation {
+		return false
+	}
+	for _, raw := range claimSentenceBoundary.Split(strings.TrimSpace(answer), -1) {
+		if facetSourceRecoveryPattern.MatchString(strings.TrimSpace(raw)) {
+			return true
+		}
+	}
+	return false
 }
 
 // facetMentionsIncomplete reports whether any sentence that mentions the facet
@@ -466,7 +546,8 @@ func facetContradiction(facet contract.RequiredFacet, answer string, turns []Tur
 	}
 	claimedAbsent := false
 	for _, sentence := range facetSentences(pattern, answer) {
-		if facetExecutionOnlyAbsencePattern.MatchString(sentence) {
+		if facetExecutionOnlyAbsencePattern.MatchString(sentence) ||
+			facetReportedZeroPattern.MatchString(sentence) {
 			continue
 		}
 		if facetAbsencePattern.MatchString(sentence) && !facetUncertaintyPattern.MatchString(sentence) {

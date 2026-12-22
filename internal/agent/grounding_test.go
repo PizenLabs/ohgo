@@ -1255,6 +1255,25 @@ func TestOpenQuestionAndPendingReadAreBounded(t *testing.T) {
 	}
 }
 
+// A source-scoped negative observation is not a repository-wide absence
+// conclusion. The negative-claim audit must reuse the bounded-sentence markers
+// (`in the inspected ...`, `in the observed source`) before demanding
+// inventory coverage, while an unbounded global absence is still reviewed.
+func TestSourceScopedNegativeObservationIsNotARepositoryAbsence(t *testing.T) {
+	for _, answer := range []string{
+		"A dedicated `Terminal` construction is not found in the inspected excerpts.",
+		"The `Options` construction is not found in the observed source.",
+		"A dedicated `NewMerger` construction was not found in the inspected files.",
+	} {
+		if claims := negativeClaims(answer); len(claims) != 0 {
+			t.Fatalf("%q was treated as a repository absence: %+v", answer, claims)
+		}
+	}
+	if claims := negativeClaims("A dedicated `Terminal` construction is not found in the repository."); len(claims) == 0 {
+		t.Fatal("an unbounded global construction absence was ignored")
+	}
+}
+
 // "The absence of a particular test is not evidence" is an epistemic
 // limitation, not a repository test-absence conclusion.
 func TestAbsenceOfEvidenceIsNotAnAbsenceClaim(t *testing.T) {

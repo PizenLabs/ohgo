@@ -3611,6 +3611,47 @@ func isProofItem(item EvidenceItem) bool {
 		strings.HasPrefix(item.ID, "verification:")
 }
 
+// facetEvidenceToRetain names the newest evidence item that currently
+// satisfies each required evidence facet. Losing it during trimming would
+// report an established relationship as MISSING after later reads pushed the
+// state over its byte bound, forcing the model to reacquire a fact it already
+// established. Only one item per facet is protected, so structural queries
+// cannot crowd out the source reads that satisfy the repository survey.
+func (s *EvidenceState) facetEvidenceToRetain() map[string]bool {
+	if s == nil || len(s.Requirements) == 0 {
+		return nil
+	}
+	var out map[string]bool
+	for _, requirement := range s.Requirements {
+		if !strings.HasPrefix(requirement.Key, "facet:") || requirement.Unresolved != "" {
+			continue
+		}
+		facet := EvidenceFacet(strings.TrimPrefix(requirement.Key, "facet:"))
+		best := -1
+		for i := range s.Items {
+			item := s.Items[i]
+			if item.Status == StatusRequired || item.Status == StatusUnknown || item.Status == StatusConflicting {
+				continue
+			}
+			if !itemSatisfiesFacet(item, facet) {
+				continue
+			}
+			if best < 0 ||
+				item.Seq > s.Items[best].Seq ||
+				(item.Seq == s.Items[best].Seq && item.retainedBytes() < s.Items[best].retainedBytes()) {
+				best = i
+			}
+		}
+		if best >= 0 {
+			if out == nil {
+				out = map[string]bool{}
+			}
+			out[s.Items[best].ID] = true
+		}
+	}
+	return out
+}
+
 // trim bounds the state by item count and payload bytes, dropping low-value
 // evidence first.
 func (s *EvidenceState) trim() {
@@ -3619,8 +3660,9 @@ func (s *EvidenceState) trim() {
 	// diagnostics must not evict the file reads and listings that made the
 	// repository knowable. Within one priority the oldest observation goes
 	// first, so the newest content survives when the byte bound is tight.
+	protected := s.facetEvidenceToRetain()
 	priority := func(item EvidenceItem) int {
-		if item.Status == StatusConflicting || isProofItem(item) {
+		if item.Status == StatusConflicting || isProofItem(item) || protected[item.ID] {
 			return 0
 		}
 		switch {

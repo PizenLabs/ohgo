@@ -985,7 +985,8 @@ func (h *harness) DoctorLines(args []string) []tui.DoctorLine {
 	if registry == nil {
 		registry = ai.NewRegistry()
 	}
-	diagnosis := collectDiagnosis(h.model.Ref(), registry, h.root)
+	diagnosis := collectDiagnosisWith(h.model.Ref(), registry, h.root,
+		doctorDiagnosisOptions{probeMCP: view.MCP})
 
 	if view.JSON {
 		var document strings.Builder
@@ -1021,6 +1022,9 @@ func (h *harness) DoctorLines(args []string) []tui.DoctorLine {
 	if view.Intelligence {
 		out = append(out, doctorIntelligenceLines(diagnosis.Intelligence)...)
 	}
+	if view.MCP {
+		out = append(out, doctorMCPLines(diagnosis.MCP)...)
+	}
 	if view.compact() {
 		out = append(out, tui.DoctorLine{Hint: true, Informational: true, Detail: doctorHintText})
 	}
@@ -1044,6 +1048,28 @@ func doctorToolLines(tools []doctorTool) []tui.DoctorLine {
 				Detail: tool.Backend + " · " + tool.Purpose, Informational: true,
 			})
 		}
+	}
+	return out
+}
+
+// doctorMCPLines projects the MCP server detail into TUI rows.
+func doctorMCPLines(detail doctorMCP) []tui.DoctorLine {
+	if len(detail.Servers) == 0 {
+		return []tui.DoctorLine{{
+			Section: "MCP Servers", Name: "mcp", Status: string(doctorStatusOptional),
+			Detail: "no MCP servers configured", Informational: true,
+		}}
+	}
+	out := make([]tui.DoctorLine, 0, len(detail.Servers))
+	for _, server := range detail.Servers {
+		out = append(out, tui.DoctorLine{
+			Section: "MCP Servers",
+			Name:    server.Name,
+			Status:  server.State,
+			Detail: fmt.Sprintf("%s · %s · %s",
+				boolWord(server.Enabled, "enabled", "disabled"), server.Transport, mcpServerDetail(server)),
+			Informational: true,
+		})
 	}
 	return out
 }

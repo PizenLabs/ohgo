@@ -341,6 +341,62 @@ func TestSourceObservationCanSupportBehaviorClaim(t *testing.T) {
 	}
 }
 
+// A source line citation after a behavior verb is not a network port. A
+// call flow cites `terminal.go:2124`; treating 2124 as a port rejected a
+// source-supported behavior sentence.
+func TestClaimedPortsIgnoreSourceLineCitations(t *testing.T) {
+	if ports := claimedPorts("Loop publishes EvtSearchFin (src/matcher.go:151) → terminal.go:2124."); len(ports) != 0 {
+		t.Fatalf("source line citations were read as ports: %v", ports)
+	}
+	cases := map[string][]string{
+		"The cart service listens on :8082.":            {"8082"},
+		"The cart service listens on port 8082.":        {"8082"},
+		"The cart service connects to localhost:8082.":  {"8082"},
+		"The viewer connects to http://localhost:8082.": {"8082"},
+	}
+	for sentence, want := range cases {
+		got := claimedPorts(sentence)
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("claimedPorts(%q) = %v, want %v", sentence, got, want)
+		}
+	}
+}
+
+// An answer may describe an internal Go event as "publishes EvtSearchFin"
+// while the source call is eventBox.Set(EvtSearchFin, result). The source
+// observation backs the claim even though the English stem does not appear.
+func TestPublicationBehaviorClaimUsesObservedSourceCall(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{
+		claimRead("src/matcher.go", "func (m *Matcher) Loop() {\n\tm.eventBox.Set(EvtSearchFin, result)\n}\n", 200),
+		claimRead("src/terminal.go", "func (t *Terminal) UpdateList() {\n\tt.merger = merger\n}\n", 2200),
+	}}}
+	answer := "Loop publishes EvtSearchFin (src/matcher.go:151) → terminal.UpdateList sets t.merger = merger (src/terminal.go:2124)."
+	for _, issue := range AssessGrounding(claimContract(), turns, answer).Issues {
+		if issue.Code == "unsupported_implementation_claim" {
+			t.Fatalf("a source-observed event publication was reviewed: %+v", issue)
+		}
+	}
+
+	// A declaration alone is not an emission mechanism.
+	declaration := []Turn{{Results: []ToolOutcome{
+		claimRead("src/constants.go", "const EvtSearchFin = 64\n", 80),
+	}}}
+	if issue := behaviorClaimIssue("Loop publishes EvtSearchFin.", declaration); issue == nil {
+		t.Fatal("a declaration without an emission call supported a publication claim")
+	}
+}
+
+// A source-supported behavior claim with a port still requires the port in
+// source; the publication fallback must not bypass that check.
+func TestPublicationClaimResolutionDoesNotSkipPortEvidence(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{
+		claimRead("src/matcher.go", "m.eventBox.Set(EvtSearchFin, result)\n", 200),
+	}}}
+	if issue := behaviorClaimIssue("Loop publishes EvtSearchFin on :9090.", turns); issue == nil {
+		t.Fatal("a publication claim named an unobserved port and was accepted")
+	}
+}
+
 // A source read of one service does not prove another service's port. The
 // claim must name a port the same source observation actually contains.
 func TestBehaviorClaimRequiresObservedPort(t *testing.T) {

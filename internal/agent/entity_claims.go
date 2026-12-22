@@ -50,8 +50,10 @@ var imperativeClaimStart = regexp.MustCompile(
 		`try|avoid|remove|delete|rename|move|keep|make|ensure|verify|test)\b`)
 
 // entityClaimIssues reports an explicit code identifier that no observation in
-// this run contains.
-func entityClaimIssues(sentence, observed string) []claimIssue {
+// this run contains. Source observations also retain the outcome path so a
+// partially read package file can support its package-qualified type even when
+// the excerpt omits the package clause.
+func entityClaimIssues(sentence, observed string, sources []sourceObservation) []claimIssue {
 	if observed == "" || claimIsBounded(sentence) || claimIsNonAssertive(sentence) ||
 		claimIsDocumentationAttributed(sentence) || imperativeClaimStart.MatchString(sentence) {
 		return nil
@@ -61,7 +63,7 @@ func entityClaimIssues(sentence, observed string) []claimIssue {
 			if len(entity) < 2 {
 				continue
 			}
-			if codeTokenObserved(observed, entity[1]) {
+			if entityIdentifierObserved(observed, sources, entity[1]) {
 				return []claimIssue{{
 					Code: "unsupported_entity_absence",
 					Detail: fmt.Sprintf(
@@ -94,7 +96,7 @@ func entityClaimIssues(sentence, observed string) []claimIssue {
 		if !entityLooksProjectSpecific(identifier) {
 			continue
 		}
-		if codeTokenObserved(observed, identifier) {
+		if entityIdentifierObserved(observed, sources, identifier) {
 			continue
 		}
 		issues = append(issues, claimIssue{
@@ -305,6 +307,22 @@ func containerMemberObserved(text, qualifier, member string) bool {
 		for open < len(text) && strings.ContainsRune(" \t\r\n", rune(text[open])) {
 			open++
 		}
+		// Go declares a struct body with a keyword between the type name and
+		// the brace: `type Options struct { Query string }`.
+		for _, keyword := range []string{"struct", "interface", "class", "enum"} {
+			if open+len(keyword) > len(text) || !strings.HasPrefix(text[open:], keyword) {
+				continue
+			}
+			next := open + len(keyword)
+			if next < len(text) && codeIdentByte(text[next]) {
+				continue
+			}
+			open = next
+			for open < len(text) && strings.ContainsRune(" \t\r\n", rune(text[open])) {
+				open++
+			}
+			break
+		}
 		if open >= len(text) || (text[open] != '(' && text[open] != '{') {
 			continue
 		}
@@ -389,11 +407,68 @@ func codeIdentByte(b byte) bool {
 	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_'
 }
 
-// successfulObservationText joins every successful outcome the run actually
-// obtained. Reused observations stay in the evidence: reuse means the fact was
-// already current, not that it was never observed.
-func successfulObservationText(turns []Turn) string {
-	var builder strings.Builder
+// sourceObservation pairs a successful outcome with the path it observed.
+// Path association is needed only for package qualification when a partial
+// read does not include the file's package clause.
+type sourceObservation struct {
+	Path string
+	Text string
+}
+
+func entityIdentifierObserved(observed string, sources []sourceObservation, identifier string) bool {
+	if codeTokenObserved(observed, identifier) {
+		return true
+	}
+	dot := strings.LastIndexByte(identifier, '.')
+	if dot <= 0 || dot >= len(identifier)-1 {
+		return false
+	}
+	qualifier, member := identifier[:dot], identifier[dot+1:]
+	if strings.ContainsAny(qualifier, "._/\\") {
+		return false
+	}
+	for _, source := range sources {
+		if !sourcePackageMatches(source.Path, qualifier) {
+			continue
+		}
+		if tokenObservedBoundary(source.Text, member) {
+			return true
+		}
+	}
+	return false
+}
+
+// sourcePackageMatches reports whether the source file's package or module
+// qualifier is the named identifier. Go packages are directory-scoped; a JS/TS
+// file can also be imported by its stem.
+func sourcePackageMatches(sourcePath, qualifier string) bool {
+	normalized := strings.ReplaceAll(sourcePath, "\\", "/")
+	ext := strings.ToLower(path.Ext(normalized))
+	if !sourceCodeExtension(ext) {
+		return false
+	}
+	if path.Base(path.Dir(normalized)) == qualifier {
+		return true
+	}
+	if ext == ".go" {
+		return false
+	}
+	stem := strings.TrimSuffix(path.Base(normalized), path.Ext(normalized))
+	return stem == qualifier
+}
+
+func sourceCodeExtension(ext string) bool {
+	switch ext {
+	case ".go", ".rs", ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+		".java", ".kt", ".kts", ".cs", ".rb", ".c", ".cc", ".cpp", ".h",
+		".hpp", ".swift", ".php", ".scala":
+		return true
+	}
+	return false
+}
+
+func successfulObservationOutcomes(turns []Turn) []ToolOutcome {
+	var outcomes []ToolOutcome
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
 			if outcome.Result.IsError || outcome.Refused() || outcome.Result.Rejected() {
@@ -402,9 +477,36 @@ func successfulObservationText(turns []Turn) string {
 			if strings.TrimSpace(outcome.Result.Text) == "" {
 				continue
 			}
-			builder.WriteString(outcome.Result.Text)
-			builder.WriteString("\n\x00\n")
+			outcomes = append(outcomes, outcome)
 		}
+	}
+	return outcomes
+}
+
+func successfulSourceObservations(turns []Turn) []sourceObservation {
+	outcomes := successfulObservationOutcomes(turns)
+	sources := make([]sourceObservation, 0, len(outcomes))
+	for _, outcome := range outcomes {
+		sourcePath := outcomePath(outcome)
+		if sourcePath == "" {
+			continue
+		}
+		sources = append(sources, sourceObservation{
+			Path: sourcePath,
+			Text: outcome.Result.Text,
+		})
+	}
+	return sources
+}
+
+// successfulObservationText joins every successful outcome the run actually
+// obtained. Reused observations stay in the evidence: reuse means the fact was
+// already current, not that it was never observed.
+func successfulObservationText(turns []Turn) string {
+	var builder strings.Builder
+	for _, outcome := range successfulObservationOutcomes(turns) {
+		builder.WriteString(outcome.Result.Text)
+		builder.WriteString("\n\x00\n")
 	}
 	return builder.String()
 }

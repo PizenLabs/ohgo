@@ -2846,6 +2846,35 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				return turns, fmt.Errorf("%w: the response reached the %d-token completion ceiling before emitting a tool call or answer",
 					ErrOutputTruncated, completionBudget)
 			}
+			// The same ceiling with partial visible prose is a truncated
+			// answer, not a finished one. Publishing it would turn a transport
+			// truncation into a misleading missing-evidence review; discard
+			// the partial prose, raise the budget once, and ask for the
+			// complete output. A second truncation is a truthful budget stop.
+			if strings.TrimSpace(assistant.Text()) != "" &&
+				assistant.StopReason == ai.StopMaxTokens {
+				turns[len(turns)-1].Answer = AnswerNarration
+				turns[len(turns)-1].AnswerReview = ""
+				if !outputLimitRetried && len(turns) < l.cfg.MaxTurns &&
+					strings.TrimSpace(l.cfg.OutputRecoveryRequest) != "" {
+					outputLimitRetried = true
+					completionBudget = l.escalateCompletionBudget(completionBudget)
+					live = live[:len(live)-1]
+					origins = origins[:len(origins)-1]
+					if closed || forceAnswer {
+						if strings.TrimSpace(l.cfg.AnswerRequest) != "" {
+							nudges = append(nudges, l.cfg.AnswerRequest)
+						}
+					} else {
+						nudges = append(nudges, l.cfg.OutputRecoveryRequest)
+					}
+					reportTurn()
+					continue
+				}
+				reportTurn()
+				return turns, fmt.Errorf("%w: the response reached the %d-token completion ceiling mid-answer",
+					ErrOutputTruncated, completionBudget)
+			}
 			// A model can stop without any visible text immediately after a
 			// refusal-only turn. The refusal is feedback it has not answered
 			// yet, and silence is not an answer. Close the surface once and ask

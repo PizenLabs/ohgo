@@ -128,3 +128,13 @@ one, `/mcp refresh [server]` bypasses the cache. The view shows provenance,
 name, kind, and authority class, never a secret. Disabling a server
 (`"enabled": false`) removes its capabilities without changing native execution;
 an MCP block with no servers is an explicit configuration failure.
+
+`ohgo doctor` reports configured MCP servers without connecting; `--verbose`
+names each server's transport, trust, enablement, and configuration state.
+`ohgo doctor --mcp` opts into live discovery through the same session manager:
+enabled servers are discovered concurrently under the MCP exchange timeout,
+and each is reported as healthy, disabled, misconfigured, unavailable,
+unauthorized, unsupported, or failed with its bounded failure class. Discovery
+is diagnostic only; it grants no authority, records no capability evidence, and
+the manager is closed after the probe. `--json` carries the same per-server
+rows under `mcp`.

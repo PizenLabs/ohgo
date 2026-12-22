@@ -35,6 +35,96 @@ func TestRequiredFacetRejectsExplicitlyUnverifiedDeliverable(t *testing.T) {
 	}
 }
 
+// A truthful capability limitation does not leave the requested reference
+// facet unverified when the answer establishes the relationship from source
+// and reports the source coordinates. A direct statement that the references
+// themselves remain unverified is still a completion gap.
+func TestRequiredFacetAcceptsCapabilityLimitationResolvedFromSource(t *testing.T) {
+	intent := facetIntent(contract.FacetReferences)
+	answer := "The flow calls Pattern.Match at src/pattern.go:343 and Pattern.MatchItem at src/pattern.go:429.\n\n" +
+		"Some structural queries, including symbol lookups and reference queries for Pattern.MatchItem/matchChunk, returned not_found because of the structural provider's incomplete symbol resolution. " +
+		"I did not treat those negative results as proof; the corresponding definitions and calls were confirmed directly in source with grep and read."
+	if assessment := AssessRequiredFacets(intent, facetTurns(answer), answer); !assessment.Pass() {
+		t.Fatalf("a capability limitation resolved from source was reviewed: %s", assessment.Reason())
+	}
+
+	unrecovered := "Some structural reference queries returned not_found because of the structural provider's incomplete symbol resolution. " +
+		"References remain unverified."
+	if assessment := AssessRequiredFacets(intent, facetTurns(unrecovered), unrecovered); assessment.Pass() {
+		t.Fatal("an unrecovered reference limitation passed completion")
+	}
+
+	explicit := "References remain unverified (src/pattern.go:343). " +
+		"Some structural reference queries returned not_found; the definitions were confirmed directly in source with grep."
+	if assessment := AssessRequiredFacets(intent, facetTurns(explicit), explicit); assessment.Pass() {
+		t.Fatal("an explicit unverified-references statement was excused by a capability limitation")
+	}
+}
+
+// The request's "call/reference relationship" wording is reported by a call
+// flow whose concrete edges are verified from source; "call relationships" is
+// the same facet, not a missing caller report.
+func TestRequiredFacetAcceptsCallRelationshipsAsCallerReport(t *testing.T) {
+	intent := facetIntent(contract.FacetCallers)
+	answer := "## Reconstructed call flow\n\n" +
+		"`Pattern.MatchItem` calls `extendedMatch` (`src/pattern.go:462`). " +
+		"The `refs` query for `Match` returned `not_found`, so `Pattern.Match` call relationships " +
+		"were established by grep and direct source reading (`src/pattern.go:404`)."
+	if assessment := AssessRequiredFacets(intent, facetTurns(answer), answer); !assessment.Pass() {
+		t.Fatalf("a source-verified call flow was reported as a missing caller facet: %s", assessment.Reason())
+	}
+}
+
+// A capability bullet can put the capability name before a semicolon while
+// the bounded remainder and recovery method follow it. The clause inherits the
+// line's capability context and a directly-read-sites scope is resolved.
+func TestRequiredFacetAcceptsRefsBulletLimitedToReadSites(t *testing.T) {
+	intent := facetIntent(contract.FacetCallers)
+	answer := "- **`refs`**: `BuildPattern` callers confirmed `Run→BuildPattern`; " +
+		"`MatchItem` callers returned **0 bound edges** with many unresolved dynamic calls — incomplete, " +
+		"so caller claims are limited to directly read sites in `matchChunk` and streaming filter " +
+		"(`src/pattern.go:404`, `src/core.go:282`)."
+	if assessment := AssessRequiredFacets(intent, facetTurns(answer), answer); !assessment.Pass() {
+		t.Fatalf("a bounded refs report limited to directly read sites was reviewed: %s", assessment.Reason())
+	}
+}
+
+// A single capability limitation can cover callers, references, and flow at
+// once when the answer recovers the relationships by reading cited source.
+func TestRequiredFacetAcceptsCombinedLimitationRecoveredByReadingSource(t *testing.T) {
+	intent := facetIntent(contract.FacetCallers, contract.FacetReferences, contract.FacetFlow)
+	answer := "`refs` (callers of `Pattern.MatchItem`) and the `investigate` flow query returned no bound call edges " +
+		"(reported as incomplete/unresolved, not proof of absence). " +
+		"I recovered the caller relationship (`matchChunk → MatchItem`, `src/pattern.go:404` and `:419`) by reading the source."
+	if assessment := AssessRequiredFacets(intent, facetTurns(answer), answer); !assessment.Pass() {
+		t.Fatalf("a combined capability limitation recovered by source was reviewed: %s", assessment.Reason())
+	}
+}
+
+// A capability limitation recovered by direct source reads is complete even
+// when the limitation names the requested caller/reference facet.
+func TestRequiredFacetAcceptsCapabilityLimitationRecoveredBySourceReads(t *testing.T) {
+	intent := facetIntent(contract.FacetCallers, contract.FacetReferences)
+	answer := "`refs` `callers FuzzyMatchV2` returned only test callers; `callers MatchItem` returned `not_found`. " +
+		"The `refs` misses are explained by dynamic dispatch; I recovered those edges by reading exact call sites (src/core.go:254, src/pattern.go:387). " +
+		"`refs` could not establish production caller edges for the algorithm functions; those relationships rest on source reads."
+	if assessment := AssessRequiredFacets(intent, facetTurns(answer), answer); !assessment.Pass() {
+		t.Fatalf("a capability limitation recovered by source reads was reviewed: %s", assessment.Reason())
+	}
+}
+
+// The repository's reference capability is spelled "refs" in tool output. An
+// answer that reports its relationship results must satisfy the references
+// facet without repeating the full word "references".
+func TestRequiredFacetAcceptsRefsCapabilityReport(t *testing.T) {
+	intent := facetIntent(contract.FacetReferences)
+	answer := "`refs` confirmed `Run` calls `BuildPattern` at src/core.go:254 and `Pattern.MatchItem` calls `buildResult` at src/pattern.go:432.\n\n" +
+		"Failure/limitation: refs for callers of MatchItem returned not_found, so I treated that as an incomplete graph result and verified those edges by direct reads instead."
+	if assessment := AssessRequiredFacets(intent, facetTurns(answer), answer); !assessment.Pass() {
+		t.Fatalf("a refs relationship report was reviewed: %s", assessment.Reason())
+	}
+}
+
 // A verified mention in the same answer satisfies the facet even when another
 // sentence uses a qualified form.
 func TestRequiredFacetAcceptsObservedDeliverable(t *testing.T) {
@@ -79,6 +169,35 @@ func TestRequiredFacetRejectsContradictedAbsence(t *testing.T) {
 	assessment := AssessRequiredFacets(intent, facetTurns(answer, outcome), answer)
 	if assessment.Pass() || !strings.Contains(assessment.Reason(), "reports 13") {
 		t.Fatalf("contradicted absence = %+v, want a count contradiction", assessment)
+	}
+}
+
+// A zero count reported by one tool query is not a repository-wide absence
+// conclusion, so a positive count from another query must not contradict it.
+func TestRequiredFacetDoesNotContradictReportedToolZero(t *testing.T) {
+	intent := facetIntent(contract.FacetCallers, contract.FacetReferences)
+	outcome := ToolOutcome{
+		ToolName: "refs",
+		Result:   Result{Text: "callers: 4 (direct)"},
+	}
+	answer := "`structure impact` parsed 103 files but reported `fzf.Pattern.MatchItem` with 0 callers/references. " +
+		"`refs` confirmed the `BuildPattern` relationship at src/core.go:254."
+	assessment := AssessRequiredFacets(intent, facetTurns(answer, outcome), answer)
+	for _, issue := range assessment.Issues {
+		if issue.Code == "required_facet_contradicted" {
+			t.Fatalf("a reported tool zero was contradicted by another query: %+v", issue)
+		}
+	}
+	if !assessment.Pass() {
+		t.Fatalf("a truthful reported-zero sentence was reviewed: %s", assessment.Reason())
+	}
+
+	// The direct absence claim remains a contradiction.
+	direct := facetIntent(contract.FacetCallers)
+	directAnswer := "NewOrder has no callers."
+	directAssessment := AssessRequiredFacets(direct, facetTurns(directAnswer, outcome), directAnswer)
+	if directAssessment.Pass() {
+		t.Fatal("a direct absence claim was excused as a reported tool zero")
 	}
 }
 

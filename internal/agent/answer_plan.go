@@ -527,7 +527,18 @@ func (l *Loop) answerPlanGate(in answerPlanGateInput) answerPlanGateDecision {
 	// run replanning, and each accepted copy used to consume the window meant
 	// to bound refusals.
 	if in.PlanPassed {
-		withdraw("the answer plan was accepted; the next output is the final answer")
+		// The accepted plan is the preflight's terminal success: the only
+		// remaining action is prose. Close the whole surface, not just the
+		// plan tool, so an evidence call after acceptance cannot reopen
+		// exploration or consume the answer turn.
+		out.Active = nil
+		out.Closed = true
+		out.Applied = true
+		out.Withheld = "the answer plan was accepted; the next output is the final answer"
+		if out.Reason != "" {
+			out.Reason += "; "
+		}
+		out.Reason += out.Withheld
 		return out
 	}
 	if in.Terminal {
