@@ -2744,6 +2744,137 @@
           "description": "endpoint. The gateway's Chat Completions translation accepted a tool message but delivered an empty function output, so every read, grep, and shell result reached the model as nothing; a run could then stall as \"no repository change was observed\" while the transcript showed the results. A Responses-declared model keeps its own transport, while the chat route now sends the standard `content` field instead of the non-standard `output` field."
         }
       ]
+    },
+    "v0.1.9": {
+      "title": "What's new in v0.1.9",
+      "changes": [
+        {
+          "id": "interactive-live-browser-capability-browser-live",
+          "type": "added",
+          "title": "Interactive live browser capability (`browser_live`), registered in every session (it starts no",
+          "description": "process until `open`). One persistent headless Chromium session can open, observe bounded element facts, click/type/fill, assert an expected state transition, and capture a screenshot for review. The default target is a loopback dev server, so a BUILD/FUZZ verification works without configuration; a public page requires `browser.allowedHosts`, and private/metadata addresses stay refused. Acting is `external.browser.execute` authority (FUZZ/BUILD after approval, never ASK); tool success never collapses into behaviour success — only `assert` against observed state passes. The tool is execution-class like `verify`, never external-knowledge-class: the planner withholds external tools unless the request names the web, which had hidden the capability from BUILD/FUZZ UI verification. The provider reuses the verify probe's dependency-free CDP client and launcher; no new package or dependency. Contract: `docs/architecture/BROWSER_CAPABILITY.md`."
+        },
+        {
+          "id": "a-well-defined-mutation-that-supplies-a-concrete",
+          "type": "changed",
+          "title": "A well-defined mutation that supplies a concrete artifact but names no file target or behavioural",
+          "description": "check (for example \"add discord with link: https://…\") now infers a minimal acceptance contract instead of reporting `NEEDS_REVIEW` and asking the user to invent one. Completion requires the exact value in the changed source read from disk alongside the ordinary post-change check, with bounded equivalent source spellings (trailing slash, HTML/JSX or JS escaping, percent-encoded non-ASCII, adjacent concatenated literals); a tool payload is not accepted when no changed file can be inspected. The acceptance ledger names the missing artifact as a concrete criterion; competing links or alternatives the request itself names stay a clarification boundary. A link supplied as the artifact to add or change is input data, not an external observation requirement, so adding it no longer depends on a `web_fetch`; an observation cue before the link still requires external knowledge."
+        },
+        {
+          "id": "the-header-omits-an-unknown-connection-probe-ins",
+          "type": "changed",
+          "title": "The header omits an unknown connection probe instead of rendering a negative `○ not checked`",
+          "description": "placeholder; it names `checking…` while a probe runs and the resolved outcome after it lands."
+        },
+        {
+          "id": "a-provisional-answer-under-evidence-review-is-na",
+          "type": "changed",
+          "title": "A provisional answer under evidence review is named `verifying evidence` by the telemetry bar",
+          "description": "instead of showing a conflicting `formatting response` above a `verifying evidence…` footer item. The footer stays telemetry-only, so phase changes no longer shift token and branch metrics."
+        },
+        {
+          "id": "the-sidebar-projects-the-task-objective-and-each",
+          "type": "changed",
+          "title": "The sidebar projects the `TASK` objective and each todo onto one deterministic summary line by",
+          "description": "default (first meaningful heading/sentence, markdown markers stripped, word-boundary ellipsis) while the runtime task keeps the full objective and todo descriptions. Clicking or hovering an item expands the full text and failure/status context inside the TASK viewport; actionable rows expose a separate retry glyph whose hit box never overlaps the expand/collapse region. Integrations, insights, header, and telemetry rows are budgeted bottom-up and pinned, so expanding or truncating long TASK content cannot push them off-screen or overwrite them. The rail still caps at 52 columns on ultrawide terminals."
+        },
+        {
+          "id": "the-live-browser-runs-headed-in-an-interactive-s",
+          "type": "changed",
+          "title": "The live browser runs headed in an interactive session, so the human can see the real window",
+          "description": "The footer names the session (`BROWSER ● LIVE host:port`) and `/browser` brings the existing window forward (macOS). A headless session is labelled; the TUI never claims a window it does not have. No browser dashboard, DOM inspector, or second authority path was added."
+        },
+        {
+          "id": "browser-interaction-evidence-is-distinct-from-re",
+          "type": "changed",
+          "title": "Browser interaction evidence is distinct from rendering evidence",
+          "description": "An assert after a dispatched act carries `modality: interaction`; the same assert on an untouched page carries `state`. A request that asks how a control behaves attaches `ObserveInteraction`, which a geometry, appearance, motion, or page-render check cannot satisfy. Completion now reports the missing state transition instead of certifying a redesign whose controls were never used."
+        },
+        {
+          "id": "a-live-browser-observation-is-durable-evidence-a",
+          "type": "changed",
+          "title": "A live browser observation is durable evidence and advances the projection",
+          "description": "Re-observing an unchanged page is not novelty; a changed page state, a dispatched act, and a first-time assertion failure are. Only an identical repeated assertion failure (the tool's own repeat count) stops counting. This removes the spurious `progress_stalled` stop that closed a valid browser investigation before it could act."
+        },
+        {
+          "id": "a-helper-file-that-a-run-creates-and-removes-is",
+          "type": "changed",
+          "title": "A helper file that a run creates and removes is a transient execution artifact, not a durable",
+          "description": "out-of-scope mutation: when the edit journal captured the run and its final diff does not name the path, an absent path no longer blocks completion. A path that remains, or one the journal cannot rule out, is still a review boundary."
+        },
+        {
+          "id": "browser-verification-is-visible-as-evidence-not",
+          "type": "changed",
+          "title": "Browser verification is visible as evidence, not only as a tool event",
+          "description": "A standalone `browser_live` row now carries a compact card: an `act` names the fields its dispatch changed (or says \"no observable change\"), an `assert` names the observed and expected values plus an identical-repeat count, and a `capture` names the file and pixel dimensions. The invocation also names the operation's target (`browser_live assert text_contains #toast`) instead of the bare capability. The projection is UI-only; the model-facing result and the verdict are unchanged."
+        },
+        {
+          "id": "a-failing-browser-live-assert-now-diagnoses-inst",
+          "type": "changed",
+          "title": "A failing `browser_live assert` now diagnoses instead of inviting a blind retry",
+          "description": "The result includes the observed element's facts, names the empty-text hypothesis when a text assertion observes an existing empty node, and reports an identical failure repeated with no intervening interaction as a repeat that cannot change the result. A pass, a navigation, or any interaction resets the streak."
+        },
+        {
+          "id": "browser-live-capture-states-that-the-screenshot",
+          "type": "changed",
+          "title": "`browser_live capture` states that the screenshot bytes were not inspected",
+          "description": "A screenshot is human-review evidence, not a visual verdict; a machine-checked visual claim still needs element state or a geometry/appearance check."
+        },
+        {
+          "id": "startup-no-longer-fails-when-ohgo-settings-json",
+          "type": "fixed",
+          "title": "Startup no longer fails when `~/.ohgo/settings.json` (or a role binding) names an OpenRouter or",
+          "description": "OpenCode model that its provider has since removed from the live roster. The expired persisted model falls back to an available credential-backed replacement — verified-free same-provider alternatives first, then the catalog default, then another credentialed provider — and reports a one-line notice naming the old model, the cause, and the replacement both on stderr and inside the interactive session (full-screen transcript or plain-REPL banner). Explicit `--model`/`OHGO_MODEL` selections and static unknown names still fail loudly; `ohgo doctor` reports the fallback without treating it as fatal."
+        },
+        {
+          "id": "a-passing-browser-live-assert-is-now-the-runtime",
+          "type": "fixed",
+          "title": "A passing `browser_live assert` is now the runtime's post-change check",
+          "description": "It carried no verification evidence, so a BUILD → browser-verify cycle that observed the expected transition still stopped with “a change was observed but no successful check followed it”. A failed assertion remains a diagnosis, never verification credit."
+        },
+        {
+          "id": "the-live-browser-disables-the-http-cache-for-its",
+          "type": "fixed",
+          "title": "The live browser disables the HTTP cache for its session",
+          "description": "A persistent session reused a cached script after a correction, so a re-verification ran the pre-change code and reported a stale failure until the session was reopened."
+        },
+        {
+          "id": "a-truthful-run-accounting-report-is-no-longer-wi",
+          "type": "fixed",
+          "title": "A truthful run-accounting report is no longer withheld as an unmeasured performance claim",
+          "description": "The claim audit matched the bare word “performance”, so a report section titled “Performance” that listed tool calls, screenshots, and elapsed time was audited as a claim about the artifact's timing. The audit now requires an evaluated statement (“performance is good”, “improved performance”); a section heading and an accounting list are not claims. “No lag”, FPS, frame rate, latency, and smoothness claims still withhold."
+        },
+        {
+          "id": "authored-source-under-a-build-output-directory-i",
+          "type": "fixed",
+          "title": "Authored source under a build-output directory is implementation evidence",
+          "description": "The path classifier treated every `build/` path as generated, so reading or grepping authored build tooling (for example `build/githubPagesPlugin.ts`) could not corroborate a claim. A term the run had just observed stayed “documentation only”, the answer plan kept refusing the same claim after the evidence existed, and the run withheld an answer it could prove. Dependency roots (`vendor`, `node_modules`, `third_party`) and generated artifact names (`*.min.js`, `*_generated.*`, `*.pb.go`) remain generated."
+        },
+        {
+          "id": "a-read-only-investigation-narrative-is-no-longer",
+          "type": "fixed",
+          "title": "A read-only investigation narrative is no longer an unrequested action",
+          "description": "The answer audit refused “I inspected the source” on an actionless informational request as if the model had performed an action the user did not ask for, which withdrew the truthful answer to a summary request. Only claimed state changes (fix, edit, deploy, publish, and the like) now trigger that boundary."
+        },
+        {
+          "id": "an-unqualified-directory-file-or-entry-count-no",
+          "type": "fixed",
+          "title": "An unqualified directory file or entry count no longer completes over an incomplete listing",
+          "description": "“The project root contains four files” and “the workspace root contains five entries” need a complete listing of that scope: a recursive walk that excluded a path by `.gitignore`, a flat listing that skipped hidden entries, or a truncated scan cannot establish the total, and a complete listing that observed more files or entries contradicts it. The answer plan and the final prose now ask for the bounded form (“four visible, non-ignored files”) or for a complete listing, instead of publishing a count the run cannot prove."
+        },
+        {
+          "id": "the-answer-plan-is-offered-only-at-the-answer-bo",
+          "type": "fixed",
+          "title": "The answer plan is offered only at the answer boundary",
+          "description": "`prepare_answer` previously stayed in the exploration tool block, so a model could declare an answer while the required evidence was still open; the accepted ledger then competed with the evidence frontier and the model replanned instead of observing. The plan tool now enters the surface on the boundary request and is withdrawn once accepted, including on hosts without a projector."
+        },
+        {
+          "id": "an-accepted-plan-is-the-preflight-s-terminal-sta",
+          "type": "fixed",
+          "title": "An accepted plan is the preflight's terminal state and no longer consumes the refusal window",
+          "description": "Only refused plans count toward its bound, and an accepted plan takes effect even when earlier refusals spent the window, so a run cannot hold an accepted ledger while repeatedly re-auditing the same claims until the no-progress breaker parks it."
+        }
+      ]
     }
   }
 }
