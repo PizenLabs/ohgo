@@ -70,7 +70,7 @@ func (l GroundingLimits) Allows(facet contract.Facet) bool {
 
 var facetTermPatterns = map[contract.Facet]*regexp.Regexp{
 	contract.FacetCallers:    regexp.MustCompile(`(?i)\b(?:callers?|called\s+by|inbound\s+call\s+graph|call\s+relationships?|call\s+flow)\b`),
-	contract.FacetReferences: regexp.MustCompile(`(?i)\b(?:refs?|references?|usages?|reference\s+sites?)\b`),
+	contract.FacetReferences: regexp.MustCompile(`(?i)\b(?:refs?|references?|usages?|reference\s+sites?|call(?:/reference)?\s+relationships?)\b`), // "call/reference relationship" is the request's own combined phrasing; a call relationship is a reference report, mirroring the callers-side acceptance.
 	contract.FacetCallSites:  regexp.MustCompile(`(?i)\b(?:call|invocation)\s+sites?\b`),
 	contract.FacetImporters:  regexp.MustCompile(`(?i)\b(?:importers?|imported\s+by)\b`),
 	contract.FacetDependencies: regexp.MustCompile(
@@ -214,6 +214,28 @@ func facetCapabilityLineContext(answer, mention string) bool {
 
 var facetSentencePeriodBoundary = regexp.MustCompile(`[.!?]+[ \t]+`)
 
+// facetClauseBoundary splits a sentence into the clauses an uncertainty can be
+// attributed to. A causal explanation gives the reason an earlier statement
+// holds, so its subject is usually another path or a capability: "src/protector
+// was not inspected because no matching-pipeline reference to it was observed"
+// reports an unrelated path, with the facet word inside the explanation — it
+// does not claim the references deliverable is unverified. Semicolons separate
+// independent reports.
+var facetClauseBoundary = regexp.MustCompile(
+	`(?i)\b(?:because|since|due\s+to|owing\s+to|as\s+a\s+result(?:\s+of)?|so\s+that)\b|;`)
+
+// facetProcessNarrationPattern marks a sentence that narrates the run's own
+// work instead of asserting the facet's state. "Verifying callers and reading
+// the truncated flow tails the prior draft left incomplete" reports progress
+// and the previous draft's condition; it never claims the callers or flow
+// facet is unverified. The vocabulary is bounded on purpose: a deliverable
+// assertion does not open with a process participle.
+var facetProcessNarrationPattern = regexp.MustCompile(
+	`(?i)^\s*(?:now\s+|next,?\s+|then,?\s+)?` +
+		`(?:verifying|checking|re-?verifying|re-?checking|reading|repairing|` +
+		`gathering|running|invoking|investigating|exploring|waiting|applying|` +
+		`updating|reviewing|completing)\b`)
+
 // facetAbsencePattern marks a sentence that asserts the requested relationship
 // does not exist. It is only used to detect a contradiction with a positive
 // observation; a supported absence remains a valid answer.
@@ -306,7 +328,7 @@ func AssessRequiredFacetsWithLimits(intent contract.IntentContract, turns []Turn
 				fmt.Sprintf("the request asked for %s, but the answer does not report it", label), label)
 			continue
 		}
-		if facetMentionsIncomplete(mentions) {
+		if facetMentionsIncomplete(pattern, mentions) {
 			// An explicitly unverified facet is a completion gap unless the run
 			// itself established that the offered evidence cannot establish it.
 			// The only accepted shape today is an interface method selector:
@@ -370,11 +392,11 @@ func facetLimitationResolvedInAnswer(facet contract.RequiredFacet, answer string
 	if pattern == nil {
 		return false
 	}
+	// Only uncertainties that qualify the facet can excuse the run: a
+	// capability limitation is honest scope reporting, and the same clause and
+	// narration scoping that decides materiality decides exemption.
 	sawLimitation := false
-	for _, mention := range facetSentences(pattern, answer) {
-		if !facetUncertaintyPattern.MatchString(mention) {
-			continue
-		}
+	for _, mention := range facetQualifyingUncertainty(pattern, facetSentences(pattern, answer)) {
 		if !facetCapabilityLimitationPattern.MatchString(mention) &&
 			!facetCapabilityLineContext(answer, mention) {
 			return false
@@ -392,18 +414,37 @@ func facetLimitationResolvedInAnswer(facet contract.RequiredFacet, answer string
 	return false
 }
 
+// facetQualifyingUncertainty returns the facet sentences whose uncertainty
+// qualifies the facet itself. An uncertainty is material only when it shares a
+// clause with the facet term: "references remain unverified" is a gap claim
+// about the deliverable, while a facet word inside a causal explanation of an
+// unrelated subject is not. Process narration states work in progress, not
+// the facet's state, and never qualifies.
+func facetQualifyingUncertainty(pattern *regexp.Regexp, sentences []string) []string {
+	var out []string
+	for _, sentence := range sentences {
+		if facetProcessNarrationPattern.MatchString(sentence) {
+			continue
+		}
+		for _, clause := range facetClauseBoundary.Split(sentence, -1) {
+			if pattern.MatchString(clause) && facetUncertaintyPattern.MatchString(clause) {
+				out = append(out, sentence)
+				break
+			}
+		}
+	}
+	return out
+}
+
 // facetMentionsIncomplete reports whether any sentence that mentions the facet
 // also marks it as unverified or incomplete. A heading with a complete list and
 // a separate caveat about another facet is not rejected: the caveat sentence
 // does not mention this facet. A partial list that admits it is partial is a
-// material gap for a deliverable the user asked for.
-func facetMentionsIncomplete(sentences []string) bool {
-	for _, sentence := range sentences {
-		if facetUncertaintyPattern.MatchString(sentence) {
-			return true
-		}
-	}
-	return false
+// material gap for a deliverable the user asked for. The check is clause-
+// scoped: an uncertainty qualifies the facet only when it shares a clause with
+// the facet term, and process narration never does.
+func facetMentionsIncomplete(pattern *regexp.Regexp, sentences []string) bool {
+	return len(facetQualifyingUncertainty(pattern, sentences)) > 0
 }
 
 // facetListOmission reports an answer that names fewer observed items than the

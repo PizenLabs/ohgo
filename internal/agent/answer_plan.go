@@ -134,17 +134,17 @@ func planStringList(value any, name string, limit int, maxBytes int) ([]string, 
 		return nil, fmt.Errorf("%s must be an array of strings", name)
 	}
 	if len(raw) > limit {
-		return nil, fmt.Errorf("%s supports at most %d entries", name, limit)
+		return nil, fmt.Errorf("%s supports at most %d entries; %d were sent, so merge or drop the least load-bearing ones", name, limit, len(raw))
 	}
 	out := make([]string, 0, len(raw))
 	seen := map[string]bool{}
-	for _, entry := range raw {
+	for index, entry := range raw {
 		text := strings.Join(strings.Fields(strings.TrimSpace(entry)), " ")
 		if text == "" {
 			continue
 		}
 		if len(text) > maxBytes {
-			return nil, fmt.Errorf("%s entry is longer than %d bytes; state one sentence-sized claim", name, maxBytes)
+			return nil, fmt.Errorf("%s[%d] is %d bytes (limit %d); state one sentence-sized claim — split it into separate entries or drop the coordinate listing", name, index, len(text), maxBytes)
 		}
 		if seen[text] {
 			continue

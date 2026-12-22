@@ -445,6 +445,77 @@ func TestRequiredFlowFacetRejectsAccessRefusal(t *testing.T) {
 	}
 }
 
+// Session 3080: a scope limitation about an unrelated path used the facet
+// word inside its causal explanation. The uncertainty ("was not inspected")
+// qualifies src/protector, not the references deliverable, so an answer with
+// positive reference reports passes; before the clause scoping the run was
+// withheld as an unverified-references answer.
+func TestRequiredFacetScopeLimitationAboutAnotherSubjectDoesNotTripTheFacet(t *testing.T) {
+	intent := facetIntent(contract.FacetReferences)
+	answer := "## Concrete call/reference relationships\n\n" +
+		"`main()` calls `fzf.ParseOptions` and `fzf.Run` (`main.go`). " +
+		"`patternBuilder` calls `BuildPattern` (`src/core.go`).\n\n" +
+		"- **Observed source limitation:** `src/protector`, named in the evidence frontier, was not inspected because no matching-pipeline reference to it was observed in the files read.\n" +
+		"- The relationships above were established from observed source call sites."
+	if assessment := AssessRequiredFacets(intent, facetTurns(answer), answer); !assessment.Pass() {
+		t.Fatalf("a scope limitation about another path was read as an unverified references facet: %s", assessment.Reason())
+	}
+
+	// The facet word in the main clause is still a gap claim, causal clause or
+	// not.
+	gap := "References remain unverified because no matching-pipeline reference was observed."
+	if assessment := AssessRequiredFacets(intent, facetTurns(gap), gap); assessment.Pass() {
+		t.Fatal("an unverified-references statement in the main clause passed")
+	}
+}
+
+// Session 3079: repair narration leaked into the answer prose. "Verifying
+// callers ... reading the truncated flow tails the prior draft left
+// incomplete" narrates work in progress and the previous draft's condition;
+// it does not assert that the callers or flow facet is unverified.
+func TestRequiredFacetProcessNarrationDoesNotTripTheFacet(t *testing.T) {
+	intent := facetIntent(contract.FacetFlow, contract.FacetCallers)
+	answer := "## Flow facet — established from observed source call sites\n\n" +
+		"The flow, in order, is: `main()` → `fzf.ParseOptions` → `fzf.Run` (`main.go`), then the matcher loop in `src/matcher.go`.\n\n" +
+		"## Callers facet — established from observed source call sites\n\n" +
+		"- `main()` is the caller of `fzf.ParseOptions` (`main.go`).\n" +
+		"- `Matcher.Reset` is the caller of `patternBuilder` (`src/matcher.go`).\n\n" +
+		"Verifying callers for the key matching functions and reading the truncated flow tails the prior draft left incomplete."
+	if assessment := AssessRequiredFacets(intent, facetTurns(answer), answer); !assessment.Pass() {
+		t.Fatalf("process narration was read as an unverified facet: %s", assessment.Reason())
+	}
+
+	// A deliverable gap does not open with a participle; the sentence after
+	// the narration separator asserts the facet's state in its own clause.
+	gap := "Verifying callers next; the remaining callers remain unverified."
+	if assessment := AssessRequiredFacets(intent, facetTurns(gap), gap); assessment.Pass() {
+		t.Fatal("an unverified-callers statement passed as narration")
+	}
+}
+
+// Session 3082: the request asked for "call/reference relationship" evidence;
+// the answer reported "call relationships" with full coordinates and never
+// used the word "reference". The request equates the two, so the answer-side
+// references mapping must accept the combined phrasing the callers mapping
+// already accepts.
+func TestRequiredFacetAcceptsCallRelationshipPhrasingAsReferences(t *testing.T) {
+	intent := facetIntent(contract.FacetReferences)
+	answer := "## Call/reference relationships\n\n" +
+		"- `main()` calls `fzf.ParseOptions` (`main.go:60`).\n" +
+		"- `Matcher.Reset` calls `patternBuilder` (`src/matcher.go:210`).\n" +
+		"- `MatchItem` calls `extendedMatch` (`src/pattern.go:462`)."
+	if assessment := AssessRequiredFacets(intent, facetTurns(answer), answer); !assessment.Pass() {
+		t.Fatalf("a call-relationship report was read as a missing references facet: %s", assessment.Reason())
+	}
+
+	// Silence is still missing: only the phrasing widened, not the reporting
+	// requirement.
+	silent := "The pipeline stages are main, core, pattern, and matcher."
+	if assessment := AssessRequiredFacets(intent, facetTurns(silent), silent); assessment.Pass() {
+		t.Fatal("an answer with no relationship report satisfied the references facet")
+	}
+}
+
 // A traced chain with source coordinates satisfies the flow deliverable.
 func TestRequiredFlowFacetAcceptsObservedChain(t *testing.T) {
 	intent := facetIntent(contract.FacetFlow)

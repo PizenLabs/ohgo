@@ -731,6 +731,33 @@ func TestAnswerPlanStringClaimsAreOneEntryUnlessEncoded(t *testing.T) {
 	}
 }
 
+// An oversize claim is the recurring preflight failure. The bound is owned by
+// the parser, and its refusal must name the entry and its size: a generic
+// "entry is too long" made the model's blind retry miss again and burned both
+// argument attempts (sessions 3075 and 3077).
+func TestAnswerPlanOversizeClaimErrorIsActionable(t *testing.T) {
+	long := strings.Repeat("The pattern builder forwards the options and builds the cache key for every query. ", 8)
+	_, err := agent.ParseAnswerPlan(map[string]any{"claims": []any{"Short claim.", long}})
+	if err == nil {
+		t.Fatal("an oversize claim was accepted")
+	}
+	for _, want := range []string{"claims[1]", "bytes (limit 600)", "split"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("oversize claim error %q does not name %q", err, want)
+		}
+	}
+
+	// A count overflow names how many entries arrived, so the retry can merge.
+	tooMany := make([]any, 13)
+	for i := range tooMany {
+		tooMany[i] = "Claim."
+	}
+	_, err = agent.ParseAnswerPlan(map[string]any{"claims": tooMany})
+	if err == nil || !strings.Contains(err.Error(), "13 were sent") {
+		t.Fatalf("count overflow error = %v", err)
+	}
+}
+
 // A schema-invalid plan call is a control-wire failure, not an evidence
 // refusal. After a bounded number of malformed calls the preflight must close
 // so the claim-audited answer can proceed instead of pausing on no progress.
