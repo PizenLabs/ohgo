@@ -97,6 +97,28 @@ func TestNoProviderIsAnError(t *testing.T) {
 	}
 }
 
+// Reassessment after executed providers exhausted their useful evidence is a
+// partial result, not an absence of providers. Returning ErrNoProvider made a
+// completed investigation report "no provider is available".
+func TestReassessAfterExecutedProviderReportsPartialNotUnavailable(t *testing.T) {
+	plan, err := Reassess(IntentFlow,
+		Availability{Retrieval: true},
+		Budget{MaxSteps: 3},
+		Progress{
+			Executed:   map[Provider]bool{ProviderRetrieval: true},
+			Confidence: 0.3,
+		})
+	if err != nil {
+		t.Fatalf("Reassess after executed retrieval = %v, want a partial plan without ErrNoProvider", err)
+	}
+	if len(plan.Steps) != 0 {
+		t.Fatalf("steps = %+v, want none after the remaining providers are unavailable", plan.Steps)
+	}
+	if plan.Stop != StopPartial {
+		t.Fatalf("stop = %s, want %s", plan.Stop, StopPartial)
+	}
+}
+
 func TestPlanIsDeterministic(t *testing.T) {
 	availability := Availability{Structural: true, Retrieval: true, Semantic: true, Runtime: true}
 	first, err := Build(IntentFlow, availability, Budget{MaxSteps: 3})

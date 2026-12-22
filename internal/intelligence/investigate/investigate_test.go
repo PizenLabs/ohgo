@@ -192,6 +192,38 @@ func TestProviderFailureIsExplicit(t *testing.T) {
 	}
 }
 
+// Once every available provider has run below its confidence target, the
+// result is a partial investigation, not "no provider is available". The
+// provider-exhaustion path must not report an availability error as a routing
+// fact.
+func TestExhaustedProvidersReportPartialWithoutAvailabilityError(t *testing.T) {
+	retrieval := &fakeProvider{
+		name: planner.ProviderRetrieval, available: true,
+		obs: Observation{
+			State: evidence.Observed, Confidence: 0.2, Coverage: 0.2,
+			Records: []evidence.Record{record(evidence.ProviderRetrieval, "file:flow.go", "ranked_for", "flow")},
+		},
+	}
+	failing := &fakeProvider{name: planner.ProviderStructural, available: true, err: errors.New("focus required")}
+	engine := New(retrieval, failing)
+	result, err := engine.Run(context.Background(), Request{
+		Question: "how does the flow work?", Intent: planner.IntentFlow, Budget: Budget{MaxSteps: 3},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != StatusPartial {
+		t.Fatalf("status = %s, want partial", result.Status)
+	}
+	joined := strings.Join(result.Issues, "\n")
+	if strings.Contains(joined, "no provider is available") {
+		t.Fatalf("provider exhaustion was misreported as no provider available: %s", joined)
+	}
+	if !strings.Contains(result.StopReason, "no provider could add evidence") {
+		t.Fatalf("stop reason = %q, want the partial exhaustion classification", result.StopReason)
+	}
+}
+
 // TestBudgetBoundsStepsAndRequests proves the shared meter stops work rather
 // than silently continuing.
 func TestBudgetBoundsStepsAndRequests(t *testing.T) {
