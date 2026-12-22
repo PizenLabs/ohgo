@@ -203,7 +203,7 @@ func citationClaimIssue(sentence string, turns []Turn) *claimIssue {
 	}
 	existenceOnly := false
 	existenceClassified := false
-	for _, match := range claimPathPattern.FindAllStringIndex(sentence, -1) {
+	for _, match := range claimPathMatches(sentence) {
 		path := strings.Trim(sentence[match[0]:match[1]], "`'\" ")
 		if !isImplementationPath(path) {
 			continue

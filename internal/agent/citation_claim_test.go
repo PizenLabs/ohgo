@@ -344,3 +344,13 @@ func TestCitationSubstanceNotFormatting(t *testing.T) {
 		}
 	}
 }
+
+// A glob describes a class of files rather than a file the run could open.
+// "Go test files (*_test.go) sit alongside the source" is an inventory note,
+// not a citation of a file literally named "_test.go".
+func TestGlobPatternIsNotACitedPath(t *testing.T) {
+	sentence := "Go test files (*_test.go) sit alongside the source across the packages."
+	if issue := citationClaimIssue(sentence, nil); issue != nil {
+		t.Fatalf("a glob pattern was treated as a cited path: %+v", issue)
+	}
+}

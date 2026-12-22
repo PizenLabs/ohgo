@@ -1445,7 +1445,7 @@ func nearestClaimPath(sentence string, start, end int) string {
 	// immediately before the "(" is the annotation's subject.
 	annotated := ""
 	annotatedDistance := 1 << 30
-	for _, path := range claimPathPattern.FindAllStringIndex(sentence, -1) {
+	for _, path := range claimPathMatches(sentence) {
 		distance := 0
 		switch {
 		case path[1] <= start:
@@ -1600,7 +1600,7 @@ func nearestReferencePath(sentence string, start, end int) string {
 		value      string
 	}
 	var candidates []candidate
-	files := claimPathPattern.FindAllStringIndex(sentence, -1)
+	files := claimPathMatches(sentence)
 	for _, path := range files {
 		candidates = append(candidates, candidate{path[0], path[1], sentence[path[0]:path[1]]})
 	}
@@ -1966,6 +1966,27 @@ func pathScopeCovers(observed, reference string) bool {
 		return true
 	}
 	return filepath.Base(observed) == filepath.Base(reference)
+}
+
+// claimPathMatches returns path coordinates that are concrete file tokens, not
+// fragments of a glob such as *_test.go. A wildcard is a pattern describing a
+// class of files; it names no file the run could have opened.
+func claimPathMatches(text string) [][]int {
+	matches := claimPathPattern.FindAllStringIndex(text, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	out := make([][]int, 0, len(matches))
+	for _, match := range matches {
+		if match[0] > 0 && strings.ContainsRune("*?[]{}", rune(text[match[0]-1])) {
+			continue
+		}
+		if match[1] < len(text) && strings.ContainsRune("*?[]{}", rune(text[match[1]])) {
+			continue
+		}
+		out = append(out, match)
+	}
+	return out
 }
 
 // isImplementationPath reports whether a read path is source code rather than
