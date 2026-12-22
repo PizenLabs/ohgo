@@ -18,14 +18,18 @@ type fakeProvider struct {
 	obs       Observation
 	err       error
 	calls     []planner.Step
+	// receivedFocus records the request focus each Observe call saw, so a
+	// test can prove the engine's feed-forward reached the provider.
+	receivedFocus string
 }
 
 func (f *fakeProvider) Name() planner.Provider { return f.name }
 
 func (f *fakeProvider) Available(context.Context) bool { return f.available }
 
-func (f *fakeProvider) Observe(_ context.Context, _ Request, step planner.Step, _ *Meter) (Observation, error) {
+func (f *fakeProvider) Observe(_ context.Context, req Request, step planner.Step, _ *Meter) (Observation, error) {
 	f.calls = append(f.calls, step)
+	f.receivedFocus = req.Focus
 	if f.err != nil {
 		return Observation{}, f.err
 	}
@@ -325,4 +329,118 @@ func (p *intentRecordingProvider) Observe(_ context.Context, req Request, _ plan
 	*p.seen = req.Intent
 	return Observation{State: evidence.Observed, Confidence: 0.5, Coverage: 0.5,
 		Facts: []Fact{{Provider: "retrieval", Subject: "x", Detail: "y"}}}, nil
+}
+
+// retrievalRecord builds the record shape the BM25 provider emits: one ranked
+// file with its repository-relative path in the scope and the refs.
+func retrievalRecord(path string) evidence.Record {
+	return evidence.Record{
+		Kind: evidence.KindRetrieval, Provider: evidence.ProviderRetrieval,
+		Source: evidence.SourceBM25, Subject: "file:" + path,
+		Relation: "ranked_for", Object: "query",
+		State: evidence.Observed, Confidence: 0.5, Freshness: evidence.FreshnessCurrent,
+		Scope: evidence.Scope{Path: path},
+		Refs:  []evidence.Ref{{Path: path}},
+	}
+}
+
+// TestRetrievalFeedsFocusForward proves the closed loop inside one
+// investigation: a selector-shaped question without an explicit focus takes
+// the top-ranked parsable retrieval hit as its structural focus. The hit a
+// parser cannot claim (shell completion scripts ranked first in the observed
+// benchmark) is skipped, so the structural step runs against a coordinate the
+// run can actually analyze instead of failing for lack of a selector.
+func TestRetrievalFeedsFocusForward(t *testing.T) {
+	retrievalProvider := &fakeProvider{
+		name: planner.ProviderRetrieval, available: true,
+		obs: Observation{
+			State: evidence.Observed, Confidence: 0.5, Coverage: 0.35,
+			Records: []evidence.Record{
+				retrievalRecord("shell/completion.fish"),
+				retrievalRecord("src/core.go"),
+				retrievalRecord("src/pattern.go"),
+			},
+		},
+	}
+	structuralProvider := &fakeProvider{
+		name: planner.ProviderStructural, available: true,
+		obs: Observation{State: evidence.Observed, Confidence: 0.3, Coverage: 0.3},
+	}
+	engine := New(retrievalProvider, structuralProvider)
+	result, err := engine.Run(context.Background(), Request{
+		Question: "how does the match flow run?", Intent: planner.IntentFlow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(structuralProvider.calls) == 0 {
+		t.Fatal("structural step did not run")
+	}
+	if structuralProvider.receivedFocus != "src/core.go" {
+		t.Fatalf("structural focus = %q, want the top parsable hit src/core.go", structuralProvider.receivedFocus)
+	}
+	if result.Focus != "src/core.go" {
+		t.Fatalf("result focus = %q, want src/core.go", result.Focus)
+	}
+	derived := false
+	for _, fact := range result.Facts {
+		if fact.Subject == "focus" && strings.Contains(fact.Detail, "src/core.go") {
+			derived = true
+		}
+	}
+	if !derived {
+		t.Fatalf("focus derivation was not recorded as a fact: %+v", result.Facts)
+	}
+}
+
+// An explicit focus is user authority: retrieval must not replace it.
+func TestExplicitFocusNotOverridden(t *testing.T) {
+	retrievalProvider := &fakeProvider{
+		name: planner.ProviderRetrieval, available: true,
+		obs: Observation{State: evidence.Observed, Confidence: 0.5, Coverage: 0.35,
+			Records: []evidence.Record{retrievalRecord("src/core.go")}},
+	}
+	structuralProvider := &fakeProvider{
+		name: planner.ProviderStructural, available: true,
+		obs: Observation{State: evidence.Observed, Confidence: 0.3, Coverage: 0.3},
+	}
+	engine := New(retrievalProvider, structuralProvider)
+	if _, err := engine.Run(context.Background(), Request{
+		Question: "how does the match flow run?", Intent: planner.IntentFlow,
+		Focus: "src/pattern.go",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if structuralProvider.receivedFocus != "src/pattern.go" {
+		t.Fatalf("structural focus = %q, want the explicit src/pattern.go", structuralProvider.receivedFocus)
+	}
+}
+
+// Without a parsable hit there is nothing to derive: the structural step keeps
+// its honest focus-required failure instead of guessing a selector.
+func TestNoParsableHitLeavesFocusEmpty(t *testing.T) {
+	retrievalProvider := &fakeProvider{
+		name: planner.ProviderRetrieval, available: true,
+		obs: Observation{State: evidence.Observed, Confidence: 0.5, Coverage: 0.35,
+			Records: []evidence.Record{retrievalRecord("shell/completion.fish"), retrievalRecord("README.md")}},
+	}
+	structuralProvider := &fakeProvider{
+		name: planner.ProviderStructural, available: true, err: errors.New("structural: intent requires a focus selector"),
+		obs: Observation{},
+	}
+	engine := New(retrievalProvider, structuralProvider)
+	result, err := engine.Run(context.Background(), Request{
+		Question: "how does the match flow run?", Intent: planner.IntentFlow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if structuralProvider.receivedFocus != "" {
+		t.Fatalf("structural focus = %q, want empty", structuralProvider.receivedFocus)
+	}
+	for _, fact := range result.Facts {
+		if fact.Subject == "focus" {
+			t.Fatalf("focus derivation was recorded without a parsable hit: %+v", fact)
+		}
+	}
 }

@@ -17,8 +17,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/PizenLabs/ohgo/internal/intelligence/ast"
 	"github.com/PizenLabs/ohgo/internal/intelligence/evidence"
 	"github.com/PizenLabs/ohgo/internal/intelligence/planner"
+	"github.com/PizenLabs/ohgo/internal/intelligence/structural"
 )
 
 // Budget bounds one investigation. Zero fields use the defaults.
@@ -458,6 +460,28 @@ func (e *Engine) Run(ctx context.Context, req Request) (Result, error) {
 				}
 				result.Records++
 			}
+			// A selector-shaped question without an explicit focus was the
+			// recurring investigation failure: retrieval surfaced the
+			// coordinates, and the structural step then died for lack of a
+			// selector the run already held. The top-ranked hit the structural
+			// tools can parse is the deterministic focus. The derivation is a
+			// recorded fact, never proof: a focus that does not resolve still
+			// reports honestly downstream.
+			if step.Provider == planner.ProviderRetrieval && req.Focus == "" {
+				if sIntent, _, ok := structuralRequest(req); ok && structural.RequiresFocus(sIntent) {
+					if focus := retrievalFocus(observation); focus != "" {
+						req.Focus = focus
+						result.Focus = focus
+						result.Facts = append(result.Facts, Fact{
+							Provider:  string(planner.ProviderRetrieval),
+							Source:    "retrieval",
+							Subject:   "focus",
+							Detail:    "derived from the top-ranked parsable hit: " + focus,
+							Freshness: evidence.FreshnessCurrent,
+						})
+					}
+				}
+			}
 			result.Confidence = combine(result.Confidence, clamp01(observation.Confidence))
 			result.Coverage = max(result.Coverage, clamp01(observation.Coverage))
 			outcome.Confidence, outcome.Coverage = result.Confidence, result.Coverage
@@ -600,4 +624,33 @@ func capText(text string, limit int) string {
 		return text
 	}
 	return text[:limit] + "…"
+}
+
+// retrievalFocus returns the top-ranked retrieval hit the structural tools can
+// parse, for use as a derived focus.
+//
+// Parsing ownership is the ast adapter registry's existing knowledge, not a
+// second extension table: a path no adapter claims (shell scripts, docs,
+// manifests) cannot anchor a structural query, so it is skipped even when it
+// ranked first.
+func retrievalFocus(observation Observation) string {
+	set, err := ast.NewAdapterSet(ast.DefaultAdapters()...)
+	if err != nil {
+		return ""
+	}
+	for _, record := range observation.Records {
+		if record.Kind != evidence.KindRetrieval {
+			continue
+		}
+		path := record.Scope.Path
+		if path == "" && len(record.Refs) > 0 {
+			path = record.Refs[0].Path
+		}
+		if path != "" {
+			if _, ok := set.AdapterFor(path); ok {
+				return path
+			}
+		}
+	}
+	return ""
 }
