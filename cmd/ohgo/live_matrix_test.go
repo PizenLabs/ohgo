@@ -50,7 +50,7 @@ func liveMatrixEnv(key, fallback string) string {
 
 func liveMatrixModel(t *testing.T) ai.Model {
 	t.Helper()
-	ref := liveMatrixEnv("OHGO_LIVE_MATRIX_MODEL", "google/gemini-3.5-flash-lite")
+	ref := liveMatrixEnv("OHGO_LIVE_MATRIX_MODEL", "opencode-go/muse-ember-1.1")
 	parts := strings.SplitN(ref, "/", 2)
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		t.Fatalf("OHGO_LIVE_MATRIX_MODEL = %q, want provider/id", ref)
@@ -63,6 +63,8 @@ func liveMatrixModel(t *testing.T) ai.Model {
 		baseURL = "https://generativelanguage.googleapis.com/v1beta/openai"
 	case "openrouter":
 		baseURL = "https://openrouter.ai/api/v1"
+	case "opencode-go":
+		baseURL = "https://opencode.ai/inference/go/openai/v1"
 	}
 	return ai.Model{
 		ID:              id,
