@@ -4,6 +4,55 @@ import (
 	"testing"
 )
 
+// An imperative "use <inventory>" instrument is not the execution objective;
+// the following request is. This keeps a repository survey under READ instead
+// of demanding a command that the user never asked to run.
+func TestUseInventoryInstrumentStaysRead(t *testing.T) {
+	requests := []string{
+		"Use the repository structure inventory when available to survey this repository's modules and coverage limits.",
+		"Use structure analysis with intent=drift when available. Report documented paths that are missing.",
+		"Use the repository structure impact view when available to trace callers and related tests.",
+	}
+	for _, request := range requests {
+		if got := AnalyzeRequest(request).Capability; got != CapabilityRead {
+			t.Errorf("%q capability = %s, want read", request, got)
+		}
+		if intent := BuildIntentContract(request); intent.Kind != ObjectiveInformational {
+			t.Errorf("%q kind = %s, want informational", request, intent.Kind)
+		}
+	}
+}
+
+// A no-modify sentence must keep a survey informational even when the head
+// verb would otherwise read as a change request.
+func TestDoNotModifyFilesKeepsSurveyInformational(t *testing.T) {
+	requests := []string{
+		"Survey this repository's modules and coverage limits. Do not modify files.",
+		"Inspect src/proxy.go and determine whether it exists. Do not modify any files.",
+		"Do not modify files; report documented paths that are missing.",
+	}
+	for _, request := range requests {
+		if intent := BuildIntentContract(request); intent.Kind != ObjectiveInformational {
+			t.Errorf("%q kind = %s, want informational", request, intent.Kind)
+		}
+	}
+}
+
+// The instrument rule must not turn a runtime command into READ just because
+// it also names a structure word.
+func TestUseRuntimeStillExecutes(t *testing.T) {
+	requests := []string{
+		"Use live-server to check the structure page.",
+		"Use npx live-server test this project.",
+		"Use the dev server to inspect the page.",
+	}
+	for _, request := range requests {
+		if got := AnalyzeRequest(request).Capability; got == CapabilityRead {
+			t.Errorf("%q capability = read, want execution or investigation", request)
+		}
+	}
+}
+
 // A leading participial evidence clause must not be read as the gerund of
 // "use". "Using read-only structural evidence, report …" is a read request;
 // classifying it as EXECUTE forced FUZZ before the model could see the request.

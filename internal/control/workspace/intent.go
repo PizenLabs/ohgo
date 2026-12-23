@@ -242,6 +242,9 @@ func ClassifyPrediction(text string) Prediction {
 		if token == "using" && (i > 0 || participateUsingModifier(entry.text, len(clauses) > 1)) {
 			continue
 		}
+		if useInstrumentModifier(entry.text, len(clauses) > 1) {
+			continue
+		}
 		if clauseInvestigates(entry.text) {
 			investigateHead = true
 		}
@@ -1052,13 +1055,35 @@ func participateUsingModifier(clause string, hasFollowing bool) bool {
 	if !hasFollowing {
 		return false
 	}
-	lower := strings.ToLower(clause)
-	if !containsAnyWord(lower,
-		"read-only", "read only", "structural evidence", "source evidence",
-		"static evidence", "the evidence", "existing evidence", "analysis",
-		"inspection", "the inventory", "the snapshot", "the index") {
+	return namesEvidenceSource(clause) && !namesRuntimeAction(clause)
+}
+
+// useInstrumentModifier reports whether an imperative "use <source>" clause is
+// an instrument for a following request rather than the execution objective.
+//
+// "Use the repository structure inventory to survey this project" names a
+// read capability and asks for understanding; "use npx live-server test this
+// project" names a runtime and stays execution. The clause must name an
+// evidence or inventory source and must not name a command, package runner,
+// server, or executable.
+func useInstrumentModifier(clause string, hasFollowing bool) bool {
+	if !hasFollowing || clauseHead(clause) != "use" {
 		return false
 	}
+	return namesEvidenceSource(clause) && !namesRuntimeAction(clause)
+}
+
+func namesEvidenceSource(clause string) bool {
+	lower := strings.ToLower(clause)
+	return containsAnyWord(lower,
+		"read-only", "read only", "structural evidence", "source evidence",
+		"static evidence", "the evidence", "existing evidence", "analysis",
+		"inspection", "the inventory", "inventory", "the snapshot", "snapshot",
+		"the index", "structure")
+}
+
+func namesRuntimeAction(clause string) bool {
+	lower := strings.ToLower(clause)
 	for _, marker := range []string{
 		"npx", "npm ", "pnpm ", "yarn ", "bun ", "live-server", "live server",
 		"dev server", "server", "docker", "make ", "go run", "go test",
@@ -1066,10 +1091,10 @@ func participateUsingModifier(clause string, hasFollowing bool) bool {
 		"subprocess", "serve ", "launch", "start ",
 	} {
 		if strings.Contains(lower, marker) {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // containsAnyWord reports whether text contains one of the markers.
