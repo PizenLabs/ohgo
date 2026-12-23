@@ -57,6 +57,7 @@ func liveMatrixModel(t *testing.T) ai.Model {
 	}
 	provider, id := parts[0], parts[1]
 	baseURL := ""
+	sessionHeader := ""
 	switch provider {
 	case "google", "gemini":
 		provider = "google"
@@ -65,6 +66,7 @@ func liveMatrixModel(t *testing.T) ai.Model {
 		baseURL = "https://openrouter.ai/api/v1"
 	case "opencode-go":
 		baseURL = "https://opencode.ai/inference/go/openai/v1"
+		sessionHeader = "x-opencode-session"
 	}
 	return ai.Model{
 		ID:              id,
@@ -72,6 +74,7 @@ func liveMatrixModel(t *testing.T) ai.Model {
 		Provider:        provider,
 		API:             ai.APIOpenAIChatCompletions,
 		BaseURL:         baseURL,
+		SessionHeader:   sessionHeader,
 		ContextWindow:   262144,
 		MaxOutputTokens: 2048,
 	}
@@ -115,6 +118,7 @@ func runLiveMatrixTask(t *testing.T, model ai.Model, root, repo, taskName, promp
 	}
 	defer tools.StopToolProcesses(loop.Tools())
 	loop.SetUsageLog(usage)
+	loop.SetSessionID(fmt.Sprintf("matrix-%s-%s-%t", repo, taskName, withStructure))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
