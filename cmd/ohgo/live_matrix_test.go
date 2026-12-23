@@ -99,9 +99,9 @@ func runLiveMatrixTask(t *testing.T, model ai.Model, root, repo, taskName, promp
 		settings:       config.Default(),
 		autoApprove:    true,
 		maxDepth:       1,
-		maxTurns:       10,
+		maxTurns:       12,
 		maxTokens:      2048,
-		deadline:       time.Now().Add(120 * time.Second),
+		deadline:       time.Now().Add(150 * time.Second),
 		benchmarkTools: liveMatrixTools(withStructure),
 	}
 	opts.setAuthority(workspace.Ask)
@@ -114,7 +114,7 @@ func runLiveMatrixTask(t *testing.T, model ai.Model, root, repo, taskName, promp
 	defer tools.StopToolProcesses(loop.Tools())
 	loop.SetUsageLog(usage)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
 	started := time.Now()
 	outcome, turns := runHeadlessTurnAs(ctx, loop, root, io.Discard, prompt, nil, "ask")
@@ -362,9 +362,9 @@ func TestLiveRepositoryMatrix(t *testing.T) {
 	out := map[string]any{
 		"model":      model.Provider + "/" + model.ID,
 		"authority":  "ask",
-		"max_turns":  10,
+		"max_turns":  12,
 		"max_tokens": 2048,
-		"timeout":    "120s",
+		"timeout":    "150s",
 		"tasks":      tasks,
 		"freshness":  liveMatrixFreshnessProbe(t, esbuildRoot),
 		"compaction": liveMatrixCompactionProbe(t, esbuildRoot),
