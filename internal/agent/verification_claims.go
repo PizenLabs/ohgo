@@ -159,6 +159,39 @@ var motionCuePattern = regexp.MustCompile(
 		`|\b\d+(?:\.\d+)?\s*(?:px|rem|em|%|deg)?\s*(?:per|\/)\s*(?:second|sec|s)\b` +
 		`)`)
 
+// observedMotionPattern names a reported observation of change over time:
+// a sentence that says it observed something changing/moving during an
+// animation or transition. The bare verb "changed" is not motion, so the cue
+// must name the animation or timeline being observed.
+var observedMotionPattern = regexp.MustCompile(
+	`(?i)\b(?:observed|observe|saw|seen|watched|detected)\b[^.\n]{0,50}` +
+		`\b(?:changing|changed|changes|moving|moved|moves|animating|animated|animation|` +
+		`scrolling|scrolled|transitioning|transitioned)\b[^.\n]{0,60}` +
+		`\b(?:animation|animate|animated|animating|motion|transition|scroll|frames?|timeline|loop|loop(?:ing)?)\b`)
+
+// visibleMotionPattern names a reported visible change over time: counters
+// that visibly tick, elements that slide or fade on screen. A visibility
+// adverb plus a movement verb is an observation of a transition, not a bare
+// state description.
+var visibleMotionPattern = regexp.MustCompile(
+	`(?i)\b(?:visibly|on[-\s]?screen|in\s+view)\b[^.\n]{0,40}` +
+		`\b(?:tick(?:ed|s|ing)?|count(?:ed|s|ing)?\s+(?:up|down)|chang(?:ed|es|ing)|mov(?:ed|es|ing)|` +
+		`animat(?:ed|es|ing)|scroll(?:ed|s|ing)|slid(?:e|es|ing)?|fad(?:ed|es|ing)|flash(?:ed|es|ing)|` +
+		`puls(?:ed|es|ing)|bounc(?:ed|es|ing)|rotat(?:ed|es|ing))\b`)
+
+// countedMotionPattern names counters or numbers that ticked or counted up.
+// "The hero counters visibly ticked" is a motion observation even when the
+// sentence names no animation at all.
+var countedMotionPattern = regexp.MustCompile(
+	`(?i)\b(?:counters?|numbers?|odometer)\b[^.\n]{0,30}\b(?:tick(?:ed|s|ing)?|count(?:ed|s|ing)?\s+(?:up|down))\b`)
+
+// scrollAnimationPattern names an animation attached to an interaction or
+// scroll event. The event names when the motion runs; only a sampled timeline
+// establishes that it ran.
+var scrollAnimationPattern = regexp.MustCompile(
+	`(?i)\b(?:animated|animates?|animating|motion)\b[^.\n]{0,20}\bon\s+(?:scroll|load|hover|click|view|mount)\b|` +
+		`\bon\s+(?:scroll|load|hover|click|view|mount)\b[^.\n]{0,20}\banimat(?:ed|es?|ing)\b`)
+
 // motionClaim reports whether a sentence claims movement over time. Only the
 // ambiguous "move" needs a cue; every other motion verb is unambiguous.
 func motionClaim(sentence string) bool {
@@ -166,6 +199,14 @@ func motionClaim(sentence string) bool {
 		return true
 	}
 	if patternAffirmed(sentence, playbackMotionPattern) {
+		return true
+	}
+	if patternAffirmed(sentence, observedMotionPattern) {
+		return true
+	}
+	if patternAffirmed(sentence, visibleMotionPattern) ||
+		patternAffirmed(sentence, countedMotionPattern) ||
+		patternAffirmed(sentence, scrollAnimationPattern) {
 		return true
 	}
 	return patternAffirmed(sentence, moveClaimPattern) && motionCuePattern.MatchString(sentence)
@@ -381,15 +422,16 @@ func visualClaimRestatesRequest(sentence string) bool {
 }
 
 // claimFileSubjectPattern names a sentence whose subject is a source or test
-// file: a markdown bullet that starts with a path and a colon. Such a sentence
-// describes the implementation, not the running artifact. A test-file bullet
-// saying it "loads the real InputTransport" and counts "loop" frames is not a
-// claim that the page loops; auditing it as runtime motion withheld a valid
-// optimization answer.
+// file: a markdown bullet that starts with a path and a colon or dash. Such a
+// sentence describes the implementation, not the running artifact. A test-file
+// bullet saying it "loads the real InputTransport" and counts "loop" frames is
+// not a claim that the page loops; auditing it as runtime motion withheld a
+// valid optimization answer. A delivered-file bullet ("script.js — scroll
+// reveal, animated counters") is the same implementation description.
 var claimFileSubjectPattern = regexp.MustCompile(
 	`(?i)^\s*(?:[-*•]\s*)?(?:\*\*)?` + "`?" +
 		`(?:[\w.-]+/)*[\w-]+(?:\.[\w-]+)*\.(?:ts|tsx|js|mjs|cjs|css|html|go|py|rs|java|md)` + "`?" +
-		`\s*(?:\([^)]*\))?(?:\*\*)?\s*:`)
+		`\s*(?:\([^)]*\))?(?:\*\*)?\s*(?::|[—–-]\s)`)
 
 // AssessVerificationClaims checks whether a mutation or execution answer
 // claims observed behavior that the run's verification class cannot support.

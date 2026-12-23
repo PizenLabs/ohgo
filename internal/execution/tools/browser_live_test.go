@@ -104,6 +104,32 @@ func liveCall(tool *LiveBrowserTool, args map[string]any) agent.Result {
 	return tool.Execute(agent.Context{Ctx: context.Background()}, args)
 }
 
+// A live page observation (open or observe) reports the current document's
+// title and visible text, so it carries behavioral verification evidence for
+// that rendered state. Without it the answer audit saw the actual browser
+// observation as "no check followed the last change" and withdrew a correct
+// rendering claim.
+func TestLiveFactsCarryBehavioralEvidence(t *testing.T) {
+	facts := livePageFacts{
+		URL:   "http://127.0.0.1:8765/index.html",
+		Title: "Jay Motto — AI Engineer",
+		Text:  "Jay Motto OpenCode Docker Pi agent",
+	}
+	for _, operation := range []string{"open", "observe"} {
+		result := liveFactsResult(operation, facts)
+		if !result.Verifies || result.Verification == nil {
+			t.Fatalf("%s result carried no verification evidence: %+v", operation, result)
+		}
+		if result.Verification.Class != agent.VerificationBehavioral {
+			t.Fatalf("%s verification class = %s, want BEHAVIORAL", operation, result.Verification.Class)
+		}
+		target := result.Verification.Target
+		if target.Kind != "browser" || target.Primary != facts.URL || target.Modality != "page" {
+			t.Fatalf("%s verification target = %+v, want browser/%s/page", operation, target, facts.URL)
+		}
+	}
+}
+
 // The core truthfulness contract: observe HP=40, click Attack, and only an
 // assert against the new state earns the PASS.
 func TestLiveBrowserVerifiesStateTransition(t *testing.T) {

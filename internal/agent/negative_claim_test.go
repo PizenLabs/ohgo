@@ -242,6 +242,13 @@ func TestSupportedCommandDiscoveryIsNotARepositoryAbsence(t *testing.T) {
 	if len(claims) == 0 {
 		t.Fatal("repository-wide test absence was swallowed by the discovery exemption")
 	}
+	// A qualifier between "supported" and the noun is still the runtime's
+	// discovery result, not a claim that the project contains no tests. The
+	// reported draft used this exact wording and was withdrawn as absence.
+	qualified := "Verification limitation: No supported project test, static-analysis, or build command was discovered for this static workspace, so the runtime check tool could not provide a successful verification result."
+	if claims := negativeClaims(qualified); len(claims) != 0 {
+		t.Fatalf("claims = %+v, want the scoped discovery result excluded", claims)
+	}
 }
 
 // An anaphoric reference to a previously named absent coordinate is not a

@@ -328,6 +328,9 @@ type verifyCheckPlan struct {
 	Appearance []verifyAppearanceAssertion
 	Command    string
 	Timeout    time.Duration
+	// Notes are plan-normalization warnings the check must surface in its
+	// result, so a narrowed plan is visible instead of looking fully satisfied.
+	Notes []string
 }
 
 type verifyServiceState string
@@ -1376,6 +1379,9 @@ type verifyCheckResult struct {
 	Asserts      bool
 	Verification *agent.VerificationEvidence
 	Mutated      bool
+	// Notes are plan-normalization warnings this check surfaced (for example
+	// viewports dropped without a paired assertion).
+	Notes []string
 }
 
 func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCheckResult {
@@ -1384,7 +1390,7 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 		timeout = DefaultVerifyCheckTimeout
 	}
 	started := time.Now()
-	result := verifyCheckResult{Kind: check.Kind, Name: check.Name, Command: check.Command, Asserts: true}
+	result := verifyCheckResult{Kind: check.Kind, Name: check.Name, Command: check.Command, Asserts: true, Notes: append([]string(nil), check.Notes...)}
 	switch check.Kind {
 	case "http":
 		if strings.TrimSpace(check.URL) == "" {
@@ -1845,6 +1851,9 @@ func renderVerification(plan verifyPlan, service *verifyService, results []verif
 		if result.Status == "FAIL" && result.Output != "" {
 			fmt.Fprintf(&sb, "  output: %s\n", firstNonEmptyLine(result.Output, 400))
 		}
+		for _, note := range result.Notes {
+			fmt.Fprintf(&sb, "  note: %s\n", note)
+		}
 	}
 	fmt.Fprintf(&sb, "cleanup: %s\n", cleanup)
 	if verdict.Status != "PASS" && verdict.Detail != "" {
@@ -1941,6 +1950,9 @@ func verificationDetails(plan verifyPlan, service *verifyService, results []veri
 		}
 		if result.Output != "" && result.Status == "FAIL" {
 			item["output"] = result.Output
+		}
+		if len(result.Notes) > 0 {
+			item["notes"] = append([]string(nil), result.Notes...)
 		}
 		if len(result.Geometry) > 0 {
 			measurements := make([]map[string]any, 0, len(result.Geometry))
@@ -2214,7 +2226,21 @@ func parseCheckPlan(raw map[string]any) (verifyCheckPlan, error) {
 	plan.Appearance = appearance
 	if len(plan.Viewports) > 0 && len(plan.Geometry) == 0 && plan.Motion == nil &&
 		len(plan.Measure) == 0 && len(plan.Appearance) == 0 {
-		return plan, fmt.Errorf("viewports requires at least one geometry assertion, motion sample, measured selector, or appearance assertion on the same check; viewports alone only selects sizes")
+		// Viewports only select the sizes a layout assertion is measured at.
+		// With no paired assertion they select nothing, so the check falls
+		// back to the default single viewport instead of rejecting the whole
+		// plan before any check runs. A model that added viewports to an
+		// otherwise valid rendering check lost the entire verification turn
+		// to this argument mismatch. The note keeps the narrowing visible:
+		// the check did not measure the requested viewport set.
+		plan.Viewports = nil
+		if plan.Kind == "browser" {
+			plan.Notes = append(plan.Notes, fmt.Sprintf(
+				"viewports were ignored because no geometry, motion, measure, or appearance assertion used them; check ran at the default %dx%d viewport",
+				DefaultVerifyViewportWidth, DefaultVerifyViewportHeight))
+		} else {
+			plan.Notes = append(plan.Notes, "viewports apply only to browser checks and were ignored")
+		}
 	}
 	if (len(plan.Geometry) > 0 || plan.Motion != nil || len(plan.Measure) > 0 || len(plan.Appearance) > 0) && plan.Kind != "browser" {
 		return plan, fmt.Errorf("geometry, motion, measure, and appearance require the browser check kind")

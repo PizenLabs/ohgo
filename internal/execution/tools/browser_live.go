@@ -690,7 +690,31 @@ func liveFactsResult(operation string, facts livePageFacts) agent.Result {
 		"url": facts.URL, "title": facts.Title, "text": facts.Text,
 		"elements": facts.Elements, "element_count": len(facts.Elements),
 	}
-	return agent.Result{Text: strings.TrimRight(b.String(), "\n"), Details: details}
+	result := agent.Result{Text: strings.TrimRight(b.String(), "\n"), Details: details}
+	// open and observe are live browser observations of the current final
+	// document (URL, title, visible text, element facts). The answer audit
+	// treats a rendered-content claim as behavioral evidence, so an
+	// observation that actually followed the last change must carry that
+	// evidence instead of leaving the run in "verification missing". The
+	// runtime stamps SourceHash when this outcome is the last verification and
+	// invalidates it positionally when a later mutation follows, so a stale
+	// observation cannot ride across an edit. act and capture are not
+	// evidence: a dispatched input is not proof a transition happened, and a
+	// screenshot's pixels are not inspected.
+	if operation == "open" || operation == "observe" {
+		result.Verifies = true
+		result.Verification = &agent.VerificationEvidence{
+			Command: "browser_live " + operation,
+			Check:   contract.CheckAny,
+			Class:   agent.VerificationBehavioral,
+			Target: agent.TargetIdentity{
+				Kind:     "browser",
+				Primary:  strings.TrimSpace(facts.URL),
+				Modality: "page",
+			},
+		}
+	}
+	return result
 }
 
 // writeElementFacts writes one selector's observable state. The fact set is
