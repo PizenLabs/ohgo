@@ -7,6 +7,10 @@ immutable.
 
 ### Fixed
 
+- The live browser footer row no longer outlives its session: `browser_live`
+  now retires a session when the browser exits, the idle TTL lapses, or the
+  target dev server stops accepting connections, so `BROWSER ● LIVE host:port`
+  hides without waiting for another tool call.
 - `verify` now falls back to the default viewport when a browser check names
   `viewports` without a paired geometry, motion, measure, or appearance
   assertion, instead of rejecting the whole plan before any check runs. The
