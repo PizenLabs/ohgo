@@ -187,6 +187,10 @@ type Index struct {
 	// snapshot holds the signature of every indexed file, not only Go files.
 	// A non-Go change is a structural change even though it costs no parse.
 	snapshot map[string]fileSig
+	// digests holds sha256 content digests only for paths explicitly
+	// revalidated through Revalidate. Default freshness stays stat-only, so
+	// this map is empty until a caller opts into content checking.
+	digests map[string]string
 	// unreadable holds the repository-relative directories and files the last
 	// build could not inspect. Their contents are unknown, so they are counted
 	// as unparsed: a lookup must not present their absence as a fact.
@@ -275,6 +279,7 @@ func NewIndexWithOptions(root string, opts IndexOptions) (*Index, error) {
 		adaptive:   opts.Adaptive,
 		files:      map[string]fileRecord{},
 		snapshot:   map[string]fileSig{},
+		digests:    map[string]string{},
 		unreadable: map[string]bool{},
 		state:      FreshnessInvalid,
 		activation: ActivationOverview,
@@ -733,7 +738,7 @@ func (idx *Index) refreshLockedCtx(ctx context.Context, watchModule, force, pars
 		return nil
 	}
 	idx.state = FreshnessUpdating
-	if err := idx.updateLockedCtx(ctx, scan, force || !idx.built, parseAll); err != nil {
+	if err := idx.updateLockedCtx(ctx, scan, force || !idx.built, parseAll, nil); err != nil {
 		if idx.built {
 			idx.state = FreshnessStale
 		} else {
@@ -759,8 +764,11 @@ func (idx *Index) refreshGraphLocked(ctx context.Context, watchModule bool) erro
 // parses the pending files through ensureParsedLockedCtx. Deleted files are
 // removed, unreadable subtrees retain their last known records, and graph
 // projections are re-derived from retained raw syntax without re-parsing
-// unchanged files.
-func (idx *Index) updateLockedCtx(ctx context.Context, scan treeScan, forceFull, parseAll bool) error {
+// unchanged files. revalidated maps content-revalidated paths to the digest
+// observed before parsing; each such path is reparsed even when its stat
+// signature is unchanged, and its new digest is published only after the parse
+// is verified against the file on disk.
+func (idx *Index) updateLockedCtx(ctx context.Context, scan treeScan, forceFull, parseAll bool, revalidated map[string]string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -781,6 +789,8 @@ func (idx *Index) updateLockedCtx(ctx context.Context, scan treeScan, forceFull,
 		}
 		sig := scan.files[rel]
 		old, hadOld := idx.files[rel]
+		expectedDigest, revalidating := revalidated[rel]
+		parseThis := shouldParse || revalidating
 		if hadOld && old.stale {
 			// Recovery from an unreadable entry changes the observable
 			// snapshot even when the new record is only a pending inventory
@@ -817,12 +827,12 @@ func (idx *Index) updateLockedCtx(ctx context.Context, scan treeScan, forceFull,
 		}
 
 		if hadOld && old.parsed && !old.stale && old.adapter == adapter.Name() &&
-			idx.snapshot[rel] == sig && !forceFull {
+			idx.snapshot[rel] == sig && !forceFull && !revalidating {
 			records[rel] = old
 			reused++
 			continue
 		}
-		if hadOld && !old.parsed && idx.snapshot[rel] == sig && !forceFull && !shouldParse {
+		if hadOld && !old.parsed && idx.snapshot[rel] == sig && !forceFull && !parseThis {
 			records[rel] = old
 			continue
 		}
@@ -834,13 +844,25 @@ func (idx *Index) updateLockedCtx(ctx context.Context, scan treeScan, forceFull,
 			size:     sig.size,
 			mtime:    sig.mtime,
 		}
-		if !shouldParse {
+		if !parseThis {
 			records[rel] = pending
 			continue
 		}
 		rec, err := idx.parseRecord(ctx, rel, sig, adapter)
 		if err != nil {
 			return err
+		}
+		if revalidating {
+			// stat may not observe a same-size, mtime-preserving rewrite during
+			// the parse; verify the bytes on disk still match the digest that
+			// authorized this reparse.
+			digest, err := fileContentDigest(filepath.Join(idx.walkRoot, filepath.FromSlash(rel)))
+			if err != nil {
+				return fmt.Errorf("ast: digest %q after revalidation parse: %w", rel, err)
+			}
+			if digest != expectedDigest {
+				return fmt.Errorf("ast: %q changed while it was being revalidated: %w", rel, ErrSourceChanged)
+			}
 		}
 		records[rel] = rec
 		if rec.parsed {
@@ -869,6 +891,21 @@ func (idx *Index) updateLockedCtx(ctx context.Context, scan treeScan, forceFull,
 		return err
 	}
 
+	// Digests describe only files that still have a record; a deleted file
+	// drops its digest with its record, and revalidated paths replace the
+	// stored digest with the one verified above.
+	digests := make(map[string]string, len(idx.digests)+len(revalidated))
+	for rel, digest := range idx.digests {
+		if _, ok := records[rel]; ok {
+			digests[rel] = digest
+		}
+	}
+	for rel, digest := range revalidated {
+		if _, ok := records[rel]; ok {
+			digests[rel] = digest
+		}
+	}
+
 	deletedParsed := false
 	for rel, rec := range idx.files {
 		if !rec.parsed {
@@ -886,7 +923,7 @@ func (idx *Index) updateLockedCtx(ctx context.Context, scan treeScan, forceFull,
 	if idx.adaptive && parsed == 0 && !parseAll {
 		resolution = "inventory_only"
 	}
-	needsProjection := forceFull || parsed > 0 || deletedParsed || staleChanged ||
+	needsProjection := forceFull || parsed > 0 || deletedParsed || staleChanged || len(revalidated) > 0 ||
 		scan.moduleSig != idx.moduleSig || scan.scopeFingerprint != idx.scopeFingerprint ||
 		(!idx.adaptive && (graph == nil || symbolGraph == nil || languageGraph == nil))
 	if needsProjection {
@@ -914,6 +951,7 @@ func (idx *Index) updateLockedCtx(ctx context.Context, scan treeScan, forceFull,
 	// snapshot, so a cancellation or parse failure cannot expose a mixture.
 	idx.files = records
 	idx.snapshot = scan.files
+	idx.digests = digests
 	idx.unreadable = scan.unreadable
 	idx.excludedRoots = scan.excludedRoots
 	idx.excludedSourceFiles = scan.excludedSourceFiles
@@ -934,7 +972,7 @@ func (idx *Index) updateLockedCtx(ctx context.Context, scan treeScan, forceFull,
 	idx.lastParsed = parsed
 	idx.lastReused = reused
 	idx.lastResolution = resolution
-	idx.sourceFingerprint = sourceFingerprint(scan)
+	idx.sourceFingerprint = sourceFingerprint(scan, digests)
 	idx.snapshotID = snapshotIdentity(idx.sourceFingerprint, scan.module, scan.scopeFingerprint)
 	if parsed > 0 {
 		if needsProjection && languageGraph != nil {
@@ -1187,6 +1225,18 @@ func statSignature(path string) (fileSig, error) {
 	return fileSig{size: info.Size(), mtime: info.ModTime().UnixNano()}, nil
 }
 
+// fileContentDigest returns the sha256 hex digest of one file's bytes. Only
+// the explicit revalidation path calls it; default freshness never reads file
+// content.
+func fileContentDigest(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}
+
 // underUnreadable reports whether rel lies below an unreadable entry.
 func underUnreadable(rel string, unreadable map[string]bool) bool {
 	for prefix := range unreadable {
@@ -1320,8 +1370,11 @@ func moduleDepth(dir string) int {
 	return strings.Count(dir, "/") + 1
 }
 
-// sourceFingerprint hashes the path/size/mtime signature set and the scope.
-func sourceFingerprint(scan treeScan) string {
+// sourceFingerprint hashes the path/size/mtime signature set, the revalidated
+// content digests, and the scope. Digests do not participate in default
+// freshness; they are included so a revalidated content change produces a
+// different snapshot identity even when the stat signature is identical.
+func sourceFingerprint(scan treeScan, digests map[string]string) string {
 	hasher := sha256.New()
 	paths := make([]string, 0, len(scan.files))
 	for rel := range scan.files {
@@ -1331,6 +1384,14 @@ func sourceFingerprint(scan treeScan) string {
 	for _, rel := range paths {
 		sig := scan.files[rel]
 		_, _ = fmt.Fprintf(hasher, "%s\x00%d\x00%d\n", rel, sig.size, sig.mtime)
+	}
+	digestPaths := make([]string, 0, len(digests))
+	for rel := range digests {
+		digestPaths = append(digestPaths, rel)
+	}
+	sort.Strings(digestPaths)
+	for _, rel := range digestPaths {
+		_, _ = fmt.Fprintf(hasher, "digest\x00%s\x00%s\n", rel, digests[rel])
 	}
 	_, _ = fmt.Fprintf(hasher, "scope\x00%s\nmodule\x00%s\n", scan.scopeFingerprint, scan.module)
 	for _, candidate := range scan.moduleCandidates {
@@ -1837,6 +1898,102 @@ func (idx *Index) ForceRefresh(ctx context.Context) error {
 	defer idx.mu.Unlock()
 	idx.state = FreshnessUpdating
 	if err := idx.refreshLockedCtx(ctx, true, true, true); err != nil {
+		if idx.built {
+			idx.state = FreshnessStale
+		} else {
+			idx.state = FreshnessInvalid
+		}
+		return err
+	}
+	idx.state = FreshnessCurrent
+	return nil
+}
+
+// Revalidate checks the current content digest of each named path and forces a
+// reparse when the digest changed or was not stored yet. Default freshness
+// stays stat-only; only paths passed here pay for hashing. Paths outside the
+// index root are rejected, and a deleted file follows the same deletion
+// semantics as a normal refresh.
+func (idx *Index) Revalidate(ctx context.Context, paths []string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	return idx.revalidateLockedCtx(ctx, paths)
+}
+
+// RevalidateAll revalidates every currently indexed file.
+func (idx *Index) RevalidateAll(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	idx.mu.Lock()
+	defer idx.mu.Unlock()
+	paths := make([]string, 0, len(idx.files))
+	for rel := range idx.files {
+		paths = append(paths, rel)
+	}
+	sort.Strings(paths)
+	return idx.revalidateLockedCtx(ctx, paths)
+}
+
+// revalidateLockedCtx performs one explicit content-digest check under the
+// index lock. Unchanged stored digests are a no-op; changed or unseen digests
+// force a reparse and publish a new snapshot identity.
+func (idx *Index) revalidateLockedCtx(ctx context.Context, paths []string) error {
+	rels := make([]string, 0, len(paths))
+	seen := make(map[string]bool, len(paths))
+	for _, raw := range paths {
+		rel, err := normalizeIndexRel(idx.Root, raw)
+		if err != nil {
+			return err
+		}
+		rel = strings.TrimPrefix(filepath.ToSlash(rel), "./")
+		if rel == "." || rel == "" {
+			return fmt.Errorf("ast: revalidate path %q is the index root, not a file", raw)
+		}
+		if seen[rel] {
+			continue
+		}
+		seen[rel] = true
+		rels = append(rels, rel)
+	}
+	sort.Strings(rels)
+
+	scan, err := idx.scanLockedCtx(ctx)
+	if err != nil {
+		if idx.built {
+			if ctx.Err() != nil {
+				idx.state = FreshnessStale
+			} else {
+				idx.state = FreshnessInvalid
+			}
+		}
+		return err
+	}
+	revalidated := make(map[string]string)
+	for _, rel := range rels {
+		if _, present := scan.files[rel]; !present {
+			// A deleted file is removed by the tree diff below; a path that
+			// was never indexed is a no-op, matching default freshness.
+			continue
+		}
+		digest, err := fileContentDigest(filepath.Join(idx.walkRoot, filepath.FromSlash(rel)))
+		if err != nil {
+			return fmt.Errorf("ast: revalidate %q: %w", rel, err)
+		}
+		if stored, ok := idx.digests[rel]; ok && stored == digest {
+			continue
+		}
+		revalidated[rel] = digest
+	}
+	if idx.built && len(revalidated) == 0 && !idx.treeChangedLocked(scan, true) {
+		idx.state = FreshnessCurrent
+		return nil
+	}
+	idx.state = FreshnessUpdating
+	if err := idx.updateLockedCtx(ctx, scan, !idx.built, false, revalidated); err != nil {
 		if idx.built {
 			idx.state = FreshnessStale
 		} else {

@@ -42,6 +42,12 @@ type BashTool struct {
 	// delegated ohgo child so it runs the same model unless its own command
 	// line overrides it.
 	DelegationModel string
+	// SandboxIsolation confines commands that run under writable (BUILD)
+	// authority to writes inside Root plus the documented temporary and
+	// build-cache directories, using the platform's OS sandbox. It is opt-in:
+	// false keeps the historical unguarded BUILD shell. Read-only authority
+	// keeps the read-only sandbox regardless of this field.
+	SandboxIsolation bool
 	// jobs is the background job table. It is created with the tool and
 	// shared with the wait tool, so both observe the same jobs.
 	jobs *BackgroundJobs
@@ -369,10 +375,11 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	defer cancel()
 
 	cmd, err := sandbox.Command(runCtx, sandbox.Spec{
-		Argv:     []string{"sh", "-c", command},
-		Dir:      dir,
-		Root:     t.Root,
-		ReadOnly: ctx.ReadOnly,
+		Argv:             []string{"sh", "-c", command},
+		Dir:              dir,
+		Root:             t.Root,
+		ReadOnly:         ctx.ReadOnly,
+		WriteContainment: t.SandboxIsolation && !ctx.ReadOnly,
 	})
 	if err != nil {
 		// A read-only authority that cannot be enforced is refused, never
@@ -618,10 +625,11 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 	// Background work is detached from the request context on purpose, but it
 	// must not escape the read-only boundary the turn was authorized under.
 	cmd, err := sandbox.Command(context.Background(), sandbox.Spec{
-		Argv:     []string{"sh", "-c", command},
-		Dir:      dir,
-		Root:     t.Root,
-		ReadOnly: readOnly,
+		Argv:             []string{"sh", "-c", command},
+		Dir:              dir,
+		Root:             t.Root,
+		ReadOnly:         readOnly,
+		WriteContainment: t.SandboxIsolation && !readOnly,
 	})
 	if err != nil {
 		jobs.discard(id)

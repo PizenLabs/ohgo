@@ -18,6 +18,10 @@ const (
 	CompactionBlockBytes = 12 * 1024
 	// CompactionEvidenceItems bounds evidence lines in the reconstruction.
 	CompactionEvidenceItems = 64
+	// CompactionFailureItems bounds failed-strategy lines in the reconstruction.
+	// A failed strategy needs one compact line so the model cannot retry a
+	// rejected direction after compaction; it never needs the tool payload.
+	CompactionFailureItems = 16
 )
 
 // CompactionProjection builds the authoritative Tier-0/1 context a state-first
@@ -46,6 +50,9 @@ func CompactionProjection(shape TaskShape, evidence *EvidenceState, completionSt
 		if evidenceBlock := compactionEvidenceBlock(evidence); evidenceBlock != "" {
 			blocks = append(blocks, evidenceBlock)
 		}
+	}
+	if failureBlock := compactionFailureBlock(evidence); failureBlock != "" {
+		blocks = append(blocks, failureBlock)
 	}
 	return agent.ContextProjection{
 		Authority:  authority,
@@ -101,6 +108,9 @@ func compactionBlocks(shape TaskShape, evidence *EvidenceState, nextAction strin
 	}
 	if len(shape.Ambiguities) > 0 {
 		fmt.Fprintf(&contract, "\nUnresolved: %s", strings.Join(shape.Ambiguities, "; "))
+	}
+	if clarification, ok := MaterialAmbiguityClarification(shape); ok {
+		fmt.Fprintf(&contract, "\n%s", clarification)
 	}
 	if len(shape.Verification) > 0 {
 		fmt.Fprintf(&contract, "\nVerification required: %s", verificationSummary(shape.Verification))
@@ -180,6 +190,60 @@ func compactionEvidenceBlock(evidence *EvidenceState) string {
 		return ""
 	}
 	return bound(facts.String(), CompactionBlockBytes)
+}
+
+// compactionFailureBlock renders the unresolved failed strategies as compact
+// references. Failure memory is in-memory control state: without projecting it
+// here, compaction drops every rejected direction and the reconstructed model
+// can retry the exact call the runtime is about to refuse.
+func compactionFailureBlock(evidence *EvidenceState) string {
+	if evidence == nil {
+		return ""
+	}
+	state := evidence.FailureState()
+	if len(state.Records) == 0 {
+		return ""
+	}
+	records := append([]FailureRecord(nil), state.Records...)
+	sort.SliceStable(records, func(i, j int) bool {
+		if records[i].Seq != records[j].Seq {
+			return records[i].Seq < records[j].Seq
+		}
+		return records[i].Signature < records[j].Signature
+	})
+	var b strings.Builder
+	shown := 0
+	for _, record := range records {
+		if shown >= CompactionFailureItems {
+			b.WriteString("\n…[failed strategies bounded]")
+			break
+		}
+		if shown == 0 {
+			b.WriteString("Failed strategies (do not repeat; an identical call is refused):")
+		}
+		class := string(record.Class)
+		if class == "" {
+			class = "unclassified"
+		}
+		target := strings.TrimSpace(record.Target)
+		if target == "" {
+			target = strings.TrimSpace(record.Tool)
+		}
+		fmt.Fprintf(&b, "\n- %s -> %s [%s] attempts=%d refusals=%d",
+			bound(strings.TrimSpace(record.Tool), 80),
+			bound(target, 160),
+			class,
+			record.Failures,
+			record.Refusals)
+		if summary := strings.TrimSpace(record.Summary); summary != "" {
+			fmt.Fprintf(&b, " %s", bound(firstLine(summary), 200))
+		}
+		shown++
+	}
+	if shown == 0 {
+		return ""
+	}
+	return bound(b.String(), CompactionBlockBytes)
 }
 
 // compactionConclusionBlock renders the immutable terminal record as its own
@@ -281,6 +345,7 @@ func CompactionCounts(shape TaskShape, evidence *EvidenceState) agent.Preservati
 				counts.Verifications++
 			}
 		}
+		counts.Failures = len(evidence.FailureState().Records)
 	}
 	return counts
 }

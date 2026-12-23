@@ -148,14 +148,17 @@ type record struct {
 	Context int    `json:"contextWindow"`
 	// ContextCeiling is the window the provider declares when Context is a
 	// caller-allocated size below it. Zero means Context is the limit.
-	ContextCeiling int       `json:"contextCeiling,omitempty"`
-	Local          bool      `json:"local,omitempty"`
-	Parameters     float64   `json:"parameterBillions,omitempty"`
-	MaxTokens      int       `json:"maxTokens"`
-	Reasoning      bool      `json:"reasoning"`
-	Input          []string  `json:"input"`
-	Cost           costJSON  `json:"cost"`
-	Thinking       *Thinking `json:"thinking"`
+	ContextCeiling int      `json:"contextCeiling,omitempty"`
+	Local          bool     `json:"local,omitempty"`
+	Parameters     float64  `json:"parameterBillions,omitempty"`
+	MaxTokens      int      `json:"maxTokens"`
+	Reasoning      bool     `json:"reasoning"`
+	Input          []string `json:"input"`
+	// Tokenizer names the encoding family the row's source publishes. Empty
+	// means unknown; the runtime resolves it through the tokens registry.
+	Tokenizer string    `json:"tokenizer,omitempty"`
+	Cost      costJSON  `json:"cost"`
+	Thinking  *Thinking `json:"thinking"`
 	// Priced reports explicit pricing metadata backs Cost. Bundled rows are
 	// curated, so load() marks them priced; discovered rows set it when the
 	// source supplied a pricing object. A zero Cost with Priced=false is
@@ -339,6 +342,7 @@ func (r record) toModel(provider Provider) (ai.Model, error) {
 		ReasoningDisable:   disable,
 		ReasoningMandatory: mandatory,
 		InputModalities:    append([]string(nil), r.Input...),
+		Tokenizer:          r.Tokenizer,
 		SessionHeader:      provider.SessionHeader,
 	}, nil
 }

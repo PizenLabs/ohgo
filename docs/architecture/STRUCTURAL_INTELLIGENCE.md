@@ -300,6 +300,40 @@ a directory graph and a module graph from the same edges.
   to 8 importer directories. Counts alone do not trace a flow; the edges are
   the evidence a consumer can follow, and a bounded set is marked truncated.
 
+### Resolution ownership: AST, semantic/LSP, Gry
+
+Three mechanisms answer structural questions and they own different facts.
+None of them may answer with an edge it did not observe.
+
+| Mechanism | Owns | Does not own |
+|---|---|---|
+| `internal/intelligence/ast` | Direct syntactic facts from indexed bytes: declarations, imports, same-package/module resolution, direct calls, file inventory, snapshot freshness | Type resolution, interface method dispatch, cross-language type mapping, external module contents |
+| `internal/intelligence/semantic` (LSP) | Type-resolved questions when a language server answers: concrete receiver for an interface method call, implementations, symbols the syntax adapter cannot bind | Repository scope, evidence authority, completion; its answer is one more observation with its own mechanism and availability |
+| `internal/intelligence/gry` | External indexed graph relationships for questions the local snapshot cannot answer | Source-of-truth coordinates, authorization, mutation, completion |
+
+Rules:
+
+- The AST projection is the default and the fallback. A semantic or Gry
+  answer augments it and retains the mechanism that produced the fact; it does
+  not replace the snapshot or authorize a claim the snapshot contradicts.
+- Interface method dispatch has no concrete receiver at the syntax level. A
+  selector such as `Saver.Save` binds only the interface declaration's
+  coordinate and is disclosed as `method_dispatch`/dynamic, never as an edge to
+  an implementer. Only a semantic answer that names the concrete receiver
+  (`implements`/type-resolution evidence) may produce that edge.
+- Cross-language and external/unindexed module facts stay explicit:
+  `UNRESOLVED` names a dependency-shaped declaration with no indexed target;
+  `UNSUPPORTED` names a source with no adapter in this build. Neither is
+  dropped silently and neither is upgraded to an edge.
+- A missing or unavailable mechanism (no language server, no Gry index, no
+  adapter) is reported as `UNSUPPORTED` or a `ProviderUnavailable` capability
+  state, distinct from a logic defect. The control plane reports the
+  relationship as UNKNOWN/UNRESOLVED and keeps the direct source call sites it
+  did observe.
+- A consumer that cannot find a binding in every available mechanism records
+  the relationship as UNRESOLVED; it never synthesizes an edge to make the
+  answer look complete.
+
 ## 8. Documentation drift
 
 Intent `drift` compares what documents claim exists with what the same snapshot
@@ -360,6 +394,12 @@ Two caches exist, with different jobs.
    state honestly. A later `EnsureParsed` converges to the whole snapshot;
    scoped parsing is a cheaper first answer, not a second snapshot model. The
    `structure` tool uses it for a targeted `files` view with a path.
+   Freshness is stat-based (`size+mtime`) by default. When stat metadata is
+   unreliable, `Revalidate(ctx, paths)` digests the named repository-relative
+   files and reparses any whose content changed even with an unchanged stat
+   signature; revalidated digests join the snapshot identity so analysis reuse
+   cannot serve the old content. `RevalidateAll` covers every indexed file and
+   `ForceRefresh` remains the full reparse path.
 2. **Analysis reuse** is owned by `structural`. Entries are keyed by
    `SHA-256(schema, analyzer version, adapter fingerprint, root, snapshot id,
    normalized request)`. A changed tree, schema, analyzer, adapter set, Go
@@ -465,9 +505,10 @@ above `MaxFiles` (4,000) the model clamps to directory resolution instead.
   `INFERRED` and named with its rule for that reason.
 - Architecture inference recognises graph shape, not intent. A layered DAG is
   evidence of a layered dependency structure, not proof the team designed one.
-- The analysis cache trusts the snapshot identity, which is a stat-based
-  fingerprint. A rewritten file that preserves size and mtime is outside the
-  existing index contract; `ForceRefresh` exists for that case.
+- The analysis cache trusts the snapshot identity, which is stat-based by
+  default. A rewritten file that preserves size and mtime is outside the
+  default scan; `Revalidate(ctx, paths)` digests and reparses named paths, and
+  `ForceRefresh` rebuilds every file.
 - Snapshot freshness is process-local. A new process rebuilds the in-process
   index; only the analysis result is persisted.
 - Clustering quality is measured only on synthetic layouts. Real-repository

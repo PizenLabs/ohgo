@@ -50,6 +50,7 @@ func buildTools(opts options, registry *ai.Registry) []agent.Tool {
 	// from the same instance: two tables would let bash start jobs no wait
 	// call could ever see.
 	bash := tools.NewBashTool(opts.root)
+	bash.SandboxIsolation = opts.settings.SandboxIsolation
 	if ref := strings.TrimSpace(opts.model.Ref()); ref != "" {
 		bash.DelegationModel = ref
 	}

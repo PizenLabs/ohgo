@@ -99,6 +99,14 @@ type Model struct {
 	ReasoningMandatory bool
 	// InputModalities lists the content kinds the model accepts, e.g. "text", "image".
 	InputModalities []string
+	// Tokenizer names the encoding family the catalog records for this model,
+	// e.g. "o200k_base". Empty means no verified encoding is cataloged, so
+	// counting uses the heuristic fallback.
+	//
+	// This is catalog data, not a model-identity branch: a row declares the
+	// encoding and the tokens registry resolves it to an encoder when one is
+	// installed.
+	Tokenizer string
 	// SessionHeader names the request header that carries a stable session ID
 	// for providers that use one for routing or prompt caching. Empty means the
 	// provider has no such header.

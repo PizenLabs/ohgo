@@ -5401,6 +5401,7 @@ func (l *Loop) compactIfNeeded(ctx context.Context, live *[]Message) (bool, erro
 		l.compactionAttempts++
 	}
 
+	tokenizer := tokens.TokenizerFor(l.model().Tokenizer)
 	result, err := CompactWith(ctx, *live, CompactOptions{
 		Compaction:           c,
 		Window:               window,
@@ -5410,6 +5411,7 @@ func (l *Loop) compactIfNeeded(ctx context.Context, live *[]Message) (bool, erro
 		ExpectedOutputTokens: l.expectedOutput(window, c),
 		ContextBudgetTokens:  measure.ContextBudget(),
 		Trigger:              measure.Pressure,
+		Tokenizer:            tokenizer,
 	})
 	if err != nil {
 		// A threshold trigger can fire before the conversation has a valid
@@ -5453,13 +5455,13 @@ func (l *Loop) compactIfNeeded(ctx context.Context, live *[]Message) (bool, erro
 				errResult := CompactResult{
 					Messages:     emergency,
 					BeforeTokens: measure.ContextTokens,
-					AfterTokens:  EstimateMessages(emergency),
+					AfterTokens:  EstimateMessagesWith(tokenizer, emergency),
 					Mode:         "trim",
 					Trimmed:      report.ToolResultsTrimmed,
 					Methods:      []string{"trim"},
 					Metrics: CompactionMetrics{
 						ContextBefore:      measure.ContextTokens,
-						ContextAfter:       EstimateMessages(emergency),
+						ContextAfter:       EstimateMessagesWith(tokenizer, emergency),
 						ContextLimit:       window,
 						ProjectedBefore:    measure.Projected,
 						Trigger:            measure.Pressure,
@@ -5556,21 +5558,34 @@ func (l *Loop) expectedOutput(window int, c Compaction) int {
 
 // measureContext accounts for every billed component of the next request.
 func (l *Loop) measureContext(messages []Message, window int, c Compaction) RequestMeasurement {
+	return l.measureContextFor(l.model(), messages, window, c)
+}
+
+// measureContextFor measures against the supplied model, so a per-model policy
+// and the request it governs resolve the same tokenizer.
+func (l *Loop) measureContextFor(model ai.Model, messages []Message, window int, c Compaction) RequestMeasurement {
 	var projection ContextProjection
 	has := false
 	if l.cfg.CompactionProjection != nil {
 		projection, has = l.cfg.CompactionProjection()
 	}
-	return l.measureMessages(messages, window, c, projection, has)
+	return l.measureMessagesFor(model, messages, window, c, projection, has)
 }
 
 // measureMessages is the one measurement path. Automatic compaction and the
 // manual command both reach it, so pressure cannot be calculated twice.
 func (l *Loop) measureMessages(messages []Message, window int, c Compaction, projection ContextProjection, hasProjection bool) RequestMeasurement {
+	return l.measureMessagesFor(l.model(), messages, window, c, projection, hasProjection)
+}
+
+// measureMessagesFor is measureMessages with the model resolved once, so the
+// window, tool compaction, and tokenizer all come from the same model.
+func (l *Loop) measureMessagesFor(model ai.Model, messages []Message, window int, c Compaction, projection ContextProjection, hasProjection bool) RequestMeasurement {
+	tokenizer := tokens.TokenizerFor(model.Tokenizer)
 	system := l.system()
 	taskTokens := 0
 	if hasProjection {
-		taskTokens = tokens.Count(projection.Render(), tokens.ModeEstimate)
+		taskTokens = tokens.CountWith(tokenizer, projection.Render())
 	}
 	measureTools := l.cfg.Tools
 	if l.cfg.ActiveTools != nil {
@@ -5579,10 +5594,10 @@ func (l *Loop) measureMessages(messages []Message, window int, c Compaction, pro
 		}
 	}
 	return MeasureRequest(MeasureInput{
-		ContextTokens:        EstimateMessages(messages),
+		ContextTokens:        EstimateMessagesWith(tokenizer, messages),
 		ProviderTokens:       l.lastProviderTokens,
-		SystemTokens:         EstimateSystemTokens(system),
-		ToolTokens:           EstimateToolTokensFor(measureTools, l.model().Local),
+		SystemTokens:         EstimateSystemTokensWith(tokenizer, system),
+		ToolTokens:           EstimateToolTokensForWith(tokenizer, measureTools, model.Local),
 		TaskStateTokens:      taskTokens,
 		ExpectedOutputTokens: l.expectedOutput(window, c),
 		Window:               window,

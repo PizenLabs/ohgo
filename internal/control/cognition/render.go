@@ -59,6 +59,12 @@ func renderState(shape TaskShape, evidence *EvidenceState, execution ExecutionSt
 	if delegation := delegationDirective(shape, evidence); delegation != "" {
 		directive = delegation
 	}
+	if clarification, ok := EarlyClarification(shape, execution); ok {
+		// The clarification owns the next action: a material ambiguity blocks
+		// mutation, so a survey directive would spend turns on work the user
+		// may redirect when they answer.
+		directive = clarification
+	}
 	if len(evidence.Items) == 0 && execution.ToolCalls == 0 && shape.RepositoryFacts.RootError == "" &&
 		len(suff.Facets) == 0 && directive == "" {
 		return ""

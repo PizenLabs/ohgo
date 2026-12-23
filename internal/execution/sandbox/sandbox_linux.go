@@ -3,6 +3,7 @@
 package sandbox
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +42,43 @@ func readOnlyArgv(root, dir string, argv []string) ([]string, error) {
 	// Last bind wins. This is the line that protects the workspace even when
 	// it lives under /tmp or a cache directory.
 	args = append(args, "--ro-bind", root, root)
+
+	workDir := dir
+	if workDir == "" {
+		workDir = root
+	}
+	args = append(args, "--chdir", workDir, "--")
+	return append(args, argv...), nil
+}
+
+// containmentSupported reports whether bubblewrap can enforce write
+// containment. It is the same binary the read-only boundary uses.
+func containmentSupported() bool {
+	_, err := exec.LookPath("bwrap")
+	return err == nil
+}
+
+// containmentArgv builds a bubblewrap invocation that mounts the filesystem
+// read-only and re-binds only the workspace root and the build temp/cache
+// directories writable.
+//
+// Reads stay unrestricted through the read-only root bind. A missing bwrap or
+// disabled user namespaces make the launch fail rather than run unguarded.
+func containmentArgv(root, dir string, argv []string) ([]string, error) {
+	bwrap, err := exec.LookPath("bwrap")
+	if err != nil {
+		return nil, fmt.Errorf("%w: write containment requires bwrap", ErrUnsupported)
+	}
+
+	args := []string{
+		bwrap,
+		"--ro-bind", "/", "/",
+		"--dev", "/dev",
+		"--proc", "/proc",
+	}
+	for _, writable := range containmentWritableDirs(root) {
+		args = append(args, "--bind", writable, writable)
+	}
 
 	workDir := dir
 	if workDir == "" {
