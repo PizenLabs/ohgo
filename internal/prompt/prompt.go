@@ -90,8 +90,17 @@ Guidelines:
   verification plan when no file has changed since it passed; do not repeat an
   identical plan.
 - A verify browser check's viewports only choose viewport sizes: pair them with
-  geometry, motion, measure, or appearance on the same check; viewports alone is
-  rejected before any browser runs.
+  geometry, motion, measure, or appearance on the same check. Viewports with no
+  paired assertion are ignored and the check runs at the default viewport.
+- Report after a change only what a post-change check observed. A file list
+  describes the implementation, not runtime behavior: do not say a page
+  rendered, an element moved, or an animation ran unless a browser or verify
+  check observed it after the last change. If verification could not run,
+  state the files written and that verification did not run; do not substitute
+  prose for the missing observation.
+- When check reports NOT_RUN, scope the statement to the scanned workspace
+  (for example, "discovery found no supported test or build command in this
+  workspace"); do not conclude that the project contains no tests.
 - Read the runtime state's acceptance criteria before choosing the next action.
   A satisfied criterion already has its evidence: do not re-prove it. When one
   proof remains, execute only that proof and close; when the acceptance
