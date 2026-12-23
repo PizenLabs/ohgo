@@ -10,6 +10,7 @@ import (
 func TestUseInventoryInstrumentStaysRead(t *testing.T) {
 	requests := []string{
 		"Use the repository structure inventory when available to survey this repository's modules and coverage limits.",
+		"Use the repository structure inventory when available (view=overview, then analysis intent=architecture, expand, and languages) to survey this repository's modules, boundaries, supported languages, and coverage limits. Do not modify files.",
 		"Use structure analysis with intent=drift when available. Report documented paths that are missing.",
 		"Use the repository structure impact view when available to trace callers and related tests.",
 	}
