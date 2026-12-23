@@ -246,6 +246,8 @@ func TestGroundingIgnoresComparisonsAsAlternatives(t *testing.T) {
 		"# 13. Important distinction: success vs optimality",
 		"Report the difference: success vs optimality.",
 		"Summarize whether the result is complete versus partial.",
+		"Report documented paths that are missing versus unverified by the inventory.",
+		"List files that are missing versus unverified.",
 	} {
 		intent := BuildIntentContract(request)
 		for _, ambiguity := range intent.Grounding.Ambiguities {

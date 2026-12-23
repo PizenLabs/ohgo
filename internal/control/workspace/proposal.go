@@ -250,7 +250,7 @@ func splitAlternatives(text string) (string, string, bool) {
 		if orIdx := strings.Index(restLower, " or "); orIdx > 0 {
 			left := trimAlternative(rest[:orIdx])
 			right := trimAlternative(firstClause(rest[orIdx+len(" or "):]))
-			if validAlternatives(left, right) {
+			if validAlternatives(left, right) && !reportsComparison(left, right) {
 				return left, right, true
 			}
 		}
@@ -263,11 +263,31 @@ func splitAlternatives(text string) (string, string, bool) {
 		}
 		left := trimAlternative(lastClause(collapsed[:idx]))
 		right := trimAlternative(firstClause(collapsed[idx+len(marker):]))
-		if validAlternatives(left, right) {
+		if validAlternatives(left, right) && !reportsComparison(left, right) {
 			return left, right, true
 		}
 	}
 	return "", "", false
+}
+
+// reportsComparison reports a "versus" between categories the request asks to
+// report or classify, such as "missing versus unverified". It is a reporting
+// contrast, not a choice between implementation approaches the model cannot
+// make for the user.
+func reportsComparison(left, right string) bool {
+	for _, side := range []string{left, right} {
+		fields := strings.Fields(strings.ToLower(side))
+		if len(fields) == 0 {
+			continue
+		}
+		head := strings.Trim(fields[0], ".,;:!?\"'()[]")
+		switch head {
+		case "report", "summarize", "summarise", "describe", "explain",
+			"list", "show", "identify", "compare", "distinguish", "classify", "state":
+			return true
+		}
+	}
+	return false
 }
 
 // eitherStart returns the index just after an "either" connector, whether it
