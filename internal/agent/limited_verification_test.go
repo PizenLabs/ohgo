@@ -34,6 +34,21 @@ func checkNotRunTurn() Turn {
 	}}}
 }
 
+func checkUnavailableTurn() Turn {
+	return Turn{Results: []ToolOutcome{{
+		ToolName: "check",
+		Args:     map[string]any{"mode": "run"},
+		Result: Result{
+			Text:         "checks: UNAVAILABLE (1 checks)",
+			FailureClass: ToolFailureStart,
+			Details: map[string]any{
+				"status": "UNAVAILABLE", "mode": "run", "unavailable": 1,
+			},
+			Useless: true,
+		},
+	}}}
+}
+
 func checkFailedTurn() Turn {
 	return Turn{Results: []ToolOutcome{{
 		ToolName: "check",
@@ -68,6 +83,17 @@ func TestTaskCompletionReportsLimitedVerification(t *testing.T) {
 	}
 	if reason == "" {
 		t.Fatal("the run verdict dropped the limitation reason")
+	}
+}
+
+func TestTaskCompletionReportsMissingRunnerAsLimitedVerification(t *testing.T) {
+	turns := []Turn{mutationTurn(), checkUnavailableTurn(), answerTurn("Added the project cards.")}
+	verdict := EvaluateTaskCompletion(CompletionInput{Turns: turns, Contract: mutationContracts()})
+	if verdict.State != CompletionCompletedLimited {
+		t.Fatalf("state = %q (%s), want limited verification", verdict.State, verdict.Reason)
+	}
+	if !strings.Contains(verdict.Limitation, "tooling is unavailable") {
+		t.Fatalf("limitation = %q, want the unavailable tooling named", verdict.Limitation)
 	}
 }
 

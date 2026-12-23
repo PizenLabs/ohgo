@@ -129,6 +129,16 @@ func (s *EvidenceState) Provenance(shape TaskShape) agent.EvidenceProvenance {
 	// property of the repository, not a documentation claim. The probe sees
 	// only the root, so a nested backend/go.mod must contribute its language
 	// from the observation itself.
+	//
+	// The user's own objective and named entities are not documentation-only
+	// discoveries. A term the request supplied (for example buildTools or
+	// agents) is part of the question, so repeating it in the answer cannot be
+	// an unattributed claim invented from the README.
+	requested := append([]string{shape.Objective, shape.RequestedAction}, shape.NamedEntities...)
+	requested = append(requested, shape.Constraints...)
+	for _, term := range ContentTerms(strings.Join(requested, "\n")) {
+		observed[term] = true
+	}
 	if shape.RepositoryFacts.Go {
 		addLanguageIdentity(observed, "go")
 	}
@@ -634,6 +644,10 @@ var provenanceStopWords = map[string]bool{
 	"tokens": true, "auth": true, "authentication": true, "security": true,
 	"logging": true, "error": true, "errors": true, "metrics": true,
 	"health": true,
+	// Agent is a generic role noun, not a specific documented technology or
+	// product claim. A README sentence about "Agents" must not force every
+	// answer that says "agents" to attribute the word.
+	"agent": true, "assistant": true, "assistants": true,
 }
 
 // genericProvenanceTerm reports whether a token is a grammar word, a generic

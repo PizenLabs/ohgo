@@ -53,6 +53,12 @@ var delegatedExecutionPhrases = []string{
 var noMutationPhrases = []string{
 	"do not change anything", "do not modify anything", "do not touch anything",
 	"do not alter anything", "do not edit anything",
+	"do not change files", "do not modify files", "do not touch files",
+	"do not alter files", "do not edit files", "do not write files",
+	"do not create files", "do not change any files", "do not modify any files",
+	"do not touch any files", "do not alter any files", "do not edit any files",
+	"without changing files", "without modifying files", "without editing files",
+	"without touching files",
 	"don t change anything", "don t modify anything", "don t touch anything",
 	"don t alter anything", "don t edit anything",
 	"dont change anything", "dont modify anything", "dont touch anything",

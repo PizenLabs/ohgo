@@ -46,6 +46,9 @@ func TestNoMutationRequestedRecognizesWholeChangeLimits(t *testing.T) {
 		"Do not modify anything. Describe the parser.",
 		"Leave the code alone and describe it.",
 		"Without modifying anything, explain the parser.",
+		"Do not modify files. Survey the modules.",
+		"Do not change any files; report the drift.",
+		"Survey the repository without editing files.",
 	}
 	for _, text := range limited {
 		if !NoMutationRequested(text) {

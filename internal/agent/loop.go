@@ -815,6 +815,11 @@ type observationRecord struct {
 	// cut reports that text was bounded at observationReplayBytes. The replay
 	// states the cut instead of presenting a partial payload as the whole.
 	cut bool
+	// absence reports that the observation established the path does not
+	// exist. Its replay stays an error with ObservedAbsence set, exactly like
+	// the original probe, so completion neither treats the repeat as a new
+	// failure nor spends another call on the same missing path.
+	absence bool
 }
 
 // observationReplayBytes bounds the payload retained for reuse. Tool results
@@ -1012,24 +1017,45 @@ func observationTool(name string) bool {
 // read-only invocation. It is a context-efficiency guard, not authority: the
 // tool is not run again, and the model is told to use the evidence it already
 // has or to change the coordinate.
-func (l *Loop) priorObservation(call ai.ToolCall, turnIndex int) (string, bool) {
+func (l *Loop) priorObservation(call ai.ToolCall, turnIndex int) (Result, bool) {
 	if l == nil || !observationTool(call.Name) {
-		return "", false
+		return Result{}, false
 	}
 	signature := CallSignature(call.Name, call.Arguments)
 	l.observationMu.Lock()
 	defer l.observationMu.Unlock()
 	prior, ok := l.observations[signature]
 	if !ok || prior.text == "" || prior.turn >= turnIndex {
-		return "", false
+		return Result{}, false
 	}
 	var replay strings.Builder
-	replay.WriteString("This observation is unchanged since your earlier call in this run. Its payload is replayed below; do not call the tool again for it.\n\n")
+	if prior.absence {
+		replay.WriteString("This absence observation is unchanged since your earlier call in this run; do not probe the same missing path again unless the workspace changes. Its payload is replayed below.\n\n")
+	} else {
+		replay.WriteString("This observation is unchanged since your earlier call in this run. Its payload is replayed below; do not call the tool again for it.\n\n")
+	}
 	replay.WriteString(prior.text)
 	if prior.cut {
 		replay.WriteString("\n\n[replay bounded at 32 KiB; the omitted tail is the only part a repeat would add]")
 	}
-	return replay.String(), true
+	details := map[string]any{"reused": true}
+	if prior.absence {
+		details["absence"] = true
+		return Result{
+			Text:            replay.String(),
+			IsError:         true,
+			ObservedAbsence: true,
+			Useless:         true,
+			Reused:          true,
+			Details:         details,
+		}, true
+	}
+	return Result{
+		Text:    replay.String(),
+		Useless: true,
+		Reused:  true,
+		Details: details,
+	}, true
 }
 
 // noteObservation adds a successful read-only observation to the current
@@ -1038,11 +1064,12 @@ func (l *Loop) priorObservation(call ai.ToolCall, turnIndex int) (string, bool) 
 // read-only execution or passing check does not invalidate it: test runs and
 // git inspection do not rewrite source files, and clearing the cache on every
 // command forced the model to re-read the same files after each verification.
+//
+// A completed absence probe is an observation too: an identical read of a path
+// that does not exist in the same snapshot is answered from the recorded
+// absence instead of spending another call and another context window.
 func (l *Loop) noteObservation(call ai.ToolCall, result Result, turnIndex int) {
-	if l == nil {
-		return
-	}
-	if result.IsError || result.Refused || result.Reused {
+	if l == nil || result.Reused {
 		return
 	}
 	l.observationMu.Lock()
@@ -1051,18 +1078,28 @@ func (l *Loop) noteObservation(call ai.ToolCall, result Result, turnIndex int) {
 		l.observations = map[string]observationRecord{}
 		return
 	}
-	if l.observations == nil {
-		l.observations = map[string]observationRecord{}
+	if result.Refused {
+		return
+	}
+	if result.IsError && (!result.ObservedAbsence || !observationTool(call.Name)) {
+		return
 	}
 	if !observationTool(call.Name) {
 		return
 	}
+	if l.observations == nil {
+		l.observations = map[string]observationRecord{}
+	}
 	text, cut := boundObservationText(result.Text)
 	if text == "" {
-		text = call.Name + " returned an empty observation"
+		if result.ObservedAbsence {
+			text = call.Name + " observed absence"
+		} else {
+			text = call.Name + " returned an empty observation"
+		}
 	}
 	l.observations[CallSignature(call.Name, call.Arguments)] = observationRecord{
-		turn: turnIndex, text: text, cut: cut,
+		turn: turnIndex, text: text, cut: cut, absence: result.ObservedAbsence,
 	}
 }
 
@@ -4732,17 +4769,12 @@ func (l *Loop) execute(
 	// change the coordinate or re-inspect after a change. A same-batch
 	// duplicate is not reused: concurrency semantics and each call's own
 	// result remain intact.
-	if text, reused := l.priorObservation(call, turnIndex); reused {
+	if replay, reused := l.priorObservation(call, turnIndex); reused {
 		return ToolOutcome{
 			CallID:   call.ID,
 			ToolName: call.Name,
 			Args:     call.Arguments,
-			Result: Result{
-				Text:    text,
-				Useless: true,
-				Reused:  true,
-				Details: map[string]any{"reused": true},
-			},
+			Result:   replay,
 		}
 	}
 

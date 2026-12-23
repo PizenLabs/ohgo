@@ -33,6 +33,10 @@ Guidelines:
   it applies, and they apply the shared repository ignore scope and name
   excluded paths; a raw shell command does not. In particular, do not run
   text or path search through a shell.
+- For whole-repository survey, architecture, documentation drift, or impact
+  questions, start with the structure inventory when it is offered instead of
+  reconstructing the project from shell listings. Its views name their own
+  completeness and coverage limits; keep zero counts scoped to what it proved.
 - For relational questions — call chains, callers or callees, dependency and
   impact analysis, test impact, interface implementations, and architecture
   flow — start with the offered relational investigation capability. It
@@ -215,7 +219,7 @@ const AnswerRequest = `Runtime: no tool is available for this response. Write th
 // reached its answer boundary but the pre-prose claim preflight has not
 // passed. It asks for claims, not prose: the runtime audits each one against
 // the observations and reopens the evidence surface when a read is missing.
-const AnswerPlanRequest = `Runtime answer boundary: the evidence phase is complete. Before writing the final answer, call prepare_answer with every factual claim the answer will make, one complete declarative sentence per entry, and list honest scope limits separately under limitations. The runtime audits those claims against the observations and returns any missing reads. If a previous plan was refused, do not resubmit a refused claim unchanged: support it with the missing observation or move it to limitations. If the runtime state names a documentation/manifest conflict, include it in the plan with both sources and versions. Do not write the answer in this request; the answer request follows an accepted plan.`
+const AnswerPlanRequest = `Runtime answer boundary: the evidence phase is complete. Before writing the final answer, call prepare_answer with every factual claim the answer will make, one complete declarative sentence per entry, and list honest scope limits separately under limitations. Limit the plan to at most 12 claims and 6 limitations; merge related facts into one claim before calling so the first call fits. The runtime audits those claims against the observations and returns any missing reads. If a previous plan was refused, do not resubmit a refused claim unchanged: support it with the missing observation or move it to limitations. If the runtime state names a documentation/manifest conflict, include it in the plan with both sources and versions. Do not write the answer in this request; the answer request follows an accepted plan.`
 
 // AnswerPlanEvidenceRequest is the directive carried on the evidence request
 // after a refused plan. The plan tool is withheld on that request so the model

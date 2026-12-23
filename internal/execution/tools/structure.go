@@ -62,7 +62,9 @@ func NewStructureTool(source *StructuralSource) *StructureTool {
 	tool.Base = NewBase("structure",
 		"Inventory the shared repository snapshot: languages, files, packages, "+
 			"tests, configs, entrypoints, explicit relations, and bounded static "+
-			"impact. Scope a view with path, package, or symbol. overview is "+
+			"impact. overview (the default) takes no selector; files and packages "+
+			"take path or package, tests take symbol, path, or package, and "+
+			"relations/impact/analysis take path or symbol. overview is "+
 			"metadata-first; targeted and impact views parse supported files on "+
 			"demand, and a targeted files view with path parses only that path "+
 			"(source outside it stays PENDING). Every result names its snapshot, "+
@@ -93,8 +95,10 @@ func NewStructureTool(source *StructuralSource) *StructureTool {
 						"expand takes node or path, limit.",
 				},
 				"path": map[string]any{
-					"type":        "string",
-					"description": "File or directory inside the working directory. Empty scopes the whole project.",
+					"type": "string",
+					"description": "File or directory inside the working directory. Valid only with views files, packages, " +
+						"tests, relations, impact, analysis, and expand; overview (default), scope, languages, " +
+						"entrypoints, and configs reject it. Empty scopes the whole project.",
 				},
 				"package": map[string]any{
 					"type":        "string",
@@ -104,7 +108,7 @@ func NewStructureTool(source *StructuralSource) *StructureTool {
 				"symbol": map[string]any{
 					"type":        "string",
 					"minLength":   1,
-					"description": "Exact symbol or qualified name for tests and impact views.",
+					"description": "Exact symbol or qualified name for tests, relations, impact, or analysis views.",
 				},
 				"limit": map[string]any{
 					"type":        "integer",
@@ -1127,8 +1131,13 @@ func (t *StructureTool) tests(ctx agent.Context, idx *ast.Index, symbolArg, path
 	if result.Symbol != "" {
 		fmt.Fprintf(&text, "symbol: %s\n", result.Symbol)
 	}
+	totalTests := result.Total
+	if result.Symbol != "" {
+		// A symbol query's Total counts associations, not unique tests.
+		totalTests = len(result.Tests)
+	}
 	fmt.Fprintf(&text, "returned: %d\n", len(result.Tests))
-	fmt.Fprintf(&text, "total: %d\n", len(result.Tests))
+	fmt.Fprintf(&text, "total: %d\n", totalTests)
 	// A symbol query returns two different lists: unique tests and the static
 	// associations that connect them. Folding both into one "returned" count
 	// made returned exceed total (8 of 4) and read as an impossible page.
@@ -1180,7 +1189,7 @@ func (t *StructureTool) tests(ctx agent.Context, idx *ast.Index, symbolArg, path
 		"candidates":         refTargetMaps(result.Candidates),
 		"tests":              testMaps(result.Tests),
 		"associations":       associationMaps(result.Associations),
-		"total":              len(result.Tests),
+		"total":              totalTests,
 		"returned":           len(result.Tests),
 		"association_count":  len(result.Associations),
 		"total_associations": result.Total,
@@ -1385,7 +1394,7 @@ func structureSelectorCorrection(view, pathArg, packageArg, symbolArg string) ag
 		hint = strings.Join(alternatives, "; ")
 	}
 	return requestError(agent.ToolFailureInvalidSelector,
-		"%s does not take path, package, or symbol selectors; nothing executed. To inspect that coordinate, %s. Valid views: %s.",
+		"%s does not take path, package, or symbol selectors; nothing executed. To inspect that coordinate, %s. Call again with that corrected view; do not repeat this invocation unchanged. Valid views: %s.",
 		view, hint, strings.Join(structureViews, ", "))
 }
 

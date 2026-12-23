@@ -108,7 +108,7 @@ func versionCmd() *cobra.Command {
 }
 
 // version is overridden at build time.
-var version = "0.1.9-dev"
+var version = "0.1.11-dev"
 
 func modelsCmd() *cobra.Command {
 	return &cobra.Command{

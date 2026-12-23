@@ -242,13 +242,16 @@ func ClassifyPrediction(text string) Prediction {
 		if token == "using" && (i > 0 || participateUsingModifier(entry.text, len(clauses) > 1)) {
 			continue
 		}
+		if useInstrumentModifier(entry.text, len(clauses) > 1) {
+			continue
+		}
 		if clauseInvestigates(entry.text) {
 			investigateHead = true
 		}
 		if clauseInvestigatesVerb(entry.text) {
 			investigateVerb = true
 		}
-		if headMatches(executeHeads, token) {
+		if headMatches(executeHeads, token) && !attributiveParticipleHead(entry.text) {
 			executeHead = true
 		}
 		if i > 0 && !headMatches(readHeads, token) && containsPhrase(entry.text, executePhrases) {
@@ -1052,13 +1055,35 @@ func participateUsingModifier(clause string, hasFollowing bool) bool {
 	if !hasFollowing {
 		return false
 	}
-	lower := strings.ToLower(clause)
-	if !containsAnyWord(lower,
-		"read-only", "read only", "structural evidence", "source evidence",
-		"static evidence", "the evidence", "existing evidence", "analysis",
-		"inspection", "the inventory", "the snapshot", "the index") {
+	return namesEvidenceSource(clause) && !namesRuntimeAction(clause)
+}
+
+// useInstrumentModifier reports whether an imperative "use <source>" clause is
+// an instrument for a following request rather than the execution objective.
+//
+// "Use the repository structure inventory to survey this project" names a
+// read capability and asks for understanding; "use npx live-server test this
+// project" names a runtime and stays execution. The clause must name an
+// evidence or inventory source and must not name a command, package runner,
+// server, or executable.
+func useInstrumentModifier(clause string, hasFollowing bool) bool {
+	if !hasFollowing || clauseHead(clause) != "use" {
 		return false
 	}
+	return namesEvidenceSource(clause) && !namesRuntimeAction(clause)
+}
+
+func namesEvidenceSource(clause string) bool {
+	lower := strings.ToLower(clause)
+	return containsAnyWord(lower,
+		"read-only", "read only", "structural evidence", "source evidence",
+		"static evidence", "the evidence", "existing evidence", "analysis",
+		"inspection", "the inventory", "inventory", "the snapshot", "snapshot",
+		"the index", "structure")
+}
+
+func namesRuntimeAction(clause string) bool {
+	lower := strings.ToLower(clause)
 	for _, marker := range []string{
 		"npx", "npm ", "pnpm ", "yarn ", "bun ", "live-server", "live server",
 		"dev server", "server", "docker", "make ", "go run", "go test",
@@ -1066,10 +1091,10 @@ func participateUsingModifier(clause string, hasFollowing bool) bool {
 		"subprocess", "serve ", "launch", "start ",
 	} {
 		if strings.Contains(lower, marker) {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // containsAnyWord reports whether text contains one of the markers.
@@ -1427,7 +1452,7 @@ func clauseRequestsMutation(entry clause) bool {
 		return false
 	}
 	head := clauseHead(entry.text)
-	if headMatches(mutationHeads, head) {
+	if headMatches(mutationHeads, head) && !attributiveParticipleHead(entry.text) {
 		return true
 	}
 	if !headMatches(readHeads, head) && quantifiedMutationPattern.MatchString(entry.text) {
@@ -1621,6 +1646,37 @@ var nonRuntimeObjects = []string{
 	"format", "formatter", "check", "checks", "migration", "migrations",
 	"install", "upgrade", "update", "setup", "seed", "deploy", "publish",
 	"release", "version", "benchmark", "benchmarks", "command", "commands",
+}
+
+// attributiveParticipleHead reports whether the clause opens with a past
+// participle used as a noun modifier ("supported languages", "generated files")
+// rather than an imperative or a finite verb ("support the parser", "fixed the
+// bug"). Imperative English uses the base verb, so a participle followed by a
+// bare noun is an inventory item, not a change request.
+func attributiveParticipleHead(clause string) bool {
+	fields := strings.Fields(strings.ToLower(clause))
+	if len(fields) < 2 {
+		return false
+	}
+	head := strings.Trim(fields[0], ".,;:!?\"'()[]")
+	if len(head) < 4 || !strings.HasSuffix(head, "ed") {
+		return false
+	}
+	next := strings.Trim(fields[1], ".,;:!?\"'()[]")
+	if next == "" || clauseObjectWords[next] {
+		return false
+	}
+	return true
+}
+
+// clauseObjectWords are determiners, pronouns, and particles that make the
+// following token an object or complement rather than a noun modifier.
+var clauseObjectWords = map[string]bool{
+	"the": true, "a": true, "an": true, "this": true, "that": true,
+	"these": true, "those": true, "it": true, "them": true, "him": true,
+	"her": true, "my": true, "our": true, "your": true, "its": true,
+	"their": true, "all": true, "any": true, "some": true, "to": true,
+	"for": true, "by": true, "with": true, "from": true, "as": true,
 }
 
 // headMatches reports whether token is a recognised head verb, including

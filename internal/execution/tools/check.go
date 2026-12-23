@@ -127,6 +127,10 @@ type checkResult struct {
 	Truncated    bool
 	TimedOut     bool
 	Precondition string
+	// Unavailable explains why the command never started (for example a
+	// missing runner binary). It is a missing-infrastructure fact, distinct
+	// from a check that ran and failed.
+	Unavailable  string
 	Verification *agent.VerificationEvidence
 }
 
@@ -1019,11 +1023,22 @@ func (t *CheckTool) runPlan(ctx agent.Context, plan checkPlan, timeout time.Dura
 			Command: command, Executed: true, ExitCode: execution.exitCode,
 			Duration: t.Now().Sub(started),
 		}
-		if execution.err != nil && !errors.Is(execution.err, context.Canceled) &&
+		if execution.err != nil && !isCheckExitError(execution.err) &&
+			!errors.Is(execution.err, context.Canceled) &&
 			!errors.Is(execution.err, context.DeadlineExceeded) {
 			result.Output = execution.output
-			result.Status = "FAIL"
 			result.ExitCode = -1
+			if checkCommandUnavailable(execution.err) {
+				// A runner binary that is absent (or not executable) means
+				// this environment cannot perform the check. It did not run,
+				// so it is not a failing test or build; keep the state
+				// distinct from FAIL.
+				result.Executed = false
+				result.Status = "UNAVAILABLE"
+				result.Unavailable = execution.err.Error()
+			} else {
+				result.Status = "FAIL"
+			}
 			results = append(results, result)
 			continue
 		}
@@ -1227,13 +1242,15 @@ func strongestFailedCheckDiagnosis(results []checkResult) *agent.VerificationEvi
 }
 
 func checkRunResult(plan checkPlan, results []checkResult) agent.Result {
-	passed, failed, notRun, skippedPrecondition := 0, 0, 0, 0
+	passed, failed, notRun, skippedPrecondition, unavailable := 0, 0, 0, 0, 0
 	for _, result := range results {
 		switch {
 		case result.Status == "PASS":
 			passed++
 		case result.Status == "FAIL":
 			failed++
+		case result.Status == "UNAVAILABLE":
+			unavailable++
 		case PreconditionSkipped(result.Status):
 			skippedPrecondition++
 		default:
@@ -1246,6 +1263,8 @@ func checkRunResult(plan checkPlan, results []checkResult) agent.Result {
 		overall = "FAIL"
 	case passed > 0:
 		overall = "PASS"
+	case unavailable > 0:
+		overall = "UNAVAILABLE"
 	case skippedPrecondition > 0:
 		overall = "SKIPPED_PRECONDITION"
 	}
@@ -1296,6 +1315,9 @@ func checkRunResult(plan checkPlan, results []checkResult) agent.Result {
 		if PreconditionSkipped(result.Status) {
 			fmt.Fprintf(&text, "  skipped_precondition: %s\n", boundPrecondition(result.Precondition))
 		}
+		if result.Status == "UNAVAILABLE" && result.Unavailable != "" {
+			fmt.Fprintf(&text, "  unavailable: %s\n", boundPrecondition(result.Unavailable))
+		}
 	}
 	for _, note := range plan.Notes {
 		fmt.Fprintf(&text, "note: %s\n", note)
@@ -1310,6 +1332,7 @@ func checkRunResult(plan checkPlan, results []checkResult) agent.Result {
 		"verifies":             verifies,
 		"executed":             executed,
 		"skipped_precondition": skippedPrecondition,
+		"unavailable":          unavailable,
 		"precondition_only":    overall == "SKIPPED_PRECONDITION",
 		"verification":         verificationDetail(verification),
 	}
@@ -1331,7 +1354,13 @@ func checkRunResult(plan checkPlan, results []checkResult) agent.Result {
 			result.FailureClass = agent.ToolFailureVerification
 		}
 	}
-	if overall == "NOT_RUN" {
+	switch overall {
+	case "UNAVAILABLE":
+		// Missing infrastructure is not a project failure. The result is
+		// still not verification evidence and must not be presented as PASS.
+		result.Useless = true
+		result.FailureClass = agent.ToolFailureStart
+	case "NOT_RUN":
 		result.Useless = true
 	}
 	return result
@@ -1393,6 +1422,7 @@ func checkResultDetails(results []checkResult, root string) []map[string]any {
 			"duration_ms":  result.Duration.Milliseconds(),
 			"timed_out":    result.TimedOut,
 			"precondition": result.Precondition,
+			"unavailable":  result.Unavailable,
 			"output":       result.Output,
 			"output_cut":   result.Truncated,
 			"test_counts": map[string]any{
@@ -1572,6 +1602,30 @@ func (b *checkBuffer) Write(p []byte) (int, error) {
 
 func (b *checkBuffer) String() string { return string(b.data) }
 
+// isCheckExitError reports whether the command started and returned a
+// non-zero exit status. That is an observed check result, not a failure to
+// start: it must reach classifyCheck with its real exit code so failing test
+// counts, missing-build preconditions, and verification diagnosis stay intact.
+func isCheckExitError(err error) bool {
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr)
+}
+
+// checkCommandUnavailable reports whether a check command failed before
+// starting because its executable is absent or not executable. That is an
+// environment capability gap, not a test or build failure.
+func checkCommandUnavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var startErr *exec.Error
+	if errors.As(err, &startErr) {
+		return true
+	}
+	return errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrPermission)
+}
+
+// runCheckCommand executes one discovered check in its own process group.
 func runCheckCommand(ctx context.Context, command checkCommand, timeout time.Duration) checkExecution {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

@@ -525,6 +525,57 @@ data: [DONE]
 	}
 }
 
+// Gemini's OpenAI-compatible endpoint attaches a signed thought token to each
+// function call and rejects the next request if the token is not replayed
+// verbatim. The canonical call must retain that opaque metadata and the replay
+// encoder must emit it on the assistant tool_calls entry.
+func TestOpenAIPreservesAndReplaysToolCallExtraContent(t *testing.T) {
+	signature := `{"google":{"thought_signature":"sig-abc123"}}`
+	body := `data: {"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","extra_content":` + signature + `,"function":{"name":"ls","arguments":"{}"}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+
+`
+	server, _ := sseServer(t, body, 0)
+	provider := &OpenAIProvider{APIKey: "sk-test", BaseURL: server.URL}
+	stream, err := provider.Stream(context.Background(), Request{
+		Model:     testOpenAIModel(),
+		Messages:  []Message{UserMessage{Content: []ContentBlock{TextContent{Text: "inspect"}}}},
+		MaxTokens: 1024,
+	})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	msg, err := stream.Result()
+	if err != nil {
+		t.Fatalf("Result: %v", err)
+	}
+	calls := msg.ToolCalls()
+	if len(calls) != 1 {
+		t.Fatalf("calls = %+v, want one", calls)
+	}
+	got, ok := calls[0].ProviderMetadata["extra_content"]
+	if !ok || string(got) != signature {
+		t.Fatalf("extra_content = %s, want %s", got, signature)
+	}
+
+	converted, err := toOpenAIMessages([]Message{msg, ToolResultMessage{
+		ToolCallID: "call_1", ToolName: "ls", Content: []ContentBlock{TextContent{Text: "[]"}},
+	}}, nil)
+	if err != nil {
+		t.Fatalf("toOpenAIMessages: %v", err)
+	}
+	encoded, err := json.Marshal(converted[0].ToolCalls)
+	if err != nil {
+		t.Fatalf("marshal tool calls: %v", err)
+	}
+	if !strings.Contains(string(encoded), `"extra_content":`+signature) {
+		t.Fatalf("replayed tool calls = %s, want extra_content preserved", encoded)
+	}
+}
+
 func TestOpenAIConvertsToolResultsToToolRole(t *testing.T) {
 	messages := []Message{
 		UserMessage{Content: []ContentBlock{TextContent{Text: "read a"}}},

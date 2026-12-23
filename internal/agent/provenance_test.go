@@ -115,6 +115,20 @@ func TestObservedImplementationTermPasses(t *testing.T) {
 	}
 }
 
+// A generic role noun is not a documentation-only product claim, even when a
+// README capitalises it mid-sentence.
+func TestGenericAgentVocabularyIsNotADocumentationClaim(t *testing.T) {
+	provenance := EvidenceProvenance{
+		RequireAttribution: true,
+		HasDocumentation:   true,
+		DocumentationTerms: []string{"agents", "assistants"},
+	}
+	answer := "Agents coordinate the tool loop while assistants draft text."
+	if assessment := AssessAnswerProvenance(provenanceContract("analyze this project"), answer, provenance); !assessment.Pass() {
+		t.Fatalf("a generic role noun was treated as a documented implementation claim: %s", assessment.Reason())
+	}
+}
+
 // A generic answer with no specific term is not a documentation claim.
 func TestGenericAnswerHasNoProvenanceClaim(t *testing.T) {
 	provenance := EvidenceProvenance{

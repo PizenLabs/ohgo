@@ -5,6 +5,48 @@ immutable.
 
 ## [Unreleased]
 
+## [v0.1.11] - 2026-12-23
+
+### Fixed
+
+- `prepare_answer` now advertises `maxItems` for claims (12) and limitations (6)
+  in its JSON Schema while keeping the parser's count-aware rejection, so a
+  model sees the bound before its first call instead of spending a retry.
+- `structure` now states the overview/selector contract in the tool
+  description and path/symbol schemas, and its correction tells the model not
+  to repeat the same invocation unchanged.
+- `structure` `tests` now reports the repository total when a page is cut
+  (`returned: 50`, `total: N`, `truncated: true`) instead of repeating the page
+  length as the total.
+
+## [v0.1.10] - 2026-12-23
+
+### Added
+
+- Opt-in live repository A/B matrix test (`TestLiveRepositoryMatrix`): runs
+  paired `structure` on/off tasks over real checkouts and also verifies
+  same-size/mtime snapshot freshness and post-edit compaction state.
+- Provider tool-call metadata now round-trips for OpenAI-compatible gateways
+  that attach signed function-call data (Gemini `thought_signature`), so a
+  multi-turn tool conversation remains valid on replay.
+
+### Fixed
+
+- `check` reports a missing or non-executable runner as `UNAVAILABLE` instead of
+  a failing project check, and preserves the real non-zero exit code for
+  commands that did run. Completion and evidence reporting keep unavailable
+  verification infrastructure distinct from a failed build or test.
+- Answer grounding no longer audits anaphoric references (`it`, `such file`) as
+  separate repository absence claims, deduplicates repeated missing-path read
+  probes within a snapshot, ignores generated build artifacts (`out/`,
+  `*.tsbuildinfo`) when checking absence contradictions, and stops treating
+  terms supplied by the request or generic agent vocabulary as documentation-only
+  attribution noise.
+- `prepare_answer` advertises its claim and limitation limits in the schema
+  description, and broad repository prompts steer toward the offered
+  `structure` inventory instead of reconstructing the project from shell
+  listings.
+
 ## [v0.1.9] - 2026-12-23
 
 ### Added

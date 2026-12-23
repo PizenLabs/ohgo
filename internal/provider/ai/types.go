@@ -9,6 +9,7 @@ package ai
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"strings"
 )
 
@@ -101,6 +102,12 @@ type ToolCall struct {
 	// Protocol names the serialized envelope a synthesized call came from. It
 	// is empty for a native call and never participates in authorization.
 	Protocol string
+	// ProviderMetadata carries transport fields that must round-trip verbatim
+	// for the provider to accept the call in history (for example a signed
+	// reasoning token attached to one function call). It is opaque wire data:
+	// never interpreted by the agent, never used for authority, and omitted
+	// when empty.
+	ProviderMetadata map[string]json.RawMessage
 
 	// argumentsJSON accumulates the streamed argument fragments. It is cleared
 	// when the call closes and Arguments is populated.

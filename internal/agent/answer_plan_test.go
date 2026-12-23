@@ -718,6 +718,31 @@ func TestAnswerPlanAcceptsJSONEncodedClaimArray(t *testing.T) {
 	}
 }
 
+// Real encoded-array output can split into multiple arrays or omit the closing
+// bracket after a complete final string. Both remain parseable claim lists;
+// a string cut inside a claim must still fail.
+func TestAnswerPlanRecoversSplitOrUnclosedEncodedArrays(t *testing.T) {
+	split := `["A."]` + "\n" + `["B.","C."]`
+	plan, err := agent.ParseAnswerPlan(map[string]any{"claims": split})
+	if err != nil {
+		t.Fatalf("split array: %v", err)
+	}
+	if len(plan.Claims) != 3 || plan.Claims[2] != "C." {
+		t.Fatalf("split claims = %v, want A., B., C.", plan.Claims)
+	}
+	unclosed := `["A.","B."`
+	plan, err = agent.ParseAnswerPlan(map[string]any{"claims": unclosed})
+	if err != nil {
+		t.Fatalf("unclosed complete array: %v", err)
+	}
+	if len(plan.Claims) != 2 || plan.Claims[1] != "B." {
+		t.Fatalf("unclosed claims = %v, want A., B.", plan.Claims)
+	}
+	if _, err := agent.ParseAnswerPlan(map[string]any{"claims": `["A.","half`}); err == nil {
+		t.Fatal("a claim cut mid-string was accepted")
+	}
+}
+
 // A plain string is one claim, not a malformed array. A bracketed string that
 // is not valid JSON is refused: silently treating it as one huge claim would
 // hide the model's encoding error.

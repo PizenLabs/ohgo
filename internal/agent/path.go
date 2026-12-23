@@ -146,6 +146,50 @@ func inPathDirectory(normalized, dir string) bool {
 		strings.HasSuffix(normalized, "/"+dir)
 }
 
+// buildArtifactRootDirs and buildArtifactNestedDirs name generated build,
+// dependency, and cache output. A match inside one is not project source: it
+// cannot refute an answer's absence claim about authored code.
+var buildArtifactRootDirs = map[string]bool{
+	"out": true, "dist": true, "build": true, "gen": true, "generated": true,
+	"coverage": true, "target": true, "bin": true, "obj": true,
+	"node_modules": true, "vendor": true, "third_party": true, "third-party": true,
+	".next": true, ".nuxt": true, ".svelte-kit": true, ".turbo": true,
+	".vercel": true, ".cache": true, ".git": true, "__pycache__": true,
+}
+
+var buildArtifactNestedDirs = map[string]bool{
+	"node_modules": true, "vendor": true, "__pycache__": true,
+	".next": true, ".nuxt": true, ".svelte-kit": true, ".turbo": true,
+	".vercel": true, ".cache": true, ".git": true,
+}
+
+// IsBuildArtifactPath reports whether a repository-relative path is generated
+// build, dependency, or cache output rather than authored project content.
+//
+// Answer absence audits use this classification: an output artifact under out/
+// or a TypeScript build-info file is not a source file, so listing it must not
+// contradict "no source file" in the repository.
+func IsBuildArtifactPath(path string) bool {
+	normalized := strings.ToLower(filepath.ToSlash(strings.TrimSpace(path)))
+	normalized = strings.Trim(normalized, "/")
+	if normalized == "" || normalized == "." {
+		return false
+	}
+	parts := strings.Split(normalized, "/")
+	if buildArtifactRootDirs[parts[0]] {
+		return true
+	}
+	for _, part := range parts[:len(parts)-1] {
+		if buildArtifactNestedDirs[part] {
+			return true
+		}
+	}
+	base := parts[len(parts)-1]
+	return strings.HasSuffix(base, ".tsbuildinfo") ||
+		strings.HasSuffix(base, ".pyc") ||
+		strings.HasSuffix(base, ".pyo")
+}
+
 // IsTextFilePath reports whether a path names content a reader can interpret
 // as text. It is the one allowlist shared by the workspace probe (which names
 // a next read target) and the read tool (which names a sibling after a failed

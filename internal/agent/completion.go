@@ -510,7 +510,8 @@ func observedExecutionEvidence(turns []Turn) bool {
 			if outcome.ToolName == "check" {
 				mode := strings.ToLower(strings.TrimSpace(detailString(result.Details, "mode")))
 				status := strings.ToUpper(strings.TrimSpace(detailString(result.Details, "status")))
-				if mode == "run" && status != "" && status != "NOT_RUN" && status != "DISCOVERED" {
+				if mode == "run" && status != "" && status != "NOT_RUN" &&
+					status != "DISCOVERED" && status != "UNAVAILABLE" {
 					return true
 				}
 			}
@@ -1433,20 +1434,26 @@ func verificationLimitation(turns []Turn, mutatedAt int) string {
 	}
 	position := 0
 	lastGap := -1
+	lastStatus := ""
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
 			if !outcome.Result.IsError && !outcome.Result.Verifies &&
 				(outcome.ToolName == "check" || outcome.ToolName == "verify") {
 				details, _ := outcome.Result.Details.(map[string]any)
 				status, _ := details["status"].(string)
-				if strings.EqualFold(strings.TrimSpace(status), "NOT_RUN") {
+				switch strings.ToUpper(strings.TrimSpace(status)) {
+				case "NOT_RUN", "UNAVAILABLE":
 					lastGap = position
+					lastStatus = strings.ToUpper(strings.TrimSpace(status))
 				}
 			}
 			position++
 		}
 	}
 	if lastGap >= mutatedAt {
+		if lastStatus == "UNAVAILABLE" {
+			return "the verification command could not start because required tooling is unavailable in this workspace"
+		}
 		return "no supported verification command was discovered for this workspace"
 	}
 	return ""

@@ -2029,7 +2029,12 @@ func (s *EvidenceState) noteVerificationGap(outcome agent.ToolOutcome) {
 		return
 	}
 	details := detailsMap(outcome.Result.Details)
-	if !strings.EqualFold(strings.TrimSpace(detailString(details, "status")), "NOT_RUN") {
+	status := strings.ToUpper(strings.TrimSpace(detailString(details, "status")))
+	if status != "NOT_RUN" && status != "UNAVAILABLE" {
+		return
+	}
+	if status == "UNAVAILABLE" {
+		s.VerificationGap = "verification infrastructure is unavailable in this workspace"
 		return
 	}
 	s.VerificationGap = "no supported verification command was discovered for this workspace"

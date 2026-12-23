@@ -100,9 +100,10 @@ type openAIFunction struct {
 // different fields: replay needs a name and complete argument JSON, while a
 // streamed delta needs a positional index and partial fragments.
 type openAIReplayToolCall struct {
-	ID       string               `json:"id"`
-	Type     string               `json:"type"`
-	Function openAIReplayFunction `json:"function"`
+	ID           string               `json:"id"`
+	Type         string               `json:"type"`
+	Function     openAIReplayFunction `json:"function"`
+	ExtraContent json.RawMessage      `json:"extra_content,omitempty"`
 }
 
 type openAIReplayFunction struct {
@@ -115,10 +116,11 @@ type openAIReplayFunction struct {
 // Index is the only stable identity mid-stream: ids arrive on the first
 // fragment and names may follow later, so callers key accumulators by Index.
 type openAIWireToolCall struct {
-	Index    int                 `json:"index"`
-	ID       string              `json:"id,omitempty"`
-	Type     string              `json:"type,omitempty"`
-	Function *openAIWireFunction `json:"function,omitempty"`
+	Index        int                 `json:"index"`
+	ID           string              `json:"id,omitempty"`
+	Type         string              `json:"type,omitempty"`
+	Function     *openAIWireFunction `json:"function,omitempty"`
+	ExtraContent json.RawMessage     `json:"extra_content,omitempty"`
 }
 
 type openAIWireFunction struct {
@@ -348,14 +350,18 @@ func openAIAssistantMessage(msg AssistantMessage) openAIMessage {
 			// validator rejects a turn that carries only reasoning.
 		case ToolCall:
 			args, _ := json.Marshal(b.Arguments)
-			out.ToolCalls = append(out.ToolCalls, openAIReplayToolCall{
+			replay := openAIReplayToolCall{
 				ID:   b.ID,
 				Type: "function",
 				Function: openAIReplayFunction{
 					Name:      b.Name,
 					Arguments: string(args),
 				},
-			})
+			}
+			if extra, ok := b.ProviderMetadata["extra_content"]; ok {
+				replay.ExtraContent = extra
+			}
+			out.ToolCalls = append(out.ToolCalls, replay)
 		}
 	}
 	// Assistant text travels as a string, not a content-parts array: the
@@ -771,6 +777,12 @@ func (a *openAIAccumulator) applyToolCallDelta(wire openAIWireToolCall) error {
 	}
 	if wire.ID != "" {
 		call.ID = wire.ID
+	}
+	if len(wire.ExtraContent) > 0 && string(wire.ExtraContent) != "null" {
+		if call.ProviderMetadata == nil {
+			call.ProviderMetadata = map[string]json.RawMessage{}
+		}
+		call.ProviderMetadata["extra_content"] = append(json.RawMessage(nil), wire.ExtraContent...)
 	}
 	if wire.Function == nil {
 		if !known {

@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -134,6 +135,78 @@ func TestCheckToolFailingTestIsAnObservedFailure(t *testing.T) {
 	counts := checks[0]["test_counts"].(map[string]any)
 	if counts["failed"] != 1 || checks[0]["exit_code"] != 1 {
 		t.Fatalf("result = %+v, want one failed test and exit 1", checks[0])
+	}
+}
+
+// A check whose runner binary is absent cannot verify the repository. It must
+// stay a distinct UNAVAILABLE state: not PASS, not a failing project check,
+// and not a source diagnosis.
+func TestCheckToolUnavailableRunnerIsNotAFailure(t *testing.T) {
+	root := structureFixture(t, map[string]string{
+		"pkg/a.go": "package pkg\n\nfunc A() {}\n",
+	})
+	tool := NewCheckTool(NewStructuralSource(root))
+	tool.run = func(context.Context, checkCommand, time.Duration) checkExecution {
+		return checkExecution{exitCode: -1, err: &exec.Error{Name: "go", Err: exec.ErrNotFound}}
+	}
+	result := tool.Execute(testContext(), map[string]any{
+		"mode": "run", "checks": []any{"test"},
+	})
+	if result.IsError {
+		t.Fatalf("missing runner was reported as a check failure: %s", result.Text)
+	}
+	if result.Verifies || result.Verification != nil {
+		t.Fatal("an unavailable runner produced verification evidence")
+	}
+	if result.FailureClass != agent.ToolFailureStart {
+		t.Fatalf("failure class = %q, want %q", result.FailureClass, agent.ToolFailureStart)
+	}
+	if !strings.Contains(result.Text, "checks: UNAVAILABLE") ||
+		!strings.Contains(result.Text, "unavailable:") {
+		t.Fatalf("result did not surface the unavailable runner:\n%s", result.Text)
+	}
+	details := checkDetails(t, result)
+	if details["status"] != "UNAVAILABLE" || details["unavailable"] != 1 || details["executed"] != false {
+		t.Fatalf("details = %+v, want UNAVAILABLE with one unexecuted command", details)
+	}
+	checks := details["checks"].([]map[string]any)
+	if checks[0]["status"] != "UNAVAILABLE" || checks[0]["executed"] != false {
+		t.Fatalf("per-command result = %+v, want UNAVAILABLE not executed", checks[0])
+	}
+}
+
+// A command that started and returned non-zero is a failing check with its
+// real status, not a start failure. The exit code and precondition/diagnosis
+// classification must survive.
+func TestCheckToolPreservesNonZeroExitCode(t *testing.T) {
+	root := structureFixture(t, map[string]string{
+		"pkg/a.go": "package pkg\n\nfunc A() {}\n",
+	})
+	exitErr, ok := exec.Command("sh", "-c", "exit 7").Run().(*exec.ExitError)
+	if !ok {
+		t.Fatal("fixture did not produce an exit error")
+	}
+	tool := NewCheckTool(NewStructuralSource(root))
+	tool.run = func(context.Context, checkCommand, time.Duration) checkExecution {
+		return checkExecution{
+			exitCode: 7,
+			output:   "--- FAIL: TestA (0.00s)\n    a_test.go:9: got 1, want 2\nFAIL\n",
+			err:      exitErr,
+		}
+	}
+	result := tool.Execute(testContext(), map[string]any{
+		"mode": "run", "checks": []any{"test"},
+	})
+	if !result.IsError || result.FailureClass != agent.ToolFailureVerification {
+		t.Fatalf("result = %+v, want a verification failure", result)
+	}
+	if !strings.Contains(result.Text, "(exit 7)") {
+		t.Fatalf("result lost the real exit code:\n%s", result.Text)
+	}
+	details := checkDetails(t, result)
+	checks := details["checks"].([]map[string]any)
+	if checks[0]["exit_code"] != 7 || checks[0]["status"] != "FAIL" {
+		t.Fatalf("per-command result = %+v, want FAIL exit 7", checks[0])
 	}
 }
 
