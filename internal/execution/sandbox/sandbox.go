@@ -8,25 +8,32 @@
 // package turns that bit into an OS boundary instead of a guess.
 //
 // The boundary is deliberately small. On darwin it is sandbox-exec; on Linux it
-// is bubblewrap; on every other platform a read-only command is refused rather
+// is bubblewrap; on every other platform a sandboxed command is refused rather
 // than run unguarded. A missing sandbox is a closed door, not a warning.
+//
+// ReadOnly denies writes under the workspace root. WriteContainment is the
+// opt-in counterpart for writable build commands: it allows writes only inside
+// the workspace root and the minimal temporary/build-cache directories a build
+// needs, while leaving reads and network access unrestricted.
 package sandbox
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 )
 
-// ErrUnsupported means the platform has no enforceable read-only execution
-// boundary. Callers must refuse the command rather than running it.
+// ErrUnsupported means the platform has no enforceable execution boundary
+// (read-only or write containment). Callers must refuse the command rather
+// than running it unguarded.
 var ErrUnsupported = errors.New("sandbox: read-only execution is unavailable on this platform")
 
-// ErrNoRoot means a read-only command was requested without a workspace root to
+// ErrNoRoot means a sandboxed command was requested without a workspace root to
 // protect.
 var ErrNoRoot = errors.New("sandbox: read-only execution requires a workspace root")
 
@@ -41,17 +48,22 @@ type Spec struct {
 	Argv []string
 	// Dir is the child's working directory.
 	Dir string
-	// Root is the workspace the read-only boundary protects. It is ignored
-	// when ReadOnly is false.
+	// Root is the workspace a ReadOnly or WriteContainment boundary
+	// protects. It is ignored when neither is set.
 	Root string
 	// ReadOnly requires that the child cannot write anywhere under Root.
 	ReadOnly bool
+	// WriteContainment requires that a writable child cannot write outside
+	// Root and the documented temporary and build-cache directories. Reads
+	// and network access stay unrestricted. It is ignored when ReadOnly is
+	// true, because the read-only boundary is stronger.
+	WriteContainment bool
 }
 
 // Command builds a child process, wrapped in the platform's read-only boundary
-// when ReadOnly is set.
+// when ReadOnly is set, or in write containment when WriteContainment is set.
 //
-// A read-only request never falls back to an unguarded command. When the
+// A sandboxed request never falls back to an unguarded command. When the
 // platform has no usable boundary, Command returns ErrUnsupported and the
 // caller must surface a refusal.
 func Command(ctx context.Context, spec Spec) (*exec.Cmd, error) {
@@ -59,12 +71,22 @@ func Command(ctx context.Context, spec Spec) (*exec.Cmd, error) {
 		return nil, errors.New("sandbox: empty argv")
 	}
 	argv := spec.Argv
-	if spec.ReadOnly {
+	switch {
+	case spec.ReadOnly:
 		root, err := canonicalRoot(spec.Root)
 		if err != nil {
 			return nil, err
 		}
 		argv, err = readOnlyArgv(root, spec.Dir, argv)
+		if err != nil {
+			return nil, err
+		}
+	case spec.WriteContainment:
+		root, err := canonicalRoot(spec.Root)
+		if err != nil {
+			return nil, err
+		}
+		argv, err = containmentArgv(root, spec.Dir, argv)
 		if err != nil {
 			return nil, err
 		}
@@ -98,6 +120,12 @@ func ReadOnlySupported() bool {
 	return readOnlySupported()
 }
 
+// ContainmentSupported reports whether this platform can enforce write
+// containment for a writable command.
+func ContainmentSupported() bool {
+	return containmentSupported()
+}
+
 // canonicalRoot resolves a workspace root to the path the OS will compare
 // against. A root-level symlink would otherwise let the profile protect one
 // spelling while the command writes through another.
@@ -114,4 +142,40 @@ func canonicalRoot(root string) (string, error) {
 		return "", fmt.Errorf("sandbox: resolve root %q: %w", root, err)
 	}
 	return resolved, nil
+}
+
+// containmentWritableDirs lists the directories a write-contained command may
+// still modify: the workspace root plus the minimal temporary and build-cache
+// locations a build needs. Every path is resolved to the physical spelling the
+// OS compares against, because a symlinked temp directory would otherwise be
+// allowed under one spelling and denied under another.
+func containmentWritableDirs(root string) []string {
+	candidates := []string{root, "/tmp", os.TempDir()}
+	if cache, err := os.UserCacheDir(); err == nil {
+		candidates = append(candidates, cache)
+	}
+	for _, env := range []string{"GOCACHE", "GOMODCACHE"} {
+		if value := os.Getenv(env); filepath.IsAbs(value) {
+			candidates = append(candidates, value)
+		}
+	}
+
+	seen := make(map[string]bool, len(candidates))
+	out := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
+		resolved := candidate
+		if eval, err := filepath.EvalSymlinks(candidate); err == nil {
+			resolved = eval
+		}
+		info, err := os.Stat(resolved)
+		if err != nil || !info.IsDir() || seen[resolved] {
+			continue
+		}
+		seen[resolved] = true
+		out = append(out, resolved)
+	}
+	return out
 }

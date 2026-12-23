@@ -954,6 +954,28 @@ func TestAppliedGuidanceIsScoredAgainstTheNextOutcome(t *testing.T) {
 	if summary.Status.Active() {
 		t.Fatalf("status = %s, want retirement after repeated prediction misses", summary.Status)
 	}
+	explanation, ok := engine.Explain(recordID)
+	if !ok {
+		t.Fatalf("retired record %q is not explainable", recordID)
+	}
+	retired := false
+	for _, transition := range explanation.Record.Candidate.Transitions {
+		if transition.To == StatusRetired && strings.TrimSpace(transition.Reason) != "" {
+			retired = true
+		}
+	}
+	if !retired {
+		t.Fatalf("transitions = %+v, want an audited retirement with a reason",
+			explanation.Record.Candidate.Transitions)
+	}
+	if retiredAdvice := engine.Advise(cognition.AdviceRequest{
+		TaskID:   "task-a",
+		Shape:    shape,
+		Evidence: cognition.NewEvidenceState(),
+		Turns:    repeat.Turns,
+	}); len(retiredAdvice.Matched) != 0 {
+		t.Fatalf("retired guidance still applied: %+v", retiredAdvice.Matched)
+	}
 }
 
 func findSummary(summaries []Summary, id string) *Summary {

@@ -725,6 +725,48 @@ the same boundary, so a refusal cannot become an exploration strategy. A
 legitimate cross-workspace task is expressed by opening a session in that
 workspace, not by reaching out of this one.
 
+#### Opt-in BUILD write containment
+
+The static target rules above are syntax analysis: they cannot decide what an
+opaque interpreter or build tool writes. Read-only authority already has an OS
+boundary; writable (BUILD) commands have one only when the user opts in with
+the `sandboxIsolation` setting in `settings.json` (default `false`):
+
+```json
+{ "sandboxIsolation": true }
+```
+
+`cmd/ohgo` copies the setting to `tools.BashTool.SandboxIsolation`, and both the
+foreground and background execution paths pass `WriteContainment` to
+`sandbox.Command` when the call runs under writable authority. A call under
+read-only authority keeps `ReadOnly` regardless of the setting; write
+containment never weakens the read-only boundary.
+
+| Platform | Mechanism | Enforcement |
+| --- | --- | --- |
+| macOS | `sandbox-exec` (SBPL) | `(allow default)` with `(deny file-write*)`, then re-allows `file-write*` under the workspace root and the documented allowances |
+| Linux | `bubblewrap` | read-only bind of `/`, then writable binds only for the workspace root and the documented allowances |
+| other | none | fails closed with `ErrUnsupported`; the shell command is refused, not run unguarded |
+
+The writable set is deliberately minimal and explicit: the workspace root, the
+OS temporary directory, `/tmp`, the user cache directory, and absolute
+`GOCACHE`/`GOMODCACHE` paths. Builds keep their temporary and cache writes, but
+a write anywhere else (including a sibling project or `$HOME`) fails in the
+kernel even when the command is an interpreter one-liner whose target the
+static parser cannot see.
+
+Limits, stated as limits:
+
+- it confines **writes**, not reads or network access;
+- an interpreter one-liner remains able to write inside the allowed roots,
+  including the temporary/cache allowances, so the boundary is the root set
+  rather than "the repository only";
+- the static `OutsideWorkspaceMutation` / `OutsideWorkspaceRead` checks still
+  run first and refuse targets they can name;
+- on a platform that cannot enforce it, the command is refused with
+  `ErrUnsupported`; there is no unguarded fallback;
+- with the setting absent or `false`, BUILD shell behaviour is unchanged.
+
 Prompts are not the boundary. `prompt.WorkspaceContract` tells the model what
 its mode means, but deleting it cannot grant a capability: the gate denies the
 call regardless.

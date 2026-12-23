@@ -169,3 +169,64 @@ func TestCompactionRetainsProofBeforeOrdinaryEvidence(t *testing.T) {
 		t.Fatalf("proof was projected after ordinary file evidence:\n%s", joined)
 	}
 }
+
+// Failed strategies are control state, not repository evidence. Compaction
+// must carry the rejected directions so the reconstructed model does not
+// repeat a call the runtime is about to refuse.
+func TestCompactionProjectsFailedStrategies(t *testing.T) {
+	shape := TaskShape{
+		Objective: "fix the failing store test",
+		Kind:      contract.ObjectiveMutation,
+		Authority: Authority{Workspace: "build", MutationAllowed: true, ExecutionAllowed: true},
+	}
+	clean := CompactionProjection(shape, NewEvidenceState(), "IN_PROGRESS", "", nil)
+	if strings.Contains(strings.Join(clean.Blocks, "\n"), "Failed strategies") {
+		t.Fatalf("projection with no failures gained a failure block:\n%s", strings.Join(clean.Blocks, "\n"))
+	}
+
+	state := NewEvidenceState()
+	state.Failures = []FailureRecord{
+		{Signature: "bash:cmd", Target: "bash:cmd", Tool: "bash", Class: "execution_failed",
+			Failures: 2, Refusals: 1, Summary: "exit status 1", Seq: 4},
+		{Signature: "edit:path", Target: "edit:path", Tool: "edit", Class: "invalid_argument",
+			Failures: 1, Summary: "missing field path", Seq: 2},
+		{Signature: "read:path", Target: "read:path", Tool: "read", Class: "execution_failed",
+			Failures: 1, Resolved: true, Summary: "resolved earlier", Seq: 1},
+	}
+	projection := CompactionProjection(shape, state, "IN_PROGRESS", "", []string{"Status: RUNNING"})
+	joined := strings.Join(projection.Blocks, "\n")
+	for _, want := range []string{
+		"Failed strategies",
+		"bash -> bash:cmd [execution_failed] attempts=2 refusals=1 exit status 1",
+		"edit -> edit:path [invalid_argument] attempts=1 refusals=0 missing field path",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("projection lost failed strategy %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "resolved earlier") {
+		t.Fatalf("resolved failure was projected as a rejected strategy:\n%s", joined)
+	}
+	if strings.Index(joined, "edit -> edit:path") > strings.Index(joined, "bash -> bash:cmd") {
+		t.Fatalf("failed strategies are not in observation order:\n%s", joined)
+	}
+	if projection.Counts.Failures != 2 {
+		t.Fatalf("counts.Failures = %d, want 2", projection.Counts.Failures)
+	}
+
+	many := NewEvidenceState()
+	for i := range CompactionFailureItems + 5 {
+		many.Failures = append(many.Failures, FailureRecord{
+			Signature: "bash:cmd", Tool: "bash", Class: "execution_failed",
+			Failures: 1, Summary: "failed", Seq: i + 1,
+		})
+	}
+	bounded := CompactionProjection(shape, many, "IN_PROGRESS", "", nil)
+	text := strings.Join(bounded.Blocks, "\n")
+	if !strings.Contains(text, "failed strategies bounded") {
+		t.Fatalf("failure block is not bounded:\n%s", text)
+	}
+	if got := strings.Count(text, "\n- bash -> bash [execution_failed]"); got != CompactionFailureItems {
+		t.Fatalf("projected %d failure lines, want %d:\n%s", got, CompactionFailureItems, text)
+	}
+}

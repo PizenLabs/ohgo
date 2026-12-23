@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strconv"
+	"strings"
 )
 
 // readOnlySupported reports whether sandbox-exec is available. It is present on
@@ -34,6 +35,37 @@ func readOnlyArgv(root, dir string, argv []string) ([]string, error) {
 	)
 	out := make([]string, 0, len(argv)+3)
 	out = append(out, exe, "-p", profile)
+	return append(out, argv...), nil
+}
+
+// containmentSupported reports whether sandbox-exec can enforce write
+// containment. It is the same binary the read-only boundary uses.
+func containmentSupported() bool {
+	_, err := exec.LookPath("sandbox-exec")
+	return err == nil
+}
+
+// containmentArgv wraps argv in a sandbox-exec profile that denies every write
+// and then re-allows the workspace root and the build temp/cache directories.
+//
+// SBPL evaluates rules in order, so the later allow rules carve the permitted
+// regions out of the blanket write denial. Reads, process execution, and
+// network access keep the default allow.
+func containmentArgv(root, dir string, argv []string) ([]string, error) {
+	exe, err := exec.LookPath("sandbox-exec")
+	if err != nil {
+		return nil, fmt.Errorf("%w: write containment requires sandbox-exec", ErrUnsupported)
+	}
+	_ = dir // cmd.Dir already carries the working directory.
+	var profile strings.Builder
+	profile.WriteString("(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write*\n")
+	profile.WriteString("\t(literal \"/dev/null\")\n")
+	for _, writable := range containmentWritableDirs(root) {
+		fmt.Fprintf(&profile, "\t(subpath %s)\n", sbplString(writable))
+	}
+	profile.WriteString(")\n")
+	out := make([]string, 0, len(argv)+3)
+	out = append(out, exe, "-p", profile.String())
 	return append(out, argv...), nil
 }
 

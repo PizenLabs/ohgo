@@ -212,6 +212,13 @@ type Settings struct {
 	// Any other value behaves as auto, so a typo does not silently disable a
 	// feature whose cost the user also controls through the SUP role.
 	IntelligentSuggestions string `json:"intelligentSuggestions,omitempty"`
+	// SandboxIsolation confines BUILD shell commands to writes inside the
+	// workspace root plus the documented temporary and build-cache directories,
+	// using the platform's OS sandbox. It defaults to false so the historical
+	// BUILD shell behaviour is unchanged. Read-only authority is enforced with
+	// the read-only sandbox regardless of this setting. On a platform without
+	// an enforceable boundary the command is refused rather than run unguarded.
+	SandboxIsolation bool `json:"sandboxIsolation,omitempty"`
 }
 
 // Suggestion modes. They select when a post-turn suggestion may be requested;

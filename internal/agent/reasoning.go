@@ -122,7 +122,7 @@ func (l *Loop) requestFacts(messages []Message, model ai.Model) ReasoningFacts {
 	if window <= 0 {
 		return facts
 	}
-	measurement := l.measureContext(messages, window, l.cfg.Compaction)
+	measurement := l.measureContextFor(model, messages, window, l.cfg.Compaction)
 	facts.ContextWindow = measurement.Window
 	facts.ContextUsed = measurement.ContextTokens + measurement.SystemTokens +
 		measurement.ToolTokens + measurement.TaskStateTokens

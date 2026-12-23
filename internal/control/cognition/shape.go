@@ -136,6 +136,10 @@ type TaskShape struct {
 	RequestedAction string `json:"requestedAction,omitempty"`
 	// Ambiguities are the request's unresolved dimensions.
 	Ambiguities []string `json:"ambiguities,omitempty"`
+	// MaterialAmbiguities are the unresolved dimensions that change what may
+	// be executed. Their details are preserved so an early clarification can
+	// name the question instead of waiting for a repair-stage review.
+	MaterialAmbiguities []string `json:"materialAmbiguities,omitempty"`
 	// Verification is what the contract requires after execution or mutation.
 	Verification []contract.VerificationRequirement `json:"verification,omitempty"`
 	// Acceptance is the minimal concrete acceptance condition inferred for a
@@ -598,6 +602,15 @@ func BuildShape(intent contract.IntentContract, params ShapeParams) TaskShape {
 			if ambiguity.Kind != "" {
 				shape.Ambiguities = appendUnique(shape.Ambiguities, ambiguity.Kind)
 			}
+			if ambiguity.Material {
+				detail := strings.TrimSpace(ambiguity.Detail)
+				if detail == "" {
+					detail = ambiguity.Kind
+				}
+				if detail != "" {
+					shape.MaterialAmbiguities = appendUnique(shape.MaterialAmbiguities, detail)
+				}
+			}
 		}
 	}
 	if hasConstraint(shape.Constraints, "delegation_required") {
@@ -641,6 +654,16 @@ func BuildShape(intent contract.IntentContract, params ShapeParams) TaskShape {
 	sort.Strings(shape.Mutation.Paths)
 	shape.Mutation.DeleteRequested = requestsDelete(shape.Objective)
 	shape.Mutation.UnrelatedForbidden = shape.Mutation.Allowed && shape.Mutation.Explicit
+	// A material ambiguity blocks mutation; observation may continue. The
+	// contract grounding already records that resolving it changes what may be
+	// executed, so leaving mutation allowed here let the model guess and only
+	// discovered the ambiguity at the repair stage.
+	if len(shape.MaterialAmbiguities) > 0 {
+		shape.Mutation.Allowed = false
+		shape.Authority.MutationAllowed = false
+		shape.Authority.ReadOnly = true
+		shape.Mutation.UnrelatedForbidden = false
+	}
 	// An explicit "do not modify anything" is an authority constraint, not a
 	// suggestion to the model. It narrows the shape even when the verb would
 	// otherwise request a change; the result may be NEEDS_REVIEW, which is

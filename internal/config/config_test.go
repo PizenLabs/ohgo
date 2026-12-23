@@ -68,6 +68,30 @@ func TestTaskRailPreferenceRoundTrips(t *testing.T) {
 	}
 }
 
+func TestSandboxIsolationDefaultsOffAndRoundTrips(t *testing.T) {
+	if Default().SandboxIsolation {
+		t.Fatal("Default() must keep BUILD sandbox isolation off")
+	}
+	if (Settings{}).SandboxIsolation {
+		t.Fatal("an omitted sandboxIsolation must default to false")
+	}
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	want := Default()
+	want.SandboxIsolation = true
+	if err := Save(want); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !got.SandboxIsolation {
+		t.Fatal("a persisted sandboxIsolation:true was not read back")
+	}
+}
+
 // TestCleanupPreferenceDefaultsOffAndRoundTrips pins the safe default and the
 // persisted shape used by /settings and `ohgo clean`.
 func TestCleanupPreferenceDefaultsOffAndRoundTrips(t *testing.T) {

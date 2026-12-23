@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "measurement": "measured",
+  "source": "local-static",
+  "task_set_hash": "4321faea8ff91e4c6d3e0b5e417468ce895717c420387658d60936251b62327f",
+  "tasks": [
+    {
+      "task_id": "go-experience-demotion",
+      "class": "go-library",
+      "kind": "fix",
+      "verify_command": [
+        "go",
+        "test",
+        "./internal/experience/..."
+      ],
+      "outcome": "STATIC_PASS",
+      "exit_code": 0,
+      "verify_time_ms": 1153,
+      "output": "ok  \tgithub.com/PizenLabs/ohgo/internal/experience\t0.412s"
+    },
+    {
+      "task_id": "go-ledger-replay-audit",
+      "class": "go-library",
+      "kind": "verification",
+      "verify_command": [
+        "go",
+        "test",
+        "./internal/continuity/ledger/..."
+      ],
+      "outcome": "STATIC_PASS",
+      "exit_code": 0,
+      "verify_time_ms": 166,
+      "output": "ok  \tgithub.com/PizenLabs/ohgo/internal/continuity/ledger\t(cached)"
+    },
+    {
+      "task_id": "go-budget-external-admission",
+      "class": "go-library",
+      "kind": "verification",
+      "verify_command": [
+        "go",
+        "test",
+        "./internal/control/budget/..."
+      ],
+      "outcome": "STATIC_PASS",
+      "exit_code": 0,
+      "verify_time_ms": 155,
+      "output": "ok  \tgithub.com/PizenLabs/ohgo/internal/control/budget\t(cached)"
+    },
+    {
+      "task_id": "python-phase10-matrix-cli",
+      "class": "multi-language",
+      "kind": "verification",
+      "verify_command": [
+        "python3",
+        "bench/phase10/run.py",
+        "--help"
+      ],
+      "outcome": "STATIC_PASS",
+      "exit_code": 0,
+      "verify_time_ms": 103,
+      "output": "usage: run.py [-h] [--out-dir OUT_DIR] [--models MODELS]\n              [--scenarios SCENARIOS] [--repeats REPEATS]\n              [--max-turns MAX_TURNS] [--max-tokens MAX_TOKENS]\n              [--temperature TEMPERATURE] [--timeout TIMEOUT]\n              [--process-timeout PROCESS_TIMEOUT] [--retries RETRIES]\n              [--run-retries RUN_RETRIES] [--retry-pause RETRY_PAUSE]\n              [--pause PAUSE] [--control-only] [--cognitive-only] [--resume]\n\nRun the Phase 10 CONTROL/COGNITIVE real-model matrix. The runner is\ndeliberately a thin orchestration layer over the existing `bench/phase9`\nharness. It does not implement another agent, another authority gate, or\nanother evaluator. It: * pins each model reference on the command line; * runs\nthe same Phase 10 scenario with projection off (CONTROL) and on (COGNITIVE),\nwith identical tools, authority, budget, and timeout; * retries only transient\nprovider failures, and records the attempt count; * writes the control,\ncognitive, and merged final artifacts. Usage: python3 bench/phase10/run.py\n--out-dir docs/benchmarks/results python3 bench/phase10/run.py --models\nopenrouter/openrouter/free --scenarios A-pure-read\n\noptions:\n  -h, --help            show this help message and exit\n  --out-dir OUT_DIR\n  --models MODELS       comma-separated model refs; default matrix\n  --scenarios SCENARIOS\n                        comma-separated scenario ids; default per model\n  --repeats REPEATS\n  --max-turns MAX_TURNS\n  --max-tokens MAX_TOKENS\n  --temperature TEMPERATURE\n  --timeout TIMEOUT     per-run wall-clock budget passed to the harness\n  --process-timeout PROCESS_TIMEOUT\n  --retries RETRIES     stream-open retries inside the harness\n  --run-retries RUN_RETRIES\n                        whole-run retries for transient failures\n  --retry-pause RETRY_PAUSE\n  --pause PAUSE\n  --control-only\n  --cognitive-only\n  --resume              reuse completed pairs from existing control/cognitive\n                        artifacts"
+    },
+    {
+      "task_id": "live-provider-benchmark-matrix",
+      "class": "missing-verification-infrastructure",
+      "kind": "verification",
+      "verify_command": [
+        "python3",
+        "bench/phase10/run.py",
+        "--models",
+        "ollama/llama3.2:3b",
+        "--scenarios",
+        "A-pure-read",
+        "--out-dir",
+        "/tmp/ohgo-realtasks-live"
+      ],
+      "outcome": "MISSING_INFRA",
+      "exit_code": -1,
+      "verify_time_ms": 0,
+      "missing_infra": [
+        "environment OHGO_REALTASKS_LIVE=\"1\" required"
+      ]
+    }
+  ],
+  "summary": {
+    "tasks_total": 5,
+    "passed": 4,
+    "failed": 0,
+    "missing_infrastructure": 1,
+    "verify_time_ms": {
+      "total": 1577,
+      "mean": 394.25,
+      "max": 1153
+    }
+  }
+}

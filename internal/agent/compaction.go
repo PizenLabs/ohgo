@@ -485,6 +485,17 @@ func EstimateToolTokens(tools []Tool) int {
 // full prose would overstate the fixed overhead and spend the window
 // adaptation on tokens the provider never sees.
 func EstimateToolTokensFor(tools []Tool, compact bool) int {
+	return EstimateToolTokensForWith(nil, tools, compact)
+}
+
+// EstimateToolTokensWith estimates the wire cost of a tool set with tokenizer.
+func EstimateToolTokensWith(tokenizer tokens.Tokenizer, tools []Tool) int {
+	return EstimateToolTokensForWith(tokenizer, tools, false)
+}
+
+// EstimateToolTokensForWith measures the tool surface with tokenizer in the
+// form the request will send it. A nil tokenizer uses the heuristic fallback.
+func EstimateToolTokensForWith(tokenizer tokens.Tokenizer, tools []Tool, compact bool) int {
 	if len(tools) == 0 {
 		return 0
 	}
@@ -497,13 +508,19 @@ func EstimateToolTokensFor(tools []Tool, compact bool) int {
 		for _, tool := range tools {
 			names = append(names, tool.Name())
 		}
-		return tokens.Count(strings.Join(names, ","), tokens.ModeEstimate)
+		return tokens.CountWith(tokenizer, strings.Join(names, ","))
 	}
-	return tokens.Count(string(data), tokens.ModeEstimate)
+	return tokens.CountWith(tokenizer, string(data))
 }
 
 // EstimateSystemTokens estimates the wire cost of system prompt blocks.
 func EstimateSystemTokens(blocks []ai.SystemPromptBlock) int {
+	return EstimateSystemTokensWith(nil, blocks)
+}
+
+// EstimateSystemTokensWith estimates the wire cost of system prompt blocks
+// with tokenizer. A nil tokenizer uses the heuristic fallback.
+func EstimateSystemTokensWith(tokenizer tokens.Tokenizer, blocks []ai.SystemPromptBlock) int {
 	if len(blocks) == 0 {
 		return 0
 	}
@@ -513,7 +530,7 @@ func EstimateSystemTokens(blocks []ai.SystemPromptBlock) int {
 			texts = append(texts, block.Text)
 		}
 	}
-	return tokens.CountBlocks(texts, tokens.ModeEstimate)
+	return tokens.CountBlocksWith(tokenizer, texts, tokens.ModeEstimate)
 }
 
 // CompactionContextTokens floors a provider-reported context size by a local
@@ -532,6 +549,12 @@ func CompactionContextTokens(providerContextTokens, storedConversationEstimate i
 // prose. Counting only text let a model that called tools with large payloads
 // grow the real request far past the estimate.
 func EstimateMessages(messages []Message) int {
+	return EstimateMessagesWith(nil, messages)
+}
+
+// EstimateMessagesWith approximates the token size of a message list with
+// tokenizer. A nil tokenizer uses the heuristic fallback.
+func EstimateMessagesWith(tokenizer tokens.Tokenizer, messages []Message) int {
 	texts := make([]string, 0, len(messages))
 	for _, msg := range messages {
 		if !sendsToLLM(msg) {
@@ -539,7 +562,7 @@ func EstimateMessages(messages []Message) int {
 		}
 		texts = append(texts, estimateMessageText(msg))
 	}
-	return tokens.CountBlocks(texts, tokens.ModeEstimate)
+	return tokens.CountBlocksWith(tokenizer, texts, tokens.ModeEstimate)
 }
 
 // sendsToLLM reports whether a message reaches the provider at all.
@@ -630,12 +653,9 @@ func selectCut(messages []Message, keepRecent int) int {
 	return chosen
 }
 
-// fitCut chooses a suffix boundary whose estimated size fits target.
-//
-// It walks the preserved window down from keepRecent. The cut itself always
-// comes from selectCut, so a tool result can never begin the suffix and the
-// provider never receives an orphaned result.
-func fitCut(messages []Message, keepRecent, target int) int {
+// fitCutWith chooses a suffix boundary whose estimated size fits target under
+// tokenizer.
+func fitCutWith(tokenizer tokens.Tokenizer, messages []Message, keepRecent, target int) int {
 	if keepRecent < 1 {
 		keepRecent = 1
 	}
@@ -644,7 +664,7 @@ func fitCut(messages []Message, keepRecent, target int) int {
 		if cut <= 0 {
 			continue
 		}
-		if target <= 0 || EstimateMessages(messages[cut:]) <= target {
+		if target <= 0 || EstimateMessagesWith(tokenizer, messages[cut:]) <= target {
 			return cut
 		}
 	}
@@ -704,11 +724,12 @@ type PreservationCounts struct {
 	Verifications int `json:"verifications,omitempty"`
 	Completion    int `json:"completion,omitempty"`
 	OpenQuestions int `json:"open_questions,omitempty"`
+	Failures      int `json:"failures,omitempty"`
 }
 
 // Total reports the number of preserved state items.
 func (c PreservationCounts) Total() int {
-	return c.Constraints + c.Evidence + c.Changes + c.Verifications + c.Completion + c.OpenQuestions
+	return c.Constraints + c.Evidence + c.Changes + c.Verifications + c.Completion + c.OpenQuestions + c.Failures
 }
 
 // ContextProjection is the authoritative Tier-0 and Tier-1 context a state-first
@@ -1130,6 +1151,9 @@ type CompactOptions struct {
 	ContextBudgetTokens int
 	// Trigger records which pressure band caused this compaction.
 	Trigger Pressure
+	// Tokenizer counts conversation, summary, and truncation budgets. Nil
+	// preserves the heuristic fallback.
+	Tokenizer tokens.Tokenizer
 }
 
 // CompactionMetrics is the structured diagnostic record of one compaction.
@@ -1171,14 +1195,15 @@ func CompactWith(ctx context.Context, messages []Message, opts CompactOptions) (
 	if window <= 0 {
 		return CompactResult{}, ErrNoContextWindow
 	}
-	before := EstimateMessages(messages)
+	tokenizer := opts.Tokenizer
+	before := EstimateMessagesWith(tokenizer, messages)
 	target := resolveThresholdTokens(window, c)
 	if opts.ContextBudgetTokens > 0 && opts.ContextBudgetTokens < target {
 		target = opts.ContextBudgetTokens
 	}
 
 	trimmed, trimReport := TrimMessages(messages, c, opts.Recall)
-	if EstimateMessages(trimmed) > target {
+	if EstimateMessagesWith(tokenizer, trimmed) > target {
 		// Deduplication was not enough. Bound oversized tool payloads so the
 		// durable state and the recent decision survive inside the window; the
 		// full text stays addressable through the recall archive.
@@ -1214,13 +1239,13 @@ func CompactWith(ctx context.Context, messages []Message, opts CompactOptions) (
 				return result, err
 			}
 			projection.Digest = ProjectionDigest(projection)
-			out, retained, err := reconstruct(trimmed, projection, c, target, opts.Recall)
+			out, retained, err := reconstructWith(tokenizer, trimmed, projection, c, target, opts.Recall)
 			if err != nil {
 				result.Metrics.ValidationFailures++
 				result.Metrics.CompactionFailures++
 				return result, err
 			}
-			after := EstimateMessages(out)
+			after := EstimateMessagesWith(tokenizer, out)
 			if after >= before {
 				if NeedsCompaction(RequestMeasurement{Pressure: opts.Trigger}) {
 					// A triggered compaction that does not reduce would loop or
@@ -1263,7 +1288,7 @@ func CompactWith(ctx context.Context, messages []Message, opts CompactOptions) (
 	if opts.Summarize == nil {
 		return CompactResult{}, ErrNoSummarizer
 	}
-	compact, err := compactSummary(ctx, trimmed, c, window, opts.Summarize, opts.Recall, target)
+	compact, err := compactSummaryWith(tokenizer, ctx, trimmed, c, window, opts.Summarize, opts.Recall, target)
 	if err != nil {
 		result.Metrics.CompactionFailures++
 		return result, err
@@ -1433,6 +1458,12 @@ func singleLine(text string, limit int) string {
 }
 
 func reconstruct(messages []Message, projection ContextProjection, c Compaction, target int, recall *RecallStore) ([]Message, int, error) {
+	return reconstructWith(nil, messages, projection, c, target, recall)
+}
+
+// reconstructWith builds a context from durable state whose measured size uses
+// tokenizer.
+func reconstructWith(tokenizer tokens.Tokenizer, messages []Message, projection ContextProjection, c Compaction, target int, recall *RecallStore) ([]Message, int, error) {
 	header := projection.Render()
 	if handover := compactionHandover(messages); handover != "" {
 		header += "\n\n" + handover
@@ -1440,11 +1471,11 @@ func reconstruct(messages []Message, projection ContextProjection, c Compaction,
 	// The durable projection consumes budget before any recent message does.
 	// Reserve it explicitly instead of guessing a split, so the recent window
 	// is as large as the state leaves room for.
-	stateTokens := EstimateMessages([]Message{UserMessage{Text: header}})
+	stateTokens := EstimateMessagesWith(tokenizer, []Message{UserMessage{Text: header}})
 	suffixBudget := target - stateTokens
 	cut := -1
 	if suffixBudget > 0 {
-		cut = fitCut(messages, c.KeepRecent, suffixBudget)
+		cut = fitCutWith(tokenizer, messages, c.KeepRecent, suffixBudget)
 	}
 	if cut <= 0 {
 		// Nothing fits beside the durable projection; it is the whole context.
@@ -1496,6 +1527,11 @@ func archiveHistory(messages []Message, recall *RecallStore) string {
 
 // compactSummary is the original semantic compaction path.
 func compactSummary(ctx context.Context, messages []Message, c Compaction, window int, summarize SummarizeFunc, recall *RecallStore, fitTarget int) (CompactResult, error) {
+	return compactSummaryWith(nil, ctx, messages, c, window, summarize, recall, fitTarget)
+}
+
+// compactSummaryWith is compactSummary with tokenizer-aware sizing.
+func compactSummaryWith(tokenizer tokens.Tokenizer, ctx context.Context, messages []Message, c Compaction, window int, summarize SummarizeFunc, recall *RecallStore, fitTarget int) (CompactResult, error) {
 	if window <= 0 {
 		return CompactResult{}, ErrNoContextWindow
 	}
@@ -1507,8 +1543,8 @@ func compactSummary(ctx context.Context, messages []Message, c Compaction, windo
 	if cut <= 0 {
 		return CompactResult{}, ErrNothingToCompact
 	}
-	if fitTarget > 0 && EstimateMessages(messages[cut:]) > fitTarget-minSummaryTokens {
-		cut = fitCut(messages, c.KeepRecent, fitTarget-minSummaryTokens)
+	if fitTarget > 0 && EstimateMessagesWith(tokenizer, messages[cut:]) > fitTarget-minSummaryTokens {
+		cut = fitCutWith(tokenizer, messages, c.KeepRecent, fitTarget-minSummaryTokens)
 	}
 	if cut <= 0 && fitTarget > 0 {
 		// No recent suffix fits beside the summary. Preserve the whole
@@ -1518,7 +1554,7 @@ func compactSummary(ctx context.Context, messages []Message, c Compaction, windo
 	if cut <= 0 {
 		return CompactResult{}, ErrNothingToCompact
 	}
-	if fitTarget > 0 && EstimateMessages(messages[cut:]) > fitTarget-minSummaryTokens {
+	if fitTarget > 0 && EstimateMessagesWith(tokenizer, messages[cut:]) > fitTarget-minSummaryTokens {
 		// No suffix fits beside the summary. Preserve the whole conversation
 		// in the handover instead of sending a request that cannot fit or
 		// truncating the summary into uselessness. The durable state and the
@@ -1537,7 +1573,7 @@ func compactSummary(ctx context.Context, messages []Message, c Compaction, windo
 		return CompactResult{}, ErrEmptySummary
 	}
 
-	remaining := resolveThresholdTokens(window, c) - EstimateMessages(suffix)
+	remaining := resolveThresholdTokens(window, c) - EstimateMessagesWith(tokenizer, suffix)
 	if remaining < minSummaryTokens {
 		// A preserved suffix larger than the trigger leaves no nominal room
 		// for the summary. A one-token summary would erase the handover and
@@ -1545,7 +1581,7 @@ func compactSummary(ctx context.Context, messages []Message, c Compaction, windo
 		// and let the loop's post-compaction check report the real overflow.
 		remaining = minSummaryTokens
 	}
-	summary = tokens.TruncateToBudget(summary, remaining)
+	summary = tokens.TruncateToBudgetWith(tokenizer, summary, remaining)
 
 	header := "Summary of earlier conversation:\n\n" + summary
 	if handover := compactionHandover(prefix); handover != "" {
@@ -1567,8 +1603,8 @@ func compactSummary(ctx context.Context, messages []Message, c Compaction, windo
 		Summary:      summary,
 		Compacted:    len(prefix),
 		Retained:     len(suffix),
-		BeforeTokens: EstimateMessages(messages),
-		AfterTokens:  EstimateMessages(out),
+		BeforeTokens: EstimateMessagesWith(tokenizer, messages),
+		AfterTokens:  EstimateMessagesWith(tokenizer, out),
 		Mode:         ModeSummarized,
 	}
 	return result, nil

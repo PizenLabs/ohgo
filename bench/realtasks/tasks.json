@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "tasks": [
+    {
+      "id": "go-experience-demotion",
+      "class": "go-library",
+      "kind": "fix",
+      "prompt": "A promoted experience is not demoted when its prediction accuracy degrades. Add an auditable demotion rule evaluated where promotion is evaluated, record the transition, and verify with go test ./internal/experience/...",
+      "targets": [
+        "internal/experience/learn.go",
+        "internal/experience/model.go",
+        "internal/experience/store.go"
+      ],
+      "verify_command": ["go", "test", "./internal/experience/..."],
+      "defect_present": true,
+      "notes": "TASK-FIXES item 3: verified missing demotion trigger. The starting tree has a real defect, so a valid NEEDS_REVIEW is a true detection."
+    },
+    {
+      "id": "go-ledger-replay-audit",
+      "class": "go-library",
+      "kind": "verification",
+      "prompt": "Audit internal/continuity/ledger for replay idempotence across crashed appends, add a regression test if the invariant is not covered, and run the ledger package tests.",
+      "targets": [
+        "internal/continuity/ledger/ledger.go",
+        "internal/continuity/ledger/ledger_test.go"
+      ],
+      "verify_command": ["go", "test", "./internal/continuity/ledger/..."],
+      "defect_present": false,
+      "notes": "Real Go package task exercising existing source and tests; no known defect."
+    },
+    {
+      "id": "go-budget-external-admission",
+      "class": "go-library",
+      "kind": "verification",
+      "prompt": "Review the external byte admission path in internal/control/budget and verify that an over-limit request charges nothing; run the budget tests.",
+      "targets": [
+        "internal/control/budget/budget.go",
+        "internal/control/budget/external_test.go"
+      ],
+      "verify_command": ["go", "test", "./internal/control/budget/..."],
+      "defect_present": false,
+      "notes": "Real Go package task exercising existing source and tests; no known defect."
+    },
+    {
+      "id": "python-phase10-matrix-cli",
+      "class": "multi-language",
+      "kind": "verification",
+      "prompt": "Verify the real-model benchmark matrix CLI in bench/phase10 still loads its options without starting a matrix run.",
+      "targets": [
+        "bench/phase10/run.py",
+        "bench/phase10/postprocess.py",
+        "bench/phase10/summarize.py"
+      ],
+      "verify_command": ["python3", "bench/phase10/run.py", "--help"],
+      "infra": [
+        {
+          "kind": "command",
+          "name": "python3",
+          "description": "Python 3 runtime used by the Phase 10 matrix scripts."
+        }
+      ],
+      "defect_present": false,
+      "notes": "Multi-language task against real repository scripts; a missing interpreter is missing infrastructure, not a logic failure."
+    },
+    {
+      "id": "live-provider-benchmark-matrix",
+      "class": "missing-verification-infrastructure",
+      "kind": "verification",
+      "prompt": "Run the Phase 10 live benchmark matrix for one pinned local model and verify that the control/cognitive pair artifacts are comparable.",
+      "targets": [
+        "bench/phase10/run.py",
+        "bench/phase10/summarize.py"
+      ],
+      "verify_command": [
+        "python3",
+        "bench/phase10/run.py",
+        "--models",
+        "ollama/llama3.2:3b",
+        "--scenarios",
+        "A-pure-read",
+        "--out-dir",
+        "/tmp/ohgo-realtasks-live"
+      ],
+      "infra": [
+        {
+          "kind": "env",
+          "name": "OHGO_REALTASKS_LIVE",
+          "equals": "1",
+          "description": "Explicit opt-in for live provider/model runs; offline runs must never start a live matrix."
+        },
+        {
+          "kind": "command",
+          "name": "ollama",
+          "description": "Local model runtime required by the pinned live scenario."
+        }
+      ],
+      "defect_present": false,
+      "notes": "Class missing-verification-infrastructure: without the live opt-in and local model runtime this task is reported separately, never as a logic error."
+    }
+  ]
+}

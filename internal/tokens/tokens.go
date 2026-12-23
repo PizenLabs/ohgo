@@ -12,6 +12,7 @@ package tokens
 
 import (
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -82,6 +83,62 @@ func (t *HeuristicTokenizer) Exact() bool { return false }
 // DefaultTokenizer is the estimator used when none is configured.
 var DefaultTokenizer = NewHeuristicTokenizer()
 
+// fallbackTokenizer is the immutable fallback returned for an unregistered
+// encoding. It is separate from DefaultTokenizer so replacing the exported
+// default cannot turn an unknown encoding into an exact claim.
+var fallbackTokenizer Tokenizer = NewHeuristicTokenizer()
+
+var (
+	tokenizerMu sync.RWMutex
+	tokenizers  = map[string]Tokenizer{}
+)
+
+// TokenizerFor resolves a catalog encoding name to a registered tokenizer.
+//
+// An empty or unknown encoding returns the heuristic fallback with Exact
+// false. Only a tokenizer installed by a real encoder addon can report exact.
+func TokenizerFor(encoding string) Tokenizer {
+	key := strings.TrimSpace(encoding)
+	if key != "" {
+		tokenizerMu.RLock()
+		tokenizer := tokenizers[key]
+		tokenizerMu.RUnlock()
+		if tokenizer != nil {
+			return tokenizer
+		}
+	}
+	return fallbackTokenizer
+}
+
+// RegisterTokenizer installs the encoder for an encoding name and returns a
+// function that restores the previous registration.
+//
+// The restore function is idempotent and safe to defer from a test or an addon
+// shutdown. An empty encoding or nil tokenizer is ignored, so a malformed
+// catalog value cannot erase the fallback.
+func RegisterTokenizer(encoding string, tokenizer Tokenizer) func() {
+	key := strings.TrimSpace(encoding)
+	if key == "" || tokenizer == nil {
+		return func() {}
+	}
+	tokenizerMu.Lock()
+	previous, hadPrevious := tokenizers[key]
+	tokenizers[key] = tokenizer
+	tokenizerMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			tokenizerMu.Lock()
+			defer tokenizerMu.Unlock()
+			if hadPrevious {
+				tokenizers[key] = previous
+				return
+			}
+			delete(tokenizers, key)
+		})
+	}
+}
+
 // CountWith counts using tokenizer, falling back to the heuristic when nil.
 func CountWith(tokenizer Tokenizer, text string) int {
 	if tokenizer == nil {
@@ -97,13 +154,27 @@ func CountWith(tokenizer Tokenizer, text string) int {
 // until the provider rejects the request, which is the failure mode this
 // function exists to prevent.
 func CountBlocks(texts []string, mode Mode) int {
+	return CountBlocksWith(nil, texts, mode)
+}
+
+// CountBlocksWith counts a set of text blocks with tokenizer and adds wire
+// framing.
+//
+// A non-nil tokenizer counts every block, including framing-invisible text
+// such as tool schemas, even under ModeUpperBound. A nil tokenizer falls back
+// to Count with mode, preserving the legacy estimate.
+func CountBlocksWith(tokenizer Tokenizer, texts []string, mode Mode) int {
 	const (
 		perMessage = 4
 		perBlock   = 3
 	)
 	total := perMessage
 	for _, text := range texts {
-		total += perBlock + Count(text, mode)
+		count := Count(text, mode)
+		if tokenizer != nil {
+			count = tokenizer.Count(text)
+		}
+		total += perBlock + count
 	}
 	return total
 }
@@ -138,4 +209,55 @@ func TruncateToBudget(text string, budget int) string {
 		limit--
 	}
 	return strings.TrimSpace(text[:limit]) + "…"
+}
+
+// TruncateToBudgetWith cuts text so it fits a token budget measured by
+// tokenizer.
+//
+// A nil or heuristic tokenizer preserves TruncateToBudget's byte path. Any
+// other tokenizer binary-searches a rune-boundary prefix whose marked result
+// fits the budget, so an exact counter cannot leave an over-budget summary.
+func TruncateToBudgetWith(tokenizer Tokenizer, text string, budget int) string {
+	if budget <= 0 {
+		return ""
+	}
+	if tokenizer == nil {
+		return TruncateToBudget(text, budget)
+	}
+	if _, heuristic := tokenizer.(*HeuristicTokenizer); heuristic {
+		return TruncateToBudget(text, budget)
+	}
+	if tokenizer.Count(text) <= budget {
+		return text
+	}
+	if tokenizer.Count("…") > budget {
+		return ""
+	}
+	total := utf8.RuneCountInString(text)
+	lo, hi := 0, total
+	for lo < hi {
+		mid := lo + (hi-lo+1)/2
+		candidate := strings.TrimSpace(runePrefix(text, mid)) + "…"
+		if tokenizer.Count(candidate) <= budget {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return strings.TrimSpace(runePrefix(text, lo)) + "…"
+}
+
+// runePrefix returns the first count runes of text.
+func runePrefix(text string, count int) string {
+	if count <= 0 {
+		return ""
+	}
+	seen := 0
+	for index := range text {
+		if seen == count {
+			return text[:index]
+		}
+		seen++
+	}
+	return text
 }
