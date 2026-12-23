@@ -5,6 +5,8 @@ immutable.
 
 ## [Unreleased]
 
+## [v0.1.10] - 2026-12-23
+
 ### Added
 
 - Opt-in live repository A/B matrix test (`TestLiveRepositoryMatrix`): runs

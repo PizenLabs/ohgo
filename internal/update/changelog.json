@@ -2875,6 +2875,41 @@
           "description": "Only refused plans count toward its bound, and an accepted plan takes effect even when earlier refusals spent the window, so a run cannot hold an accepted ledger while repeatedly re-auditing the same claims until the no-progress breaker parks it."
         }
       ]
+    },
+    "v0.1.10": {
+      "title": "What's new in v0.1.10",
+      "changes": [
+        {
+          "id": "opt-in-live-repository-a-b-matrix-test-testliver",
+          "type": "added",
+          "title": "Opt-in live repository A/B matrix test (`TestLiveRepositoryMatrix`)",
+          "description": "runs paired `structure` on/off tasks over real checkouts and also verifies same-size/mtime snapshot freshness and post-edit compaction state."
+        },
+        {
+          "id": "provider-tool-call-metadata-now-round-trips-for",
+          "type": "added",
+          "title": "Provider tool-call metadata now round-trips for OpenAI-compatible gateways that attach signed",
+          "description": "function-call data (Gemini `thought_signature`), so a multi-turn tool conversation remains valid on replay."
+        },
+        {
+          "id": "check-reports-a-missing-or-non-executable-runner",
+          "type": "fixed",
+          "title": "`check` reports a missing or non-executable runner as `UNAVAILABLE` instead of a failing project",
+          "description": "check, and preserves the real non-zero exit code for commands that did run. Completion and evidence reporting keep unavailable verification infrastructure distinct from a failed build or test."
+        },
+        {
+          "id": "answer-grounding-no-longer-audits-anaphoric-refe",
+          "type": "fixed",
+          "title": "Answer grounding no longer audits anaphoric references (`it`, `such file`) as separate repository",
+          "description": "absence claims, deduplicates repeated missing-path read probes within a snapshot, ignores generated build artifacts (`out/`, `*.tsbuildinfo`) when checking absence contradictions, and stops treating terms supplied by the request or generic agent vocabulary as documentation-only attribution noise."
+        },
+        {
+          "id": "prepare-answer-advertises-its-claim-and-limitati",
+          "type": "fixed",
+          "title": "`prepare_answer` advertises its claim and limitation limits in the schema description, and broad",
+          "description": "repository prompts steer toward the offered `structure` inventory instead of reconstructing the project from shell listings."
+        }
+      ]
     }
   }
 }
