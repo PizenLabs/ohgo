@@ -410,11 +410,26 @@ func Specs(tools []Tool) []ai.ToolSpec {
 	return out
 }
 
+// ArgumentValidator is an optional seam for a tool whose parser gives a more
+// actionable error than generic JSON Schema validation.
+//
+// The schema stays machine-readable for the model, including numeric bounds.
+// ValidateArgs consults this validator first so an over-limit call still
+// reaches the tool's count-aware message instead of a generic branch summary.
+type ArgumentValidator interface {
+	ValidateArguments(args map[string]any) error
+}
+
 // ValidateArgs checks arguments against a tool's schema.
 //
 // A schema violation is converted into an error Result rather than aborting
 // the turn, so the model can correct its own arguments on the next turn.
 func ValidateArgs(tool Tool, args map[string]any) error {
+	if validator, ok := tool.(ArgumentValidator); ok {
+		if err := validator.ValidateArguments(args); err != nil {
+			return err
+		}
+	}
 	schema := tool.Parameters()
 	if schema == nil {
 		return nil

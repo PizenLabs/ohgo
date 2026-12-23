@@ -30,7 +30,7 @@ body:
     attributes:
       label: Version
       description: From `ohgo --version` or `git describe --tags --always --dirty`.
-      placeholder: "v0.1.10 (output of `ohgo version`)"
+      placeholder: "v0.1.11 (output of `ohgo version`)"
     validations:
       required: true
   - type: input

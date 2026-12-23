@@ -5,6 +5,20 @@ immutable.
 
 ## [Unreleased]
 
+## [v0.1.11] - 2026-12-23
+
+### Fixed
+
+- `prepare_answer` now advertises `maxItems` for claims (12) and limitations (6)
+  in its JSON Schema while keeping the parser's count-aware rejection, so a
+  model sees the bound before its first call instead of spending a retry.
+- `structure` now states the overview/selector contract in the tool
+  description and path/symbol schemas, and its correction tells the model not
+  to repeat the same invocation unchanged.
+- `structure` `tests` now reports the repository total when a page is cut
+  (`returned: 50`, `total: N`, `truncated: true`) instead of repeating the page
+  length as the total.
+
 ## [v0.1.10] - 2026-12-23
 
 ### Added

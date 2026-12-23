@@ -39,6 +39,7 @@ func NewPrepareAnswerTool() *PrepareAnswerTool {
 						map[string]any{
 							"type":     "array",
 							"minItems": 1,
+							"maxItems": agent.MaxAnswerPlanClaims,
 							"items": map[string]any{
 								"type":      "string",
 								"minLength": 1,
@@ -55,7 +56,8 @@ func NewPrepareAnswerTool() *PrepareAnswerTool {
 					"description": "Honest scope limits the answer will state, such as a source the run could not inspect. A limitation is not a claim. At most 6 limitations; each entry is one sentence-sized limitation under 600 characters. A JSON-encoded array string is accepted and decoded.",
 					"anyOf": []any{
 						map[string]any{
-							"type": "array",
+							"type":     "array",
+							"maxItems": agent.MaxAnswerPlanLimitations,
 							"items": map[string]any{
 								"type":      "string",
 								"minLength": 1,
@@ -76,6 +78,14 @@ func NewPrepareAnswerTool() *PrepareAnswerTool {
 	tool.SetActionClasses(agent.ActionPlan)
 	tool.SetExclusive(true)
 	return tool
+}
+
+// ValidateArguments routes the plan through its parser before generic schema
+// validation. The schema advertises maxItems for the model, while the parser
+// keeps ownership of the count-aware repair message.
+func (t *PrepareAnswerTool) ValidateArguments(args map[string]any) error {
+	_, err := agent.ParseAnswerPlan(args)
+	return err
 }
 
 // Execute implements agent.Tool.

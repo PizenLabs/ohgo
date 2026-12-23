@@ -128,6 +128,37 @@ func TestTargetedFilesViewParsesOnlySelectedPath(t *testing.T) {
 	}
 }
 
+// A paged tests view must report the repository total, not repeat the page
+// length. The real session rendered "returned: 50 / total: 50 / truncated:
+// true", so the reader could not tell how far the inventory was cut.
+func TestTestsViewReportsTotalPastLimit(t *testing.T) {
+	root := structureFixture(t, map[string]string{
+		"pkg/a_test.go": "package pkg\n\nimport \"testing\"\n\n" +
+			"func TestA(t *testing.T) {}\n" +
+			"func TestB(t *testing.T) {}\n" +
+			"func TestC(t *testing.T) {}\n",
+	})
+	tool := NewStructureTool(NewStructuralSource(root))
+	result := tool.Execute(testContext(), map[string]any{"view": "tests", "limit": 2})
+	if result.IsError {
+		t.Fatalf("tests: %s", result.Text)
+	}
+	for _, want := range []string{
+		"returned: 2",
+		"total: 3",
+		"truncated: true",
+	} {
+		if !strings.Contains(result.Text, want) {
+			t.Fatalf("tests view = %s\nmissing %q", result.Text, want)
+		}
+	}
+	details := structureDetails(t, result)
+	if details["total"] != 3 || details["returned"] != 2 || details["truncated"] != true {
+		t.Fatalf("details total/returned/truncated = %v/%v/%v, want 3/2/true",
+			details["total"], details["returned"], details["truncated"])
+	}
+}
+
 // A symbol test query has two lists. Counts must describe the list they
 // belong to; returned must never exceed the total it is compared with.
 func TestTestsViewSeparatesUniqueTestsFromAssociations(t *testing.T) {

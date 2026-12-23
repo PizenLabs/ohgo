@@ -38,6 +38,7 @@ func TestStructureSelectorRejectionIsCorrectable(t *testing.T) {
 	}
 	for _, want := range []string{
 		`view "files"`, `path "backend"`, "Valid views:", "nothing executed",
+		"do not repeat this invocation unchanged",
 	} {
 		if !strings.Contains(rejected.Text, want) {
 			t.Fatalf("correction missing %q:\n%s", want, rejected.Text)
@@ -91,5 +92,27 @@ func TestStructureInvocationCorrectionsUseTheRegisteredVocabulary(t *testing.T) 
 	}
 	if !semantic.Rejected() {
 		t.Fatal("unsupported activation was not marked request-level")
+	}
+}
+
+// The model must learn the selector/view contract before its first call: the
+// overview rejection itself is clear, but a model that passes path from the
+// schema's generic wording spends an avoidable retry repeating it.
+func TestStructureSchemaNamesSelectorViews(t *testing.T) {
+	tool := NewStructureTool(NewStructuralSource(structureFixture(t, map[string]string{
+		"main.go": "package main\n\nfunc main() {}\n",
+	})))
+	if !strings.Contains(tool.Description(), "overview (the default) takes no selector") {
+		t.Fatalf("tool description does not scope overview:\n%s", tool.Description())
+	}
+	raw := string(tool.Parameters().RawJSON())
+	for _, want := range []string{
+		"Valid only with views files, packages",
+		"overview (default), scope, languages",
+		"tests, relations, impact, or analysis views",
+	} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("structure schema missing %q:\n%s", want, raw)
+		}
 	}
 }
