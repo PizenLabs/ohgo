@@ -69,3 +69,20 @@ func TestPrepareAnswerOversizeClaimReachesTheParser(t *testing.T) {
 		t.Fatalf("count overflow error = %q", result.Text)
 	}
 }
+
+// The schema must tell the model the claim and limitation bounds before the
+// first call. The parser keeps ownership of the rejection so the error can name
+// the count; a schema-level maxItems error was the unactionable dispatch
+// failure the oversize test above guards against.
+func TestPrepareAnswerSchemaAdvertisesBounds(t *testing.T) {
+	tool := NewPrepareAnswerTool()
+	raw := string(tool.Parameters().RawJSON())
+	for _, want := range []string{
+		"At most 12 claims", "under 600 characters",
+		"At most 6 limitations",
+	} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("schema description missing %q:\n%s", want, raw)
+		}
+	}
+}

@@ -42,6 +42,29 @@ func TestClassifyPath(t *testing.T) {
 
 // The manifest language mapping is shared with the cognition provenance layer
 // so a manifest is classified and interpreted by one owner.
+func TestBuildArtifactPathClassification(t *testing.T) {
+	artifacts := []string{
+		"out/proxy.html", "out/proxy.js", "dist/proxy.js", "build/app.js",
+		"tsconfig.tsbuildinfo", "web/tsconfig.tsbuildinfo",
+		"node_modules/pkg/proxy.js", "coverage/index.html",
+		"app/__pycache__/proxy.cpython-311.pyc", ".next/server/proxy.js",
+	}
+	for _, path := range artifacts {
+		if !IsBuildArtifactPath(path) {
+			t.Errorf("IsBuildArtifactPath(%q) = false, want generated artifact", path)
+		}
+	}
+	source := []string{
+		"src/proxy.go", "app/proxy.tsx", "internal/agent/outbox.go",
+		"docs/out.md", "README.md", "",
+	}
+	for _, path := range source {
+		if IsBuildArtifactPath(path) {
+			t.Errorf("IsBuildArtifactPath(%q) = true, want authored content", path)
+		}
+	}
+}
+
 func TestManifestLanguage(t *testing.T) {
 	cases := map[string]string{
 		"backend/go.mod":   "go",

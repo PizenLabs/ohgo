@@ -33,6 +33,10 @@ Guidelines:
   it applies, and they apply the shared repository ignore scope and name
   excluded paths; a raw shell command does not. In particular, do not run
   text or path search through a shell.
+- For whole-repository survey, architecture, documentation drift, or impact
+  questions, start with the structure inventory when it is offered instead of
+  reconstructing the project from shell listings. Its views name their own
+  completeness and coverage limits; keep zero counts scoped to what it proved.
 - For relational questions — call chains, callers or callees, dependency and
   impact analysis, test impact, interface implementations, and architecture
   flow — start with the offered relational investigation capability. It

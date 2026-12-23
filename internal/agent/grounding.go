@@ -626,11 +626,31 @@ func claimSubjectIsAdjectival(value string) bool {
 	return true
 }
 
+// claimSubjectIsAnaphoric reports whether a negative match is a pronoun or
+// demonstrative phrase that refers to a previously named coordinate. "It does
+// not exist" after naming src/proxy.go is not a second absence claim about a
+// subject called "it"; auditing the pronoun separately would refuse an answer
+// for a word that carries no repository coordinate.
+func claimSubjectIsAnaphoric(value string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(value))
+	normalized = strings.Trim(normalized, "`'\"()[].,;:!?")
+	if normalized == "" {
+		return true
+	}
+	switch normalized {
+	case "it", "this", "that", "they", "them", "these", "those",
+		"he", "she", "we", "you", "one":
+		return true
+	}
+	return strings.HasPrefix(normalized, "such ")
+}
+
 func negativeClaims(answer string) []negativeClaim {
 	var out []negativeClaim
 	add := func(value string, global bool, start, end int) {
 		value = cleanClaimSubject(value)
-		if value == "" || claimSubjectIsEvidenceGap(value) || claimSubjectIsAdjectival(value) {
+		if value == "" || claimSubjectIsEvidenceGap(value) || claimSubjectIsAdjectival(value) ||
+			claimSubjectIsAnaphoric(value) {
 			return
 		}
 		for _, existing := range out {
@@ -2070,7 +2090,16 @@ func collectGroundingCoverage(turns []Turn) groundingCoverage {
 				!strings.Contains(text, "timed out") &&
 				!strings.Contains(text, "excluded by .gitignore")
 			if details, ok := outcome.Result.Details.(map[string]any); ok {
-				coverage.observedPaths = append(coverage.observedPaths, detailStringList(details, "paths")...)
+				for _, observed := range detailStringList(details, "paths") {
+					// A generated build, dependency, or cache artifact is not
+					// authored project content: a match under out/ or a
+					// *.tsbuildinfo file must not refute an absence claim
+					// about the repository's source.
+					if IsBuildArtifactPath(observed) {
+						continue
+					}
+					coverage.observedPaths = append(coverage.observedPaths, observed)
+				}
 			}
 			switch outcome.ToolName {
 			case "read":

@@ -122,6 +122,53 @@ func TestObservationReuseIsInvalidatedByAChange(t *testing.T) {
 	}
 }
 
+// A repeated probe of a path that does not exist is answered from the current
+// snapshot's recorded absence instead of executing the read again. A workspace
+// change invalidates the snapshot, so the same probe is allowed after it.
+func TestMissingPathObservationIsReusedUntilMutation(t *testing.T) {
+	read := newScriptedTool("read", `stat "missing.go": no such file or directory`)
+	read.result = Result{
+		Text:            `stat "missing.go": no such file or directory`,
+		IsError:         true,
+		ObservedAbsence: true,
+	}
+	edit := newScriptedTool("edit", "updated")
+	edit.result = Result{Text: "updated", Mutates: true}
+	streamFn, _ := scriptedStream(
+		reuseCallMessage(ai.ToolCall{ID: "read-1", Name: "read", Arguments: map[string]any{"value": "missing.go"}}),
+		reuseCallMessage(ai.ToolCall{ID: "read-2", Name: "read", Arguments: map[string]any{"value": "missing.go"}}),
+		reuseCallMessage(ai.ToolCall{ID: "edit-1", Name: "edit", Arguments: map[string]any{"value": "missing.go"}}),
+		reuseCallMessage(ai.ToolCall{ID: "read-3", Name: "read", Arguments: map[string]any{"value": "missing.go"}}),
+		reuseAnswerMessage("done"),
+	)
+	loop, err := New(Config{Model: catalog.MustResolve("anthropic/claude-sonnet-4-5"), Stream: streamFn, Tools: []Tool{read, edit}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "inspect"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := len(read.invoked()); got != 2 {
+		t.Fatalf("read invocations = %d, want the same-snapshot absence reused and the post-edit probe executed", got)
+	}
+	reused := 0
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			if outcome.ToolName != "read" || !outcome.Result.Reused {
+				continue
+			}
+			reused++
+			if !outcome.Result.IsError || !outcome.Result.ObservedAbsence {
+				t.Fatalf("reused absence lost its observation class: %+v", outcome.Result)
+			}
+		}
+	}
+	if reused != 1 {
+		t.Fatalf("reused absence results = %d, want exactly the duplicate probe reused", reused)
+	}
+}
+
 // A duplicate inside one batch is not answered from a sibling's result: each
 // call keeps its own outcome and the concurrency contract is unchanged.
 func TestSameBatchObservationIsNotReused(t *testing.T) {

@@ -46,6 +46,50 @@ func TestNegativeClaimIsContradictedByAnObservedPath(t *testing.T) {
 	}
 }
 
+// A build artifact match under out/ or a TypeScript build-info file is not
+// project source. It must not refute an absence claim about the repository's
+// authored files, while an actual source match still contradicts the claim.
+func TestBuildArtifactMatchDoesNotContradictAbsence(t *testing.T) {
+	artifactTurns := []Turn{{Results: []ToolOutcome{{
+		CallID: "ls-1", ToolName: "ls", Args: map[string]any{"path": "."},
+		Result: Result{
+			Text: "out\n  proxy.html\ntsconfig.tsbuildinfo\nREADME.md\n",
+			Details: map[string]any{
+				"path": ".", "entries": 3,
+				"paths": []string{"out/proxy.html", "tsconfig.tsbuildinfo", "README.md"},
+			},
+		},
+	}}}}
+	answer := "There is no proxy file anywhere in the repository."
+	assessment := AssessGrounding(claimContractFor("analyze what this project is about"), artifactTurns, answer)
+	for _, issue := range assessment.Issues {
+		if strings.Contains(issue.Detail, "out/proxy.html") ||
+			strings.Contains(issue.Detail, "tsconfig.tsbuildinfo") {
+			t.Fatalf("build artifact contradicted an authored-file absence: %+v", issue)
+		}
+	}
+
+	sourceTurns := []Turn{{Results: []ToolOutcome{{
+		CallID: "ls-2", ToolName: "ls", Args: map[string]any{"path": "src"},
+		Result: Result{
+			Text: "src\n  proxy.go\n",
+			Details: map[string]any{
+				"path": "src", "entries": 1, "paths": []string{"src/proxy.go"},
+			},
+		},
+	}}}}
+	assessment = AssessGrounding(claimContractFor("analyze what this project is about"), sourceTurns, answer)
+	found := false
+	for _, issue := range assessment.Issues {
+		if issue.Code == "unsupported_negative_conclusion" && strings.Contains(issue.Detail, "src/proxy.go") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("a real source match did not contradict the absence: %+v", assessment.Issues)
+	}
+}
+
 // A claim the run cannot refute keeps the coverage wording: the audit must not
 // invent an observation to make its message stronger.
 func TestNegativeClaimWithoutContradictionKeepsCoverageWording(t *testing.T) {
@@ -197,6 +241,29 @@ func TestSupportedCommandDiscoveryIsNotARepositoryAbsence(t *testing.T) {
 	claims := negativeClaims("There are no supported tests in this project.")
 	if len(claims) == 0 {
 		t.Fatal("repository-wide test absence was swallowed by the discovery exemption")
+	}
+}
+
+// An anaphoric reference to a previously named absent coordinate is not a
+// second absence claim. Auditing "it" or "such file" separately refused an
+// answer that already named the concrete path.
+func TestAnaphoricNegativeSubjectIsNotAuditedSeparately(t *testing.T) {
+	answer := "src/proxy.go does not exist in this repository. It is not present, and there is no such file to inspect."
+	var subjects []string
+	for _, claim := range negativeClaims(answer) {
+		subjects = append(subjects, claim.Subject)
+	}
+	foundTarget := false
+	for _, subject := range subjects {
+		if subject == "it" || strings.HasPrefix(subject, "such ") {
+			t.Fatalf("anaphoric reference became an absence subject: %v", subjects)
+		}
+		if subject == "src/proxy.go" {
+			foundTarget = true
+		}
+	}
+	if !foundTarget {
+		t.Fatalf("the concrete absent target was dropped: %v", subjects)
 	}
 }
 

@@ -159,6 +159,19 @@ func TestVerificationGuidanceIsGroundedInProjectConfiguration(t *testing.T) {
 	}
 }
 
+func TestStructureGuidanceNamesInventoryAndCoverageLimits(t *testing.T) {
+	lower := strings.Join(strings.Fields(strings.ToLower(Identity)), " ")
+	for _, want := range []string{
+		"whole-repository survey",
+		"structure inventory",
+		"completeness and coverage limits",
+	} {
+		if !strings.Contains(lower, want) {
+			t.Errorf("identity lost structure inventory guidance (%q):\n%s", want, Identity)
+		}
+	}
+}
+
 // TestProposalDecisionRendersHumanProvenance proves a recorded decision
 // reaches the model as control-plane-authored text: the human's choice, the
 // question it answered, and its provenance, never bare wording the model could

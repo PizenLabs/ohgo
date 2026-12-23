@@ -340,6 +340,7 @@ var genericClaimTerms = map[string]bool{
 	// specific documented claim; flagging them turns an ordinary storefront
 	// description into a provenance review.
 	"customer": true, "customers": true, "color": true, "colors": true,
+	"agent": true, "assistant": true, "assistants": true,
 	"colour": true, "colours": true, "document": true, "documents": true,
 	"account": true, "accounts": true, "address": true, "addresses": true,
 	"admin": true, "product": true, "products": true, "order": true,

@@ -978,6 +978,88 @@ func TestAppliedGuidanceIsScoredAgainstTheNextOutcome(t *testing.T) {
 	}
 }
 
+// Prediction retirement is hysteretic: a noisy miss does not retire guidance
+// while held predictions dominate. Only a shifted run whose misses exceed
+// twice the held predictions retires it, with an auditable reason.
+func TestPredictionRetirementRequiresShiftedMissesBeyondHysteresis(t *testing.T) {
+	shape := testShape()
+	repeat := testObs(shape, []agent.Turn{
+		turn(readCall("1", "src/main.go")),
+		turn(readCall("2", "src/main.go")),
+	}, OutcomeCompleted)
+	engine := newEngine(Config{ProjectID: "project-a", TaskID: "task-a", AutoPromote: true, MinObservations: 2})
+	for i := range 2 {
+		if _, err := engine.Observe(repeat); err != nil {
+			t.Fatalf("Observe %d: %v", i, err)
+		}
+	}
+	var recordID string
+	for _, record := range engine.List("") {
+		if record.Kind == CandidateDuplicateWarning && record.Status.Active() {
+			recordID = record.ID
+		}
+	}
+	if recordID == "" {
+		t.Fatal("no active duplicate warning to score")
+	}
+	advise := func() {
+		t.Helper()
+		if advice := engine.Advise(cognition.AdviceRequest{
+			TaskID:   "task-a",
+			Shape:    shape,
+			Evidence: cognition.NewEvidenceState(),
+			Turns:    repeat.Turns,
+		}); len(advice.Matched) == 0 {
+			t.Fatal("active duplicate warning did not match before observation")
+		}
+	}
+	clean := testObs(shape, []agent.Turn{turn(readCall("3", "src/parser.go"))}, OutcomeCompleted)
+	for range 2 {
+		advise()
+		if _, err := engine.Observe(clean); err != nil {
+			t.Fatalf("clean Observe: %v", err)
+		}
+	}
+	missTurns := append(append([]agent.Turn(nil), repeat.Turns...),
+		turn(readCall("3", "src/main.go")),
+		turn(readCall("4", "src/main.go")))
+	miss := testObs(shape, missTurns, OutcomeCompleted)
+	// Four misses against two hits: misses do not yet exceed twice the held
+	// predictions, so noisy outcomes must not retire the record.
+	for range 4 {
+		advise()
+		if _, err := engine.Observe(miss); err != nil {
+			t.Fatalf("miss Observe: %v", err)
+		}
+	}
+	summary := findSummary(engine.List(""), recordID)
+	if summary == nil || !summary.Status.Active() {
+		t.Fatalf("noisy run retired guidance too early: %+v", summary)
+	}
+	// The shifted run crosses the threshold on the fifth miss (5 > 2*2).
+	advise()
+	if _, err := engine.Observe(miss); err != nil {
+		t.Fatalf("shifted miss Observe: %v", err)
+	}
+	summary = findSummary(engine.List(""), recordID)
+	if summary == nil || summary.Status.Active() {
+		t.Fatalf("shifted run did not retire guidance: %+v", summary)
+	}
+	explanation, ok := engine.Explain(recordID)
+	if !ok {
+		t.Fatal("retired record is not explainable")
+	}
+	audited := false
+	for _, transition := range explanation.Record.Candidate.Transitions {
+		if transition.To == StatusRetired && strings.TrimSpace(transition.Reason) != "" {
+			audited = true
+		}
+	}
+	if !audited {
+		t.Fatalf("retirement was not audited: %+v", explanation.Record.Candidate.Transitions)
+	}
+}
+
 func findSummary(summaries []Summary, id string) *Summary {
 	for i := range summaries {
 		if summaries[i].ID == id {

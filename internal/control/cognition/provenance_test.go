@@ -1053,3 +1053,45 @@ func TestCamelCaseSourceIdentifierCorroboratesDocumentedDependency(t *testing.T)
 		t.Fatalf("an answer grounded in the observed source was rejected: %s", assessment.Reason())
 	}
 }
+
+// Terms the user supplied in the objective are part of the question, not an
+// undocumented implementation claim discovered from the README. Repeating
+// buildTools or agents in the answer must not force an attribution, while a
+// genuinely documentation-only technology (PostgreSQL) still does.
+func TestRequestedTermsAreNotDocumentationOnly(t *testing.T) {
+	shape := BuildShape(contract.IntentContract{
+		Objective: "analyze what this project is about, including buildTools and Agents",
+		Kind:      contract.ObjectiveInformational,
+	}, ShapeParams{Authority: "ask", Facts: RepositoryFacts{Go: true}})
+	state := NewEvidenceState()
+	observeReads(state, shape,
+		readEvidenceForTest("read-1", "README.md",
+			"The project provides buildTools for Agents and uses PostgreSQL."),
+		readEvidenceForTest("read-2", "main.go", "package main"),
+	)
+	summary := state.Provenance(shape)
+	for _, term := range summary.DocumentationTerms {
+		if term == "buildtools" || term == "agents" {
+			t.Fatalf("a term from the user's objective stayed documentation-only: %+v", summary.DocumentationTerms)
+		}
+	}
+	found := false
+	for _, term := range summary.DocumentationTerms {
+		if term == "postgresql" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("a genuine documentation-only term was cleared: %+v", summary.DocumentationTerms)
+	}
+	if assessment := agent.AssessAnswerProvenance(contract.IntentContract{
+		Objective: shape.Objective, Kind: contract.ObjectiveInformational,
+	}, "The project provides buildTools for Agents.", summary); !assessment.Pass() {
+		t.Fatalf("an answer using the request's own terms was rejected: %s", assessment.Reason())
+	}
+	if assessment := agent.AssessAnswerProvenance(contract.IntentContract{
+		Objective: shape.Objective, Kind: contract.ObjectiveInformational,
+	}, "The project uses PostgreSQL.", summary); assessment.Pass() {
+		t.Fatal("an unattributed documentation-only technology was accepted")
+	}
+}

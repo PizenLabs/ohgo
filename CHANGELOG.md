@@ -5,6 +5,32 @@ immutable.
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in live repository A/B matrix test (`TestLiveRepositoryMatrix`): runs
+  paired `structure` on/off tasks over real checkouts and also verifies
+  same-size/mtime snapshot freshness and post-edit compaction state.
+- Provider tool-call metadata now round-trips for OpenAI-compatible gateways
+  that attach signed function-call data (Gemini `thought_signature`), so a
+  multi-turn tool conversation remains valid on replay.
+
+### Fixed
+
+- `check` reports a missing or non-executable runner as `UNAVAILABLE` instead of
+  a failing project check, and preserves the real non-zero exit code for
+  commands that did run. Completion and evidence reporting keep unavailable
+  verification infrastructure distinct from a failed build or test.
+- Answer grounding no longer audits anaphoric references (`it`, `such file`) as
+  separate repository absence claims, deduplicates repeated missing-path read
+  probes within a snapshot, ignores generated build artifacts (`out/`,
+  `*.tsbuildinfo`) when checking absence contradictions, and stops treating
+  terms supplied by the request or generic agent vocabulary as documentation-only
+  attribution noise.
+- `prepare_answer` advertises its claim and limitation limits in the schema
+  description, and broad repository prompts steer toward the offered
+  `structure` inventory instead of reconstructing the project from shell
+  listings.
+
 ## [v0.1.9] - 2026-12-23
 
 ### Added
