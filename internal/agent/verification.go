@@ -383,9 +383,17 @@ func CheckCovers(provided, required contract.VerificationCheck) bool {
 }
 
 // Covers reports whether this check covered the required directory.
+//
+// A wildcard requirement asks for repository-level evidence. An unscoped
+// check (a live browser/HTTP observation or a non-Go check) declares no
+// narrower package scope, so it cannot contradict the wildcard and covers it.
+// It still never covers an explicit package directory.
 func (v *VerificationEvidence) Covers(required string) bool {
 	if v == nil {
 		return false
+	}
+	if required == "*" && len(v.Scopes) == 0 {
+		return true
 	}
 	for _, scope := range v.Scopes {
 		if scope.Covers(required) {
