@@ -35,6 +35,8 @@ const (
 	DefaultLiveBrowserTTL        = 10 * time.Minute
 	MaxLiveBrowserTTL            = 30 * time.Minute
 	liveBrowserMaxScreenshot     = 8 << 20
+	liveBrowserLivenessInterval  = time.Second
+	liveBrowserLivenessTimeout   = 750 * time.Millisecond
 )
 
 // LiveBrowserConfig bounds one live browser tool instance. It is separate
@@ -142,6 +144,9 @@ type liveSession struct {
 	url    string
 	headed bool
 	pid    int
+	// watchStop closes when the session is torn down so its liveness monitor
+	// exits even if a probe is in flight.
+	watchStop chan struct{}
 }
 
 // liveProvider owns browser mechanism only: process lifecycle, CDP calls,
@@ -152,6 +157,15 @@ type liveProvider struct {
 	allowed map[string]bool
 	mu      sync.Mutex
 	session *liveSession
+
+	// watchInterval and probeTarget are the liveness monitor's clock and
+	// network seams. newLiveProvider sets the production defaults; tests
+	// replace them to exercise retirement without waiting a full second.
+	watchInterval time.Duration
+	probeTarget   func(context.Context, string) bool
+	// onSessionClosed tells the presentation layer that the monitor retired
+	// a session without a tool call. It runs outside mu.
+	onSessionClosed func()
 }
 
 // newLiveProvider builds a provider. The browser launches lazily on first
@@ -159,7 +173,12 @@ type liveProvider struct {
 // once because confinement runs after every navigation.
 func newLiveProvider(cfg LiveBrowserConfig) *liveProvider {
 	cfg = cfg.normalized()
-	return &liveProvider{cfg: cfg, allowed: stringSet(cfg.AllowedHosts)}
+	return &liveProvider{
+		cfg:           cfg,
+		allowed:       stringSet(cfg.AllowedHosts),
+		watchInterval: liveBrowserLivenessInterval,
+		probeTarget:   probeLiveTarget,
+	}
 }
 
 // open navigates the persistent session to rawURL, launching the browser
@@ -194,7 +213,12 @@ func (p *liveProvider) open(ctx context.Context, rawURL string) (livePageFacts, 
 	}
 	s.url = target.String()
 	s.lastUsed = time.Now()
-	return p.factsLocked(opCtx, s, nil)
+	facts, fault := p.factsLocked(opCtx, s, nil)
+	if fault != nil {
+		return livePageFacts{}, fault
+	}
+	p.startWatchLocked(s)
+	return facts, nil
 }
 
 // observe returns current page facts. It never launches a browser: without
@@ -325,6 +349,10 @@ func (p *liveProvider) closeLocked() {
 	}
 	s := p.session
 	p.session = nil
+	if s.watchStop != nil {
+		close(s.watchStop)
+		s.watchStop = nil
+	}
 	if s.opCancel != nil {
 		s.opCancel()
 	}
@@ -332,6 +360,116 @@ func (p *liveProvider) closeLocked() {
 	s.browser.kill()
 	s.cancel()
 	_ = os.RemoveAll(s.dir)
+}
+
+// startWatchLocked installs the session's liveness monitor. It is the only
+// path that retires a session while the model is idle: the browser can exit,
+// the idle TTL can lapse, or the target server can stop listening after the
+// last tool call published an active session.
+func (p *liveProvider) startWatchLocked(s *liveSession) {
+	if s.watchStop != nil {
+		return
+	}
+	stop := make(chan struct{})
+	s.watchStop = stop
+	go p.watchSession(s, stop)
+}
+
+func (p *liveProvider) watchSession(s *liveSession, stop <-chan struct{}) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-stop:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	interval := p.watchInterval
+	if interval <= 0 {
+		interval = liveBrowserLivenessInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-s.browser.exited:
+			p.retireSession(s, "", time.Time{}, true)
+			return
+		case <-ticker.C:
+			p.mu.Lock()
+			if p.session != s {
+				p.mu.Unlock()
+				return
+			}
+			expired := p.sessionExpired(s)
+			target := s.url
+			lastUsed := s.lastUsed
+			p.mu.Unlock()
+			if expired {
+				p.retireSession(s, "", time.Time{}, true)
+				return
+			}
+			if target == "" || p.probeTarget == nil || p.probeTarget(ctx, target) {
+				continue
+			}
+			// A probe runs outside mu while operations can navigate or
+			// refresh the session; only retire the exact state probed.
+			if p.retireSession(s, target, lastUsed, false) {
+				return
+			}
+		}
+	}
+}
+
+// retireSession drops s when it is still the session the monitor observed.
+// expectedTarget and lastUsed let a failed probe that raced with an operation
+// decline to kill a session that moved or was refreshed.
+func (p *liveProvider) retireSession(s *liveSession, expectedTarget string, lastUsed time.Time, force bool) bool {
+	p.mu.Lock()
+	if p.session != s {
+		p.mu.Unlock()
+		return false
+	}
+	if !force && (s.url != expectedTarget || !s.lastUsed.Equal(lastUsed)) {
+		p.mu.Unlock()
+		return false
+	}
+	p.closeLocked()
+	notify := p.onSessionClosed
+	p.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
+	return true
+}
+
+// probeLiveTarget reports whether the server named by the session URL still
+// accepts TCP connections. It is a liveness check, not a fetch: a listening
+// socket separates "there is still a server" from a stale footer row.
+func probeLiveTarget(ctx context.Context, rawURL string) bool {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Hostname() == "" {
+		return false
+	}
+	port := parsed.Port()
+	if port == "" {
+		if parsed.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, liveBrowserLivenessTimeout)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(parsed.Hostname(), port))
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
 }
 
 // setHeaded selects the launch mode for the next session. A live session

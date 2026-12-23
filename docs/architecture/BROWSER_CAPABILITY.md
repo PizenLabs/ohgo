@@ -193,7 +193,11 @@ stay headless). The provider now shares one launcher with `verify`, but only
 the live session may omit `--headless`.
 
 The tool publishes `LiveBrowserSession{Active, URL, Headed, PID}` after every
-operation; the TUI renders it as one footer item and offers `/browser`. That
+operation and whenever its liveness monitor retires an idle session: the
+browser process exited, the idle TTL lapsed, or the target server stopped
+accepting connections. The TUI renders an active session as one footer item
+and offers `/browser`; a stopped target server therefore hides a stale
+`BROWSER ● LIVE host:port` row without waiting for another tool call. That
 command calls `FocusWindow`, which activates the application bundle containing
 the launched binary (`open -a` on macOS; no Automation permission is needed).
 A binary outside a bundle reports that focus is unavailable; on a non-macOS
@@ -343,9 +347,10 @@ browser pays only the tool description.
    values, an act's changed fields ("no observable change" when identical),
    and ignores another tool's Details.
 10. Human visibility: `SetSessionObserver` publishes an active URL on open
-    and inactive on close; the footer shows `BROWSER ● LIVE host` plus
-    `/browser`; a headless session is labelled and `/browser` refuses to
-    claim a window.
+    and inactive on close or when the idle liveness monitor retires the
+    session (browser exit, TTL expiry, stopped target server); the footer
+    shows `BROWSER ● LIVE host` plus `/browser`; a headless session is
+    labelled and `/browser` refuses to claim a window.
 11. Interaction evidence: an assert after an act targets modality
     `interaction`, an assert on a freshly opened page targets `state`, and
     `AssessBehavior` rejects a geometry-only proof for `ObserveInteraction`.
@@ -406,7 +411,7 @@ PNGs; screen capture was unavailable in this environment).
 | Recovery diagnosis | PASS | `TestLiveBrowserRepeatedAssertNamesTheStreak`: empty-text hypothesis named, identical repeat counted (`repeat=2`, "identical failure #2"), and an `act` resets the streak so the next failure is not reported as a repeat. |
 | Visual evidence boundary | PASS | `TestLiveBrowserCaptureProducesPNG` pins `pixels_inspected: false` and the "not inspected" text; a capture is never presented as a visual verdict. |
 | Evidence display | PASS | `TestBrowserEvidenceCardShowsObservedState` (assert observed/expected/repeat/verdict render), `TestBrowserEvidenceCardNamesTheTransition` (act delta and "no observable change"), `TestBrowserEvidenceIgnoresForeignTools` (projection gated by tool name), `TestBrowserCaptureCardStatesPixelsWereNotInspected`. |
-| Human visibility | PASS | `TestLiveBrowserPublishesSessionVisibility` (open publishes the real URL, close clears it), `TestLiveBrowserSessionIsVisibleInStatus` (`BROWSER ● LIVE host` + `/browser view`), `TestHeadlessBrowserSessionIsLabelled`, `TestBrowserCommandFocusesOnlyAHeadedSession` (focus only a headed session), `TestMacAppBundleResolution`. A real macOS probe launched headed Chrome (command line had no `--headless`), ran open→act→assert, and `FocusWindow` activated the app bundle. |
+| Human visibility | PASS | `TestLiveBrowserPublishesSessionVisibility` (open publishes the real URL, close clears it), `TestLiveBrowserSessionRetiresWhenTargetStops` (stopped target server hides the footer without another tool call), `TestProbeLiveTargetDetectsStoppedServer`, `TestLiveBrowserSessionIsVisibleInStatus` (`BROWSER ● LIVE host` + `/browser view`), `TestHeadlessBrowserSessionIsLabelled`, `TestBrowserCommandFocusesOnlyAHeadedSession` (focus only a headed session), `TestMacAppBundleResolution`. A real macOS probe launched headed Chrome (command line had no `--headless`), ran open→act→assert, and `FocusWindow` activated the app bundle. |
 | Live acceptance | MIXED | Direct interaction task in a real TUI with a real model: `BROWSER ● LIVE 127.0.0.1:8765` + `/browser view`, `browser window focused`, headed Chrome (no `--headless`), open→observe→act→observe→`ASSERT PASS`, `INTERACTION_VERIFIED` card, truthful answer. The full redesign acceptance is **BLOCKED**: run 1 hit `PROVIDER_REQUEST_FAILED` before acting; run 2 timed out mid-implementation. Neither model chose `browser_live` for the redesign, which is model judgment (category B), not a capability or orchestration defect. |
 | Interaction evidence | PASS | `TestLiveBrowserVerifiesStateTransition` (act→assert targets `interaction`), `TestLiveBrowserAssertBeforeActIsRenderingState` (open→assert targets `state`), `TestInteractionRequirementRejectsRenderingOnlyProof` (geometry cannot satisfy `ObserveInteraction`), `TestBuildIntentContractRequiresInteractionObservation` (the request attaches it). |
 | Progress and scope | PASS | `TestBrowserObservationIsNovelEvidence`, `TestBrowserInteractionProgressClassifiesOutcomes`, `TestRemovedTransientHelperIsNotADurableMutation`, `TestBuildIntentContractDoesNotTreatAcronymCompoundsAsPaths`. |
