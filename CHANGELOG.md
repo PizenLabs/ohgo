@@ -5,6 +5,27 @@ immutable.
 
 ## [Unreleased]
 
+### Fixed
+
+- `verify` now falls back to the default viewport when a browser check names
+  `viewports` without a paired geometry, motion, measure, or appearance
+  assertion, instead of rejecting the whole plan before any check runs. The
+  check result carries a structured note so the narrowed plan is visible in
+  rendered output and evidence details.
+- `browser_live` `open` and `observe` results carry behavioral verification
+  evidence for the observed page, so an answer reporting the observed title or
+  rendered content is no longer withdrawn as unverified. The existing
+  positional mutation boundary and journal `SourceHash` receipt invalidate the
+  observation after a later edit.
+- The answer audit no longer reads a file-list bullet or a preview command
+  instruction as an observed runtime or motion claim, and rejects explicit
+  observations of change or paraphrased motion (visible ticking counters,
+  animation on scroll, observation during an animation) unless a motion sample
+  supports them.
+- `check` discovery wording is scoped to the scanned workspace, and a
+  discovery result with a qualifier ("no supported project test ... command")
+  stays a runtime limitation rather than a repository absence claim.
+
 ## [v0.1.11] - 2026-12-23
 
 ### Fixed
