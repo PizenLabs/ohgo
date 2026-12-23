@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"regexp"
 	"sort"
 	"strings"
@@ -124,9 +125,11 @@ func planStringList(value any, name string, limit int, maxBytes int) ([]string, 
 		// entries are still the model's claims, and the per-entry bounds
 		// below remain the authority. A non-array string is one claim.
 		if strings.HasPrefix(text, "[") {
-			if err := json.Unmarshal([]byte(text), &raw); err != nil {
+			decoded, err := decodeEncodedStringList(text)
+			if err != nil {
 				return nil, fmt.Errorf("%s must be an array of strings: %v", name, err)
 			}
+			raw = decoded
 		} else {
 			raw = []string{text}
 		}
@@ -156,6 +159,42 @@ func planStringList(value any, name string, limit int, maxBytes int) ([]string, 
 		}
 	}
 	return out, nil
+}
+
+// decodeEncodedStringList decodes a JSON string carrying one or more string
+// arrays. A real model emitted two concatenated arrays for a long claim list
+// and once omitted the final "]" after a complete last string. Both shapes are
+// still bounded JSON arrays of claims, not free text: every entry decodes as a
+// string and then passes the same count and size checks as a native array.
+func decodeEncodedStringList(text string) ([]string, error) {
+	decode := func(input string) ([]string, error) {
+		decoder := json.NewDecoder(strings.NewReader(input))
+		var out []string
+		for {
+			var chunk []string
+			err := decoder.Decode(&chunk)
+			if err == io.EOF {
+				return out, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, chunk...)
+		}
+	}
+	raw, err := decode(text)
+	if err == nil {
+		return raw, nil
+	}
+	// Recover only the unambiguous truncated-bracket shape: the last claim is
+	// already a closed JSON string and only the outer "]" is missing. A cut in
+	// the middle of a string still fails, so truncation cannot become a claim.
+	if strings.HasSuffix(strings.TrimSpace(text), "\"") {
+		if recovered, recErr := decode(text + "]"); recErr == nil {
+			return recovered, nil
+		}
+	}
+	return nil, err
 }
 
 // ReviewAnswerPlan runs the answer claim audit against the plan's assertions
