@@ -135,6 +135,7 @@ var Keybindings = []ShortcutSpec{
 	{Keys: "?", Description: "Open this Command & Help Center (empty prompt).", Category: ShortcutGroupWorkspace},
 	{Keys: "!", Description: "Run a shell command directly in the workspace.", Category: ShortcutGroupWorkspace},
 	{Keys: "$sup", Description: "Ask the ephemeral support surface.", Category: ShortcutGroupWorkspace},
+	{Keys: "yy", Description: "Copy the current $sup answer when its composer is empty.", Category: ShortcutGroupWorkspace},
 	{Keys: "/", Description: "Open inline command discovery in the composer.", Category: ShortcutGroupWorkspace},
 	{Keys: "@", Description: "Reference a workspace file.", Category: ShortcutGroupWorkspace},
 	{Keys: "Ctrl+U", Description: "Delete from the cursor to the start of the prompt.", Category: ShortcutGroupWorkspace},
