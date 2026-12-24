@@ -506,8 +506,7 @@ func recordSecretEvidence(rec *ledger.Record, result agent.Result) {
 	rec.SecretStatus = string(result.SecretStatus)
 	rec.SecretVisibility = string(result.SecretVisibility)
 	rec.SecretDetected = true
-	rec.SecretRedacted = result.SecretStatus == security.SecretScanRedacted ||
-		result.SecretStatus == security.SecretScanDetected
+	rec.SecretRedacted = result.SecretStatus == security.SecretScanRedacted
 	rec.SecretBlocked = result.SecretStatus == security.SecretScanBlocked
 	rec.SecretScanFailed = result.SecretStatus == security.SecretScanFailure
 	seenKind := map[string]bool{}

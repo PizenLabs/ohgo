@@ -51,6 +51,9 @@ func buildTools(opts options, registry *ai.Registry) []agent.Tool {
 	// call could ever see.
 	bash := tools.NewBashTool(opts.root)
 	bash.SandboxIsolation = opts.settings.SandboxIsolation
+	if cfg := agentTxConfig(opts.root, opts.settings); cfg.Enabled {
+		bash.AgentTx = &cfg
+	}
 	if ref := strings.TrimSpace(opts.model.Ref()); ref != "" {
 		bash.DelegationModel = ref
 	}

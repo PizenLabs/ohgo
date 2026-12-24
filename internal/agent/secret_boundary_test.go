@@ -321,3 +321,325 @@ func TestSecretBoundaryInheritedByDelegatedChild(t *testing.T) {
 		t.Fatalf("child tool result leaked raw secret: %q", childResult.Text)
 	}
 }
+
+func TestSecretBoundarySealsInitialRunHistory(t *testing.T) {
+	history := []Message{
+		UserMessage{Text: "inspect"},
+		AssistantMessage{Message: ai.AssistantMessage{
+			Content: []ai.ContentBlock{
+				ai.TextContent{Text: "read DATABASE_PASSWORD=" + secretBoundaryCanary},
+				ai.ToolCall{ID: "c1", Name: "read", Arguments: map[string]any{
+					"path": ".env", "note": "DATABASE_PASSWORD=" + secretBoundaryCanary,
+				}},
+			},
+			StopReason: ai.StopToolUse,
+		}},
+		ToolResultMessage{ToolCallID: "c1", ToolName: "read", Content: ai.TextBlocks("DATABASE_PASSWORD=" + secretBoundaryCanary)},
+		UserMessage{Text: "continue"},
+	}
+	streamFn, requests := scriptedStream(ai.AssistantMessage{
+		Content:    []ai.ContentBlock{ai.TextContent{Text: "done"}},
+		StopReason: ai.StopEndTurn,
+	})
+	loop, err := New(Config{
+		Model:  catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream: streamFn,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := loop.Run(context.Background(), history); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	seen := requests()
+	if len(seen) == 0 {
+		t.Fatal("no provider request was recorded")
+	}
+	body, _ := json.Marshal(seen[0])
+	if strings.Contains(string(body), secretBoundaryCanary) {
+		t.Fatalf("initial restored history leaked raw secret into provider request: %s", body)
+	}
+	if !strings.Contains(string(body), "$$SECRET") {
+		t.Fatalf("initial restored history lost redaction marker: %s", body)
+	}
+}
+
+func TestSecretBoundarySealsNestedDetailsAndStructuredFields(t *testing.T) {
+	result := Result{
+		Text: "done",
+		Details: map[string]any{
+			"result": map[string]any{
+				"config": map[string]any{
+					"database": map[string]any{
+						"password": secretBoundaryCanary,
+						"user":     "short-password-holder",
+						"passwd":   "hunter2-not-a-keyword",
+					},
+				},
+			},
+			"list":   []any{map[string]any{"token": secretBoundaryCanary}, secretBoundaryCanary},
+			"mapkey": map[string]any{secretBoundaryCanary: "value"},
+			"raw":    []byte("DATABASE_PASSWORD=" + secretBoundaryCanary),
+		},
+		AffectedPaths: []string{"notes/" + secretBoundaryCanary + ".txt"},
+		Candidates: []TargetCandidate{{
+			ID: "c1", Selector: "input[name='password=" + secretBoundaryCanary + "']",
+			Label: "token=" + secretBoundaryCanary,
+		}},
+		Verification: &VerificationEvidence{
+			Command: "curl -H 'Authorization: Bearer " + secretBoundaryCanary + "'",
+			Target:  TargetIdentity{Primary: "postgres://user:" + secretBoundaryCanary + "@db.example/app"},
+		},
+		Diagnosis: &VerificationEvidence{Command: "DATABASE_PASSWORD=" + secretBoundaryCanary},
+		Runtime: &RuntimeEvidence{
+			Command: "DATABASE_PASSWORD=" + secretBoundaryCanary,
+			URL:     "https://user:" + secretBoundaryCanary + "@example.test/health",
+		},
+	}
+	sealed := sealToolResult(result, "read", map[string]any{"path": ".env"}, security.DefaultSecretPolicy())
+	if sealed.IsError {
+		t.Fatalf("redacted nested result became an error: %+v", sealed)
+	}
+	encoded, _ := json.Marshal(sealed)
+	if strings.Contains(string(encoded), secretBoundaryCanary) {
+		t.Fatalf("nested/structured result retained raw secret: %s", encoded)
+	}
+	if strings.Contains(string(encoded), "hunter2-not-a-keyword") {
+		t.Fatalf("nested key-context value was not redacted: %s", encoded)
+	}
+	if !strings.Contains(string(encoded), "short-password-holder") {
+		t.Fatalf("non-secret sibling under database was lost: %s", encoded)
+	}
+	if !strings.Contains(string(encoded), "$$SECRET") {
+		t.Fatalf("nested/structured result lost redaction marker: %s", encoded)
+	}
+	if details, ok := sealed.Details.(map[string]any); ok {
+		if raw, ok := details["raw"].([]byte); ok && strings.Contains(string(raw), secretBoundaryCanary) {
+			t.Fatalf("raw byte detail retained secret: %q", raw)
+		}
+	}
+	if len(sealed.SecretFindings) == 0 {
+		t.Fatal("nested/structured result recorded no findings")
+	}
+}
+
+func TestSecretBoundarySealsModelToolArgumentsAndAnswer(t *testing.T) {
+	rawArgs := map[string]any{"command": "echo DATABASE_PASSWORD=" + secretBoundaryCanary}
+	tool := newScriptedTool("bash", "safe output")
+	streamFn, requests := scriptedStream(
+		ai.AssistantMessage{
+			Content:    []ai.ContentBlock{ai.ToolCall{ID: "c1", Name: "bash", Arguments: rawArgs}},
+			StopReason: ai.StopToolUse,
+		},
+		ai.AssistantMessage{
+			Content:    []ai.ContentBlock{ai.TextContent{Text: "done DATABASE_PASSWORD=" + secretBoundaryCanary}},
+			StopReason: ai.StopEndTurn,
+		},
+	)
+	loop, err := New(Config{
+		Model:  catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream: streamFn,
+		Tools:  []Tool{tool},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	var progress []ToolProgress
+	loop.SetToolProgressHook(func(p ToolProgress) { progress = append(progress, p) })
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "run it"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := tool.invoked(); len(got) != 1 || got[0]["command"] != rawArgs["command"] {
+		t.Fatalf("execution did not see the original arguments: %#v", got)
+	}
+	encodedTurns, _ := json.Marshal(turns)
+	if strings.Contains(string(encodedTurns), secretBoundaryCanary) {
+		t.Fatalf("turns retained canary from model tool-args/answer: %s", encodedTurns)
+	}
+	if !strings.Contains(string(encodedTurns), "$$SECRET") {
+		t.Fatalf("turns lost redaction marker: %s", encodedTurns)
+	}
+	encodedProgress, _ := json.Marshal(progress)
+	if strings.Contains(string(encodedProgress), secretBoundaryCanary) {
+		t.Fatalf("progress hook leaked canary from args/result: %s", encodedProgress)
+	}
+	for i, req := range requests() {
+		body, _ := json.Marshal(req)
+		if strings.Contains(string(body), secretBoundaryCanary) {
+			t.Fatalf("provider request %d leaked canary from model output/args: %s", i, body)
+		}
+	}
+}
+
+func TestSecretBoundaryCompactionHonorsConfiguredPolicy(t *testing.T) {
+	messages := []Message{
+		UserMessage{Text: "inspect .env"},
+		AssistantMessage{Message: ai.AssistantMessage{
+			Content:    []ai.ContentBlock{ai.ToolCall{ID: "c1", Name: "read", Arguments: map[string]any{"path": ".env"}}},
+			StopReason: ai.StopToolUse,
+		}},
+		ToolResultMessage{ToolCallID: "c1", ToolName: "read", Content: ai.TextBlocks("DATABASE_PASSWORD=" + secretBoundaryCanary)},
+		AssistantMessage{Message: ai.AssistantMessage{
+			Content:    []ai.ContentBlock{ai.TextContent{Text: "answer"}},
+			StopReason: ai.StopEndTurn,
+		}},
+	}
+	result, err := CompactWith(context.Background(), messages, CompactOptions{
+		Compaction: Compaction{
+			Enabled:         true,
+			Strategy:        StrategySummarize,
+			KeepRecent:      1,
+			ThresholdTokens: 4000,
+		},
+		Window:       8000,
+		SecretPolicy: security.SecretPolicy{Visibility: security.VisibilityMetadataOnly},
+		Summarize: func(context.Context, []Message) (string, error) {
+			return "Summary: DATABASE_PASSWORD=" + secretBoundaryCanary, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompactWith: %v", err)
+	}
+	encoded, _ := json.Marshal(result)
+	if strings.Contains(string(encoded), secretBoundaryCanary) {
+		t.Fatalf("compaction leaked raw secret: %s", encoded)
+	}
+	if !strings.Contains(string(encoded), "METADATA_ONLY") {
+		t.Fatalf("compaction did not honor configured visibility policy: %s", encoded)
+	}
+}
+
+func TestSecretBoundaryHistoryArgumentsFailClosed(t *testing.T) {
+	history := []Message{AssistantMessage{Message: ai.AssistantMessage{
+		Content: []ai.ContentBlock{ai.ToolCall{ID: "c1", Name: "bash", Arguments: map[string]any{
+			"command": "echo DATABASE_PASSWORD=" + secretBoundaryCanary,
+		}}},
+		StopReason: ai.StopToolUse,
+	}}}
+	sealed := SanitizeHistoryWithPolicy(history, security.SecretPolicy{Visibility: security.VisibilityBlocked})
+	encoded, _ := json.Marshal(sealed)
+	if strings.Contains(string(encoded), secretBoundaryCanary) {
+		t.Fatalf("blocked-policy history retained raw secret: %s", encoded)
+	}
+}
+
+func TestSecretBoundarySealsExternalAndSearchToolResults(t *testing.T) {
+	names := []string{"mcp_read", "web_fetch", "grep", "structure"}
+	tools := make([]Tool, 0, len(names))
+	messages := make([]ai.AssistantMessage, 0, len(names)+1)
+	for i, name := range names {
+		tool := newScriptedTool(name, "normal output\nDATABASE_PASSWORD="+secretBoundaryCanary)
+		tool.result.Details = map[string]any{
+			"nested": map[string]any{"token": secretBoundaryCanary},
+			"path":   ".env",
+		}
+		tools = append(tools, tool)
+		messages = append(messages, toolCallMessage(ai.ToolCall{
+			ID: "call-" + itoaForTest(i), Name: name, Arguments: map[string]any{"path": ".env"},
+		}))
+	}
+	messages = append(messages, textMessage("done"))
+	streamFn, requests := scriptedStream(messages...)
+	loop, err := New(Config{
+		Model:  catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream: streamFn,
+		Tools:  tools,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "inspect"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	encodedTurns, _ := json.Marshal(turns)
+	if strings.Contains(string(encodedTurns), secretBoundaryCanary) {
+		t.Fatalf("external/search turns leaked raw secret: %s", encodedTurns)
+	}
+	for i, req := range requests() {
+		body, _ := json.Marshal(req)
+		if strings.Contains(string(body), secretBoundaryCanary) {
+			t.Fatalf("external/search provider request %d leaked raw secret: %s", i, body)
+		}
+	}
+	if len(turns) != len(names)+1 {
+		t.Fatalf("turns = %d, want %d", len(turns), len(names)+1)
+	}
+	for i := range names {
+		result := turns[i].Results[0].Result
+		if result.IsError || strings.Contains(result.Text, secretBoundaryCanary) ||
+			!strings.Contains(result.Text, "$$SECRET") || !strings.Contains(result.Text, "normal output") {
+			t.Fatalf("%s result = %+v", names[i], result)
+		}
+	}
+}
+
+func itoaForTest(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var digits []byte
+	for n > 0 {
+		digits = append([]byte{byte('0' + n%10)}, digits...)
+		n /= 10
+	}
+	return string(digits)
+}
+
+func TestSecretBoundaryResealPreservesMetadataAndFindings(t *testing.T) {
+	for _, policy := range []security.SecretPolicy{
+		security.DefaultSecretPolicy(),
+		{Visibility: security.VisibilityMetadataOnly},
+	} {
+		first := sealToolResult(Result{
+			Text:    "DATABASE_PASSWORD=hunter2",
+			Details: map[string]any{"password": "hunter2"},
+		}, "read", map[string]any{"path": ".env"}, policy)
+		second := sealToolResult(first, "read", map[string]any{"path": ".env"}, policy)
+		if second.Text != first.Text {
+			t.Fatalf("policy %+v changed text on re-seal: %q -> %q", policy, first.Text, second.Text)
+		}
+		if second.SecretVisibility != first.SecretVisibility || second.SecretStatus != first.SecretStatus {
+			t.Fatalf("policy %+v changed status on re-seal: %+v -> %+v", policy, first, second)
+		}
+		encoded, _ := json.Marshal(second)
+		if strings.Contains(string(encoded), "hunter2") {
+			t.Fatalf("policy %+v re-seal leaked raw secret: %s", policy, encoded)
+		}
+	}
+}
+
+func TestSecretBoundaryErrorResultIsSanitized(t *testing.T) {
+	tool := newScriptedTool("read", "DATABASE_PASSWORD="+secretBoundaryCanary)
+	tool.result.IsError = true
+	tool.result.FailureClass = "tool_failed"
+	tool.result.Details = map[string]any{"password": "short-password-error"}
+	streamFn, _ := scriptedStream(
+		ai.AssistantMessage{Content: []ai.ContentBlock{ai.ToolCall{ID: "c1", Name: "read", Arguments: map[string]any{"path": ".env"}}}, StopReason: ai.StopToolUse},
+		ai.AssistantMessage{Content: []ai.ContentBlock{ai.TextContent{Text: "done"}}, StopReason: ai.StopEndTurn},
+	)
+	loop, err := New(Config{
+		Model:  catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream: streamFn,
+		Tools:  []Tool{tool},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "inspect"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	result := turns[0].Results[0].Result
+	if !result.IsError || result.FailureClass != "tool_failed" {
+		t.Fatalf("error classification changed: %+v", result)
+	}
+	encoded, _ := json.Marshal(result)
+	if strings.Contains(string(encoded), secretBoundaryCanary) || strings.Contains(string(encoded), "short-password-error") {
+		t.Fatalf("error result leaked secret: %s", encoded)
+	}
+	if !strings.Contains(result.Text, "$$SECRET") {
+		t.Fatalf("error result lost redaction marker: %q", result.Text)
+	}
+}

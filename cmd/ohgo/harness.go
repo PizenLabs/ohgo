@@ -1273,8 +1273,9 @@ func (h *harness) CompactHistory(ctx context.Context, req tui.CompactionRequest)
 		policy = h.loop.CompactionPolicy()
 	}
 	opts := agent.CompactOptions{
-		Compaction: policy,
-		Window:     window,
+		Compaction:   policy,
+		Window:       window,
+		SecretPolicy: secretPolicyFromSettings(settings),
 	}
 
 	var measure agent.RequestMeasurement

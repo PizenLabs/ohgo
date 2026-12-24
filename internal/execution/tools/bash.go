@@ -15,6 +15,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/budget"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
+	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 	"github.com/PizenLabs/ohgo/internal/execution/sandbox"
 )
 
@@ -48,9 +49,17 @@ type BashTool struct {
 	// false keeps the historical unguarded BUILD shell. Read-only authority
 	// keeps the read-only sandbox regardless of this field.
 	SandboxIsolation bool
+	// AgentTx routes shell execution through `tx run --json` when non-nil and
+	// enabled. The tx receipt is authoritative for exit status, output logs
+	// and changed files; nil preserves the direct shell path.
+	AgentTx *agenttx.Config
 	// jobs is the background job table. It is created with the tool and
 	// shared with the wait tool, so both observe the same jobs.
 	jobs *BackgroundJobs
+}
+
+func (t *BashTool) useAgentTx() bool {
+	return t != nil && t.AgentTx != nil && t.AgentTx.Enabled
 }
 
 // NewBashTool returns a bash tool rooted at root.
@@ -370,44 +379,172 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	}
 
 	// The request context is the parent so a run-level abort still kills the
-	// process, while the per-command timeout stays independent of it.
-	runCtx, cancel := context.WithTimeout(ctx.Ctx, timeout)
+	// process, while the per-command timeout stays independent of it. When
+	// agent-tx is enabled, give tx's own timeout a grace window to return its
+	// exit-4 receipt before this context cancels the adapter process.
+	useTx := t.useAgentTx()
+	timeoutGrace := time.Duration(0)
+	if useTx {
+		timeoutGrace = 5 * time.Second
+	}
+	runCtx, cancel := context.WithTimeout(ctx.Ctx, timeout+timeoutGrace)
 	defer cancel()
 
-	cmd, err := sandbox.Command(runCtx, sandbox.Spec{
-		Argv:             []string{"sh", "-c", command},
-		Dir:              dir,
-		Root:             t.Root,
-		ReadOnly:         ctx.ReadOnly,
-		WriteContainment: t.SandboxIsolation && !ctx.ReadOnly,
-	})
-	if err != nil {
-		// A read-only authority that cannot be enforced is refused, never
-		// downgraded to an unguarded run.
-		return agent.ErrorResult("command refused: %v", err)
-	}
-	sandbox.Configure(cmd)
-	if len(baseEnv) > 0 {
-		cmd.Env = mergeEnv(os.Environ(), baseEnv)
+	timeoutResult := func(details map[string]any) agent.Result {
+		result := agent.Result{
+			Text: fmt.Sprintf("command timed out after %s", timeout), IsError: true,
+			Mutates: mutates, MutationAttempt: mutationAttempt, AffectedPaths: affectedPaths, Executes: true, Finished: true,
+			FailureClass: agent.ToolFailureTimeout, FailureRetryable: true,
+		}
+		if details != nil {
+			result.Details = details
+		}
+		return result
 	}
 
-	// Output flows through a sink that reports progress, so a long command
-	// streams into a UI instead of showing nothing until it exits. A nil
-	// reporter still collects, it just never forwards — which keeps the tool
-	// usable by callers with no progress channel.
-	sink := &outputSink{onUpdate: ctx.OnProgress, command: command}
-	cmd.Stdout = &streamWriter{sink: sink}
-	cmd.Stderr = &streamWriter{sink: sink, stderr: true}
+	var (
+		stdout, stderr string
+		truncated      bool
+		exitCode       int
+		elapsed        time.Duration
+		txDetails      map[string]any
+		txChanged      []agenttx.FileChange
+		txCommitted    bool
+	)
 
-	start := time.Now()
-	runErr := cmd.Run()
-	elapsed := time.Since(start)
+	if useTx {
+		spec := agenttx.Spec{
+			Root:     t.Root,
+			Dir:      dir,
+			Command:  command,
+			Env:      mergeEnv(os.Environ(), baseEnv),
+			Timeout:  timeout,
+			ReadOnly: ctx.ReadOnly,
+		}
+		result, runErr := agenttx.Run(runCtx, *t.AgentTx, spec)
+		elapsed = result.Duration
+		if runErr != nil {
+			switch {
+			case errors.Is(runCtx.Err(), context.DeadlineExceeded):
+				return timeoutResult(nil)
+			case runCtx.Err() != nil:
+				return agent.Result{
+					Text: "command cancelled", IsError: true,
+					Mutates: mutates, MutationAttempt: mutationAttempt, AffectedPaths: affectedPaths, Executes: true, Finished: true,
+					FailureClass: agent.ToolFailureCancelled,
+				}
+			default:
+				return agent.Result{
+					Text: fmt.Sprintf("agent-tx: %v", runErr), IsError: true,
+					Mutates: mutates, MutationAttempt: mutationAttempt, AffectedPaths: affectedPaths, Executes: true, Finished: true,
+					FailureClass: agent.ToolFailureRuntime,
+				}
+			}
+		}
+		receipt := result.Receipt
+		txDetails = map[string]any{
+			"tx_id":             receipt.TxID,
+			"seq":               receipt.Seq,
+			"backend":           receipt.Backend,
+			"risk_tier":         receipt.RiskTier,
+			"decision":          receipt.Decision,
+			"changed_files":     len(receipt.ChangedFiles),
+			"receipt_exit_code": receipt.ExitCode,
+			"timed_out":         receipt.TimedOut,
+			"cli_exit_code":     result.CliExitCode,
+		}
+		txChanged = receipt.ChangedFiles
+		if receipt.TimedOut || result.CliExitCode == 4 {
+			return timeoutResult(txDetails)
+		}
+		if receipt.Decision == "blocked" || result.CliExitCode == 2 {
+			return agent.Result{
+				Text:    fmt.Sprintf("command blocked by agent-tx policy (tier %s): %s", receipt.RiskTier, command),
+				IsError: true, Refused: true, FailureClass: agent.ToolFailureAuthorization,
+				Details: txDetails,
+			}
+		}
+		if result.CliExitCode == 3 {
+			return agent.Result{
+				Text:    fmt.Sprintf("command refused: agent-tx detected concurrent host changes while committing: %s", command),
+				IsError: true, MutationAttempt: mutationAttempt, Executes: true, Finished: true,
+				FailureClass: agent.ToolFailureRuntime, Details: txDetails,
+			}
+		}
+		stdout = string(result.Stdout)
+		stderr = string(result.Stderr)
+		truncated = receipt.Truncated
+		exitCode = receipt.ExitCode
+		if exitCode < 0 {
+			exitCode = result.CliExitCode
+		}
+		if !ctx.ReadOnly && result.CliExitCode == 0 && len(receipt.ChangedFiles) > 0 {
+			txCommitted = true
+		}
+	} else {
+		cmd, err := sandbox.Command(runCtx, sandbox.Spec{
+			Argv:             []string{"sh", "-c", command},
+			Dir:              dir,
+			Root:             t.Root,
+			ReadOnly:         ctx.ReadOnly,
+			WriteContainment: t.SandboxIsolation && !ctx.ReadOnly,
+		})
+		if err != nil {
+			// A read-only authority that cannot be enforced is refused, never
+			// downgraded to an unguarded run.
+			return agent.ErrorResult("command refused: %v", err)
+		}
+		sandbox.Configure(cmd)
+		if len(baseEnv) > 0 {
+			cmd.Env = mergeEnv(os.Environ(), baseEnv)
+		}
+
+		// Output flows through a sink that reports progress, so a long command
+		// streams into a UI instead of showing nothing until it exits. A nil
+		// reporter still collects, it just never forwards — which keeps the tool
+		// usable by callers with no progress channel.
+		sink := &outputSink{onUpdate: ctx.OnProgress, command: command}
+		cmd.Stdout = &streamWriter{sink: sink}
+		cmd.Stderr = &streamWriter{sink: sink, stderr: true}
+
+		start := time.Now()
+		runErr := cmd.Run()
+		elapsed = time.Since(start)
+		// Read the buffers only after Run returns: Wait joins the copy
+		// goroutines, so no further writes can land once we are here.
+		sink.mu.Lock()
+		stdout, stderr = sink.stdout.String(), sink.stderr.String()
+		sink.mu.Unlock()
+
+		var exitErr *exec.ExitError
+		switch {
+		case runErr == nil:
+			// Success.
+		case runCtx.Err() != nil:
+			// A killed process reports exit -1, so the context state is the only
+			// way to tell a timeout from a genuine non-zero exit. A command that
+			// was classified as mutating may have changed the workspace before it
+			// was killed, so the evidence still requires verification.
+			if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+				return timeoutResult(nil)
+			}
+			return agent.Result{
+				Text: "command cancelled", IsError: true,
+				Mutates: mutates, MutationAttempt: mutationAttempt, AffectedPaths: affectedPaths, Executes: true, Finished: true,
+				FailureClass: agent.ToolFailureCancelled,
+			}
+		case errors.As(runErr, &exitErr):
+			exitCode = exitErr.ExitCode()
+		default:
+			return agent.Result{
+				Text: fmt.Sprintf("run command: %v", runErr), IsError: true,
+				Mutates: mutates, MutationAttempt: mutationAttempt, AffectedPaths: affectedPaths, Executes: true, Finished: true,
+				FailureClass: agent.ToolFailureRuntime,
+			}
+		}
+	}
+
 	delegatedResult, haveDelegatedResult := readDelegatedResult(resultFile)
-	// Read the buffers only after Run returns: Wait joins the copy
-	// goroutines, so no further writes can land once we are here.
-	sink.mu.Lock()
-	stdout, stderr := sink.stdout.String(), sink.stderr.String()
-	sink.mu.Unlock()
 
 	combined := stdout
 	if stderr != "" {
@@ -417,41 +554,21 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		combined += stderr
 	}
 
-	truncated := false
 	if len(combined) > BashMaxOutput {
 		combined = combined[:BashMaxOutput]
 		truncated = true
 	}
 
-	exitCode := 0
-	var exitErr *exec.ExitError
-	switch {
-	case runErr == nil:
-		// Success.
-	case runCtx.Err() != nil:
-		// A killed process reports exit -1, so the context state is the only
-		// way to tell a timeout from a genuine non-zero exit. A command that
-		// was classified as mutating may have changed the workspace before it
-		// was killed, so the evidence still requires verification.
-		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			return agent.Result{
-				Text: fmt.Sprintf("command timed out after %s", timeout), IsError: true,
-				Mutates: mutates, MutationAttempt: mutationAttempt, AffectedPaths: affectedPaths, Executes: true, Finished: true,
-				FailureClass: agent.ToolFailureTimeout, FailureRetryable: true,
+	if txCommitted {
+		mutates = true
+		mutationAttempt = true
+		seen := make(map[string]bool, len(txChanged))
+		for _, change := range txChanged {
+			if change.Path == "" || seen[change.Path] {
+				continue
 			}
-		}
-		return agent.Result{
-			Text: "command cancelled", IsError: true,
-			Mutates: mutates, MutationAttempt: mutationAttempt, AffectedPaths: affectedPaths, Executes: true, Finished: true,
-			FailureClass: agent.ToolFailureCancelled,
-		}
-	case errors.As(runErr, &exitErr):
-		exitCode = exitErr.ExitCode()
-	default:
-		return agent.Result{
-			Text: fmt.Sprintf("run command: %v", runErr), IsError: true,
-			Mutates: mutates, MutationAttempt: mutationAttempt, AffectedPaths: affectedPaths, Executes: true, Finished: true,
-			FailureClass: agent.ToolFailureRuntime,
+			seen[change.Path] = true
+			affectedPaths = append(affectedPaths, change.Path)
 		}
 	}
 
@@ -465,6 +582,9 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		"command":  command,
 		"exitCode": exitCode,
 		"duration": elapsed.String(),
+	}
+	if txDetails != nil {
+		details["agent_tx"] = txDetails
 	}
 	if CommandNetwork(command) && !mutates {
 		// A read-only network command (for example `gh issue view` or
@@ -620,6 +740,66 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 			result.Exhausted = exhausted
 		}
 		return result
+	}
+
+	if t.useAgentTx() {
+		if err := checkCancelled(ctx.Ctx); err != nil {
+			jobs.discard(id)
+			return agent.ErrorResult("%v", err)
+		}
+		cfg := *t.AgentTx
+		jobCtx, cancel := context.WithCancel(context.Background())
+		jobs.attachStop(id, cancel)
+		spec := agenttx.Spec{
+			Root:     t.Root,
+			Dir:      dir,
+			Command:  command,
+			Env:      mergeEnv(os.Environ(), env),
+			Timeout:  timeout,
+			ReadOnly: readOnly,
+		}
+		go func() {
+			defer cancel()
+			result, runErr := agenttx.Run(jobCtx, cfg, spec)
+			if runErr != nil {
+				if jobCtx.Err() == nil {
+					jobs.append(id, []byte(fmt.Sprintf("agent-tx: %v\n", runErr)))
+				}
+				jobs.finish(id, -1, false)
+				return
+			}
+			if len(result.Stdout) > 0 {
+				jobs.append(id, result.Stdout)
+			}
+			if len(result.Stderr) > 0 {
+				jobs.append(id, result.Stderr)
+			}
+			if result.Receipt.Decision == "blocked" || result.CliExitCode == 2 {
+				jobs.append(id, []byte("agent-tx: command blocked by policy\n"))
+				jobs.finish(id, 2, false)
+				return
+			}
+			if result.CliExitCode == 3 {
+				jobs.append(id, []byte("agent-tx: concurrent host changes prevented commit\n"))
+				jobs.finish(id, 3, false)
+				return
+			}
+			exitCode := result.Receipt.ExitCode
+			if exitCode < 0 {
+				exitCode = result.CliExitCode
+			}
+			jobs.finish(id, exitCode, result.Receipt.TimedOut)
+		}()
+		return agent.Result{
+			Text: fmt.Sprintf("$ %s\n\n[background job %s started under agent-tx — killed after %s if still running; use wait to collect output]",
+				command, id, timeout),
+			Executes: true,
+			Details: map[string]any{
+				"job":      id,
+				"command":  command,
+				"agent_tx": true,
+			},
+		}
 	}
 
 	// Background work is detached from the request context on purpose, but it

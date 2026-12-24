@@ -34,6 +34,22 @@ func SanitizeHistoryWithPolicy(messages []Message, policy security.SecretPolicy)
 	return out
 }
 
+// sanitizedRunMessages seals host-supplied history at the loop entry. A host
+// may pass a restored or reconstructed transcript directly instead of through
+// session.Replay; the model request still must not receive a raw secret from
+// an assistant or tool message. Human-authored user turns stay authoritative.
+func sanitizedRunMessages(messages []Message, policy security.SecretPolicy) []Message {
+	if len(messages) == 0 {
+		return nil
+	}
+	if !policy.Normalized().Active() {
+		out := make([]Message, len(messages))
+		copy(out, messages)
+		return out
+	}
+	return SanitizeHistoryWithPolicy(messages, policy)
+}
+
 func sealHistoryMessage(message Message, policy security.SecretPolicy) Message {
 	ctx := security.SecretContext{Tool: "history"}
 	switch typed := message.(type) {
@@ -86,9 +102,17 @@ func sealHistoryMessage(message Message, policy security.SecretPolicy) Message {
 				if len(b.Arguments) == 0 {
 					continue
 				}
-				sealed, _, _, _ := sealValueWithPolicy(b.Arguments, policy, ctx)
+				sealed, _, blocked, failed := sealValueWithPolicy(b.Arguments, policy, ctx)
 				args, ok := sealed.(map[string]any)
-				if !ok {
+				if blocked || failed || !ok {
+					// The invocation was not fully scanned; replaying its raw
+					// arguments would be a fail-open bypass. The model must
+					// not receive a partial command or code payload.
+					if len(b.Arguments) > 0 {
+						b.Arguments = map[string]any{}
+						content[i] = b
+						changed = true
+					}
 					continue
 				}
 				// Compare shallowly through the sanitized copy; the helper
@@ -104,6 +128,9 @@ func sealHistoryMessage(message Message, policy security.SecretPolicy) Message {
 			message.Content = content
 		}
 		return AssistantMessage{Message: message}
+	case Notification:
+		typed.Text = policy.ScanSecrets(typed.Text, ctx).Text
+		return typed
 	default:
 		return message
 	}
@@ -128,8 +155,11 @@ func sameArguments(a, b map[string]any) bool {
 // summary and rebuilt conversation are the only model-visible results of a
 // compaction; scanning them once guarantees a summarizer or restored history
 // cannot reintroduce a raw secret.
-func sealCompactionResult(result CompactResult) CompactResult {
-	policy := security.DefaultSecretPolicy()
+func sealCompactionResult(result CompactResult, policy security.SecretPolicy) CompactResult {
+	policy = policy.Normalized()
+	if !policy.Active() {
+		return result
+	}
 	if result.Summary != "" {
 		result.Summary = policy.ScanSecrets(result.Summary, security.SecretContext{Tool: "compaction"}).Text
 	}
@@ -158,9 +188,4 @@ func sanitizeCompactionMessagesWithPolicy(messages []Message, policy security.Se
 		out[i] = sealHistoryMessage(message, policy)
 	}
 	return out
-}
-
-// sanitizeCompactionMessages is the default-policy compaction input guard.
-func sanitizeCompactionMessages(messages []Message) []Message {
-	return sanitizeCompactionMessagesWithPolicy(messages, security.DefaultSecretPolicy())
 }

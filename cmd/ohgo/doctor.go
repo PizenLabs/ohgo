@@ -743,6 +743,9 @@ func doctorToolSafety(tool agent.Tool) string {
 
 // doctorToolBackend reports the runtime binding a tool will actually use.
 func doctorToolBackend(tool agent.Tool) string {
+	if bash, ok := tool.(*tools.BashTool); ok && bash.AgentTx != nil && bash.AgentTx.Enabled {
+		return "agent-tx"
+	}
 	if reporter, ok := tool.(interface{ SearchBackend() (string, string) }); ok {
 		backend, path := reporter.SearchBackend()
 		if strings.TrimSpace(path) == "" {

@@ -428,3 +428,12 @@ func TestSecretContextFor(t *testing.T) {
 		t.Fatalf("path = %q, want .env", ctx.Path)
 	}
 }
+
+func TestSecretBoundaryDetectsDollarPrefixedPasswordHash(t *testing.T) {
+	raw := "$2b$10$abcdefghijklmnopqrstuv"
+	scan := scanWithPath(".env", "DATABASE_PASSWORD="+raw+"\n")
+	if scan.Status != SecretScanRedacted {
+		t.Fatalf("status = %q, want redacted for a dollar-prefixed credential", scan.Status)
+	}
+	assertNoSecret(t, scan, raw)
+}

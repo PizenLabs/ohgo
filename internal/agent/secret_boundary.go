@@ -3,6 +3,7 @@ package agent
 import (
 	"crypto/sha256"
 	"reflect"
+	"strings"
 
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 	"github.com/PizenLabs/ohgo/internal/security"
@@ -26,21 +27,41 @@ func sealToolResult(result Result, toolName string, args map[string]any, policy 
 		return result
 	}
 	ctx := security.SecretContextFor(toolName, args)
+	priorFindings := append([]security.SecretFinding(nil), result.SecretFindings...)
+	priorStatus := result.SecretStatus
+	priorVisibility := result.SecretVisibility
+	priorTerminal := priorStatus == security.SecretScanFailure || priorStatus == security.SecretScanBlocked
+
 	scan := policy.ScanSecrets(result.Text, ctx)
-	findings := append([]security.SecretFinding(nil), scan.Findings...)
+	findings := append(priorFindings, scan.Findings...)
 	status := scan.Status
 	visibility := scan.Visibility
-
 	if scan.Redacted || scan.Blocked || scan.Failed || len(scan.Findings) > 0 {
 		result.Text = scan.Text
 	}
-	if scan.Failed || scan.Blocked {
+	// A second pass (for example after the workspace observer attaches a
+	// diff) re-scans new details without downgrading the first pass's status.
+	if !priorTerminal && priorStatus != "" && priorStatus != security.SecretScanClean &&
+		priorStatus != security.SecretScanDisabled && (status == "" || status == security.SecretScanClean) {
+		status, visibility = priorStatus, priorVisibility
+	}
+	if scan.Failed || scan.Blocked || priorTerminal {
+		if priorTerminal {
+			status, visibility = priorStatus, priorVisibility
+		} else if scan.Failed {
+			status = security.SecretScanFailure
+			visibility = security.VisibilityBlocked
+		} else {
+			status = security.SecretScanBlocked
+			visibility = security.VisibilityBlocked
+		}
 		result.IsError = true
 		result.Details = nil
-		switch {
-		case scan.Failed:
+		clearResultStructuredFields(&result)
+		switch status {
+		case security.SecretScanFailure:
 			result.FailureClass = ToolFailureSecretScan
-		case scan.Blocked:
+		case security.SecretScanBlocked:
 			result.Refused = true
 			result.FailureClass = ToolFailureSecretBlocked
 		}
@@ -50,36 +71,41 @@ func sealToolResult(result Result, toolName string, args map[string]any, policy 
 		return result
 	}
 
+	state := &detailSealState{policy: policy, ctx: ctx}
 	if result.Details != nil {
-		state := &detailSealState{policy: policy, ctx: ctx}
 		sanitized := state.value(reflect.ValueOf(result.Details), 0)
 		if sanitized.IsValid() && sanitized.CanInterface() {
 			result.Details = sanitized.Interface()
 		} else {
 			result.Details = nil
 		}
-		findings = append(findings, state.findings...)
-		if state.failed {
-			result.IsError = true
-			result.Details = nil
-			result.FailureClass = ToolFailureSecretScan
-			status = security.SecretScanFailure
-			visibility = security.VisibilityBlocked
-		} else if state.blocked {
-			result.IsError = true
-			result.Refused = true
-			result.FailureClass = ToolFailureSecretBlocked
-			status = security.SecretScanBlocked
-			visibility = security.VisibilityBlocked
-		} else if len(state.findings) > 0 && (status == security.SecretScanClean || status == "") {
-			switch policy.Visibility {
-			case security.VisibilityMetadataOnly, security.VisibilityHumanOnly:
-				status = security.SecretScanDetected
-				visibility = policy.Visibility
-			default:
-				status = security.SecretScanRedacted
-				visibility = security.VisibilityRedacted
-			}
+	}
+	sealResultStructuredFields(&result, state)
+	findings = append(findings, state.findings...)
+	switch {
+	case state.failed:
+		result.IsError = true
+		result.Details = nil
+		clearResultStructuredFields(&result)
+		result.FailureClass = ToolFailureSecretScan
+		status = security.SecretScanFailure
+		visibility = security.VisibilityBlocked
+	case state.blocked:
+		result.IsError = true
+		result.Refused = true
+		result.Details = nil
+		clearResultStructuredFields(&result)
+		result.FailureClass = ToolFailureSecretBlocked
+		status = security.SecretScanBlocked
+		visibility = security.VisibilityBlocked
+	case len(state.findings) > 0 && (status == security.SecretScanClean || status == "" || status == security.SecretScanDisabled):
+		switch policy.Visibility {
+		case security.VisibilityMetadataOnly, security.VisibilityHumanOnly:
+			status = security.SecretScanDetected
+			visibility = policy.Visibility
+		default:
+			status = security.SecretScanRedacted
+			visibility = security.VisibilityRedacted
 		}
 	}
 
@@ -90,6 +116,84 @@ func sealToolResult(result Result, toolName string, args map[string]any, policy 
 	result.SecretStatus = status
 	result.SecretVisibility = visibility
 	return result
+}
+
+// clearResultStructuredFields removes every structured payload that could carry
+// raw external content when the boundary must withhold an outcome. Boolean
+// control facts (Mutates, Verifies, Executes, Finished) remain intact so the
+// control plane still understands what ran.
+func clearResultStructuredFields(result *Result) {
+	result.AffectedPaths = nil
+	result.Candidates = nil
+	result.Verification = nil
+	result.Diagnosis = nil
+	result.Runtime = nil
+}
+
+// sealResultStructuredFields applies the boundary to the result fields that
+// are evidence or model-adjacent but outside Text and Details: paths, target
+// candidates, verification/diagnosis evidence, and runtime observations.
+func sealResultStructuredFields(result *Result, state *detailSealState) {
+	if len(result.AffectedPaths) > 0 {
+		sealed := state.value(reflect.ValueOf(result.AffectedPaths), 0)
+		if sealed.IsValid() && sealed.CanInterface() {
+			if paths, ok := sealed.Interface().([]string); ok {
+				result.AffectedPaths = paths
+			} else {
+				result.AffectedPaths = nil
+			}
+		} else {
+			result.AffectedPaths = nil
+		}
+	}
+	if len(result.Candidates) > 0 {
+		sealed := state.value(reflect.ValueOf(result.Candidates), 0)
+		if sealed.IsValid() && sealed.CanInterface() {
+			if candidates, ok := sealed.Interface().([]TargetCandidate); ok {
+				result.Candidates = candidates
+			} else {
+				result.Candidates = nil
+			}
+		} else {
+			result.Candidates = nil
+		}
+	}
+	if result.Verification != nil {
+		sealed := state.value(reflect.ValueOf(result.Verification), 0)
+		if sealed.IsValid() && sealed.CanInterface() {
+			if evidence, ok := sealed.Interface().(*VerificationEvidence); ok {
+				result.Verification = evidence
+			} else {
+				result.Verification = nil
+			}
+		} else {
+			result.Verification = nil
+		}
+	}
+	if result.Diagnosis != nil {
+		sealed := state.value(reflect.ValueOf(result.Diagnosis), 0)
+		if sealed.IsValid() && sealed.CanInterface() {
+			if evidence, ok := sealed.Interface().(*VerificationEvidence); ok {
+				result.Diagnosis = evidence
+			} else {
+				result.Diagnosis = nil
+			}
+		} else {
+			result.Diagnosis = nil
+		}
+	}
+	if result.Runtime != nil {
+		sealed := state.value(reflect.ValueOf(result.Runtime), 0)
+		if sealed.IsValid() && sealed.CanInterface() {
+			if runtime, ok := sealed.Interface().(*RuntimeEvidence); ok {
+				result.Runtime = runtime
+			} else {
+				result.Runtime = nil
+			}
+		} else {
+			result.Runtime = nil
+		}
+	}
 }
 
 // boundSecretFindings deduplicates findings by identity and caps the list.
@@ -151,6 +255,60 @@ type detailSealState struct {
 // the value is not addressable. Depth is bounded so a pathological detail
 // graph fails closed instead of recursing without limit.
 func (s *detailSealState) value(v reflect.Value, depth int) reflect.Value {
+	return s.valueWithKey(v, depth, "")
+}
+
+// scanString applies the boundary to one string. When a structured key such as
+// "password" or "api_key" names the value, the key context is included so a
+// short value with no standalone token shape is still classified and redacted.
+func (s *detailSealState) scanString(text, keyHint string) (string, bool) {
+	if text == "" {
+		return text, false
+	}
+	sensitiveKey := keyHint != "" && security.SensitiveSecretKey(keyHint)
+	probe := text
+	prefix := ""
+	if sensitiveKey {
+		prefix = keyHint + "="
+		probe = prefix + text
+	}
+	scan := s.policy.ScanSecrets(probe, s.ctx)
+	if scan.Failed {
+		s.failed = true
+	}
+	if scan.Blocked {
+		s.blocked = true
+	}
+	if len(scan.Findings) > 0 {
+		s.findings = append(s.findings, scan.Findings...)
+	}
+	if scan.Status == security.SecretScanClean || scan.Status == security.SecretScanDisabled {
+		return text, false
+	}
+	if sensitiveKey {
+		// A sensitive field value is a scalar secret. Replace the whole value
+		// rather than risking a partial match that leaves a suffix behind.
+		if scan.Redacted {
+			return security.SecretMarker(1), true
+		}
+		if scan.Text == probe {
+			return text, false
+		}
+		// Metadata/blocked/failure views contain no original content.
+		out := scan.Text
+		out = strings.TrimPrefix(out, prefix)
+		return out, out != text
+	}
+	if scan.Text == text {
+		return text, false
+	}
+	return scan.Text, true
+}
+
+// valueWithKey is value plus the enclosing structured key for credential
+// context. Map and struct branches establish their own child key; pointer,
+// interface, slice, and array branches preserve the key for scalar leaves.
+func (s *detailSealState) valueWithKey(v reflect.Value, depth int, keyHint string) reflect.Value {
 	if !v.IsValid() {
 		return v
 	}
@@ -161,29 +319,17 @@ func (s *detailSealState) value(v reflect.Value, depth int) reflect.Value {
 	switch v.Kind() {
 	case reflect.String:
 		text := v.String()
-		if text == "" {
+		out, changed := s.scanString(text, keyHint)
+		if !changed {
 			return v
 		}
-		scan := s.policy.ScanSecrets(text, s.ctx)
-		if scan.Failed {
-			s.failed = true
-		}
-		if scan.Blocked {
-			s.blocked = true
-		}
-		if len(scan.Findings) > 0 {
-			s.findings = append(s.findings, scan.Findings...)
-		}
-		if scan.Status == security.SecretScanClean || scan.Status == security.SecretScanDisabled || scan.Text == text {
-			return v
-		}
-		return reflect.ValueOf(scan.Text).Convert(v.Type())
+		return reflect.ValueOf(out).Convert(v.Type())
 
 	case reflect.Interface:
 		if v.IsNil() {
 			return v
 		}
-		elem := s.value(v.Elem(), depth+1)
+		elem := s.valueWithKey(v.Elem(), depth+1, keyHint)
 		if !elem.IsValid() || !elem.CanInterface() || sameReflectValue(elem, v.Elem()) {
 			return v
 		}
@@ -195,7 +341,7 @@ func (s *detailSealState) value(v reflect.Value, depth int) reflect.Value {
 		if v.IsNil() {
 			return v
 		}
-		elem := s.value(v.Elem(), depth+1)
+		elem := s.valueWithKey(v.Elem(), depth+1, keyHint)
 		if !elem.IsValid() || !elem.CanInterface() {
 			return v
 		}
@@ -219,15 +365,26 @@ func (s *detailSealState) value(v reflect.Value, depth int) reflect.Value {
 		iter := v.MapRange()
 		for iter.Next() {
 			key := iter.Key()
+			outKey := key
+			childKey := ""
+			if key.Kind() == reflect.String {
+				text := key.String()
+				childKey = text
+				sealedKey, keyChanged := s.scanString(text, "")
+				if keyChanged {
+					outKey = reflect.ValueOf(sealedKey).Convert(key.Type())
+					changed = true
+				}
+			}
 			val := iter.Value()
-			nv := s.value(val, depth+1)
+			nv := s.valueWithKey(val, depth+1, childKey)
 			if !nv.IsValid() || !nv.Type().AssignableTo(val.Type()) {
 				nv = val
 			}
 			if !sameReflectValue(nv, val) {
 				changed = true
 			}
-			out.SetMapIndex(key, nv)
+			out.SetMapIndex(outKey, nv)
 		}
 		if changed {
 			return out
@@ -240,31 +397,17 @@ func (s *detailSealState) value(v reflect.Value, depth int) reflect.Value {
 		}
 		if v.Type().Elem().Kind() == reflect.Uint8 {
 			text := string(v.Bytes())
-			if text == "" {
+			out, changed := s.scanString(text, keyHint)
+			if !changed {
 				return v
 			}
-			scan := s.policy.ScanSecrets(text, s.ctx)
-			if scan.Failed {
-				s.failed = true
-			}
-			if scan.Blocked {
-				s.blocked = true
-			}
-			if len(scan.Findings) > 0 {
-				s.findings = append(s.findings, scan.Findings...)
-			}
-			if !scan.Redacted && !scan.Blocked && !scan.Failed && len(scan.Findings) == 0 {
-				return v
-			}
-			out := reflect.MakeSlice(v.Type(), len(scan.Text), len(scan.Text))
-			reflect.Copy(out, reflect.ValueOf([]byte(scan.Text)))
-			return out
+			return reflect.ValueOf([]byte(out)).Convert(v.Type())
 		}
 		out := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
 		changed := false
 		for i := range v.Len() {
 			item := v.Index(i)
-			nv := s.value(item, depth+1)
+			nv := s.valueWithKey(item, depth+1, keyHint)
 			if !nv.IsValid() || !nv.Type().AssignableTo(item.Type()) {
 				nv = item
 			}
@@ -281,13 +424,18 @@ func (s *detailSealState) value(v reflect.Value, depth int) reflect.Value {
 	case reflect.Array:
 		out := reflect.New(v.Type()).Elem()
 		out.Set(v)
+		changed := false
 		for i := range v.Len() {
-			nv := s.value(v.Index(i), depth+1)
+			nv := s.valueWithKey(v.Index(i), depth+1, keyHint)
 			if nv.IsValid() && nv.Type().AssignableTo(out.Index(i).Type()) && !sameReflectValue(nv, v.Index(i)) {
 				out.Index(i).Set(nv)
+				changed = true
 			}
 		}
-		return out
+		if changed {
+			return out
+		}
+		return v
 
 	case reflect.Struct:
 		out := reflect.New(v.Type()).Elem()
@@ -298,7 +446,8 @@ func (s *detailSealState) value(v reflect.Value, depth int) reflect.Value {
 			if !field.CanInterface() || !out.Field(i).CanSet() {
 				continue
 			}
-			nv := s.value(field, depth+1)
+			childKey := structFieldKey(v.Type().Field(i))
+			nv := s.valueWithKey(field, depth+1, childKey)
 			if nv.IsValid() && nv.Type().AssignableTo(out.Field(i).Type()) && !sameReflectValue(nv, field) {
 				out.Field(i).Set(nv)
 				changed = true
@@ -312,6 +461,18 @@ func (s *detailSealState) value(v reflect.Value, depth int) reflect.Value {
 	default:
 		return v
 	}
+}
+
+// structFieldKey derives a credential-context key from a struct field and its
+// JSON tag. The field name is the fallback for formats without tags.
+func structFieldKey(field reflect.StructField) string {
+	if tag := field.Tag.Get("json"); tag != "" {
+		name, _, _ := strings.Cut(tag, ",")
+		if name != "" && name != "-" {
+			return name
+		}
+	}
+	return field.Name
 }
 
 // sameReflectValue compares two values for identity at the representation
@@ -365,6 +526,109 @@ func sealValueWithPolicy(value any, policy security.SecretPolicy, ctx security.S
 		return value, state.findings, state.blocked, state.failed
 	}
 	return sanitized.Interface(), state.findings, state.blocked, state.failed
+}
+
+// sealAssistantMessageWithPolicy redacts secret and secret-like material from
+// model-authored content before it is replayed to a provider or persisted.
+// Execution has already used the original tool-call arguments; this copy is
+// the transcript and next-request representation.
+func sealAssistantMessageWithPolicy(message ai.AssistantMessage, policy security.SecretPolicy) ai.AssistantMessage {
+	policy = policy.Normalized()
+	if !policy.Active() || len(message.Content) == 0 {
+		return message
+	}
+	content := make([]ai.ContentBlock, len(message.Content))
+	copy(content, message.Content)
+	changed := false
+	for i, block := range content {
+		switch b := block.(type) {
+		case ai.TextContent:
+			sealed := policy.ScanSecrets(b.Text, security.SecretContext{Tool: "assistant"}).Text
+			if sealed != b.Text {
+				b.Text = sealed
+				content[i] = b
+				changed = true
+			}
+		case ai.ThinkingContent:
+			sealed := policy.ScanSecrets(b.Thinking, security.SecretContext{Tool: "assistant"}).Text
+			if sealed != b.Thinking {
+				b.Thinking = sealed
+				content[i] = b
+				changed = true
+			}
+		case ai.ToolCall:
+			if len(b.Arguments) == 0 {
+				continue
+			}
+			ctx := security.SecretContextFor(b.Name, b.Arguments)
+			sealed, _, blocked, failed := sealValueWithPolicy(b.Arguments, policy, ctx)
+			args, ok := sealed.(map[string]any)
+			if blocked || failed || !ok {
+				b.Arguments = map[string]any{}
+				content[i] = b
+				changed = true
+				continue
+			}
+			if !sameArguments(b.Arguments, args) {
+				b.Arguments = args
+				content[i] = b
+				changed = true
+			}
+		}
+	}
+	if changed {
+		message.Content = content
+	}
+	return message
+}
+
+// sealAssistantMessage applies the loop's Control Plane policy to an assistant
+// message that will enter transcript, persistence, or a later request.
+func (l *Loop) sealAssistantMessage(message ai.AssistantMessage) ai.AssistantMessage {
+	if l == nil {
+		return message
+	}
+	return sealAssistantMessageWithPolicy(message, l.cfg.SecretPolicy)
+}
+
+// sealToolArguments returns the transcript-safe form of a tool invocation's
+// arguments. The loop has already executed the original arguments; this copy
+// is only for evidence, UI progress, and durable task/bookkeeping state. A
+// scanner failure or blocked policy fails closed to an empty argument map.
+func sealToolArguments(args map[string]any, policy security.SecretPolicy, toolName string) (map[string]any, []security.SecretFinding, bool, bool) {
+	if len(args) == 0 {
+		return args, nil, false, false
+	}
+	policy = policy.Normalized()
+	if !policy.Active() {
+		return args, nil, false, false
+	}
+	ctx := security.SecretContextFor(toolName, args)
+	sealed, findings, blocked, failed := sealValueWithPolicy(args, policy, ctx)
+	if blocked || failed {
+		return map[string]any{}, findings, blocked, failed
+	}
+	out, ok := sealed.(map[string]any)
+	if !ok {
+		return map[string]any{}, findings, false, true
+	}
+	return out, findings, false, false
+}
+
+// emitToolProgress seals a host-facing progress report before it can reach a
+// UI, logger, telemetry sink, or test observer. Progress is not model context,
+// but it is still an external-data egress seam; the final canonical seal still
+// runs in dispatch after the host post-hook.
+func (l *Loop) emitToolProgress(progress ToolProgress) {
+	if l == nil || l.cfg.OnToolProgress == nil {
+		return
+	}
+	policy := l.cfg.SecretPolicy.Normalized()
+	if policy.Active() {
+		progress.Result = sealToolResult(progress.Result, progress.ToolName, progress.Args, policy)
+		progress.Args, _, _, _ = sealToolArguments(progress.Args, policy, progress.ToolName)
+	}
+	l.cfg.OnToolProgress(progress)
 }
 
 // sealPromptText runs model-facing prompt/runtime text through the boundary.

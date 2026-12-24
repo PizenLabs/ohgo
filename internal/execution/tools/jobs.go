@@ -85,6 +85,8 @@ type backgroundJob struct {
 	startedAt time.Time
 	// cmd is the running process, nil once reaped.
 	cmd *exec.Cmd
+	// stop cancels a non-exec.Cmd runner (agent-tx) when the job is killed.
+	stop func()
 	// combined holds stdout and stderr interleaved in arrival order. Two
 	// copy goroutines append under the table lock, so the order is the
 	// order the lock saw — close enough to chronological for a transcript.
@@ -178,6 +180,16 @@ func (t *BackgroundJobs) attach(id string, cmd *exec.Cmd) {
 	}
 }
 
+// attachStop records a cancellation hook for a job run by an adapter rather
+// than an exec.Cmd.
+func (t *BackgroundJobs) attachStop(id string, stop func()) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if job, ok := t.jobs[id]; ok {
+		job.stop = stop
+	}
+}
+
 // discard removes a reservation that never started, so a failed spawn does
 // not occupy a table slot or consume an id the model saw succeed.
 func (t *BackgroundJobs) discard(id string) {
@@ -240,6 +252,7 @@ func (t *BackgroundJobs) finish(id string, exitCode int, timedOut bool) {
 	job.exitCode = exitCode
 	job.timedOut = timedOut
 	job.cmd = nil
+	job.stop = nil
 }
 
 // StopAll terminates every running job's process group and returns how many
@@ -250,18 +263,31 @@ func (t *BackgroundJobs) finish(id string, exitCode int, timedOut bool) {
 // the session.
 func (t *BackgroundJobs) StopAll() int {
 	t.mu.Lock()
-	cmds := make([]*exec.Cmd, 0, len(t.jobs))
+	type runningJob struct {
+		cmd  *exec.Cmd
+		stop func()
+	}
+	running := make([]runningJob, 0, len(t.jobs))
 	for _, job := range t.jobs {
-		if job.done || job.cmd == nil || job.cmd.Process == nil {
+		if job.done {
 			continue
 		}
-		cmds = append(cmds, job.cmd)
+		if job.cmd != nil && job.cmd.Process != nil {
+			running = append(running, runningJob{cmd: job.cmd})
+		} else if job.stop != nil {
+			running = append(running, runningJob{stop: job.stop})
+		}
 	}
 	t.mu.Unlock()
-	for _, cmd := range cmds {
-		_ = sandbox.Kill(cmd)
+	for _, entry := range running {
+		if entry.cmd != nil {
+			_ = sandbox.Kill(entry.cmd)
+		}
+		if entry.stop != nil {
+			entry.stop()
+		}
 	}
-	return len(cmds)
+	return len(running)
 }
 
 // killForTimeout stops a running job and records the timeout as the cause of
@@ -280,17 +306,22 @@ func (t *BackgroundJobs) killForTimeout(id string) bool {
 	if !ok || job.done {
 		return false
 	}
-	if job.cmd == nil || job.cmd.Process == nil {
-		return false
+	if job.cmd != nil && job.cmd.Process != nil {
+		// Kill the process group: the shell's children may still be writing when
+		// only the shell is killed, and a background job that outlives its timeout
+		// is exactly the leak the timeout exists to prevent.
+		if sandbox.Kill(job.cmd) != nil {
+			return false
+		}
+		job.timedOut = true
+		return true
 	}
-	// Kill the process group: the shell's children may still be writing when
-	// only the shell is killed, and a background job that outlives its timeout
-	// is exactly the leak the timeout exists to prevent.
-	if sandbox.Kill(job.cmd) != nil {
-		return false
+	if job.stop != nil {
+		job.stop()
+		job.timedOut = true
+		return true
 	}
-	job.timedOut = true
-	return true
+	return false
 }
 
 // jobSnapshot is what one locked inspection of a job yields.

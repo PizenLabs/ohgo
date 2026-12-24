@@ -138,6 +138,24 @@ var knownTokenPatterns = []tokenPattern{
 	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`), SecretKindJWT, ConfidenceHigh, 0},
 }
 
+// knownTokenCombined runs one prefix scan for the high-confidence token shapes
+// instead of scanning the entire payload once per pattern. Individual patterns
+// remain the source of truth for classification and the fallback for grouped
+// patterns.
+var knownTokenCombined = func() *regexp.Regexp {
+	parts := make([]string, 0, len(knownTokenPatterns))
+	for _, pattern := range knownTokenPatterns {
+		if pattern.group != 0 {
+			return nil
+		}
+		parts = append(parts, "(?:"+pattern.re.String()+")")
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return regexp.MustCompile(strings.Join(parts, "|"))
+}()
+
 // secretSourceContext is the trusted source context distilled for detectors.
 type secretSourceContext struct {
 	sensitivePath    bool
@@ -264,8 +282,10 @@ func detectSecretSpans(text string, ctx SecretContext) []secretSpan {
 	}
 
 	// Private key blocks first: their body spans everything else inside.
-	for _, span := range detectPrivateKeyBlocks(text) {
-		add(span.start, span.end, span.kind, span.confidence, span.source)
+	if containsFoldASCII(text, "-----begin") {
+		for _, span := range detectPrivateKeyBlocks(text) {
+			add(span.start, span.end, span.kind, span.confidence, span.source)
+		}
 	}
 
 	// Structured keys and connection values.
@@ -279,43 +299,77 @@ func detectSecretSpans(text string, ctx SecretContext) []secretSpan {
 	}
 
 	// Known high-confidence token shapes.
-	for _, pattern := range knownTokenPatterns {
-		for _, m := range pattern.re.FindAllStringSubmatchIndex(text, -1) {
-			start, end := m[0], m[1]
-			if pattern.group > 0 && 2*pattern.group+1 < len(m) && m[2*pattern.group] >= 0 {
-				start, end = m[2*pattern.group], m[2*pattern.group+1]
+	if knownTokenCombined != nil {
+		if !mayContainKnownToken(text) {
+			// None of the known prefixes can occur; skip the combined token
+			// regex on ordinary repository text.
+		} else {
+			for _, m := range knownTokenCombined.FindAllStringIndex(text, -1) {
+				matched := text[m[0]:m[1]]
+				if isPlaceholderSecretValue(matched) {
+					continue
+				}
+				var pattern tokenPattern
+				found := false
+				for _, candidate := range knownTokenPatterns {
+					if candidate.re.MatchString(matched) {
+						pattern, found = candidate, true
+						break
+					}
+				}
+				if !found {
+					continue
+				}
+				add(m[0], m[1], pattern.kind, pattern.confidence, DetectionSourcePattern)
 			}
-			if isPlaceholderSecretValue(text[start:end]) {
+		}
+	} else {
+		for _, pattern := range knownTokenPatterns {
+			for _, m := range pattern.re.FindAllStringSubmatchIndex(text, -1) {
+				start, end := m[0], m[1]
+				if pattern.group > 0 && 2*pattern.group+1 < len(m) && m[2*pattern.group] >= 0 {
+					start, end = m[2*pattern.group], m[2*pattern.group+1]
+				}
+				if isPlaceholderSecretValue(text[start:end]) {
+					continue
+				}
+				add(start, end, pattern.kind, pattern.confidence, DetectionSourcePattern)
+			}
+		}
+	}
+	if containsFoldASCII(text, "bearer") {
+		for _, m := range reBearer.FindAllStringSubmatchIndex(text, -1) {
+			if len(m) < 6 || m[4] < 0 {
 				continue
 			}
-			add(start, end, pattern.kind, pattern.confidence, DetectionSourcePattern)
+			if isPlaceholderSecretValue(text[m[4]:m[5]]) {
+				continue
+			}
+			add(m[4], m[5], SecretKindBearerToken, ConfidenceHigh, DetectionSourcePattern)
 		}
 	}
-	for _, m := range reBearer.FindAllStringSubmatchIndex(text, -1) {
-		if len(m) < 6 || m[4] < 0 {
-			continue
-		}
-		if isPlaceholderSecretValue(text[m[4]:m[5]]) {
-			continue
-		}
-		add(m[4], m[5], SecretKindBearerToken, ConfidenceHigh, DetectionSourcePattern)
-	}
-	for _, m := range reSlackWebhook.FindAllStringSubmatchIndex(text, -1) {
-		if len(m) >= 4 && m[2] >= 0 && !isPlaceholderSecretValue(text[m[2]:m[3]]) {
-			add(m[2], m[3], SecretKindWebhookSecret, ConfidenceHigh, DetectionSourceURL)
+	if containsFoldASCII(text, "hooks.slack.com") {
+		for _, m := range reSlackWebhook.FindAllStringSubmatchIndex(text, -1) {
+			if len(m) >= 4 && m[2] >= 0 && !isPlaceholderSecretValue(text[m[2]:m[3]]) {
+				add(m[2], m[3], SecretKindWebhookSecret, ConfidenceHigh, DetectionSourceURL)
+			}
 		}
 	}
-	for _, m := range reDiscordWebhook.FindAllStringSubmatchIndex(text, -1) {
-		if len(m) >= 4 && m[2] >= 0 && !isPlaceholderSecretValue(text[m[2]:m[3]]) {
-			add(m[2], m[3], SecretKindWebhookSecret, ConfidenceHigh, DetectionSourceURL)
+	if containsFoldASCII(text, "discord") {
+		for _, m := range reDiscordWebhook.FindAllStringSubmatchIndex(text, -1) {
+			if len(m) >= 4 && m[2] >= 0 && !isPlaceholderSecretValue(text[m[2]:m[3]]) {
+				add(m[2], m[3], SecretKindWebhookSecret, ConfidenceHigh, DetectionSourceURL)
+			}
 		}
 	}
-	for _, m := range reGenericCanary.FindAllStringSubmatchIndex(text, -1) {
-		value := text[m[0]:m[1]]
-		if !hasDigitAndLetter(value) || isPlaceholderSecretValue(value) {
-			continue
+	if containsAnyFoldASCII(text, "secret", "token", "password", "credential", "apikey", "api_key") {
+		for _, m := range reGenericCanary.FindAllStringSubmatchIndex(text, -1) {
+			value := text[m[0]:m[1]]
+			if !hasDigitAndLetter(value) || isPlaceholderSecretValue(value) {
+				continue
+			}
+			add(m[0], m[1], SecretKindSecret, ConfidenceMedium, DetectionSourcePattern)
 		}
-		add(m[0], m[1], SecretKindSecret, ConfidenceMedium, DetectionSourcePattern)
 	}
 
 	// Netrc uses bare "password value" tokens. Restrict the pattern to .netrc
@@ -348,16 +402,140 @@ func detectSecretSpans(text string, ctx SecretContext) []secretSpan {
 	return spans
 }
 
+// mayContainKnownToken is a cheap prefix filter for the high-confidence
+// token patterns. It avoids running the combined regex on ordinary text while
+// leaving the regex as the authority for every candidate match.
+func mayContainKnownToken(text string) bool {
+	for i := 0; i < len(text); i++ {
+		rest := text[i:]
+		switch text[i] {
+		case 'A':
+			if strings.HasPrefix(rest, "AKIA") || strings.HasPrefix(rest, "ASIA") ||
+				strings.HasPrefix(rest, "AIDA") || strings.HasPrefix(rest, "AROA") ||
+				strings.HasPrefix(rest, "AGPA") || strings.HasPrefix(rest, "AIPA") ||
+				strings.HasPrefix(rest, "ANPA") || strings.HasPrefix(rest, "ANVA") ||
+				strings.HasPrefix(rest, "APKA") || strings.HasPrefix(rest, "AIza") {
+				return true
+			}
+		case 'g':
+			if strings.HasPrefix(rest, "ghp_") || strings.HasPrefix(rest, "gho_") ||
+				strings.HasPrefix(rest, "ghu_") || strings.HasPrefix(rest, "ghs_") ||
+				strings.HasPrefix(rest, "ghr_") || strings.HasPrefix(rest, "glpat-") ||
+				strings.HasPrefix(rest, "github_pat_") {
+				return true
+			}
+		case 'x':
+			if strings.HasPrefix(rest, "xoxb-") || strings.HasPrefix(rest, "xoxa-") ||
+				strings.HasPrefix(rest, "xoxp-") || strings.HasPrefix(rest, "xoxr-") ||
+				strings.HasPrefix(rest, "xoxs-") {
+				return true
+			}
+		case 's':
+			if strings.HasPrefix(rest, "sk_") || strings.HasPrefix(rest, "rk_") ||
+				strings.HasPrefix(rest, "sk-") || strings.HasPrefix(rest, "SG.") {
+				return true
+			}
+		case 'n':
+			if strings.HasPrefix(rest, "npm_") {
+				return true
+			}
+		case 'p':
+			if strings.HasPrefix(rest, "pypi-") {
+				return true
+			}
+		case 'h':
+			if strings.HasPrefix(rest, "hf_") {
+				return true
+			}
+		case 'd':
+			if strings.HasPrefix(rest, "dop_v1_") || strings.HasPrefix(rest, "doo_v1_") {
+				return true
+			}
+		case 'y':
+			if strings.HasPrefix(rest, "ya29.") || strings.HasPrefix(rest, "eyJ") {
+				return true
+			}
+		case 'e':
+			if strings.HasPrefix(rest, "eyJ") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hasSensitiveKeyHint reports whether any credential-shaped key fragment is
+// present. It is only a prefilter for the key/value parser; false positives
+// merely run the parser, and false negatives are avoided by naming every
+// classifier word that can make a key sensitive.
+func hasSensitiveKeyHint(text string) bool {
+	return containsAnyFoldASCII(text,
+		"password", "passwd", "passphrase", "pass", "pwd",
+		"secret", "token", "client", "webhook", "private", "jwt",
+		"account", "credential", "creds", "sharedaccess", "key",
+		"auth", "cookie", "session", "sas", "signature",
+	)
+}
+
 // isNetrcSource reports whether the text is a .netrc file or carries an
 // explicit netrc machine entry.
 func isNetrcSource(text string, ctx SecretContext) bool {
 	if strings.EqualFold(pathBase(strings.ReplaceAll(ctx.Path, "\\", "/")), ".netrc") {
 		return true
 	}
-	lower := strings.ToLower(text)
-	for _, line := range strings.Split(lower, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "machine ") {
+	for start := 0; start < len(text); {
+		end := strings.IndexByte(text[start:], '\n')
+		if end < 0 {
+			end = len(text) - start
+		}
+		line := text[start : start+end]
+		trim := 0
+		for trim < len(line) && (line[trim] == ' ' || line[trim] == '\t' || line[trim] == '\r') {
+			trim++
+		}
+		if len(line)-trim >= len("machine ") &&
+			strings.EqualFold(line[trim:trim+len("machine ")], "machine ") {
+			return true
+		}
+		if start+end == len(text) {
+			break
+		}
+		start += end + 1
+	}
+	return false
+}
+
+// containsFoldASCII reports whether text contains needle under ASCII
+// case-folding without allocating a lower-cased copy of a large payload.
+func containsFoldASCII(text, needle string) bool {
+	if needle == "" {
+		return true
+	}
+	if len(needle) > len(text) {
+		return false
+	}
+	for i := 0; i+len(needle) <= len(text); i++ {
+		matched := true
+		for j := 0; j < len(needle); j++ {
+			c := text[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != needle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+func containsAnyFoldASCII(text string, needles ...string) bool {
+	for _, needle := range needles {
+		if containsFoldASCII(text, needle) {
 			return true
 		}
 	}
@@ -416,6 +594,9 @@ func detectPrivateKeyBlocks(text string) []secretSpan {
 // detectKeyValues finds assignments and header values whose key indicates a
 // credential. It redacts only the value span, preserving keys and structure.
 func detectKeyValues(text string, ctx SecretContext, source secretSourceContext) []secretSpan {
+	if !hasSensitiveKeyHint(text) {
+		return nil
+	}
 	var spans []secretSpan
 	for _, m := range reKeyValue.FindAllStringSubmatchIndex(text, -1) {
 		rawKey, keyStart := firstGroupString(text, m, 1, 2, 3)
@@ -793,7 +974,8 @@ func classifySecretKey(raw string) keyClassification {
 		"limit", "expiry", "expires", "duration", "interval", "retries", "mode",
 		"host", "port", "user", "username", "database", "schema", "issuer",
 		"audience", "scope", "sock", "socket", "address", "addr", "endpoint",
-		"region", "bucket", "id", "ids", "field", "fields", "prefix", "suffix":
+		"region", "bucket", "id", "ids", "field", "fields", "prefix", "suffix",
+		"types", "kinds", "sources":
 		return out
 	}
 
@@ -889,10 +1071,17 @@ func classifySecretKey(raw string) keyClassification {
 	return out
 }
 
+// SensitiveSecretKey reports whether a map or struct field name is
+// credential-shaped. Structured tool details use this key context so a secret
+// value under a key such as "password" is detected even when the value alone
+// has no recognizable token shape.
+func SensitiveSecretKey(name string) bool {
+	return classifySecretKey(name).sensitive
+}
+
 // keyIsSensitive reports whether a variable or key name is credential-shaped.
 func keyIsSensitive(name string) bool {
-	c := classifySecretKey(name)
-	return c.sensitive
+	return SensitiveSecretKey(name)
 }
 
 // normalizeSecretKey lowercases and snake-cases a key name.
@@ -1315,7 +1504,7 @@ func isPlaceholderSecretValue(value string) bool {
 		"changeme", "redacted", "empty", "unset":
 		return true
 	}
-	if strings.HasPrefix(lower, "$") || strings.HasPrefix(lower, "{{") ||
+	if isShellPlaceholder(lower) || strings.HasPrefix(lower, "{{") ||
 		strings.HasPrefix(lower, "%(") || strings.HasPrefix(lower, "#{") ||
 		strings.HasPrefix(lower, "<") || strings.HasPrefix(lower, "(") {
 		return true
@@ -1343,6 +1532,39 @@ func isPlaceholderSecretValue(value string) bool {
 		return true
 	}
 	return false
+}
+
+// isShellPlaceholder recognizes template/reference values such as $VAR,
+// ${VAR}, $(cmd), or the boundary's own $$SECRETn$$ marker. A literal hash or
+// token that merely starts with "$" (for example bcrypt "$2b$...") is not a
+// placeholder and remains detectable.
+func isShellPlaceholder(lower string) bool {
+	if !strings.HasPrefix(lower, "$") || len(lower) < 2 {
+		return false
+	}
+	if strings.HasPrefix(lower, "$$") {
+		return strings.HasSuffix(lower, "$$")
+	}
+	if strings.HasPrefix(lower, "${") || strings.HasPrefix(lower, "$(") {
+		return true
+	}
+	if !isShellVarStart(lower[1]) {
+		return false
+	}
+	for i := 2; i < len(lower); i++ {
+		if !isShellVarPart(lower[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isShellVarStart(c byte) bool {
+	return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_'
+}
+
+func isShellVarPart(c byte) bool {
+	return isShellVarStart(c) || c >= '0' && c <= '9'
 }
 
 func allSameRune(s string) bool {

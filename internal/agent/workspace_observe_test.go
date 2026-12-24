@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -259,5 +260,55 @@ func TestRuntimeArtifactChangeIsNotARepositoryMutation(t *testing.T) {
 	})
 	if verdict.Complete() || !strings.Contains(strings.ToLower(verdict.Reason), "no change was observed") {
 		t.Fatalf("runtime artifact satisfied the mutation: %+v", verdict)
+	}
+}
+
+// A diff observed from an opaque workspace transaction is derived after the
+// initial tool-result seal. It must still be sealed before the transcript,
+// progress hook, or evidence state can carry it.
+func TestJournalObservedDiffIsSealedBeforeTranscriptAndProgress(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.txt")
+	if err := os.WriteFile(path, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	journal := &observingJournal{observations: []WorkspaceObservation{{
+		Changes: []MutationChange{{Path: "config.txt", Status: "M"}},
+		Diff:    "diff --git a/config.txt b/config.txt\n--- a/config.txt\n+++ b/config.txt\n@@ -1 +1 @@\n-old\n+DATABASE_PASSWORD=" + secretBoundaryCanary + "\n",
+	}}}
+	loop, requests := newTestLoop(t, journal, []Tool{&shellWriteTool{path: path}},
+		toolCallMessage(ai.ToolCall{ID: "c1", Name: "bash", Arguments: map[string]any{"command": "python3 edit.py"}}),
+		textMessage("done"),
+	)
+	loop.SetGrounding(&contract.IntentGrounding{MutationIntent: true})
+	var progress []ToolProgress
+	loop.SetToolProgressHook(func(p ToolProgress) { progress = append(progress, p) })
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "change the color"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(turns) == 0 || len(turns[0].Results) != 1 {
+		t.Fatalf("turns = %+v, want one bash result", turns)
+	}
+	result := turns[0].Results[0].Result
+	encodedDetails, _ := json.Marshal(result.Details)
+	if strings.Contains(string(encodedDetails), secretBoundaryCanary) {
+		t.Fatalf("observed diff leaked raw secret in transcript details: %s", encodedDetails)
+	}
+	if !strings.Contains(string(encodedDetails), "$$SECRET") {
+		t.Fatalf("observed diff lost redaction marker: %s", encodedDetails)
+	}
+	if len(result.SecretFindings) == 0 {
+		t.Fatal("observed diff did not record secret findings")
+	}
+	encodedProgress, _ := json.Marshal(progress)
+	if strings.Contains(string(encodedProgress), secretBoundaryCanary) {
+		t.Fatalf("observed diff leaked raw secret in progress: %s", encodedProgress)
+	}
+	seen := requests()
+	if len(seen) > 0 {
+		encodedRequest, _ := json.Marshal(seen[0])
+		if strings.Contains(string(encodedRequest), secretBoundaryCanary) {
+			t.Fatalf("observed diff leaked raw secret to provider: %s", encodedRequest)
+		}
 	}
 }

@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"os"
+	osexec "os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 	"github.com/PizenLabs/ohgo/internal/execution/sandbox"
 )
 
@@ -193,5 +195,33 @@ func TestReadOnlyEscapeRequiresARoot(t *testing.T) {
 	_, err := (ShellRunner{ReadOnly: true}).Run(context.Background(), "true", nil)
 	if !errors.Is(err, sandbox.ErrNoRoot) {
 		t.Fatalf("err = %v, want sandbox.ErrNoRoot", err)
+	}
+}
+
+func TestShellRunnerAgentTxCommitsAndDiscardsReadOnly(t *testing.T) {
+	txBinary, err := osexec.LookPath("tx")
+	if err != nil {
+		t.Skip("tx binary not found in PATH")
+	}
+	cfg := &agenttx.Config{Enabled: true, Binary: txBinary, Backend: "copy"}
+	dir := t.TempDir()
+
+	runner := ShellRunner{Dir: dir, AgentTx: cfg}
+	result, err := runner.Run(context.Background(), "printf 'escape\\n' > made.txt", nil)
+	if err != nil || result.ExitCode != 0 {
+		t.Fatalf("agent-tx escape failed: result=%+v err=%v", result, err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "made.txt"))
+	if err != nil || string(data) != "escape\n" {
+		t.Fatalf("escape commit = %q, err %v; want escape", data, err)
+	}
+
+	readOnly := ShellRunner{Dir: dir, ReadOnly: true, AgentTx: cfg}
+	result, err = readOnly.Run(context.Background(), "printf 'nope\\n' > ro.txt", nil)
+	if err != nil || result.ExitCode != 0 {
+		t.Fatalf("read-only agent-tx escape failed: result=%+v err=%v", result, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ro.txt")); err == nil {
+		t.Fatal("read-only agent-tx escape mutated the host workspace")
 	}
 }

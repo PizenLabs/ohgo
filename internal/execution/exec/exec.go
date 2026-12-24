@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 	"github.com/PizenLabs/ohgo/internal/execution/sandbox"
 )
 
@@ -106,6 +107,9 @@ type ShellRunner struct {
 	// text: a human escape in ASK or FUZZ may read the repository but cannot
 	// change it, whatever program the command names.
 	ReadOnly bool
+	// AgentTx, when non-nil and enabled, routes the escape through
+	// `tx run --json` (ephemeral under ReadOnly) instead of the direct shell.
+	AgentTx *agenttx.Config
 }
 
 // Run executes command, invoking onChunk for each chunk of output as it
@@ -126,6 +130,64 @@ func (r ShellRunner) Run(ctx context.Context, command string, onChunk func(strin
 	}
 
 	shell, flag := r.shell()
+	if r.AgentTx != nil && r.AgentTx.Enabled {
+		root := r.Dir
+		if strings.TrimSpace(root) == "" {
+			cwd, err := os.Getwd()
+			if err != nil {
+				return result, err
+			}
+			root = cwd
+		}
+		timeout := time.Duration(0)
+		if deadline, ok := ctx.Deadline(); ok {
+			timeout = time.Until(deadline)
+			if timeout < 0 {
+				timeout = 0
+			}
+		}
+		txResult, err := agenttx.Run(ctx, *r.AgentTx, agenttx.Spec{
+			Root:     root,
+			Dir:      root,
+			Command:  command,
+			Timeout:  timeout,
+			ReadOnly: r.ReadOnly,
+		})
+		if err != nil {
+			return result, err
+		}
+		result.Duration = txResult.Duration
+		result.Truncated = txResult.Receipt.Truncated
+		result.ExitCode = txResult.Receipt.ExitCode
+		if result.ExitCode < 0 || (result.ExitCode == 0 && txResult.CliExitCode != 0) {
+			result.ExitCode = txResult.CliExitCode
+		}
+		var combined strings.Builder
+		combined.Write(txResult.Stdout)
+		if len(txResult.Stderr) > 0 {
+			if combined.Len() > 0 && !strings.HasSuffix(combined.String(), "\n") {
+				combined.WriteByte('\n')
+			}
+			combined.Write(txResult.Stderr)
+		}
+		output := combined.String()
+		max := r.MaxOutput
+		if max <= 0 {
+			max = MaxOutput
+		}
+		if len(output) > max {
+			output = truncateRune(output, max)
+			result.Truncated = true
+		}
+		result.Output = output
+		if onChunk != nil && output != "" {
+			onChunk(output)
+		}
+		if txResult.Receipt.TimedOut {
+			return result, context.DeadlineExceeded
+		}
+		return result, nil
+	}
 	proc, err := sandbox.Command(ctx, sandbox.Spec{
 		Argv:     []string{shell, flag, command},
 		Dir:      r.Dir,

@@ -163,11 +163,15 @@ func (p MutationProvenance) RestoredPaths() map[string]bool {
 }
 
 // isRuntimeArtifactPath reports state the runtime owns rather than the user's
-// repository. A journal can observe .ohgo checkpoints, ledgers, and task state;
-// those are not the change the objective asked for.
+// repository. A journal can observe .ohgo checkpoints, ledgers, task state,
+// and agent-tx transaction shadows; those are not the change the objective
+// asked for.
 func isRuntimeArtifactPath(path string) bool {
 	path = strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(path)), "./")
 	if path == ".ohgo" || strings.HasPrefix(path, ".ohgo/") {
+		return true
+	}
+	if path == ".agent-tx" || strings.HasPrefix(path, ".agent-tx/") {
 		return true
 	}
 	if path == ".git" || strings.HasPrefix(path, ".git/") {

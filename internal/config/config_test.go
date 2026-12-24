@@ -68,6 +68,30 @@ func TestTaskRailPreferenceRoundTrips(t *testing.T) {
 	}
 }
 
+func TestAgentTxSettingsDefaultOffAndRoundTrips(t *testing.T) {
+	if Default().AgentTx.IsEnabled() {
+		t.Fatal("Default() must keep agent-tx off")
+	}
+	if (Settings{}).AgentTx.IsEnabled() {
+		t.Fatal("an omitted agentTx block must keep agent-tx off")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	enabled := true
+	want := Default()
+	want.AgentTx = &AgentTxSettings{Enabled: &enabled, Binary: "tx", Backend: "copy"}
+	if err := Save(want); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !got.AgentTx.IsEnabled() || got.AgentTx.Binary != "tx" || got.AgentTx.Backend != "copy" {
+		t.Fatalf("agentTx round-trip = %+v", got.AgentTx)
+	}
+}
+
 func TestSandboxIsolationDefaultsOffAndRoundTrips(t *testing.T) {
 	if Default().SandboxIsolation {
 		t.Fatal("Default() must keep BUILD sandbox isolation off")

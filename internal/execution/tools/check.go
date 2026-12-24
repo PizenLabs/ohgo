@@ -1490,7 +1490,7 @@ func nestedGoModules(root string, maxDepth int) []string {
 		}
 		if entry.IsDir() {
 			switch entry.Name() {
-			case ".git", ".ohgo", "node_modules", "vendor", "dist", "build", "target", ".cache":
+			case ".git", ".ohgo", ".agent-tx", "node_modules", "vendor", "dist", "build", "target", ".cache":
 				return filepath.SkipDir
 			}
 			rel, relErr := filepath.Rel(root, p)
