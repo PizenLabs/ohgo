@@ -1429,6 +1429,7 @@ func relKey(root, path string) string {
 func BuiltinExcludedDir(name string) bool {
 	switch name {
 	case ".git", "node_modules", "vendor",
+		".ohgo", ".agent-tx",
 		".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache",
 		".ruff_cache", ".tox", "target", "dist", ".next", ".nuxt",
 		".svelte-kit", ".turbo", ".cache", ".parcel-cache", "coverage",

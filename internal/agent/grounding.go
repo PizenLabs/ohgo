@@ -97,6 +97,10 @@ var (
 	// observed source, not a repository-wide inventory.
 	sourceCoordinatePattern = regexp.MustCompile(
 		`(?i)\b(?:[a-z0-9_.-]+/)*[a-z0-9_.-]+\.(?:go|ts|tsx|mts|cts|js|jsx|mjs|cjs|py|rb|rs|java|kt|kts|c|cc|cpp|cxx|h|hpp|cs|php|swift|m|mm|scala|sh|bash|zsh|ps1|sql|md|markdown|yaml|yml|json|jsonc|toml|ini|cfg|conf|xml|html|htm|css|scss|sass|less|vue|svelte|graphql|proto)\b(?::[0-9]+(?:-[0-9]+)?)?`)
+	// goTestNoTestFilesPattern matches `go test`'s per-package report for a
+	// package with no _test.go files. The package path is the evidence scope.
+	goTestNoTestFilesPattern = regexp.MustCompile(`(?mi)^\?\s+(\S+)\s+\[no test files\]\s*$`)
+	packagePathPattern       = regexp.MustCompile(`[a-z0-9][a-z0-9_.-]*(?:/[a-z0-9][a-z0-9_.-]*)+`)
 	// codeTokenPattern extracts an identifier-shaped token from a claim
 	// sentence. It is only accepted when it looks like source code (a dot,
 	// underscore, mixed case, or an uppercase acronym), not ordinary prose.
@@ -712,6 +716,12 @@ func negativeClaims(answer string) []negativeClaim {
 				// absence of a runnable check; a file inventory cannot.
 				continue
 			}
+			if quotedGoTestNoTestFiles(answer, match[0], match[1]) {
+				// `go test` prints `[no test files]` for a package with no
+				// _test.go files. Quoting that literal describes one package's
+				// command output; it is not a repository-wide absence claim.
+				continue
+			}
 			// "No test scripts declared" is a statement about a manifest's
 			// declaration list, not a repository-wide absence. The observed
 			// package.json is its evidence; asking for source coverage here
@@ -741,6 +751,25 @@ func negativeClaims(answer string) []negativeClaim {
 	addMatches(negativeMissingPattern, false)
 	addMatches(negativeAbsenceOfPattern, false)
 	return out
+}
+
+// quotedGoTestNoTestFiles reports whether the negative match lies inside the
+// literal `[no test files]` token emitted by `go test` for a package with no
+// test files. Quoting that output is not a repository absence conclusion.
+func quotedGoTestNoTestFiles(answer string, start, end int) bool {
+	if start < 0 || end < start || end > len(answer) {
+		return false
+	}
+	open := strings.LastIndexByte(answer[:start], '[')
+	if open < 0 || start-open > 2 {
+		return false
+	}
+	closeRel := strings.IndexByte(answer[end:], ']')
+	if closeRel < 0 || closeRel > len(" files]") {
+		return false
+	}
+	token := strings.ToLower(strings.TrimSpace(answer[open : end+closeRel+1]))
+	return token == "[no test files]"
 }
 
 // negativePredicateUncertain reports whether the predicate immediately after
@@ -1423,6 +1452,10 @@ type groundingCoverage struct {
 	// snapshot is not complete enough to prove zero, and the review should say
 	// so instead of asking for evidence the run already has.
 	testFiles int
+	// testlessPackages are the package paths `go test` reported as
+	// `[no test files]` during the run. A scoped statement about one of these
+	// packages is supported by that output; it is not a repository-wide claim.
+	testlessPackages []string
 	// rootListing is a complete listing of the repository root.
 	rootListing bool
 	// external reports a successful observation of a remote surface: a
@@ -1839,6 +1872,9 @@ func (c groundingCoverage) supports(claim negativeClaim, sentence string) bool {
 	if c.supportsGoTestFiles(claim.Subject) {
 		return true
 	}
+	if strings.Contains(claim.Subject, "test") && c.supportsTestlessPackage(sentence) {
+		return true
+	}
 	for _, scan := range c.globScans {
 		pattern := strings.ToLower(scan.pattern)
 		if pattern == "**" || pattern == "**/*" || pattern == "*" {
@@ -1969,6 +2005,31 @@ func (c groundingCoverage) supportsGoTestFiles(subject string) bool {
 	return false
 }
 
+// supportsTestlessPackage reports whether the sentence names a package that
+// `go test` itself reported as `[no test files]` during this run. The output
+// covers that package only; it never becomes a repository-wide test absence.
+func (c groundingCoverage) supportsTestlessPackage(sentence string) bool {
+	if len(c.testlessPackages) == 0 {
+		return false
+	}
+	lower := strings.ToLower(sentence)
+	for _, pkg := range c.testlessPackages {
+		pkg = strings.ToLower(strings.TrimSpace(pkg))
+		if pkg == "" {
+			continue
+		}
+		if strings.Contains(lower, pkg) {
+			return true
+		}
+		for _, token := range packagePathPattern.FindAllString(lower, -1) {
+			if token == pkg || strings.HasSuffix(pkg, "/"+token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // mentionsGoLanguage reports a standalone Go language token. It avoids reading
 // "go" out of an unrelated name such as "django" or "google".
 func mentionsGoLanguage(subject string) bool {
@@ -2083,6 +2144,13 @@ func collectGroundingCoverage(turns []Turn) groundingCoverage {
 				coverage.external = true
 			}
 			text := strings.ToLower(outcome.Result.Text)
+			if outcome.ToolName == "bash" || outcome.ToolName == "check" || outcome.ToolName == "verify" {
+				for _, match := range goTestNoTestFilesPattern.FindAllStringSubmatch(outcome.Result.Text, -1) {
+					if len(match) > 1 && strings.TrimSpace(match[1]) != "" {
+						coverage.testlessPackages = append(coverage.testlessPackages, strings.TrimSpace(match[1]))
+					}
+				}
+			}
 			// A scan is complete only when it covered the whole requested
 			// tree. Truncation, a deadline, or a pruned .gitignore subtree all
 			// leave the result unable to prove that something is absent.

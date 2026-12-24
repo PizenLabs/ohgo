@@ -526,12 +526,22 @@ func readSymbolState(root string, location SymbolLocation, cache map[string]targ
 
 // CheckTargets compares the pre-run snapshot with the current tree.
 func CheckTargets(snapshot *TargetSnapshot, resolver StructuralResolver) StructuralEvidence {
+	return CheckTargetsWithStaged(snapshot, resolver, nil)
+}
+
+// CheckTargetsWithStaged compares the pre-run snapshot with the current tree,
+// applying file states from active transaction shadows over the host for the
+// paths those transactions changed. The host file is never read as changed
+// for an active transaction: the overlay is the transaction's own staged
+// result, and it is used only when the transaction receipt recorded that path.
+func CheckTargetsWithStaged(snapshot *TargetSnapshot, resolver StructuralResolver, staged []StagedChange) StructuralEvidence {
 	var evidence StructuralEvidence
 	if snapshot == nil {
 		evidence.Issues = append(evidence.Issues, "no pre-run target evidence was captured")
 		return evidence
 	}
 	evidence.Issues = append(evidence.Issues, snapshot.Issues...)
+	overlay := buildStagedOverlay(staged)
 	cache := map[string]targetFile{}
 	reads := &targetReads{}
 	for _, entry := range snapshot.Entries {
@@ -548,12 +558,132 @@ func CheckTargets(snapshot *TargetSnapshot, resolver StructuralResolver) Structu
 			check.Detail = fmt.Sprintf("%s target %q describes the objective, not a filesystem coordinate",
 				entry.Target.Kind, entry.Target.Value)
 		default:
-			check = checkCurrentTarget(snapshot.Root, entry, resolver, cache, reads, &evidence)
+			check = checkCurrentTarget(snapshot.Root, entry, resolver, cache, reads, &evidence, overlay)
 		}
 		evidence.Checks = append(evidence.Checks, check)
 	}
 	sort.Strings(evidence.Unexpected)
 	return evidence
+}
+
+// stagedOverlay maps repository-relative paths to the active transaction
+// change that supplies their post-run bytes.
+type stagedOverlay map[string]StagedChange
+
+func buildStagedOverlay(changes []StagedChange) stagedOverlay {
+	if len(changes) == 0 {
+		return nil
+	}
+	overlay := stagedOverlay{}
+	for _, change := range changes {
+		rel := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(change.Path)), "./")
+		if rel == "" || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") {
+			continue
+		}
+		overlay[rel] = change
+	}
+	if len(overlay) == 0 {
+		return nil
+	}
+	return overlay
+}
+
+func stagedOpDelete(change StagedChange) bool {
+	return strings.EqualFold(strings.TrimSpace(change.Op), "delete")
+}
+
+// readStagedTargetFile reads one staged file from its transaction shadow.
+func readStagedTargetFile(change StagedChange, rel string, reads *targetReads) (FileState, error) {
+	if reads.ctx != nil {
+		if err := reads.ctx.Err(); err != nil {
+			return FileState{}, fmt.Errorf("verification cancelled: %w", err)
+		}
+	}
+	state := FileState{Path: rel}
+	if stagedOpDelete(change) {
+		return state, nil
+	}
+	if strings.TrimSpace(change.ShadowRoot) == "" {
+		return FileState{}, fmt.Errorf("staged target %q has no transaction shadow root", rel)
+	}
+	scope := security.NormalizeScope(change.ShadowRoot, rel)
+	if scope.Class != security.ScopeInside {
+		return FileState{}, fmt.Errorf("staged target %q escapes the transaction shadow", rel)
+	}
+	info, err := os.Stat(scope.Path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return state, nil
+		}
+		return FileState{}, fmt.Errorf("stat staged target %q: %w", rel, err)
+	}
+	if info.IsDir() {
+		return FileState{}, fmt.Errorf("staged target %q is a directory", rel)
+	}
+	if info.Size() > MaxTargetFileBytes {
+		return FileState{}, fmt.Errorf("staged target %q is %d bytes, above the %d-byte verification bound",
+			rel, info.Size(), MaxTargetFileBytes)
+	}
+	if reads.bytes+info.Size() > MaxTargetBytes {
+		return FileState{}, fmt.Errorf("target verification exceeds the %d-byte total bound", MaxTargetBytes)
+	}
+	data, err := os.ReadFile(scope.Path)
+	if err != nil {
+		return FileState{}, fmt.Errorf("read staged target %q: %w", rel, err)
+	}
+	state.Exists = true
+	state.Hash = hashBytes(data)
+	reads.files++
+	reads.bytes += int64(len(data))
+	return state, nil
+}
+
+func readTargetFileWithOverlay(root, value string, overlay stagedOverlay, cache map[string]targetFile, reads *targetReads) (FileState, error) {
+	rel, ok := repositoryRelative(root, value)
+	if !ok {
+		return FileState{}, fmt.Errorf("target %q is outside the workspace", value)
+	}
+	if change, ok := overlay[rel]; ok {
+		return readStagedTargetFile(change, rel, reads)
+	}
+	return readTargetFile(root, value, cache, reads)
+}
+
+func readTargetDirectoryWithOverlay(root, value string, overlay stagedOverlay, cache map[string]targetFile, reads *targetReads) ([]FileState, error) {
+	files, err := readTargetDirectory(root, value, cache, reads)
+	if err != nil || len(overlay) == 0 {
+		return files, err
+	}
+	relDir, ok := repositoryRelative(root, value)
+	if !ok {
+		return nil, fmt.Errorf("target %q is outside the workspace", value)
+	}
+	byPath := make(map[string]FileState, len(files)+len(overlay))
+	for _, file := range files {
+		byPath[file.Path] = file
+	}
+	for rel, change := range overlay {
+		if relDir != "." && rel != relDir && !strings.HasPrefix(rel, relDir+"/") {
+			continue
+		}
+		delete(byPath, rel)
+		if stagedOpDelete(change) {
+			continue
+		}
+		state, err := readStagedTargetFile(change, rel, reads)
+		if err != nil {
+			return nil, err
+		}
+		if state.Exists {
+			byPath[rel] = state
+		}
+	}
+	out := make([]FileState, 0, len(byPath))
+	for _, state := range byPath {
+		out = append(out, state)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out, nil
 }
 
 // ResolveAbsentNamedTargets maps a bare path target that was absent before the
@@ -684,12 +814,12 @@ func TargetEvidenceWithoutSnapshot(intent contract.IntentContract) StructuralEvi
 }
 
 // checkCurrentTarget performs the post-run comparison for one entry.
-func checkCurrentTarget(root string, entry TargetSnapshotEntry, resolver StructuralResolver, cache map[string]targetFile, reads *targetReads, evidence *StructuralEvidence) TargetCheck {
+func checkCurrentTarget(root string, entry TargetSnapshotEntry, resolver StructuralResolver, cache map[string]targetFile, reads *targetReads, evidence *StructuralEvidence, overlay stagedOverlay) TargetCheck {
 	check := TargetCheck{Target: entry.Target, Operation: entry.Operation}
 	switch entry.Target.Kind {
 	case contract.TargetPath:
 		if entry.Target.Directory || (len(entry.Files) > 1) {
-			current, err := readTargetDirectory(root, entry.Target.Value, cache, reads)
+			current, err := readTargetDirectoryWithOverlay(root, entry.Target.Value, overlay, cache, reads)
 			if err != nil {
 				check.Status = TargetUnresolved
 				check.Detail = err.Error()
@@ -697,7 +827,7 @@ func checkCurrentTarget(root string, entry TargetSnapshotEntry, resolver Structu
 			}
 			return comparePathSet(entry.Files, current, check)
 		}
-		current, err := readTargetFile(root, entry.Target.Value, cache, reads)
+		current, err := readTargetFileWithOverlay(root, entry.Target.Value, overlay, cache, reads)
 		if err != nil {
 			check.Status = TargetUnresolved
 			check.Detail = err.Error()
@@ -761,15 +891,33 @@ func checkCurrentTarget(root string, entry TargetSnapshotEntry, resolver Structu
 			return check
 		}
 		paths := uniqueSymbolPaths(locations)
+		seen := make(map[string]bool, len(paths)+len(overlay))
 		var after []FileState
 		for _, path := range paths {
-			state, err := readTargetFile(root, path, cache, reads)
+			state, err := readTargetFileWithOverlay(root, path, overlay, cache, reads)
 			if err != nil {
 				check.Status = TargetUnresolved
 				check.Detail = err.Error()
 				return check
 			}
-			after = append(after, state)
+			seen[path] = true
+			if state.Exists {
+				after = append(after, state)
+			}
+		}
+		for rel, change := range overlay {
+			if seen[rel] || !pathWithinAnyDirectory(rel, dirs) {
+				continue
+			}
+			state, err := readStagedTargetFile(change, rel, reads)
+			if err != nil {
+				check.Status = TargetUnresolved
+				check.Detail = err.Error()
+				return check
+			}
+			if state.Exists {
+				after = append(after, state)
+			}
 		}
 		return comparePackage(entry.Files, after, check)
 	}
@@ -1050,7 +1198,13 @@ func ClassifyMutations(root string, turns []Turn, intent contract.IntentContract
 			if outcome.Result.IsError {
 				continue
 			}
-			mutates := outcome.Result.Mutates || (outcome.Authorization != nil && outcome.Authorization.Mutates)
+			staged := map[string]bool{}
+			for _, change := range outcome.Result.StagedChanges {
+				if rel, ok := repositoryRelative(root, change.Path); ok {
+					staged[rel] = true
+				}
+			}
+			mutates := outcome.Result.Mutates || (outcome.Authorization != nil && outcome.Authorization.Mutates) || len(staged) > 0
 			if !mutates {
 				continue
 			}
@@ -1066,7 +1220,7 @@ func ClassifyMutations(root string, turns []Turn, intent contract.IntentContract
 				continue
 			}
 			for _, path := range paths {
-				if transient(path) {
+				if !staged[path] && transient(path) {
 					continue
 				}
 				classify(path, "", "tool")
@@ -1103,6 +1257,22 @@ func UnexpectedMutationsWithProvenance(root string, turns []Turn, intent contrac
 	return uniqueSorted(out)
 }
 
+// StagedChangesFromTurns returns every active transaction change observed in
+// the run, in turn order. Later entries for the same path win in the target
+// overlay.
+func StagedChangesFromTurns(turns []Turn) []StagedChange {
+	var out []StagedChange
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			if outcome.Result.IsError || len(outcome.Result.StagedChanges) == 0 {
+				continue
+			}
+			out = append(out, outcome.Result.StagedChanges...)
+		}
+	}
+	return out
+}
+
 // ObservedMutationPaths returns the repository-relative paths the runtime can
 // attribute to definite mutations in the run without journal evidence.
 func ObservedMutationPaths(root string, turns []Turn, snapshot *TargetSnapshot) []string {
@@ -1132,6 +1302,11 @@ func ObservedMutationPathsWithProvenance(root string, turns []Turn, snapshot *Ta
 		for _, outcome := range turn.Results {
 			if outcome.Result.IsError {
 				continue
+			}
+			for _, change := range outcome.Result.StagedChanges {
+				if rel, ok := repositoryRelative(root, change.Path); ok {
+					add(rel)
+				}
 			}
 			mutates := outcome.Result.Mutates || (outcome.Authorization != nil && outcome.Authorization.Mutates)
 			if !mutates {
@@ -1240,6 +1415,9 @@ func observedMutationPaths(root string, outcome ToolOutcome, allowedFiles map[st
 	}
 	for _, path := range outcome.Result.AffectedPaths {
 		add(path)
+	}
+	for _, change := range outcome.Result.StagedChanges {
+		add(change.Path)
 	}
 	if outcome.Authorization != nil &&
 		outcome.Authorization.Capability == security.CapabilityWrite &&
@@ -1379,6 +1557,15 @@ func packageDirectories(locations []SymbolLocation) []string {
 		dirs = appendUniqueString(dirs, dir)
 	}
 	return dirs
+}
+
+func pathWithinAnyDirectory(rel string, dirs []string) bool {
+	for _, dir := range dirs {
+		if dir == "." || rel == dir || strings.HasPrefix(rel, dir+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // packageDirectoriesFromFiles is the same mapping for observed file states.

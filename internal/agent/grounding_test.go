@@ -1577,3 +1577,35 @@ func TestAdjectivalAbsenceFragmentIsNotAConclusion(t *testing.T) {
 		t.Fatal("a concrete repository absence passed without coverage")
 	}
 }
+
+func TestQuotedGoTestNoTestFilesIsNotAnAbsenceClaim(t *testing.T) {
+	answer := "`go test ./src/...` passed; in that run, `src/protector` was reported as `[no test files]`."
+	if claims := negativeClaims(answer); len(claims) != 0 {
+		t.Fatalf("go test output literal became negative claims: %+v", claims)
+	}
+	if claims := negativeClaims("No test files exist in this repository."); len(claims) == 0 {
+		t.Fatal("a real repository absence claim was suppressed")
+	}
+}
+
+func TestScopedGoTestNoTestFilesUsesObservedPackageOutput(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{{
+		ToolName: "bash",
+		Result: Result{
+			Text:     "ok  \tgithub.com/junegunn/fzf/src\n?   \tgithub.com/junegunn/fzf/src/protector\t[no test files]\n",
+			Executes: true, Finished: true,
+		},
+	}}}}
+	answer := "Verification passed; `src/protector` has no test files."
+	claims := negativeClaims(answer)
+	if len(claims) == 0 {
+		t.Fatal("the scoped statement did not parse as a negative claim")
+	}
+	if !collectGroundingCoverage(turns).supports(claims[0], answer) {
+		t.Fatalf("observed go test output did not support the package-scoped claim: %+v", claims[0])
+	}
+	unobserved := []Turn{{Results: []ToolOutcome{{ToolName: "bash", Result: Result{Text: "ok\n"}}}}}
+	if collectGroundingCoverage(unobserved).supports(claims[0], answer) {
+		t.Fatal("an unobserved package absence was accepted")
+	}
+}

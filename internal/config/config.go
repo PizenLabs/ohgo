@@ -234,16 +234,29 @@ type Settings struct {
 // The shell tool invokes the configured binary as `tx run --json` and consumes
 // the returned receipt. Enabled defaults to false; Binary defaults to "tx" when
 // enabled. Policy and Backend are passed through verbatim when set.
+//
+// Mode selects the missing-binary contract: "auto" (default) falls back
+// silently to the native shell when tx cannot be resolved, while "strict"
+// fails closed if tx is missing or broken. AutoApply opts into applying shadow
+// changes to the host with `tx commit`; it defaults to false, which leaves
+// workspace changes in an active transaction for an explicit human apply.
 type AgentTxSettings struct {
-	Enabled *bool  `json:"enabled,omitempty"`
-	Binary  string `json:"binary,omitempty"`
-	Policy  string `json:"policy,omitempty"`
-	Backend string `json:"backend,omitempty"`
+	Enabled   *bool  `json:"enabled,omitempty"`
+	Binary    string `json:"binary,omitempty"`
+	Policy    string `json:"policy,omitempty"`
+	Backend   string `json:"backend,omitempty"`
+	Mode      string `json:"mode,omitempty"`
+	AutoApply bool   `json:"autoApply,omitempty"`
 }
 
 // IsEnabled reports whether agent-tx execution was explicitly enabled.
 func (s *AgentTxSettings) IsEnabled() bool {
 	return s != nil && s.Enabled != nil && *s.Enabled
+}
+
+// IsStrict reports whether a missing or broken tx binary must fail closed.
+func (s *AgentTxSettings) IsStrict() bool {
+	return s != nil && strings.EqualFold(strings.TrimSpace(s.Mode), "strict")
 }
 
 // SecuritySettings groups security boundary configuration.

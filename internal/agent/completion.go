@@ -218,6 +218,9 @@ func EvaluateCompletion(turns []Turn, mutationIntent bool) Completion {
 		// authorized the call, but the objective did not.
 		return needsReview("the request did not ask for a repository change but a change was observed")
 	}
+	if evidence.stagedUnverified > 0 {
+		return needsReview("an active agent-tx transaction holds staged changes that were not verified inside the transaction; run the check in the same transaction")
+	}
 	if evidence.lastVerification < evidence.lastPotentialMutation {
 		return needsReview("the repository change or execution was not followed by a successful verification")
 	}
@@ -321,6 +324,10 @@ type completionEvidence struct {
 	// candidates records the enumerated components a reference-bound task can
 	// select. The list is an observation, never a selection.
 	candidates []TargetCandidate
+	// stagedUnverified counts active transaction outcomes that hold staged
+	// changes without a successful check in the same transaction command. A
+	// later host check cannot cover bytes that exist only in the shadow.
+	stagedUnverified int
 	// delegated records a completed child-agent command with structured
 	// completion evidence. A conductor delegates both repository mutation and
 	// verification to that child; the parent must not require its own mutation
@@ -426,7 +433,8 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 				evidence.terminalConclusion = true
 			}
 
-			definite := outcome.Result.Mutates || (outcome.Authorization != nil && outcome.Authorization.Mutates)
+			staged := len(outcome.Result.StagedChanges) > 0
+			definite := outcome.Result.Mutates || (outcome.Authorization != nil && outcome.Authorization.Mutates) || staged
 			if definite {
 				evidence.mutated = true
 				evidence.lastPotentialMutation = position
@@ -476,6 +484,9 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 				// is sound, so earlier failures no longer block completion.
 				evidence.pendingFailures = map[string]int{}
 				evidence.pendingFailureClasses = map[string]string{}
+			}
+			if staged && !outcome.Result.Verifies {
+				evidence.stagedUnverified++
 			}
 			if evidence.pendingFailures[outcome.ToolName] > 0 {
 				// Any later success of the same capability supersedes its
@@ -1129,6 +1140,9 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 		// message whose every clause is an unperformed observation.
 		return needsReview("the request asked for an answer but the final assistant message only announces a further action")
 	}
+	if evidence.stagedUnverified > 0 {
+		return needsReview("an active agent-tx transaction holds staged changes that were not verified inside the transaction; run the check in the same transaction")
+	}
 	limited := strings.TrimSpace(input.VerificationLimitation)
 	// Verification is outstanding when the last successful check does not
 	// follow the last change, or when an execution objective requires a check
@@ -1194,6 +1208,7 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 		root = input.Snapshot.Root
 	}
 	observedPaths := ObservedMutationPathsWithProvenance(root, input.Turns, input.Snapshot, input.Mutations)
+	stagedChanges := StagedChangesFromTurns(input.Turns)
 	resolvedTargets := ResolveAbsentNamedTargets(input.Snapshot, observedPaths)
 	scoped := WithResolvedTargetScope(effective, resolvedTargets)
 	acceptance := AssessAcceptance(scoped.Acceptance, root, observedPaths)
@@ -1201,7 +1216,7 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	var structural StructuralEvidence
 	if effective.Kind == contract.ObjectiveMutation && len(effective.Targets) > 0 {
 		if input.Snapshot != nil {
-			structural = CheckTargets(input.Snapshot, input.Resolver)
+			structural = CheckTargetsWithStaged(input.Snapshot, input.Resolver, stagedChanges)
 			structural.Checks = ApplyResolvedTargets(structural.Checks, resolvedTargets)
 		} else {
 			structural = TargetEvidenceWithoutSnapshot(effective)

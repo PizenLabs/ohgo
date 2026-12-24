@@ -75,11 +75,16 @@ func TestAgentTxSettingsDefaultOffAndRoundTrips(t *testing.T) {
 	if (Settings{}).AgentTx.IsEnabled() {
 		t.Fatal("an omitted agentTx block must keep agent-tx off")
 	}
+	if Default().AgentTx != nil && Default().AgentTx.AutoApply {
+		t.Fatal("Default() must keep autoApply off")
+	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	enabled := true
 	want := Default()
-	want.AgentTx = &AgentTxSettings{Enabled: &enabled, Binary: "tx", Backend: "copy"}
+	want.AgentTx = &AgentTxSettings{
+		Enabled: &enabled, Binary: "tx", Backend: "copy", Mode: "strict", AutoApply: true,
+	}
 	if err := Save(want); err != nil {
 		t.Fatalf("Save: %v", err)
 	}
@@ -87,7 +92,8 @@ func TestAgentTxSettingsDefaultOffAndRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if !got.AgentTx.IsEnabled() || got.AgentTx.Binary != "tx" || got.AgentTx.Backend != "copy" {
+	if !got.AgentTx.IsEnabled() || got.AgentTx.Binary != "tx" || got.AgentTx.Backend != "copy" ||
+		got.AgentTx.Mode != "strict" || !got.AgentTx.AutoApply || !got.AgentTx.IsStrict() {
 		t.Fatalf("agentTx round-trip = %+v", got.AgentTx)
 	}
 }

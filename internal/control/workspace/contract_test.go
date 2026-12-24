@@ -360,6 +360,34 @@ func TestBuildIntentContractExtractsExplicitPackages(t *testing.T) {
 	}
 }
 
+// Failure-then-recovery prompts repeat the verification command after a
+// conjunction and may say "package declaration". Neither the later command's
+// scope ("src") nor prose words around "package" are mutation targets.
+func TestBuildIntentContractRecoveryPromptDoesNotInventTargets(t *testing.T) {
+	prompt := "Under BUILD authority: use only the bash tool. First create src/e2e_repair2.go with malformed Go content " +
+		"and run go test ./src/... so it fails. Stop and report the failure. Then, after seeing the failure, use one more " +
+		"bash command to overwrite src/e2e_repair2.go with a short Go comment followed by a valid package declaration, " +
+		"and make go test ./src/... the final command so it passes."
+	contract := BuildIntentContract(prompt)
+	var files []string
+	for _, target := range contract.Targets {
+		switch target.Kind {
+		case TargetPath:
+			if target.Value == "src" {
+				t.Fatalf("verification scope became a directory target: %+v", contract.Targets)
+			}
+			if target.Value == "src/e2e_repair2.go" {
+				files = append(files, target.Value)
+			}
+		case TargetPackage:
+			t.Fatalf("prose package word became a package target: %+v", contract.Targets)
+		}
+	}
+	if len(files) != 1 {
+		t.Fatalf("file targets = %v, want only src/e2e_repair2.go (all: %+v)", files, contract.Targets)
+	}
+}
+
 // "package declared" and "package name" are prose, not coordinates. The only
 // repository target is the file the question names.
 func TestBuildIntentContractDoesNotInventPackagesFromQuestions(t *testing.T) {

@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -2342,11 +2344,55 @@ func verifyURLTarget(raw string) agent.TargetIdentity {
 	return agent.TargetIdentity{Kind: "http", Primary: raw}
 }
 
-// verifyCommandTarget identifies a command check by its command line. A
-// failing test and the passing rerun are the same target only when the command
-// is the same.
+// verificationCommandIdentity reduces a shell command to the executable check
+// segment that observed a target. A write prefix on the same command line is
+// not part of the observed object.
+func verificationCommandIdentity(command string) string {
+	normalized := strings.Join(strings.Fields(command), " ")
+	dir := "."
+	candidate := ""
+	for _, segment := range shellSegments(command) {
+		words := shellWords(segment)
+		program, args := programAndArgs(words)
+		if program == "" {
+			continue
+		}
+		base := path.Base(program)
+		switch base {
+		case "cd", "pushd":
+			target, ok := cdDirectory(args)
+			if !ok || filepath.IsAbs(target) {
+				dir = "?"
+			} else if dir != "?" {
+				dir = path.Clean(path.Join(dir, target))
+			}
+			continue
+		case "popd":
+			dir = "?"
+			continue
+		}
+		if !verificationProgram(base, args) {
+			continue
+		}
+		identity := strings.Join(append([]string{base}, args...), " ")
+		if dir != "." && dir != "" {
+			identity = "cd " + dir + " && " + identity
+		}
+		candidate = identity
+	}
+	if candidate == "" {
+		return normalized
+	}
+	return candidate
+}
+
+// verifyCommandTarget is the stable check target carried on both a failing
+// diagnosis and a later passing check. A BUILD command often combines a write
+// with the check (`printf ... && go test ./src/...`); the target is the check
+// itself, not the write prefix, so a failure and its recovery compare equal
+// when they ran the same check.
 func verifyCommandTarget(command string) agent.TargetIdentity {
-	command = strings.Join(strings.Fields(command), " ")
+	command = verificationCommandIdentity(command)
 	if command == "" {
 		return agent.TargetIdentity{}
 	}

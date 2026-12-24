@@ -27,6 +27,20 @@ import (
 // ReceiptSchemaVersion is the only receipt contract this adapter accepts.
 const ReceiptSchemaVersion = 1
 
+// Exit codes from the agent-tx contract.
+const (
+	// ExitBlocked is the policy gate refusal (tier2 without approval token).
+	ExitBlocked = 2
+	// ExitConflict is a commit conflict with concurrent host changes.
+	ExitConflict = 3
+	// ExitTimeout is the supervisor timeout.
+	ExitTimeout = 4
+)
+
+// ErrBinaryUnavailable means the configured tx binary cannot be resolved or
+// started. Auto mode falls back to the native shell; strict mode fails closed.
+var ErrBinaryUnavailable = errors.New("agent-tx: tx binary unavailable")
+
 // Config is the opt-in agent-tx settings resolved by the CLI. Disabled means
 // the shell tool keeps its historical direct execution path.
 type Config struct {
@@ -34,6 +48,63 @@ type Config struct {
 	Binary  string
 	Policy  string
 	Backend string
+	// Mode is "auto" (default; fall back when tx is missing) or "strict"
+	// (fail closed when tx cannot be resolved).
+	Mode string
+	// AutoApply runs `tx commit` for successful BUILD changes. False (the
+	// default) leaves changes in an active transaction for explicit gating.
+	AutoApply bool
+}
+
+// Strict reports whether a missing or broken tx binary must fail closed.
+func (c Config) Strict() bool {
+	return strings.EqualFold(strings.TrimSpace(c.Mode), "strict")
+}
+
+// LookupBinary resolves the configured binary without running it. A bare name
+// is resolved on PATH; a path is checked for existence and executability.
+func LookupBinary(cfg Config) (string, error) {
+	binary := strings.TrimSpace(cfg.Binary)
+	if binary == "" {
+		binary = "tx"
+	}
+	if strings.ContainsRune(binary, os.PathSeparator) {
+		info, err := os.Stat(binary)
+		if err != nil {
+			return "", fmt.Errorf("%w: %s: %v", ErrBinaryUnavailable, binary, err)
+		}
+		if info.IsDir() || info.Mode()&0o111 == 0 {
+			return "", fmt.Errorf("%w: %s is not executable", ErrBinaryUnavailable, binary)
+		}
+		return binary, nil
+	}
+	path, err := exec.LookPath(binary)
+	if err != nil {
+		return "", fmt.Errorf("%w: %s not found on PATH", ErrBinaryUnavailable, binary)
+	}
+	return path, nil
+}
+
+// ProbeBinary resolves the binary and verifies it runs `--version`. Config
+// resolution uses this so strict mode fails closed on a broken executable and
+// auto mode falls back to the native shell instead of erroring per command.
+func ProbeBinary(cfg Config) (string, error) {
+	path, err := LookupBinary(cfg)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "--version")
+	sandbox.Configure(cmd)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		detail := strings.TrimSpace(string(out))
+		if detail == "" {
+			detail = err.Error()
+		}
+		return "", fmt.Errorf("%w: %s --version failed: %s", ErrBinaryUnavailable, path, detail)
+	}
+	return path, nil
 }
 
 // Spec describes one shell command to run through `tx run --json`.
@@ -90,6 +161,11 @@ type Result struct {
 	Stderr      []byte
 	CliExitCode int
 	Duration    time.Duration
+	// Status summarizes the transaction lifecycle from the caller's view:
+	// committed, active, clean, aborted, ephemeral, conflict, blocked, timeout.
+	Status string
+	// Conflicts are the exact host paths that prevented a commit (exit 3).
+	Conflicts []string
 }
 
 // Run executes spec through `tx run --json` and returns its receipt and logs.
@@ -113,14 +189,16 @@ func Run(ctx context.Context, cfg Config, spec Spec) (Result, error) {
 	if err != nil {
 		return result, err
 	}
-	binary := strings.TrimSpace(cfg.Binary)
-	if binary == "" {
-		binary = "tx"
+	binary, err := LookupBinary(cfg)
+	if err != nil {
+		return result, err
 	}
 	args := []string{"run", "--json"}
 	if spec.ReadOnly {
 		args = append(args, "--ephemeral")
-	} else {
+	} else if cfg.AutoApply {
+		// Workspace apply is explicit and opt-in. Without it, `tx run` leaves
+		// changes in an active transaction and never touches the host.
 		args = append(args, "--auto-commit")
 	}
 	if policy := strings.TrimSpace(cfg.Policy); policy != "" {
@@ -193,7 +271,58 @@ func Run(ctx context.Context, cfg Config, spec Spec) (Result, error) {
 		}
 		result.Stderr = data
 	}
+	result.Status = resultStatus(result, cfg, spec)
+	if result.CliExitCode == ExitConflict || result.Status == "conflict" {
+		// `tx run --json` keeps the stdout contract to the receipt object.
+		// The transaction stays active on conflict, so read the exact
+		// conflicting paths through the dry-run commit contract.
+		if conflicts, conflictErr := fetchConflicts(ctx, binary, spec.Root, receipt.TxID); conflictErr == nil {
+			result.Conflicts = conflicts
+		}
+	}
 	return result, nil
+}
+
+// resultStatus names the lifecycle outcome visible to the caller.
+func resultStatus(result Result, cfg Config, spec Spec) string {
+	receipt := result.Receipt
+	switch {
+	case receipt.TimedOut || result.CliExitCode == ExitTimeout:
+		return "timeout"
+	case receipt.Decision == "blocked" || result.CliExitCode == ExitBlocked:
+		return "blocked"
+	case result.CliExitCode == ExitConflict:
+		return "conflict"
+	case receipt.ExitCode != 0:
+		return "aborted"
+	case spec.ReadOnly:
+		return "ephemeral"
+	case len(receipt.ChangedFiles) == 0:
+		return "clean"
+	case cfg.AutoApply:
+		return "committed"
+	default:
+		return "active"
+	}
+}
+
+// fetchConflicts reads the exact host paths blocking a commit using the
+// documented `tx commit --dry-run --json` contract. It never mutates the host.
+func fetchConflicts(ctx context.Context, binary, root, txID string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, binary, "commit", txID, "--dry-run", "--json")
+	cmd.Dir = root
+	sandbox.Configure(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("agent-tx: read conflict paths: %w", err)
+	}
+	var doc struct {
+		Conflicts []string `json:"conflicts"`
+	}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		return nil, fmt.Errorf("agent-tx: decode conflict paths: %w", err)
+	}
+	return doc.Conflicts, nil
 }
 
 func timeoutSeconds(timeout time.Duration) uint64 {

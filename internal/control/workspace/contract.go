@@ -868,7 +868,11 @@ func verificationArgumentSpans(text string) [][2]int {
 			token := text[start:position]
 			switch strings.ToLower(token) {
 			case "and", "then", "plus", "&", "so":
-				return spans
+				// End this command's argument list, but keep scanning later
+				// commands in the same request: a failure-then-recovery prompt
+				// names the verification command twice.
+				position = len(text)
+				continue
 			}
 			if strings.HasPrefix(token, "-") {
 				continue
@@ -2229,6 +2233,12 @@ var packageStopWords = map[string]bool{
 	"repo": true, "package": true, "packages": true,
 	"one": true, "two": true, "three": true, "four": true, "five": true,
 	"six": true, "seven": true, "eight": true, "nine": true, "ten": true,
+	"valid": true, "invalid": true, "malformed": true, "broken": true,
+	"existing": true, "same": true, "first": true, "short": true,
+	"declaration": true, "declarations": true, "statement": true,
+	"statements": true, "keyword": true, "header": true, "line": true,
+	"syntax": true, "content": true, "contents": true, "comment": true,
+	"comments": true,
 }
 
 // symbolStopWords are English words and product names that happen to look like
