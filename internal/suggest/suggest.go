@@ -16,6 +16,7 @@ import (
 
 	"github.com/PizenLabs/ohgo/internal/prompt"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
+	"github.com/PizenLabs/ohgo/internal/security"
 )
 
 // Request bounds isolate the worker: the completion cap leaves room for hidden
@@ -212,6 +213,13 @@ func (e *Engine) Propose(ctx context.Context, input Input) (Suggestion, error) {
 		effort = e.Model.ReasoningEfforts[0]
 	}
 	temperature := Temperature
+	// The suggestion worker is a model call outside the tool loop; its thin
+	// context still passes the same boundary so a secret copied into a goal or
+	// conclusion cannot become model-visible through the suggestion channel.
+	policy := security.DefaultSecretPolicy()
+	seal := func(value string) string {
+		return policy.ScanSecrets(value, security.SecretContext{Tool: "suggest"}).Text
+	}
 	stream, err := e.Stream(ctx, ai.Request{
 		Model: e.Model,
 		System: []ai.SystemPromptBlock{{
@@ -219,10 +227,10 @@ func (e *Engine) Propose(ctx context.Context, input Input) (Suggestion, error) {
 		}},
 		Messages: []ai.Message{ai.UserMessage{Content: []ai.ContentBlock{ai.TextContent{
 			Text: prompt.SuggestionInput(
-				clip(input.Goal, 800),
-				clip(input.Conclusion, 1600),
-				clip(input.Limitations, 600),
-				clip(input.Workspace, 400),
+				clip(seal(input.Goal), 800),
+				clip(seal(input.Conclusion), 1600),
+				clip(seal(input.Limitations), 600),
+				clip(seal(input.Workspace), 400),
 			),
 		}}}},
 		MaxTokens:   MaxTokens,

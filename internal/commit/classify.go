@@ -7,22 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/PizenLabs/ohgo/internal/security"
 	"github.com/PizenLabs/ohgo/internal/vcs"
 )
-
-// secretNames are filenames that must never be included by an automatic
-// commit. The list is deliberately name-based: reading arbitrary file content to
-// guess whether it is a secret would be both slower and less predictable.
-var secretNames = map[string]bool{
-	".env": true, ".netrc": true, ".npmrc": true, ".pypirc": true,
-	".git-credentials": true, ".htpasswd": true, ".pgpass": true,
-	"id_rsa": true, "id_dsa": true, "id_ecdsa": true, "id_ed25519": true,
-	"credentials": true, "credentials.json": true, "credentials.yaml": true,
-	"secrets.json": true, "secrets.yaml": true, "secrets.yml": true,
-}
-
-// secretSuffixes are extensions that conventionally hold private key material.
-var secretSuffixes = []string{".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"}
 
 // localArtifacts are machine-local or generated paths. They are excluded only
 // when untracked: a tracked file's change is explicit repository work, while a
@@ -176,26 +163,11 @@ func classifyOne(root string, change *FileChange) {
 }
 
 // secretReason names why a path is credential material, or "".
+//
+// The classification table is owned by the Control Plane secret boundary so
+// the commit classifier and the model-visibility boundary cannot drift.
 func secretReason(path string) string {
-	clean := strings.ToLower(strings.TrimPrefix(path, "./"))
-	base := pathBase(clean)
-	if secretNames[base] {
-		return "credential or secret file"
-	}
-	if base == ".env" || (strings.HasPrefix(base, ".env.") &&
-		base != ".env.example" && base != ".env.sample" && base != ".env.template") {
-		return "environment file may contain secrets"
-	}
-	for _, suffix := range secretSuffixes {
-		if strings.HasSuffix(base, suffix) {
-			return "credential or private key file"
-		}
-	}
-	if strings.HasSuffix(clean, "/.aws/credentials") ||
-		clean == ".docker/config.json" || strings.HasSuffix(clean, "/.docker/config.json") {
-		return "credential or secret file"
-	}
-	return ""
+	return security.SecretFileReason(path)
 }
 
 // isOperatingSystemState reports files that are never repository content, even
@@ -297,12 +269,7 @@ func containsPrivateKey(path string) bool {
 	defer func() { _ = file.Close() }()
 	buf := make([]byte, 4*1024)
 	n, _ := io.ReadFull(file, buf)
-	head := strings.ToUpper(string(buf[:n]))
-	return strings.Contains(head, "BEGIN RSA PRIVATE KEY") ||
-		strings.Contains(head, "BEGIN OPENSSH PRIVATE KEY") ||
-		strings.Contains(head, "BEGIN EC PRIVATE KEY") ||
-		strings.Contains(head, "BEGIN PRIVATE KEY") ||
-		strings.Contains(head, "BEGIN DSA PRIVATE KEY")
+	return security.HasPrivateKeyHeader(string(buf[:n]))
 }
 
 // applyBinaryFacts records diff-derived binary/churn facts on a change.

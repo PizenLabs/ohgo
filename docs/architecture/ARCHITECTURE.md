@@ -2300,6 +2300,48 @@ approval, shutting down) are computed per render, never stored.
   `ollama` is part of the provider count with no bundled rows — local models
   exist only on the user's machine).
 
+## Secret Boundary
+
+The Control Plane owns one deterministic secret boundary (`internal/security`,
+policy in `SecretPolicy`); tools and the model do not decide visibility. Every
+external or project-derived result crosses it **before** it can enter model
+context, evidence, a transcript, or durable state:
+
+```text
+tool / MCP / browser / shell / delegation result
+    → Control Plane normalization
+    → SecretPolicy.ScanSecrets (detect, classify, redact)
+    → sanitized text + findings (no values, no partial values)
+    → model-visible message / evidence / session / ledger
+```
+
+- Detection is deterministic and multi-signal: path signals, sensitive key
+  names, structured `.env`/JSON/YAML/TOML/INI/shell/source assignments,
+  Authorization/Cookie headers, URL userinfo and sensitive query parameters,
+  connection strings, private-key blocks, known token shapes, JWT, webhook
+  URLs, netrc, and a source-scoped entropy heuristic. An opaque context never
+  turns an ordinary UUID, commit hash, timestamp, URL, public key, or
+  documentation placeholder into a secret.
+- Redaction replaces only sensitive spans with deterministic markers
+  (`$$SECRET1$$`, ...) so keys, line structure, filenames, and surrounding
+  configuration stay useful. `SecretPolicy.Visibility` can tighten the result
+  to `METADATA_ONLY`, `HUMAN_ONLY`, or `BLOCKED`; `PUBLIC` is never assigned to
+  a detected secret. A scanner failure is fail-closed (`SCANNER_FAILURE`), never
+  clean.
+- The agent loop seals every tool outcome after the host post-hook, including
+  nested details and delegated child results. System prompts, runtime
+  briefings, compaction input/output, restored history, and the commit and
+  suggestion model paths run through the same boundary. `RunSubagent` inherits
+  the parent policy.
+- Structured findings carry path, kind, positions, confidence, and source only.
+  The action ledger records detection/redaction/blocked status and unique
+  kinds/paths/sources, never a secret value. A secret read does not create an
+  approval prompt; explicit human authorization remains the existing authority
+  boundary for operations that would genuinely need raw disclosure.
+- Default configuration is safe without user action: `security.secrets.enabled`
+  omitted means enabled, and `visibility` omitted means `REDACTED`. The setting
+  lives in `internal/config`; invalid visibility resolves to `REDACTED`.
+
 ## Credentials and discovery
 
 - Precedence is explicit → credential file (`~/.ohgo/credentials.json`,

@@ -1084,7 +1084,10 @@ func Replay(stored []StoredMessage) ([]agent.Message, error) {
 		}
 		out = append(out, converted)
 	}
-	return out, nil
+	// A restored transcript may predate the secret boundary. Sanitize every
+	// replayed message so an older raw observation cannot become model-visible
+	// again on resume. User-authored turns are preserved by the boundary.
+	return agent.SanitizeHistory(out), nil
 }
 
 // rowScanner is satisfied by both *sql.Row and *sql.Rows.

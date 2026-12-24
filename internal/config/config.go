@@ -219,6 +219,47 @@ type Settings struct {
 	// the read-only sandbox regardless of this setting. On a platform without
 	// an enforceable boundary the command is refused rather than run unguarded.
 	SandboxIsolation bool `json:"sandboxIsolation,omitempty"`
+	// Security configures control-plane security boundaries. Absence keeps
+	// the safe defaults: the model secret boundary is enabled and redacts.
+	Security *SecuritySettings `json:"security,omitempty"`
+}
+
+// SecuritySettings groups security boundary configuration.
+type SecuritySettings struct {
+	// Secrets configures the model-visible secret boundary.
+	Secrets *SecretBoundarySettings `json:"secrets,omitempty"`
+}
+
+// SecretBoundarySettings configures how detected secrets are exposed.
+//
+// The boundary is enabled unless explicitly disabled, and the default
+// visibility is REDACTED. A raw secret is never exposed by configuration; the
+// accepted visibility values are redacted, metadata_only, human_only, and
+// blocked. An unknown value resolves to redacted (fail-safe).
+type SecretBoundarySettings struct {
+	// Enabled turns the secret boundary on or off. Omitted means enabled.
+	Enabled *bool `json:"enabled,omitempty"`
+	// Visibility names the handling for detected secrets: redacted (default),
+	// metadata_only, human_only, or blocked.
+	Visibility string `json:"visibility,omitempty"`
+}
+
+// SecretBoundaryEnabled reports whether the model secret boundary is active.
+// An omitted setting keeps the safe default (enabled).
+func (s Settings) SecretBoundaryEnabled() bool {
+	if s.Security == nil || s.Security.Secrets == nil || s.Security.Secrets.Enabled == nil {
+		return true
+	}
+	return *s.Security.Secrets.Enabled
+}
+
+// SecretBoundaryVisibility returns the configured visibility ceiling, or
+// "REDACTED" when unset. The security boundary normalizes unknown values.
+func (s Settings) SecretBoundaryVisibility() string {
+	if s.Security == nil || s.Security.Secrets == nil {
+		return "REDACTED"
+	}
+	return s.Security.Secrets.Visibility
 }
 
 // Suggestion modes. They select when a post-turn suggestion may be requested;

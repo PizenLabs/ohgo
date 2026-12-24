@@ -1124,7 +1124,8 @@ func toolInvocationKey(result ToolResultMessage, calls map[string]ai.ToolCall) s
 // state projection. New callers should use CompactWith, which tries
 // deterministic trimming and state-first reconstruction first.
 func Compact(ctx context.Context, messages []Message, c Compaction, window int, summarize SummarizeFunc) (CompactResult, error) {
-	return compactSummary(ctx, messages, c, window, summarize, nil, 0)
+	result, err := compactSummary(ctx, sanitizeCompactionMessages(messages), c, window, summarize, nil, 0)
+	return sealCompactionResult(result), err
 }
 
 // CompactOptions configures one intelligent compaction.
@@ -1189,6 +1190,17 @@ type CompactionMetrics struct {
 // leaves the caller's messages untouched; the caller keeps its previous valid
 // context.
 func CompactWith(ctx context.Context, messages []Message, opts CompactOptions) (CompactResult, error) {
+	// The summarizer is a model call. Sealing the input before compaction
+	// guarantees that even restored or host-supplied history cannot carry a
+	// raw secret into the summary request.
+	result, err := compactWith(ctx, sanitizeCompactionMessages(messages), opts)
+	return sealCompactionResult(result), err
+}
+
+// compactWith is the unsealed compaction implementation. CompactWith wraps it
+// with the Control Plane secret boundary so no compaction path can return raw
+// secret material into the rebuilt conversation or summary.
+func compactWith(ctx context.Context, messages []Message, opts CompactOptions) (CompactResult, error) {
 	started := time.Now()
 	c := opts.Compaction
 	window := opts.Window

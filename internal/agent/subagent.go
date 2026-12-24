@@ -269,6 +269,7 @@ func RunSubagent(ctx context.Context, parent Config, spec SubagentSpec) (Subagen
 		Admit:        parent.Admit,
 		Approve:      parent.Approve,
 		Authorize:    parent.Authorize,
+		SecretPolicy: parent.SecretPolicy,
 		Grounding:    subagentGrounding(spec),
 		Compaction:   parent.Compaction,
 		Summarize:    parent.Summarize,
