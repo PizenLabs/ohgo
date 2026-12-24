@@ -14,10 +14,10 @@ import (
 
 // supMaxTokens bounds one $sup completion.
 //
-// The system prompt asks for the shortest answer that fully answers the
-// question (~128 tokens); this cap is a guardrail against a runaway reply, not
-// the target. It is deliberately far below the model's coding-agent ceiling —
-// an answer surface has no file writes or long plans to fit.
+// The default answer is concise, and an explicit expanded-detail follow-up can
+// run longer; this cap is a guardrail against a runaway reply, not the target.
+// It is deliberately far below the model's coding-agent ceiling — an answer
+// surface has no file writes or long plans to fit.
 const supMaxTokens = 1024
 
 // supportBundle is one resolved $sup invocation target: the shared provider

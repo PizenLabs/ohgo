@@ -594,15 +594,14 @@ func supportStatusMark(panel *SupportPanel, pal *Palette, state State) (string, 
 	}
 }
 
-// supportFooter names the keys that actually work in the panel. There are
-// no printable shortcuts: with a text input on screen, only Enter, Esc,
-// Ctrl+C, PgUp, and PgDn are advertised. The row stays compact so the
-// answer keeps the vertical budget.
+// supportFooter names the keys that actually work in the panel: Enter, Esc,
+// Ctrl+C, PgUp/PgDn, and the yy yank chord with an empty composer. The row
+// stays compact so the answer keeps the vertical budget.
 func supportFooter(panel *SupportPanel, pal *Palette, state State) string {
 	_ = pal
 	_ = state
 	if panel.Status == SupportRunning {
 		return "Esc close  ·  PgUp/PgDn scroll  ·  Ctrl+C cancel"
 	}
-	return "Esc close  ·  PgUp/PgDn scroll  ·  Enter ask"
+	return "Esc close  ·  PgUp/PgDn scroll  ·  Enter ask  ·  yy copy"
 }

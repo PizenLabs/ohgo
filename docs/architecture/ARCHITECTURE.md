@@ -1974,8 +1974,11 @@ differs; decisions do not. Commands parse before anything reaches the
 model; a bare `/` is a path. `$sup <question>` opens the ephemeral support
 surface (a SUP-role interaction that is never persisted and never enters the
 main history); a bare `$sup` opens it with input focus and starts no
-provider call, and ESC closes it. The `$sup` trigger and the `Ctrl+S` chord
-are the support surface's only entries. Prompt history (`~/.ohgo/history` plus
+provider call, and ESC closes it. Answers are concise by default; a follow-up
+asking for "more info" or expanded detail answers at greater length while
+staying direct. With an empty support composer, `yy` copies the current
+support answer to the clipboard. The `$sup` trigger and the `Ctrl+S` chord are
+the support surface's only entries. Prompt history (`~/.ohgo/history` plus
 the project scope, bounded, commands excluded, `OHGO_HISTORY_FILE` overrides,
 empty disables) is the durable recall source. It is written and flushed before
 an oversized prompt is copied to `.ohgo/scratch`, so Up/Down and Ctrl+P/N keep
