@@ -806,26 +806,49 @@ startup.
 ### agent-tx execution boundary
 
 The shell tool can route commands through the external `agent-tx` (`tx`)
-CLI with `tx run --json`. It defaults to off; enabling it requires a `tx`
-binary on `PATH` or an explicit path:
+CLI with `tx run --json`. It defaults to off and has a clean standalone
+contract: a machine with only `ohgo` and no `tx` binary keeps the historical
+native shell path with no runtime error and no doctor failure.
 
 ```json
 {
   "agentTx": {
     "enabled": true,
     "binary": "tx",
-    "backend": "auto"
+    "backend": "auto",
+    "mode": "auto",
+    "autoApply": false
   }
 }
 ```
 
-Under BUILD authority, `ohgo` invokes `tx run --json --auto-commit`, parses
-the emitted `schema_version: 1` receipt, reads the captured stdout/stderr
-logs from `.agent-tx/<tx_id>/receipts/`, and reports the receipt metadata in
-the bash tool result. Read-only authority uses `--ephemeral`, so shadow writes
-are discarded. Background jobs and the human `!` shell escape use the same
-adapter. `OHGO_AGENT_TX=1`, `OHGO_TX_BIN`, `OHGO_TX_POLICY`, and
-`OHGO_TX_BACKEND` override the settings for one invocation.
+- `mode` — `auto` (default) uses `agent-tx` only when `tx` resolves cleanly;
+  otherwise it falls back silently to the native shell. `strict` (opt-in)
+  fails closed when `tx` is missing or broken.
+- `autoApply` — defaults to `false`. A successful BUILD command that changed
+  files is left in an active transaction (`tx run --json` without
+  `--auto-commit`) with the transaction id and changed paths surfaced in the
+  tool result. Apply explicitly with `tx commit <tx-id>` or discard with
+  `tx abort <tx-id>`. Setting `autoApply: true` opts into the previous
+  automatic workspace apply (`--auto-commit`). This is a workspace apply, never
+  a Git commit; `ohgo` never runs `git commit`.
+- Receipts are the source of truth: `ohgo` parses the `schema_version: 1`
+  receipt, reads the captured stdout/stderr logs from
+  `.agent-tx/<tx_id>/receipts/`, and reports the receipt metadata in the bash
+  tool result. Read-only authority uses `--ephemeral`, so shadow writes are
+  discarded. Conflict exit `3` preserves the host bytes, keeps the
+  transaction active, and surfaces the exact conflicting paths via
+  `tx commit --dry-run --json`. A failed command reports the discarded changed
+  paths from its receipt instead of losing the repair context.
+- Background jobs and the human `!` shell escape use the same adapter.
+- Environment overrides: `OHGO_AGENT_TX=1|0` (tri-state: `0` disables even
+  when settings opted in), `OHGO_AGENT_TX_MODE`, `OHGO_TX_AUTO_APPLY`,
+  `OHGO_TX_BIN`, `OHGO_TX_POLICY`, and `OHGO_TX_BACKEND`.
+- `ohgo doctor --tools` reports agent-tx wiring separately from model/provider
+  configuration: disabled is `OPTIONAL`, a missing `tx` in `auto` mode is
+  `FALLBACK`, and a missing or broken `tx` in `strict` mode is `ERROR`.
+- `.agent-tx/` (like `.ohgo/`) is runtime state and is excluded from workspace
+  discovery, recovery captures, provenance, targets, and scans.
 
 Machine-level paths live under `~/.ohgo`; project identity and project-local
 metadata live under `<root>/.ohgo`. Discovery and option resolution are
