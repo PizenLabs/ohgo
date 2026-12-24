@@ -124,6 +124,7 @@ func sealToolResult(result Result, toolName string, args map[string]any, policy 
 // control plane still understands what ran.
 func clearResultStructuredFields(result *Result) {
 	result.AffectedPaths = nil
+	result.StagedChanges = nil
 	result.Candidates = nil
 	result.Verification = nil
 	result.Diagnosis = nil
@@ -144,6 +145,18 @@ func sealResultStructuredFields(result *Result, state *detailSealState) {
 			}
 		} else {
 			result.AffectedPaths = nil
+		}
+	}
+	if len(result.StagedChanges) > 0 {
+		sealed := state.value(reflect.ValueOf(result.StagedChanges), 0)
+		if sealed.IsValid() && sealed.CanInterface() {
+			if changes, ok := sealed.Interface().([]StagedChange); ok {
+				result.StagedChanges = changes
+			} else {
+				result.StagedChanges = nil
+			}
+		} else {
+			result.StagedChanges = nil
 		}
 	}
 	if len(result.Candidates) > 0 {

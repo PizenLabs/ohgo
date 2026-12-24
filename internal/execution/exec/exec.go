@@ -130,7 +130,17 @@ func (r ShellRunner) Run(ctx context.Context, command string, onChunk func(strin
 	}
 
 	shell, flag := r.shell()
-	if r.AgentTx != nil && r.AgentTx.Enabled {
+	useTx := r.AgentTx != nil && r.AgentTx.Enabled
+	if useTx {
+		if _, err := agenttx.LookupBinary(*r.AgentTx); err != nil {
+			if r.AgentTx.Strict() {
+				return result, err
+			}
+			// Auto mode: fall back silently to the native shell.
+			useTx = false
+		}
+	}
+	if useTx {
 		root := r.Dir
 		if strings.TrimSpace(root) == "" {
 			cwd, err := os.Getwd()
@@ -169,6 +179,45 @@ func (r ShellRunner) Run(ctx context.Context, command string, onChunk func(strin
 				combined.WriteByte('\n')
 			}
 			combined.Write(txResult.Stderr)
+		}
+		var changes []string
+		for _, change := range txResult.Receipt.ChangedFiles {
+			if change.Path != "" {
+				changes = append(changes, change.Op+" "+change.Path)
+			}
+		}
+		summary := strings.Join(changes, ", ")
+		switch txResult.Status {
+		case "active":
+			if combined.Len() > 0 && !strings.HasSuffix(combined.String(), "\n") {
+				combined.WriteByte('\n')
+			}
+			fmt.Fprintf(&combined,
+				"[agent-tx] changes held in transaction %s (not applied to host): %s; run `tx commit %s` to apply\n",
+				txResult.Receipt.TxID, summary, txResult.Receipt.TxID)
+		case "aborted":
+			if summary != "" {
+				if combined.Len() > 0 && !strings.HasSuffix(combined.String(), "\n") {
+					combined.WriteByte('\n')
+				}
+				fmt.Fprintf(&combined,
+					"[agent-tx] transaction %s aborted after failure; shadow changes discarded: %s\n",
+					txResult.Receipt.TxID, summary)
+			}
+		case "conflict":
+			if combined.Len() > 0 && !strings.HasSuffix(combined.String(), "\n") {
+				combined.WriteByte('\n')
+			}
+			fmt.Fprintf(&combined,
+				"[agent-tx] commit conflict on %s; host files preserved; transaction %s left active\n",
+				strings.Join(txResult.Conflicts, ", "), txResult.Receipt.TxID)
+		case "ephemeral":
+			if summary != "" {
+				if combined.Len() > 0 && !strings.HasSuffix(combined.String(), "\n") {
+					combined.WriteByte('\n')
+				}
+				fmt.Fprintf(&combined, "[agent-tx] ephemeral run discarded shadow changes: %s\n", summary)
+			}
 		}
 		output := combined.String()
 		max := r.MaxOutput

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -383,6 +385,19 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	// agent-tx is enabled, give tx's own timeout a grace window to return its
 	// exit-4 receipt before this context cancels the adapter process.
 	useTx := t.useAgentTx()
+	if useTx {
+		if _, lookupErr := agenttx.LookupBinary(*t.AgentTx); lookupErr != nil {
+			if t.AgentTx.Strict() {
+				return agent.Result{
+					Text:    fmt.Sprintf("command refused: agent-tx strict mode is enabled but tx is unavailable: %v", lookupErr),
+					IsError: true, Refused: true, MutationAttempt: mutationAttempt,
+					FailureClass: agent.ToolFailureCapabilityUnavailable,
+				}
+			}
+			// Auto mode: fall back silently to the native shell path.
+			useTx = false
+		}
+	}
 	timeoutGrace := time.Duration(0)
 	if useTx {
 		timeoutGrace = 5 * time.Second
@@ -410,6 +425,8 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		txDetails      map[string]any
 		txChanged      []agenttx.FileChange
 		txCommitted    bool
+		txStatus       string
+		stagedChanges  []agent.StagedChange
 	)
 
 	if useTx {
@@ -426,49 +443,92 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		if runErr != nil {
 			switch {
 			case errors.Is(runCtx.Err(), context.DeadlineExceeded):
-				return timeoutResult(nil)
+				r := timeoutResult(nil)
+				r.Mutates = false
+				return r
 			case runCtx.Err() != nil:
 				return agent.Result{
 					Text: "command cancelled", IsError: true,
-					Mutates: mutates, MutationAttempt: mutationAttempt, AffectedPaths: affectedPaths, Executes: true, Finished: true,
+					Mutates: false, MutationAttempt: mutationAttempt, AffectedPaths: affectedPaths, Executes: true, Finished: true,
 					FailureClass: agent.ToolFailureCancelled,
 				}
 			default:
 				return agent.Result{
 					Text: fmt.Sprintf("agent-tx: %v", runErr), IsError: true,
-					Mutates: mutates, MutationAttempt: mutationAttempt, AffectedPaths: affectedPaths, Executes: true, Finished: true,
+					Mutates: false, MutationAttempt: mutationAttempt, AffectedPaths: affectedPaths, Executes: true, Finished: true,
 					FailureClass: agent.ToolFailureRuntime,
 				}
 			}
 		}
 		receipt := result.Receipt
+		txStatus = result.Status
 		txDetails = map[string]any{
 			"tx_id":             receipt.TxID,
 			"seq":               receipt.Seq,
 			"backend":           receipt.Backend,
 			"risk_tier":         receipt.RiskTier,
 			"decision":          receipt.Decision,
+			"status":            result.Status,
+			"mode":              t.AgentTx.Mode,
+			"auto_apply":        t.AgentTx.AutoApply,
 			"changed_files":     len(receipt.ChangedFiles),
 			"receipt_exit_code": receipt.ExitCode,
 			"timed_out":         receipt.TimedOut,
 			"cli_exit_code":     result.CliExitCode,
 		}
-		txChanged = receipt.ChangedFiles
-		if receipt.TimedOut || result.CliExitCode == 4 {
-			return timeoutResult(txDetails)
+		if len(receipt.ChangedFiles) > 0 {
+			txDetails["changed_paths"] = changePaths(receipt.ChangedFiles)
 		}
-		if receipt.Decision == "blocked" || result.CliExitCode == 2 {
+		if len(result.Conflicts) > 0 {
+			txDetails["conflicts"] = result.Conflicts
+		}
+		txWrapped := func() map[string]any {
+			return map[string]any{"command": command, "agent_tx": txDetails}
+		}
+		txChanged = receipt.ChangedFiles
+		if txStatus == "active" && !ctx.ReadOnly && len(txChanged) > 0 {
+			shadowRoot := filepath.Join(t.Root, ".agent-tx", receipt.TxID, "shadow")
+			if absRoot, absErr := filepath.Abs(shadowRoot); absErr == nil {
+				shadowRoot = absRoot
+			}
+			for _, change := range txChanged {
+				if change.Path == "" {
+					continue
+				}
+				stagedChanges = append(stagedChanges, agent.StagedChange{
+					Path:          change.Path,
+					Op:            change.Op,
+					TransactionID: receipt.TxID,
+					ShadowRoot:    shadowRoot,
+				})
+			}
+		}
+		if receipt.TimedOut || result.CliExitCode == agenttx.ExitTimeout {
+			r := timeoutResult(txWrapped())
+			r.Mutates = false
+			return r
+		}
+		if receipt.Decision == "blocked" || result.CliExitCode == agenttx.ExitBlocked {
 			return agent.Result{
 				Text:    fmt.Sprintf("command blocked by agent-tx policy (tier %s): %s", receipt.RiskTier, command),
 				IsError: true, Refused: true, FailureClass: agent.ToolFailureAuthorization,
-				Details: txDetails,
+				Executes: false, Finished: true, Details: txWrapped(),
 			}
 		}
-		if result.CliExitCode == 3 {
+		if result.CliExitCode == agenttx.ExitConflict || result.Status == "conflict" {
+			conflictText := ""
+			if len(result.Conflicts) > 0 {
+				conflictText = " on: " + strings.Join(result.Conflicts, ", ")
+			}
 			return agent.Result{
-				Text:    fmt.Sprintf("command refused: agent-tx detected concurrent host changes while committing: %s", command),
-				IsError: true, MutationAttempt: mutationAttempt, Executes: true, Finished: true,
-				FailureClass: agent.ToolFailureRuntime, Details: txDetails,
+				Text: fmt.Sprintf(
+					"command refused: agent-tx detected concurrent host changes%s. "+
+						"Host files were preserved and transaction %s remains active for inspection "+
+						"(`tx diff %s`) or explicit discard (`tx abort %s`): %s",
+					conflictText, receipt.TxID, receipt.TxID, receipt.TxID, command),
+				IsError: true, Mutates: false, MutationAttempt: mutationAttempt,
+				Executes: true, Finished: true,
+				FailureClass: agent.ToolFailureRuntime, Details: txWrapped(),
 			}
 		}
 		stdout = string(result.Stdout)
@@ -478,7 +538,7 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		if exitCode < 0 {
 			exitCode = result.CliExitCode
 		}
-		if !ctx.ReadOnly && result.CliExitCode == 0 && len(receipt.ChangedFiles) > 0 {
+		if !ctx.ReadOnly && result.CliExitCode == 0 && result.Status == "committed" && len(receipt.ChangedFiles) > 0 {
 			txCommitted = true
 		}
 	} else {
@@ -559,16 +619,23 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		truncated = true
 	}
 
-	if txCommitted {
-		mutates = true
-		mutationAttempt = true
-		seen := make(map[string]bool, len(txChanged))
-		for _, change := range txChanged {
-			if change.Path == "" || seen[change.Path] {
-				continue
+	if txDetails != nil {
+		// Host mutation is true only when tx actually applied the receipt's
+		// changes. An active transaction or an aborted run leaves the host
+		// byte-for-byte unchanged, so the result must not claim a mutation.
+		mutates = txCommitted
+		if len(txChanged) > 0 {
+			mutationAttempt = true
+		}
+		if txCommitted {
+			seen := make(map[string]bool, len(txChanged))
+			for _, change := range txChanged {
+				if change.Path == "" || seen[change.Path] {
+					continue
+				}
+				seen[change.Path] = true
+				affectedPaths = append(affectedPaths, change.Path)
 			}
-			seen[change.Path] = true
-			affectedPaths = append(affectedPaths, change.Path)
 		}
 	}
 
@@ -577,6 +644,29 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		text += fmt.Sprintf("\n\n[output truncated at %d bytes]", BashMaxOutput)
 	}
 	text += fmt.Sprintf("\n\n[exit code %d, %s]", exitCode, elapsed.Round(time.Millisecond))
+	if txDetails != nil {
+		summary := changePaths(txChanged)
+		txID, _ := txDetails["tx_id"].(string)
+		switch txStatus {
+		case "active":
+			text += fmt.Sprintf(
+				"\n\n[agent-tx] changes held in transaction %s (not applied to host): %s. "+
+					"Apply with `tx commit %s` or discard with `tx abort %s`.",
+				txID, strings.Join(summary, ", "), txID, txID)
+		case "aborted":
+			if len(summary) > 0 {
+				text += fmt.Sprintf(
+					"\n\n[agent-tx] transaction %s aborted after failure; shadow changes discarded: %s",
+					txID, strings.Join(summary, ", "))
+			}
+		case "ephemeral":
+			if len(summary) > 0 {
+				text += fmt.Sprintf(
+					"\n\n[agent-tx] ephemeral run discarded shadow changes: %s",
+					strings.Join(summary, ", "))
+			}
+		}
+	}
 
 	details := map[string]any{
 		"command":  command,
@@ -668,6 +758,7 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		Mutates:         mutates,
 		MutationAttempt: mutationAttempt,
 		AffectedPaths:   affectedPaths,
+		StagedChanges:   stagedChanges,
 		Executes:        true,
 		Finished:        true,
 		Verifies:        verification != nil,
@@ -724,8 +815,28 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 		}
 	}
 
+	useTx := t.useAgentTx()
+	if useTx {
+		if _, lookupErr := agenttx.LookupBinary(*t.AgentTx); lookupErr != nil {
+			if t.AgentTx.Strict() {
+				return agent.Result{
+					Text:    fmt.Sprintf("command refused: agent-tx strict mode is enabled but tx is unavailable: %v", lookupErr),
+					IsError: true, Refused: true,
+					FailureClass: agent.ToolFailureCapabilityUnavailable,
+				}
+			}
+			useTx = false
+		}
+	}
+	// AutoApply=false leaves changes in an active transaction; the host is
+	// unchanged, so the job must not be recorded as a host mutation.
+	hostMutates := mutates
+	if readOnly || (useTx && !t.AgentTx.AutoApply) {
+		hostMutates = false
+	}
+
 	jobs := t.Jobs()
-	id, err := jobs.reserve(command, mutates, t.Root)
+	id, err := jobs.reserve(command, hostMutates, t.Root)
 	if err != nil {
 		return agent.ErrorResult("%v", err)
 	}
@@ -742,7 +853,7 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 		return result
 	}
 
-	if t.useAgentTx() {
+	if useTx {
 		if err := checkCancelled(ctx.Ctx); err != nil {
 			jobs.discard(id)
 			return agent.ErrorResult("%v", err)
@@ -774,15 +885,39 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 			if len(result.Stderr) > 0 {
 				jobs.append(id, result.Stderr)
 			}
-			if result.Receipt.Decision == "blocked" || result.CliExitCode == 2 {
+			summary := strings.Join(changePaths(result.Receipt.ChangedFiles), ", ")
+			if result.Receipt.Decision == "blocked" || result.CliExitCode == agenttx.ExitBlocked {
 				jobs.append(id, []byte("agent-tx: command blocked by policy\n"))
-				jobs.finish(id, 2, false)
+				jobs.finish(id, agenttx.ExitBlocked, false)
 				return
 			}
-			if result.CliExitCode == 3 {
-				jobs.append(id, []byte("agent-tx: concurrent host changes prevented commit\n"))
-				jobs.finish(id, 3, false)
+			if result.CliExitCode == agenttx.ExitConflict || result.Status == "conflict" {
+				paths := ""
+				if len(result.Conflicts) > 0 {
+					paths = " on: " + strings.Join(result.Conflicts, ", ")
+				}
+				jobs.append(id, []byte(fmt.Sprintf(
+					"agent-tx: concurrent host changes prevented commit%s; host preserved, transaction %s left active\n",
+					paths, result.Receipt.TxID)))
+				jobs.finish(id, agenttx.ExitConflict, false)
 				return
+			}
+			switch result.Status {
+			case "active":
+				jobs.append(id, []byte(fmt.Sprintf(
+					"[agent-tx] changes held in transaction %s (not applied to host): %s; run `tx commit %s` to apply\n",
+					result.Receipt.TxID, summary, result.Receipt.TxID)))
+			case "aborted":
+				if summary != "" {
+					jobs.append(id, []byte(fmt.Sprintf(
+						"[agent-tx] transaction %s aborted after failure; shadow changes discarded: %s\n",
+						result.Receipt.TxID, summary)))
+				}
+			case "ephemeral":
+				if summary != "" {
+					jobs.append(id, []byte(fmt.Sprintf(
+						"[agent-tx] ephemeral run discarded shadow changes: %s\n", summary)))
+				}
 			}
 			exitCode := result.Receipt.ExitCode
 			if exitCode < 0 {
@@ -973,6 +1108,24 @@ func (w *streamWriter) Write(p []byte) (int, error) {
 
 	w.sink.report()
 	return len(p), nil
+}
+
+// changePaths renders receipt changes in stable path order for the tool
+// result and structured details.
+func changePaths(changes []agenttx.FileChange) []string {
+	out := make([]string, 0, len(changes))
+	for _, change := range changes {
+		if change.Path == "" {
+			continue
+		}
+		op := change.Op
+		if op == "" {
+			op = "modify"
+		}
+		out = append(out, op+" "+change.Path)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // tailLines returns the last n lines of text.

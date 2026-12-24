@@ -141,6 +141,35 @@ func TestVerificationEvidenceRecordsCheckKind(t *testing.T) {
 	}
 }
 
+// A BUILD command may combine the write and the check. The failed check and
+// its recovered rerun are the same target even when the write prefix differs;
+// otherwise a green repair is rejected as a different object.
+func TestCompoundVerificationTargetsTheCheckSegment(t *testing.T) {
+	root := t.TempDir()
+	failed := VerificationForIn(root,
+		"mkdir -p src && printf 'package main\\n' > src/e2e.go && go test ./src/...")
+	recovered := VerificationForIn(root,
+		"printf 'package fzf\\n' > src/e2e.go && go test ./src/...")
+	if failed == nil || recovered == nil {
+		t.Fatalf("compound check evidence missing: failed=%+v recovered=%+v", failed, recovered)
+	}
+	if failed.Target.Key() != recovered.Target.Key() {
+		t.Fatalf("failure target = %q, recovery target = %q; want the same check",
+			failed.Target.Label(), recovered.Target.Label())
+	}
+	if got := failed.Target.Primary; got != "go test ./src/..." {
+		t.Fatalf("compound target primary = %q, want go test ./src/...", got)
+	}
+	if other := VerificationForIn(root, "go test ./..."); other == nil ||
+		other.Target.Key() == failed.Target.Key() {
+		t.Fatalf("a different check scope shared the failure target: %+v", other)
+	}
+	if inside := VerificationForIn(root, "cd sub && go test ./..."); inside == nil ||
+		inside.Target.Key() == recovered.Target.Key() {
+		t.Fatalf("a check in another directory shared the recovery target: %+v", inside)
+	}
+}
+
 // A recognised non-Go check is still evidence, but it carries no Go package
 // scope. The evaluator must not treat that as coverage of a Go target.
 func TestVerificationEvidenceDoesNotInventScope(t *testing.T) {

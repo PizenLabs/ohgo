@@ -686,11 +686,17 @@ func classify(entry vcs.StatusEntry) FileChange {
 	return change
 }
 
-// isInternal reports whether a path belongs to ohgo's project state. The
-// check is root-relative and deterministic; .ohgo is never a commit candidate.
+// isInternal reports whether a path belongs to runtime project state. The
+// check is root-relative and deterministic; .ohgo and .agent-tx are never
+// commit candidates.
 func isInternal(path string) bool {
 	clean := strings.TrimPrefix(path, "./")
-	return clean == internalProjectDir || strings.HasPrefix(clean, internalProjectDir+"/")
+	for _, dir := range []string{".ohgo", ".agent-tx"} {
+		if clean == dir || strings.HasPrefix(clean, dir+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // Staged reports whether this change is in the index.

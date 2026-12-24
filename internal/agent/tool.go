@@ -82,6 +82,24 @@ func invalidInvocationAcquiredNoEvidence(result Result) bool {
 		!result.Executes && !result.Finished
 }
 
+// StagedChange is one file change held in an unapplied transaction shadow.
+//
+// It is runtime evidence from a transaction receipt, not a host mutation:
+// Mutates stays false until the transaction is applied. Completion may
+// evaluate staged changes against the shadow workspace, but the host
+// filesystem and Git history remain unchanged.
+type StagedChange struct {
+	// Path is repository-relative and slash-separated.
+	Path string `json:"path"`
+	// Op is the transaction operation: add, modify, or delete.
+	Op string `json:"op"`
+	// TransactionID names the active transaction holding the change.
+	TransactionID string `json:"transaction_id,omitempty"`
+	// ShadowRoot is the absolute shadow-workspace root containing the staged
+	// post-change bytes.
+	ShadowRoot string `json:"shadow_root,omitempty"`
+}
+
 // Result is what a tool returns.
 type Result struct {
 	// Text is the content the model sees.
@@ -107,6 +125,11 @@ type Result struct {
 	// model claim, and is empty when the tool cannot establish the paths: a
 	// missing value must stay unattributed rather than become a guess.
 	AffectedPaths []string `json:"affected_paths,omitempty"`
+	// StagedChanges are changes held in an unapplied transaction shadow. They
+	// are real edits to the shadow tree, but Mutates remains false because the
+	// host workspace was not changed. Completion uses them to verify the
+	// staged result without silently applying it.
+	StagedChanges []StagedChange `json:"staged_changes,omitempty"`
 	// Executes reports that the tool started an arbitrary process. Such a
 	// process may have changed the workspace even when the runtime cannot prove
 	// it, so a mutation objective treats a successful execution as requiring a

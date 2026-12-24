@@ -1710,6 +1710,15 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 				changed = true
 			}
 		}
+		// An active transaction holds real edits in its shadow workspace. They
+		// are not host mutations, but the durable task still needs to observe
+		// the change so a verified active transaction can complete instead of
+		// closing as "no observed change".
+		if len(outcome.Result.StagedChanges) > 0 {
+			if s.addStagedMutations(outcome, seq) {
+				changed = true
+			}
+		}
 	case "web_fetch", "search", "browser", "mcp_list", "mcp_read", "mcp_call":
 		fact, changed = true, s.addExternal(outcome, details, seq)
 	case "browser_live":
@@ -3135,6 +3144,44 @@ func structuralCoordinateID(kind, path string, line int, symbol string) string {
 		symbol = kind
 	}
 	return prefix + ":" + path + ":" + itoa(line) + ":" + symbol
+}
+
+// addStagedMutations records changes held in an unapplied transaction shadow.
+//
+// The record uses the same mutation:<path> identity as a host change so target
+// and verification ordering can compare it, while the summary and value keep
+// the pending transaction state explicit.
+func (s *EvidenceState) addStagedMutations(outcome agent.ToolOutcome, seq int) bool {
+	changed := false
+	for _, change := range outcome.Result.StagedChanges {
+		path := cleanPath(change.Path)
+		if path == "" {
+			continue
+		}
+		summary := "staged " + path
+		if txID := strings.TrimSpace(change.TransactionID); txID != "" {
+			summary += " in transaction " + txID
+		}
+		value := bound(outcome.Result.Text, MaxEvidenceValueBytes)
+		if s.upsert(EvidenceItem{
+			ID:         "mutation:" + path,
+			Status:     StatusKnown,
+			Retention:  RetentionExact,
+			Provenance: ProvenanceObservation,
+			Summary:    bound(summary, MaxEvidenceSummaryBytes),
+			Value:      value,
+			Digest:     digest(value),
+			Source:     Source{Tool: outcome.ToolName, CallID: outcome.CallID, Path: path},
+			Seq:        seq,
+		}) {
+			changed = true
+		}
+		if s.LastMutationSeq == nil {
+			s.LastMutationSeq = map[string]int{}
+		}
+		s.LastMutationSeq[path] = seq
+	}
+	return changed
 }
 
 // addCommandMutation records the changes a command was observed to make.

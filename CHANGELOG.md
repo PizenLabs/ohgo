@@ -13,6 +13,19 @@ immutable.
   under read-only authority, and excludes `.agent-tx` runtime state from
   mutation evidence, check discovery, targets, and recovery captures.
   Configure under `agentTx` in `~/.ohgo/settings.json` or `OHGO_AGENT_TX=1`.
+- `agentTx.mode` selects the standalone contract: `auto` (default) falls back
+  silently to the native shell when `tx` is missing or broken, while `strict`
+  fails closed. `doctor --tools` reports agent-tx wiring independently of
+  model/provider errors (`OPTIONAL` when disabled, `FALLBACK` for auto
+  fallback, `ERROR` only in strict mode).
+
+### Changed
+
+- `agentTx.autoApply` defaults to `false`: BUILD changes stay in an active
+  transaction for explicit `tx commit`/`tx abort` gating instead of an implicit
+  `--auto-commit`. Active, aborted, ephemeral, and conflict outcomes surface
+  their transaction id, changed paths, and exact conflict paths in the bash
+  tool result; an unapplied transaction is not reported as a host mutation.
 
 ### Fixed
 

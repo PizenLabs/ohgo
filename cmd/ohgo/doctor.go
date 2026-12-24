@@ -17,6 +17,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/config"
 	"github.com/PizenLabs/ohgo/internal/continuity/session"
+	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 	"github.com/PizenLabs/ohgo/internal/execution/tools"
 	"github.com/PizenLabs/ohgo/internal/intelligence/ast"
 	"github.com/PizenLabs/ohgo/internal/intelligence/semantic"
@@ -610,6 +611,7 @@ func collectDiagnosisWith(modelFlag string, registry *ai.Registry, rootFlag stri
 
 	mcpReport, mcpDetail := collectMCPDoctorReport(settings, opts, mcpConfigErr,
 		diagnosisOptions.probeMCP, diagnosisOptions.mcpProbe)
+	reports = append(reports, agentTxDoctorReport(cwd, settings))
 	reports = append(reports, mcpReport)
 
 	return doctorDiagnosis{
@@ -744,6 +746,9 @@ func doctorToolSafety(tool agent.Tool) string {
 // doctorToolBackend reports the runtime binding a tool will actually use.
 func doctorToolBackend(tool agent.Tool) string {
 	if bash, ok := tool.(*tools.BashTool); ok && bash.AgentTx != nil && bash.AgentTx.Enabled {
+		if _, err := agenttx.LookupBinary(*bash.AgentTx); err != nil {
+			return "agent-tx (unavailable)"
+		}
 		return "agent-tx"
 	}
 	if reporter, ok := tool.(interface{ SearchBackend() (string, string) }); ok {

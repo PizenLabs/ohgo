@@ -203,7 +203,7 @@ func TestShellRunnerAgentTxCommitsAndDiscardsReadOnly(t *testing.T) {
 	if err != nil {
 		t.Skip("tx binary not found in PATH")
 	}
-	cfg := &agenttx.Config{Enabled: true, Binary: txBinary, Backend: "copy"}
+	cfg := &agenttx.Config{Enabled: true, Binary: txBinary, Backend: "copy", AutoApply: true}
 	dir := t.TempDir()
 
 	runner := ShellRunner{Dir: dir, AgentTx: cfg}

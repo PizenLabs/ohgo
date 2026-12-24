@@ -1058,7 +1058,11 @@ func (c *Controller) verificationsAfterChange(change EvidenceRecord) []EvidenceR
 		}
 		if changeSeqOK {
 			if seq, ok := c.observationSeq(record); ok {
-				if seq > changeSeq {
+				// A single tool outcome can hold both the staged change and the
+				// check that verified it. The outcome sequence cannot order the
+				// two operations inside one command, so same-sequence
+				// verification is accepted when the evaluator accepted it.
+				if seq >= changeSeq {
 					out = append(out, record)
 				}
 				continue
