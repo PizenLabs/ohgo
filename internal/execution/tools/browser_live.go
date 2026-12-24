@@ -64,8 +64,9 @@ func (t *LiveBrowserTool) SetSessionObserver(observer func(LiveBrowserSession)) 
 }
 
 // notifySession publishes the provider's actual session state. It runs after
-// every operation, so a transport death or TTL expiry clears the UI state
-// without a second lifecycle model.
+// every operation and whenever the liveness monitor retires an idle session,
+// so a transport death, exited browser, idle TTL, or stopped target server
+// clears the UI state without a second lifecycle model.
 func (t *LiveBrowserTool) notifySession() {
 	t.sessionMu.Lock()
 	observer := t.sessionObserver
@@ -111,6 +112,7 @@ func (t *LiveBrowserTool) FocusWindow() error {
 func NewLiveBrowserTool(cfg LiveBrowserConfig) *LiveBrowserTool {
 	tool := &LiveBrowserTool{Config: cfg.normalized()}
 	tool.provider = newLiveProvider(tool.Config)
+	tool.provider.onSessionClosed = tool.notifySession
 	tool.Base = NewBase("browser_live",
 		"Drive one persistent headless browser page: open a URL, observe bounded page and element facts, click/type/fill, assert an expected state transition, or capture a screenshot for human review. The default target is a loopback dev server (start it with bash, then open http://127.0.0.1:PORT); a public page requires browser.allowedHosts. Use it only when runtime/UI state is the question; for source questions prefer read/grep/structure. A successful act only means input was dispatched — call assert to verify the transition actually happened. To verify persistence across reload, act, open the same URL again, then observe/assert the restored state. Observation returns URL, title, bounded visible text, and per-selector facts; screenshots happen only on capture.",
 		map[string]any{
@@ -690,7 +692,31 @@ func liveFactsResult(operation string, facts livePageFacts) agent.Result {
 		"url": facts.URL, "title": facts.Title, "text": facts.Text,
 		"elements": facts.Elements, "element_count": len(facts.Elements),
 	}
-	return agent.Result{Text: strings.TrimRight(b.String(), "\n"), Details: details}
+	result := agent.Result{Text: strings.TrimRight(b.String(), "\n"), Details: details}
+	// open and observe are live browser observations of the current final
+	// document (URL, title, visible text, element facts). The answer audit
+	// treats a rendered-content claim as behavioral evidence, so an
+	// observation that actually followed the last change must carry that
+	// evidence instead of leaving the run in "verification missing". The
+	// runtime stamps SourceHash when this outcome is the last verification and
+	// invalidates it positionally when a later mutation follows, so a stale
+	// observation cannot ride across an edit. act and capture are not
+	// evidence: a dispatched input is not proof a transition happened, and a
+	// screenshot's pixels are not inspected.
+	if operation == "open" || operation == "observe" {
+		result.Verifies = true
+		result.Verification = &agent.VerificationEvidence{
+			Command: "browser_live " + operation,
+			Check:   contract.CheckAny,
+			Class:   agent.VerificationBehavioral,
+			Target: agent.TargetIdentity{
+				Kind:     "browser",
+				Primary:  strings.TrimSpace(facts.URL),
+				Modality: "page",
+			},
+		}
+	}
+	return result
 }
 
 // writeElementFacts writes one selector's observable state. The fact set is

@@ -622,6 +622,40 @@ func TestEvaluateTaskCompletionBoundsBehavioralObjectiveToChangedPackage(t *test
 	}
 }
 
+// A targetless behavioural creation has no Go package to scope its check to.
+// A live browser observation declares no package scope and is the requested
+// repository-level evidence; demanding a Go-wide scope left a correctly
+// rendered non-Go site in review.
+func TestEvaluateTaskCompletionAcceptsUnscopedBehavioralVerificationForNonGoCreation(t *testing.T) {
+	root := t.TempDir()
+	writeTarget(t, root, "index.html", "<!doctype html>\n")
+	writeTarget(t, root, "assets/style.css", "body{}\n")
+	intent := contract.IntentContract{
+		Objective:           "Create a static portfolio website",
+		Kind:                contract.ObjectiveMutation,
+		BehavioralObjective: true,
+		Verification:        []contract.VerificationRequirement{{Kind: contract.VerifyScope, Scope: "*", Check: contract.CheckAny}},
+	}
+	verdict := evaluate(root, intent, nil, nil, []Turn{
+		{Results: []ToolOutcome{
+			mutationOutcome(root, "index.html"),
+			mutationOutcome(root, "assets/style.css"),
+		}},
+		{Results: []ToolOutcome{{ToolName: "verify", Result: Result{
+			Text: "verification: PASS", Executes: true, Finished: true, Verifies: true,
+			Verification: &VerificationEvidence{
+				Command: "verify",
+				Check:   contract.CheckAny,
+				Class:   VerificationBehavioral,
+			},
+		}}}},
+		answerTurn("Created the static portfolio website."),
+	})
+	if !verdict.Complete() {
+		t.Fatalf("a rendered non-Go artifact with behavioral verification was not complete: %s", verdict.Reason)
+	}
+}
+
 // Without a contract there is no bounded expectation to complete against.
 func TestEvaluateTaskCompletionRequiresAContract(t *testing.T) {
 	if EvaluateTaskCompletion(CompletionInput{Turns: []Turn{cleanStop()}}).Complete() {

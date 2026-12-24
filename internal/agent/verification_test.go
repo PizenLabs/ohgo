@@ -65,6 +65,9 @@ func TestUnscopedVerificationDoesNotCoverATarget(t *testing.T) {
 	if evidence.Covers("tools") {
 		t.Fatal("an unscoped check claimed coverage")
 	}
+	if !evidence.Covers("*") {
+		t.Fatal("an unscoped check did not cover the repository wildcard")
+	}
 }
 
 // The identity is the subject under test: observation family, modality,

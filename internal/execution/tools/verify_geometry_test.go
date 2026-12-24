@@ -70,14 +70,36 @@ func TestParseVerifyPlanGeometryRejectsMalformedAssertions(t *testing.T) {
 			t.Errorf("geometry %v parsed, want an error", geometry)
 		}
 	}
-	if _, err := parseVerifyPlan(map[string]any{
+	// Viewports with no paired layout assertion select nothing; the check
+	// falls back to the default single viewport instead of failing the plan.
+	fallback, err := parseVerifyPlan(map[string]any{
 		"checks": []any{map[string]any{
-			"kind":      "http",
+			"kind":      "browser",
 			"url":       "http://127.0.0.1:1/",
 			"viewports": []any{map[string]any{"width": float64(390)}},
 		}},
+	})
+	if err != nil {
+		t.Fatalf("unpaired viewports rejected the plan: %v", err)
+	}
+	if got := fallback.Checks[0].Viewports; got != nil {
+		t.Fatalf("unpaired viewports = %+v, want the default viewport fallback", got)
+	}
+	notes := fallback.Checks[0].Notes
+	if len(notes) != 1 || !strings.Contains(notes[0], "viewports were ignored") ||
+		!strings.Contains(notes[0], "1280x800") {
+		t.Fatalf("fallback notes = %v, want a narrowing warning naming the default viewport", notes)
+	}
+	// A malformed viewport is still an invalid argument, caught before any
+	// check runs rather than surfacing as a browser failure.
+	if _, err := parseVerifyPlan(map[string]any{
+		"checks": []any{map[string]any{
+			"kind":      "browser",
+			"url":       "http://127.0.0.1:1/",
+			"viewports": []any{map[string]any{"height": float64(800)}},
+		}},
 	}); err == nil {
-		t.Fatal("viewports without geometry parsed, want an error")
+		t.Fatal("malformed viewport parsed, want an error")
 	}
 }
 
@@ -342,5 +364,30 @@ func TestMeasuredTextReportsAbsentSelector(t *testing.T) {
 	}
 	if !strings.Contains(text, "1440x900") {
 		t.Fatalf("measuredText = %q, want the viewport named", text)
+	}
+}
+
+// A narrowed plan must surface its note in both the rendered result and the
+// structured check evidence, so the auditor and user can see the check did
+// not measure the requested viewport set.
+func TestVerifyCheckNotesSurfaceInTextAndDetails(t *testing.T) {
+	note := "viewports were ignored because no geometry, motion, measure, or appearance assertion used them; check ran at the default 1280x800 viewport"
+	plan := verifyPlan{Checks: []verifyCheckPlan{{Kind: "browser", Name: "responsive"}}}
+	results := []verifyCheckResult{{
+		Kind: "browser", Name: "responsive", Status: "PASS", Asserts: true,
+		Notes: []string{note},
+	}}
+	text := renderVerification(plan, nil, results, verificationOutcome{Status: "PASS"}, "no service", 0)
+	if !strings.Contains(text, "note: "+note) {
+		t.Fatalf("rendered result omitted the fallback note:\n%s", text)
+	}
+	details := verificationDetails(plan, nil, results, verificationOutcome{Status: "PASS"}, "no service", 0)
+	evidence, ok := details["evidence"].([]map[string]any)
+	if !ok || len(evidence) != 1 {
+		t.Fatalf("evidence = %#v, want one check entry", details["evidence"])
+	}
+	notes, ok := evidence[0]["notes"].([]string)
+	if !ok || len(notes) != 1 || notes[0] != note {
+		t.Fatalf("structured notes = %#v, want %q", evidence[0]["notes"], note)
 	}
 }

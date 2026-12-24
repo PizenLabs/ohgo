@@ -101,7 +101,8 @@ func verifyViewportsSchema() map[string]any {
 		"description": "Layout viewports to measure geometry at, as CSS pixel sizes. " +
 			"Every geometry assertion runs at every viewport. Defaults to one 1280x800 viewport. " +
 			"Viewports only choose sizes: pair them with geometry, motion, measure, or appearance " +
-			"on the same browser check; viewports alone is rejected.",
+			"on the same browser check. Without a paired assertion they are ignored and the " +
+			"check runs at the default viewport.",
 		"items": map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -455,6 +456,7 @@ func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, 
 		Kind:    check.Kind,
 		Name:    check.Name,
 		Asserts: len(check.Geometry) > 0 || check.Motion != nil || len(check.Appearance) > 0,
+		Notes:   append([]string(nil), check.Notes...),
 	}
 	target, err := loopbackURL(check.URL)
 	if err != nil {

@@ -38,10 +38,13 @@ var (
 	// command" reports what the runtime can run, not that the project has no
 	// tests; the check tool observes it, and no file enumeration can prove it.
 	// The pattern requires the noun list to end in "command", so "no supported
-	// tests exist for command parsing" stays a repository absence.
+	// tests exist for command parsing" stays a repository absence. Qualifiers
+	// between "supported" and the noun ("supported project test ... command")
+	// keep the discovered object a command rather than promoting it to a claim
+	// that the project has no tests.
 	supportedCommandAbsencePattern = regexp.MustCompile(
-		`(?i)\bno\s+supported\s+(?:tests?|builds?|checks?|static[- ]analysis)` +
-			`(?:\s*(?:[/,&]|or|and)\s*(?:tests?|builds?|checks?|static[- ]analysis))*\s+commands?\b`)
+		`(?i)\bno\s+supported\s+(?:[a-z][a-z0-9-]*\s+){0,2}(?:tests?|builds?|checks?|static[- ]analysis)` +
+			`(?:\s*(?:[,/&]\s*(?:(?:or|and)\s+)?|(?:or|and)\s+)(?:tests?|builds?|checks?|static[- ]analysis))*\s+commands?\b`)
 	// conditionalAbsencePattern marks the condition of a behavior rule. "It
 	// redirects to /cart when the cart is missing" describes a branch, not a
 	// repository absence.

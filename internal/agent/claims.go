@@ -1295,6 +1295,47 @@ func claimIsNonAssertive(sentence string) bool {
 			return true
 		}
 	}
+	return claimIsInstruction(lower)
+}
+
+// claimIsInstruction reports a sentence that tells the reader how to run,
+// preview, or open something rather than asserting an observed result.
+// "To preview the site locally, run:" names the preview command; auditing it
+// as a runtime observation withheld a correct answer that ended with the
+// command.
+func claimIsInstruction(lower string) bool {
+	trimmed := strings.TrimSpace(lower)
+	if trimmed == "" {
+		return false
+	}
+	if strings.HasSuffix(trimmed, ":") {
+		tail := trimmed[strings.LastIndexAny(trimmed, ",;")+1:]
+		tail = strings.TrimSpace(strings.TrimSuffix(tail, ":"))
+		for _, verb := range []string{
+			"run", "start", "serve", "execute", "launch", "open", "visit", "preview",
+		} {
+			if tail == verb || strings.HasPrefix(tail, verb+" ") {
+				return true
+			}
+		}
+	}
+	for _, prefix := range []string{
+		"run ", "start ", "serve ", "execute ", "launch ", "open ", "visit ",
+		"then run ", "then start ", "then open ", "then visit ", "to preview ",
+	} {
+		if strings.HasPrefix(trimmed, prefix) {
+			return true
+		}
+	}
+	if strings.HasPrefix(trimmed, "to ") {
+		for _, marker := range []string{
+			", run", ", start", ", serve", ", execute", ", launch", ", open", ", visit",
+		} {
+			if strings.Contains(trimmed, marker) {
+				return true
+			}
+		}
+	}
 	return false
 }
 

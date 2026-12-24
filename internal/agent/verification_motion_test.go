@@ -355,3 +355,127 @@ func TestRemovedAnimationClaimNeedsMotionAbsenceEvidence(t *testing.T) {
 		t.Fatalf("a motion absence observation did not support the removal claim: %+v", assessment.Reasons)
 	}
 }
+
+// A preview instruction is not an observation claim. The sentence names the
+// artifact ("the site") and the command to run; the rendering classifier read
+// "run" as runtime behavior and withdrew a correct answer.
+func TestPreviewInstructionIsNotARenderingClaim(t *testing.T) {
+	intent := behavioralMutationContract()
+	turns := []Turn{mutationTurn(), classedVerification(VerificationStatic, contract.CheckAny)}
+	answer := "Next step: replace the placeholder email.\n\nTo preview the site locally, run:\n\npython3 -m http.server 8765 --bind 127.0.0.1\n\nThen open http://127.0.0.1:8765/index.html."
+	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("a preview instruction was read as a rendering claim: %+v", assessment.Reasons)
+	}
+}
+
+// A delivered-file bullet describes the implementation, not observed motion.
+// Auditing its "scroll-reveal" and "animated counters" wording as a motion
+// claim withheld a correct portfolio answer.
+func TestDeliveredFileBulletIsNotAMotionClaim(t *testing.T) {
+	intent := motionClaimIntent()
+	turns := []Turn{mutationTurn(), classedVerification(VerificationBehavioral, contract.CheckAny)}
+	answer := "- **`script.js`** — mobile-menu toggle, scroll-reveal behavior, animated counters, contribution filtering, dynamic footer year, and copy-email functionality."
+	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("a file-content bullet was read as a motion claim: %+v", assessment.Reasons)
+	}
+}
+
+// A reported observation of change during an animation is a motion claim even
+// without a motion verb the old pattern named; a rendered snapshot cannot
+// establish it. A sampled timeline can.
+func TestObservedAnimationChangeRequiresMotionSample(t *testing.T) {
+	intent := motionClaimIntent()
+	answer := "The hero counters were also observed changing during their animation, showing that the JavaScript executed."
+	snapshot := []Turn{mutationTurn(), classedVerification(VerificationBehavioral, contract.CheckAny)}
+	if assessment := AssessVerificationClaims(intent, snapshot, answer); assessment.Pass() {
+		t.Fatal("a rendered snapshot published an observed animation change")
+	}
+	sampled := []Turn{mutationTurn(), classedVerification(VerificationMotion, contract.CheckAny)}
+	if assessment := AssessVerificationClaims(intent, sampled, answer); !assessment.Pass() {
+		t.Fatalf("a motion sample did not support the observation: %+v", assessment.Reasons)
+	}
+}
+
+// A live browser open/observe is an observation of the current document, so
+// its behavioral evidence must support a rendered-content claim made from it.
+func TestBrowserPageObservationSupportsRenderingClaim(t *testing.T) {
+	intent := behavioralMutationContract()
+	turns := []Turn{
+		mutationTurn(),
+		{Results: []ToolOutcome{{
+			ToolName: "browser_live",
+			Result: Result{
+				Text:     "title: Jay Motto — AI Engineer",
+				Verifies: true,
+				Verification: &VerificationEvidence{
+					Command: "browser_live open",
+					Class:   VerificationBehavioral,
+					Target:  TargetIdentity{Kind: "browser", Primary: "http://127.0.0.1:8765/index.html", Modality: "page"},
+				},
+			},
+		}}},
+	}
+	answer := "The observed title was “Jay Motto — AI Engineer,” and the rendered content included Jay Motto, OpenCode, Docker, and Pi agent."
+	if assessment := AssessVerificationClaims(intent, turns, answer); !assessment.Pass() {
+		t.Fatalf("a live page observation did not support its rendering claim: %+v", assessment.Reasons)
+	}
+}
+
+// A browser observation made before a later edit is stale evidence for the
+// final state and must not support a rendering claim after the mutation.
+func TestBrowserPageObservationIsStaleAfterLaterMutation(t *testing.T) {
+	intent := behavioralMutationContract()
+	open := Turn{Results: []ToolOutcome{{
+		ToolName: "browser_live",
+		Result: Result{
+			Text:     "title: Jay Motto — AI Engineer",
+			Verifies: true,
+			Verification: &VerificationEvidence{
+				Command: "browser_live open",
+				Class:   VerificationBehavioral,
+				Target:  TargetIdentity{Kind: "browser", Primary: "http://127.0.0.1:8765/index.html", Modality: "page"},
+			},
+		},
+	}}}
+	turns := []Turn{mutationTurn(), open, mutationTurn()}
+	answer := "The rendered content included Jay Motto, OpenCode, Docker, and Pi agent."
+	if assessment := AssessVerificationClaims(intent, turns, answer); assessment.Pass() {
+		t.Fatal("a browser observation before a later mutation supported a rendering claim")
+	}
+	verdict := EvaluateTaskCompletion(CompletionInput{
+		Turns:    append(turns, answerTurn("Updated the page.")),
+		Contract: intent,
+	})
+	if verdict.Complete() {
+		t.Fatal("a browser observation before a later mutation satisfied completion")
+	}
+}
+
+// Paraphrased motion observations ("counters visibly ticked", "animated on
+// scroll") must not bypass the sampled-timeline requirement. A smoothness
+// judgement remains a performance claim that even a motion sample cannot
+// establish.
+func TestMotionParaphrasesNeedMotionSample(t *testing.T) {
+	intent := motionClaimIntent()
+	snapshot := []Turn{mutationTurn(), classedVerification(VerificationBehavioral, contract.CheckAny)}
+	for _, answer := range []string{
+		"The counters visibly ticked on load.",
+		"The cards are animated on scroll.",
+	} {
+		if assessment := AssessVerificationClaims(intent, snapshot, answer); assessment.Pass() {
+			t.Fatalf("paraphrase %q passed with only a rendered snapshot", answer)
+		}
+	}
+	sampled := []Turn{mutationTurn(), classedVerification(VerificationMotion, contract.CheckAny)}
+	for _, answer := range []string{
+		"The counters visibly ticked on load.",
+		"The cards are animated on scroll.",
+	} {
+		if assessment := AssessVerificationClaims(intent, sampled, answer); !assessment.Pass() {
+			t.Fatalf("paraphrase %q was refused with motion evidence: %+v", answer, assessment.Reasons)
+		}
+	}
+	if assessment := AssessVerificationClaims(intent, sampled, "The hero section is smoothly animated on scroll."); assessment.Pass() {
+		t.Fatal("a smoothness claim passed without timing evidence")
+	}
+}

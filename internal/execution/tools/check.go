@@ -564,7 +564,7 @@ func buildCheckPlan(root string, inventory ast.Inventory, scope *checkScope, kin
 		add(checkCommand{kind: checkBuild, name: "cmake build", argv: []string{"cmake", "--build", "build"}, dir: root, scope: "workspace"})
 	}
 	if len(plan.Commands) == 0 {
-		plan.Notes = appendUnique(plan.Notes, "no supported test, static-analysis, or build command was discovered")
+		plan.Notes = appendUnique(plan.Notes, "discovery in this workspace found no supported test, static-analysis, or build command")
 	}
 	sort.SliceStable(plan.Commands, func(i, j int) bool {
 		if plan.Commands[i].kind != plan.Commands[j].kind {
@@ -970,7 +970,7 @@ func checkDiscoveryResult(plan checkPlan) agent.Result {
 
 func (t *CheckTool) runPlan(ctx agent.Context, plan checkPlan, timeout time.Duration) agent.Result {
 	if len(plan.Commands) == 0 {
-		text := "checks: NOT_RUN (no supported command was discovered)"
+		text := "checks: NOT_RUN (discovery found no supported command in this workspace)"
 		for _, note := range plan.Notes {
 			text += "\nnote: " + note
 		}

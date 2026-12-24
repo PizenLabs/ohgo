@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/security"
@@ -102,6 +103,32 @@ func liveTestTool(t *testing.T, cfg LiveBrowserConfig) *LiveBrowserTool {
 
 func liveCall(tool *LiveBrowserTool, args map[string]any) agent.Result {
 	return tool.Execute(agent.Context{Ctx: context.Background()}, args)
+}
+
+// A live page observation (open or observe) reports the current document's
+// title and visible text, so it carries behavioral verification evidence for
+// that rendered state. Without it the answer audit saw the actual browser
+// observation as "no check followed the last change" and withdrew a correct
+// rendering claim.
+func TestLiveFactsCarryBehavioralEvidence(t *testing.T) {
+	facts := livePageFacts{
+		URL:   "http://127.0.0.1:8765/index.html",
+		Title: "Jay Motto — AI Engineer",
+		Text:  "Jay Motto OpenCode Docker Pi agent",
+	}
+	for _, operation := range []string{"open", "observe"} {
+		result := liveFactsResult(operation, facts)
+		if !result.Verifies || result.Verification == nil {
+			t.Fatalf("%s result carried no verification evidence: %+v", operation, result)
+		}
+		if result.Verification.Class != agent.VerificationBehavioral {
+			t.Fatalf("%s verification class = %s, want BEHAVIORAL", operation, result.Verification.Class)
+		}
+		target := result.Verification.Target
+		if target.Kind != "browser" || target.Primary != facts.URL || target.Modality != "page" {
+			t.Fatalf("%s verification target = %+v, want browser/%s/page", operation, target, facts.URL)
+		}
+	}
 }
 
 // The core truthfulness contract: observe HP=40, click Attack, and only an
@@ -576,6 +603,60 @@ func TestLiveBrowserPublishesSessionVisibility(t *testing.T) {
 	mu.Unlock()
 	if closed.Active {
 		t.Fatalf("close published %+v, want an inactive session", closed)
+	}
+}
+
+// The footer row must not outlive the server it names. Killing the dev server
+// leaves the browser process alive on its error page, so liveness is checked
+// independently and retires the session without another tool call.
+func TestLiveBrowserSessionRetiresWhenTargetStops(t *testing.T) {
+	server := liveTestApp(t)
+	tool := liveTestTool(t, LiveBrowserConfig{})
+	tool.provider.watchInterval = 50 * time.Millisecond
+
+	changes := make(chan LiveBrowserSession, 16)
+	tool.SetSessionObserver(func(session LiveBrowserSession) {
+		select {
+		case changes <- session:
+		default:
+		}
+	})
+	if result := liveCall(tool, map[string]any{"operation": "open", "url": server.URL + "/"}); result.IsError {
+		t.Fatalf("open failed: %s", result.Text)
+	}
+	waitForBrowserState(t, changes, true)
+	server.Close()
+	retired := waitForBrowserState(t, changes, false)
+	if retired.URL != "" || retired.PID != 0 {
+		t.Fatalf("retired session published stale details: %+v", retired)
+	}
+}
+
+func waitForBrowserState(t *testing.T, changes <-chan LiveBrowserSession, active bool) LiveBrowserSession {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case session := <-changes:
+			if session.Active == active {
+				return session
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for browser session active=%v", active)
+		}
+	}
+}
+
+// The liveness probe distinguishes a listening dev server from a dead port.
+func TestProbeLiveTargetDetectsStoppedServer(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	rawURL := server.URL + "/index.html"
+	if !probeLiveTarget(context.Background(), rawURL) {
+		t.Fatal("running server probed dead")
+	}
+	server.Close()
+	if probeLiveTarget(context.Background(), rawURL) {
+		t.Fatal("stopped server probed live")
 	}
 }
 
