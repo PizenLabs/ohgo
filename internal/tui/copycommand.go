@@ -222,6 +222,27 @@ func (p *Program) copyCommand(args []string) tea.Cmd {
 	return cmd
 }
 
+// copySupportAnswer copies the current $sup answer as logical text. It is
+// the yy chord's payload path: same transport and confirmation contract as
+// /copy, but it reads the ephemeral support panel instead of the transcript.
+func (p *Program) copySupportAnswer() tea.Cmd {
+	panel := p.state.SupportPanel
+	if panel == nil {
+		return nil
+	}
+	payload := logicalText(panel.Response)
+	if p.clipboard == nil {
+		p.state.Apply(Notice{Text: fmt.Sprintf("clipboard is unavailable: cannot copy the %s", CopyKindResponse)})
+		return nil
+	}
+	cmd := p.queueClipboard(payload)
+	if cmd == nil {
+		p.state.Apply(Notice{Text: fmt.Sprintf("copy: the terminal did not accept the %s", CopyKindResponse)})
+		return nil
+	}
+	return cmd
+}
+
 // LatestResponse returns the assistant text produced since the last user turn.
 //
 // A turn can contain several assistant messages when the model narrates a tool

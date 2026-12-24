@@ -5916,11 +5916,12 @@ func (p *Program) runSupport(ctx context.Context, seq int, question string, supp
 
 // handleSupportKey routes keys while the support overlay is open.
 //
-// The contract is focus-explicit with no printable shortcuts: while a turn
-// runs, only Ctrl+C (cancel) and Esc (cancel) own the keyboard; otherwise
-// every printable key — including s, c, r, e — is composer text. Enter
-// submits, Esc closes (or cancels when running), Ctrl+C cancels a running
-// turn, and Tab stays a no-op until another focusable control exists.
+// The contract is focus-explicit: while a turn runs, only Ctrl+C, Esc, and
+// the scroll keys own the keyboard; otherwise printable keys are composer
+// text except the yy chord with an empty composer and a copyable answer,
+// which copies that answer. Enter submits, Esc closes (or cancels when
+// running), Ctrl+C cancels a running turn, and Tab stays a no-op until
+// another focusable control exists.
 func (p *Program) handleSupportKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	panel := p.state.SupportPanel
 	if panel == nil {
@@ -6010,9 +6011,9 @@ func (p *Program) handleSupportKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		// rather than yielding focus nowhere.
 		return p, nil
 	default:
-		// Every printable key is composer text. Space arrives as
-		// KeySpace, not KeyRunes: without this branch no space can ever
-		// be typed into the support input.
+		// Printable keys are composer text, except the yy yank chord. Space
+		// arrives as KeySpace, not KeyRunes: without this branch no space can
+		// ever be typed into the support input.
 		switch msg.Type {
 		case tea.KeyRunes, tea.KeySpace:
 			text := string(msg.Runes)
@@ -6022,11 +6023,34 @@ func (p *Program) handleSupportKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if text == "" {
 				return p, nil
 			}
+			if msg.Type == tea.KeyRunes && supportYankChord(panel, msg, text) {
+				p.state.Apply(SupportInputChanged{Text: "", Cursor: 0})
+				return p, p.copySupportAnswer()
+			}
 			composed := insertAt(panel.Input, panel.Cursor, text)
 			p.state.Apply(SupportInputChanged{Text: composed, Cursor: panel.Cursor + len([]rune(text))})
 		}
 		return p, nil
 	}
+}
+
+// supportYankChord reports whether a KeyRunes press completes the yy chord
+// that copies the current support answer. The chord only exists while the
+// composer is empty (or already holds the first y) and an answer is present,
+// so a single y and ordinary words containing y stay composer text. Bubble
+// Tea may batch two fast keystrokes into one KeyRunes event, so both a batched
+// "yy" and a second "y" after the first are recognized; a paste never is.
+func supportYankChord(panel *SupportPanel, msg tea.KeyMsg, text string) bool {
+	if panel == nil || msg.Paste || strings.TrimSpace(panel.Response) == "" {
+		return false
+	}
+	switch {
+	case panel.Input == "" && panel.Cursor == 0 && text == "yy":
+		return true
+	case panel.Input == "y" && panel.Cursor == 1 && text == "y":
+		return true
+	}
+	return false
 }
 
 // drainQueue starts the oldest queued prompt. It runs on the update
