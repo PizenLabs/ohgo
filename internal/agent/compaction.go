@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
+	"github.com/PizenLabs/ohgo/internal/security"
 	"github.com/PizenLabs/ohgo/internal/tokens"
 )
 
@@ -1124,7 +1125,9 @@ func toolInvocationKey(result ToolResultMessage, calls map[string]ai.ToolCall) s
 // state projection. New callers should use CompactWith, which tries
 // deterministic trimming and state-first reconstruction first.
 func Compact(ctx context.Context, messages []Message, c Compaction, window int, summarize SummarizeFunc) (CompactResult, error) {
-	return compactSummary(ctx, messages, c, window, summarize, nil, 0)
+	policy := security.DefaultSecretPolicy()
+	result, err := compactSummary(ctx, sanitizeCompactionMessagesWithPolicy(messages, policy), c, window, summarize, nil, 0)
+	return sealCompactionResult(result, policy), err
 }
 
 // CompactOptions configures one intelligent compaction.
@@ -1154,6 +1157,11 @@ type CompactOptions struct {
 	// Tokenizer counts conversation, summary, and truncation budgets. Nil
 	// preserves the heuristic fallback.
 	Tokenizer tokens.Tokenizer
+	// SecretPolicy is the Control Plane boundary applied to compaction input
+	// and output. The zero value resolves to the safe default (enabled,
+	// REDACTED). A host must pass the loop's policy to preserve a stricter
+	// configured visibility ceiling.
+	SecretPolicy security.SecretPolicy
 }
 
 // CompactionMetrics is the structured diagnostic record of one compaction.
@@ -1189,6 +1197,18 @@ type CompactionMetrics struct {
 // leaves the caller's messages untouched; the caller keeps its previous valid
 // context.
 func CompactWith(ctx context.Context, messages []Message, opts CompactOptions) (CompactResult, error) {
+	// The summarizer is a model call. Sealing the input before compaction
+	// guarantees that even restored or host-supplied history cannot carry a
+	// raw secret into the summary request.
+	policy := opts.SecretPolicy.Normalized()
+	result, err := compactWith(ctx, sanitizeCompactionMessagesWithPolicy(messages, policy), opts)
+	return sealCompactionResult(result, policy), err
+}
+
+// compactWith is the unsealed compaction implementation. CompactWith wraps it
+// with the Control Plane secret boundary so no compaction path can return raw
+// secret material into the rebuilt conversation or summary.
+func compactWith(ctx context.Context, messages []Message, opts CompactOptions) (CompactResult, error) {
 	started := time.Now()
 	c := opts.Compaction
 	window := opts.Window

@@ -51,6 +51,9 @@ func buildTools(opts options, registry *ai.Registry) []agent.Tool {
 	// call could ever see.
 	bash := tools.NewBashTool(opts.root)
 	bash.SandboxIsolation = opts.settings.SandboxIsolation
+	if cfg := agentTxConfig(opts.root, opts.settings); cfg.Enabled {
+		bash.AgentTx = &cfg
+	}
 	if ref := strings.TrimSpace(opts.model.Ref()); ref != "" {
 		bash.DelegationModel = ref
 	}
@@ -362,6 +365,7 @@ func newSubagentSpawner(opts options, registry *ai.Registry, parentTools []agent
 			Reasoning:                       opts.reasoning,
 			Admit:                           opts.admit(),
 			Authorize:                       gate,
+			SecretPolicy:                    secretPolicyFromSettings(opts.settings),
 			AnswerRequest:                   prompt.AnswerRequest,
 			AnswerPlanRequest:               prompt.AnswerPlanRequest,
 			AnswerPlanEvidenceRequest:       prompt.AnswerPlanEvidenceRequest,
@@ -595,10 +599,11 @@ func buildLoop(opts options, registry *ai.Registry, out io.Writer, store *sessio
 		// gate performs the authority check, the policy decision, and (for an
 		// APPROVE) the human approval, so there is exactly one path to
 		// execution.
-		Authorize:  opts.security,
-		Compaction: compactionFromSettings(opts.settings),
-		Summarize:  newSummarizer(registry.StreamFn(), opts.model, opts.budget),
-		Recall:     recall,
+		Authorize:    opts.security,
+		SecretPolicy: secretPolicyFromSettings(opts.settings),
+		Compaction:   compactionFromSettings(opts.settings),
+		Summarize:    newSummarizer(registry.StreamFn(), opts.model, opts.budget),
+		Recall:       recall,
 		OnCompact: func(result agent.CompactResult) {
 			_, _ = fmt.Fprintf(out, "[compacted %s: %d -> %d tokens; %d retained]\n",
 				result.Mode, result.BeforeTokens, result.AfterTokens, result.Retained)

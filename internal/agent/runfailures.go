@@ -129,6 +129,13 @@ const (
 	// model, distinct from an execution failure, and the control plane blocks
 	// the task before this can happen for a *required* capability.
 	ToolFailureCapabilityUnavailable = "tool_capability_unavailable"
+	// ToolFailureSecretBlocked is content the secret boundary refused under
+	// BLOCKED visibility. The secret was detected and withheld; the capability
+	// itself did not fail.
+	ToolFailureSecretBlocked = "secret_blocked"
+	// ToolFailureSecretScan is a scanner/policy failure. It is fail-closed and
+	// must never be reported as a clean scan or an ordinary invocation error.
+	ToolFailureSecretScan = "secret_scan_failed"
 )
 
 // ProviderFailureReason classifies an error chain as a provider availability

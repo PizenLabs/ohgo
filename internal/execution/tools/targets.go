@@ -161,7 +161,7 @@ func scanTargetCandidates(root string, limit int) ([]agent.TargetCandidate, bool
 		}
 		if entry.IsDir() {
 			name := entry.Name()
-			if name == ".git" || name == ".ohgo" || name == "node_modules" ||
+			if name == ".git" || name == ".ohgo" || name == ".agent-tx" || name == "node_modules" ||
 				name == "vendor" || name == "dist" || name == "build" {
 				return filepath.SkipDir
 			}

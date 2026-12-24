@@ -5,6 +5,15 @@ immutable.
 
 ## [Unreleased]
 
+### Added
+
+- Opt-in `agentTx` integration routes bash, background jobs, and shell escapes
+  through `agent-tx` (`tx run --json`). The tool consumes the
+  `schema_version: 1` receipt, reads the captured logs, uses `--ephemeral`
+  under read-only authority, and excludes `.agent-tx` runtime state from
+  mutation evidence, check discovery, targets, and recovery captures.
+  Configure under `agentTx` in `~/.ohgo/settings.json` or `OHGO_AGENT_TX=1`.
+
 ### Fixed
 
 - The live browser footer row no longer outlives its session: `browser_live`

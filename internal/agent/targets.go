@@ -472,7 +472,7 @@ func readTargetDirectory(root, value string, cache map[string]targetFile, reads 
 		}
 		if entry.IsDir() {
 			switch strings.ToLower(entry.Name()) {
-			case ".git", ".ohgo", "node_modules", "vendor", ".next", "dist", "build", "target":
+			case ".git", ".ohgo", ".agent-tx", "node_modules", "vendor", ".next", "dist", "build", "target":
 				if path != scope.Path {
 					return filepath.SkipDir
 				}

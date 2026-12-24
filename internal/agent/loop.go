@@ -497,6 +497,10 @@ type Config struct {
 	// the loop owns that sequence, no tool, UI, or model output can reach
 	// execution without a decision.
 	Authorize Authorizer
+	// SecretPolicy is the Control Plane secret boundary. The zero value is
+	// safe: enabled with REDACTED visibility. It is owned by trusted runtime
+	// configuration, never by a tool or model argument.
+	SecretPolicy security.SecretPolicy
 	// Grounding is the request's deterministic semantic contract. When set,
 	// the loop refuses a mutating call the request did not ground before the
 	// security boundary is consulted. It narrows the action space; it never
@@ -776,6 +780,10 @@ type Loop struct {
 	// not discarded by replaying the pre-run request.
 	contextMu   sync.Mutex
 	liveContext []Message
+	// secretMu guards the prompt-sanitization cache. Keys are SHA-256
+	// digests of the raw prompt; only sanitized text is stored.
+	secretMu    sync.Mutex
+	secretCache map[string]string
 	// acceptedPlan is the pre-prose claim ledger for the current run. It is
 	// set only by a reviewed, accepted plan and is reset at Run start. The
 	// answer request and the final prose audit use this exact ledger rather
@@ -969,6 +977,7 @@ func New(cfg Config) (*Loop, error) {
 	if cfg.Stream == nil {
 		return nil, errors.New("agent: Stream is required")
 	}
+	cfg.SecretPolicy = cfg.SecretPolicy.Normalized()
 	if cfg.MaxTokens < 0 {
 		cfg.MaxTokens = 0
 	}
@@ -1481,9 +1490,8 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		return nil, err
 	}
 
-	live := make([]Message, len(messages))
-	copy(live, messages)
-	hostBase := append([]Message(nil), messages...)
+	live := sanitizedRunMessages(messages, l.cfg.SecretPolicy)
+	hostBase := append([]Message(nil), live...)
 	hostTurnBase := 0
 	defer func() {
 		host := append([]Message(nil), hostBase...)
@@ -2526,7 +2534,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// tool the surface does not offer. The swap is a view of this request
 		// only; the next request returns to the base prompt.
 		if conversational && len(l.cfg.ChatSystem) > 0 {
-			requestSystem = l.cfg.ChatSystem
+			requestSystem = l.sealSystemBlocks(l.cfg.ChatSystem)
 		}
 		// The repair claims are the correction window's objective, not a
 		// one-request hint. A correction can need several model turns (read,
@@ -2579,11 +2587,12 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// The trailing runtime briefing is easy for a model to skim past.
 			// A user-role instruction is part of the conversation it must
 			// answer, so the one directed action is carried there as well.
+			directive := l.sealPromptText(l.cfg.ProseActionRequest, "runtime")
 			converted = append(append([]ai.Message(nil), converted...),
-				ai.UserMessage{Content: []ai.ContentBlock{ai.TextContent{Text: l.cfg.ProseActionRequest}}})
+				ai.UserMessage{Content: []ai.ContentBlock{ai.TextContent{Text: directive}}})
 			requestOrigins = append(requestOrigins, ai.ProvenanceSynthetic)
 		}
-		if text := joinRuntime(runtimeBlocks); text != "" {
+		if text := joinRuntime(l.sealRuntimeBlocks(runtimeBlocks)); text != "" {
 			converted = append(append([]ai.Message(nil), converted...), ai.RuntimeStateMessage{Text: text})
 			requestOrigins = append(requestOrigins, ai.ProvenanceRuntimeState)
 		}
@@ -2762,12 +2771,13 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// decide whether they were prose around a tool call or a candidate
 		// answer. This runs before dispatch: a tool's start must not be the
 		// event that first reveals the turn was not an answer.
+		sealedAssistant := l.sealAssistantMessage(assistant)
 		if l.cfg.OnAssistantMessage != nil {
-			l.cfg.OnAssistantMessage(assistant)
+			l.cfg.OnAssistantMessage(sealedAssistant)
 		}
 
 		turn := Turn{Assistant: assistant}
-		live = append(live, AssistantMessage{Message: assistant})
+		live = append(live, AssistantMessage{Message: sealedAssistant})
 		origins = append(origins, ai.ProvenanceAssistant)
 
 		calls := assistant.ToolCalls()
@@ -2783,7 +2793,8 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				assistant = assistantWithToolCalls(assistant, nil)
 				assistant.StopReason = ai.StopEndTurn
 				turn.Assistant = assistant
-				live[len(live)-1] = AssistantMessage{Message: assistant}
+				sealedAssistant = l.sealAssistantMessage(assistant)
+				live[len(live)-1] = AssistantMessage{Message: sealedAssistant}
 			} else if answerGrace < 2 {
 				answerGrace++
 				live = live[:len(live)-1]
@@ -2804,7 +2815,8 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			calls = kept
 			assistant = assistantWithToolCalls(assistant, calls)
 			turn.Assistant = assistant
-			live[len(live)-1] = AssistantMessage{Message: assistant}
+			sealedAssistant = l.sealAssistantMessage(assistant)
+			live[len(live)-1] = AssistantMessage{Message: sealedAssistant}
 		}
 		if len(calls) > 0 || strings.TrimSpace(assistant.Text()) != "" {
 			activityObserved = true
@@ -2827,7 +2839,10 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			lastProseStatusLike = false
 		}
 		if len(calls) == 0 {
-			turn.Assistant = SanitizeAssistantMessage(turn.Assistant)
+			turn.Assistant = SanitizeAssistantMessage(sealedAssistant)
+			if len(live) > 0 {
+				live[len(live)-1] = AssistantMessage{Message: turn.Assistant}
+			}
 			// A message made only of "let me check…" clauses is a plan, not a
 			// result. It stays in the turn so completion can veto it, but it is
 			// never published or persisted as the answer: exposing internal
@@ -3154,7 +3169,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		if text := strings.TrimSpace(assistant.Text()); text != "" &&
 			(closed || (!answerIsDeferredPlan(text) &&
 				l.noEvidenceInBatch(activeByName, redundant, calls, len(turns)))) {
-			turn.Assistant = SanitizeAssistantMessage(answerWithoutToolCalls(assistant))
+			turn.Assistant = SanitizeAssistantMessage(answerWithoutToolCalls(sealedAssistant))
 			turn.Answer = AnswerUnclassified
 			turns = append(turns, turn)
 			// The stored turn dropped the call blocks, so the live conversation
@@ -3180,6 +3195,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// orphan results for calls that already ran.
 		if l.cfg.GetSteeringMessages != nil {
 			if steered := l.cfg.GetSteeringMessages(ctx); len(steered) > 0 {
+				steered = sanitizedRunMessages(steered, l.cfg.SecretPolicy)
 				live = append(live, steered...)
 				for range steered {
 					origins = append(origins, ai.ProvenanceSynthetic)
@@ -3305,7 +3321,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			origins = append(origins, ai.ProvenanceToolResult)
 		}
 
-		turn.Assistant = SanitizeAssistantMessage(turn.Assistant)
+		turn.Assistant = SanitizeAssistantMessage(sealedAssistant)
 		turns = append(turns, turn)
 		// The turn is complete and its evidence is intact. Return the budget
 		// stop now rather than asking the model for another turn it cannot
@@ -3892,9 +3908,9 @@ func (l *Loop) escalateCompletionBudget(current int) int {
 // request's runtime message instead (see RuntimeContext).
 func (l *Loop) system() []ai.SystemPromptBlock {
 	if l.cfg.SystemFn != nil {
-		return l.cfg.SystemFn()
+		return l.sealSystemBlocks(l.cfg.SystemFn())
 	}
-	return l.cfg.System
+	return l.sealSystemBlocks(l.cfg.System)
 }
 
 // SetRuntimeContext installs the runtime state carried as the request's final
@@ -3904,7 +3920,7 @@ func (l *Loop) system() []ai.SystemPromptBlock {
 //
 // It must be called before Run, never during one.
 func (l *Loop) SetRuntimeContext(blocks []string) {
-	l.cfg.RuntimeContext = blocks
+	l.cfg.RuntimeContext = l.sealRuntimeBlocks(append([]string(nil), blocks...))
 }
 
 // RuntimeContext returns a copy of the runtime suffix blocks the next request
@@ -4143,16 +4159,19 @@ func (l *Loop) dispatch(
 		if err != nil {
 			out := make([]ToolOutcome, len(calls))
 			for i, call := range calls {
+				result := Result{
+					Text: fmt.Sprintf(
+						"recovery checkpoint unavailable: %v; no files were modified", err),
+					IsError:      true,
+					FailureClass: ToolFailureDispatch,
+				}
+				result = sealToolResult(result, call.Name, call.Arguments, l.cfg.SecretPolicy)
+				args, _, _, _ := sealToolArguments(call.Arguments, l.cfg.SecretPolicy, call.Name)
 				out[i] = ToolOutcome{
 					CallID:   call.ID,
 					ToolName: call.Name,
-					Args:     call.Arguments,
-					Result: Result{
-						Text: fmt.Sprintf(
-							"recovery checkpoint unavailable: %v; no files were modified", err),
-						IsError:      true,
-						FailureClass: ToolFailureDispatch,
-					},
+					Args:     args,
+					Result:   result,
 				}
 			}
 			return out, nil
@@ -4192,9 +4211,17 @@ func (l *Loop) dispatch(
 	serial := l.correctionActive.Load() || batchHasOverlappingMutationPaths(byName, calls)
 	run := func(position int, call ai.ToolCall) {
 		outcome := l.execute(ctx, byName, surface, refusals, assistant, call, turn, turnIndex, history, forcedConclusion)
+		// The Secret Boundary is the last control-plane step before an
+		// outcome can enter evidence, a transcript, or model context. It
+		// runs after the host post-hook so no override can reintroduce raw
+		// secret material.
+		outcome.Result = sealToolResult(outcome.Result, outcome.ToolName, outcome.Args, l.cfg.SecretPolicy)
 		l.noteEvidence(outcome.Result)
 		l.noteVerificationPlan(byName[call.Name], outcome.Args, outcome.Result)
 		l.noteObservation(call, outcome.Result, turnIndex)
+		// Execution used the original invocation. The evidence/transcript
+		// copy must not persist a literal credential the model supplied.
+		outcome.Args, _, _, _ = sealToolArguments(outcome.Args, l.cfg.SecretPolicy, outcome.ToolName)
 		record(position, outcome)
 	}
 	for i, call := range calls {
@@ -4412,20 +4439,23 @@ func (l *Loop) observeWorkspace(ctx context.Context, edit *runEdit, outcomes []T
 	details["operation"] = mutationOperationForStatus(changes[0].Status)
 	details["diff"] = observation.Diff
 	outcome.Result.Details = details
+	// The diff is raw repository content derived after dispatch's original
+	// boundary pass. Seal it before the result can reach progress, transcript
+	// evidence, or durable state; a second pass also preserves any findings
+	// already recorded by the first pass.
+	outcome.Result = sealToolResult(outcome.Result, outcome.ToolName, outcome.Args, l.cfg.SecretPolicy)
 	// The tool's own final report ran before this observation existed, so a UI
 	// has already rendered the command without its diff. Publish the enriched
 	// outcome again against the same call id: the transcript updates that
 	// block in place. Without this, the model sees the change and the task
 	// moves to verification, but the user never sees what was rewritten.
-	if l.cfg.OnToolProgress != nil {
-		l.cfg.OnToolProgress(ToolProgress{
-			CallID:   outcome.CallID,
-			ToolName: outcome.ToolName,
-			Args:     outcome.Args,
-			Result:   outcome.Result,
-			Final:    true,
-		})
-	}
+	l.emitToolProgress(ToolProgress{
+		CallID:   outcome.CallID,
+		ToolName: outcome.ToolName,
+		Args:     outcome.Args,
+		Result:   outcome.Result,
+		Final:    true,
+	})
 	// The outcome ran before this observation, so it was already counted as a
 	// command. Recording the change now keeps a check that followed it in the
 	// same run ordered after the change it verifies.
@@ -4641,7 +4671,7 @@ func (l *Loop) execute(
 		if !started.IsZero() {
 			elapsed = time.Since(started)
 		}
-		l.cfg.OnToolProgress(ToolProgress{
+		l.emitToolProgress(ToolProgress{
 			CallID:   call.ID,
 			ToolName: call.Name,
 			Args:     args,
@@ -4664,7 +4694,7 @@ func (l *Loop) execute(
 		if !started.IsZero() {
 			elapsed = time.Since(started)
 		}
-		l.cfg.OnToolProgress(ToolProgress{
+		l.emitToolProgress(ToolProgress{
 			CallID:   call.ID,
 			ToolName: call.Name,
 			Args:     args,
@@ -5021,7 +5051,7 @@ func (l *Loop) execute(
 		// Forward the tool's own partial reports. The closure captures only
 		// immutable values, so concurrent calls in one batch stay independent.
 		toolCtx.OnProgress = func(partial Result) {
-			l.cfg.OnToolProgress(ToolProgress{
+			l.emitToolProgress(ToolProgress{
 				CallID:   call.ID,
 				ToolName: call.Name,
 				Args:     args,
@@ -5444,6 +5474,7 @@ func (l *Loop) compactIfNeeded(ctx context.Context, live *[]Message) (bool, erro
 		ContextBudgetTokens:  measure.ContextBudget(),
 		Trigger:              measure.Pressure,
 		Tokenizer:            tokenizer,
+		SecretPolicy:         l.cfg.SecretPolicy,
 	})
 	if err != nil {
 		// A threshold trigger can fire before the conversation has a valid

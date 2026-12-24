@@ -2,6 +2,7 @@ package suggest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -159,5 +160,40 @@ func TestTruncatedReplyHandling(t *testing.T) {
 		if got.Decision != DecisionDone {
 			t.Fatalf("incomplete truncated reply %q = %+v, want DONE", reply, got)
 		}
+	}
+}
+
+// The suggestion worker is a direct provider call outside the agent loop.
+// Its thin context still crosses the Control Plane secret boundary before
+// serialization.
+func TestEngineSealsSecretInputBeforeProvider(t *testing.T) {
+	const canary = "OHGO_TEST_SECRET_7f3d9c1e2b3a4c5d6e7f8091"
+	var sent ai.Request
+	engine := Engine{
+		Stream: func(_ context.Context, req ai.Request) (*ai.Stream, error) {
+			sent = req
+			return ai.NewCompletedStream(ai.AssistantMessage{
+				Content: []ai.ContentBlock{ai.TextContent{Text: "CONTINUE: run the next check"}},
+			}), nil
+		},
+		Model: ai.Model{Provider: "test", ID: "small"},
+	}
+	if _, err := engine.Propose(context.Background(), Input{
+		Goal:        "DATABASE_PASSWORD=" + canary,
+		Conclusion:  "Authorization: Bearer " + canary,
+		Limitations: "DATABASE_PASSWORD=" + canary,
+		Workspace:   "branch main; DATABASE_PASSWORD=" + canary,
+	}); err != nil {
+		t.Fatalf("Propose: %v", err)
+	}
+	body, _ := json.Marshal(sent)
+	if strings.Contains(string(body), canary) {
+		t.Fatalf("suggestion provider request leaked raw secret: %s", body)
+	}
+	if !strings.Contains(string(body), "$$SECRET") {
+		t.Fatalf("suggestion provider request lost redaction marker: %s", body)
+	}
+	if !strings.Contains(string(body), "branch main") {
+		t.Fatalf("suggestion provider request lost safe context: %s", body)
 	}
 }

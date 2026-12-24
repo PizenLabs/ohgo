@@ -481,7 +481,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 		recoverer := openRecoveryService(opts.root)
 		defer func() { _ = recoverer.Close() }()
 		program.SetRecovery(recoverer)
-		attachShellEscape(program, opts.root, opts.security)
+		attachShellEscape(program, opts.root, opts.security, agentTxConfig(opts.root, opts.settings))
 		controller := installTaskContinuity(program, opts.root, loop.Tools(), func() workspace.Workspace {
 			return opts.authority()
 		}, opts.budget)

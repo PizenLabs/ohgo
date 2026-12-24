@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 	"github.com/PizenLabs/ohgo/internal/execution/exec"
 	"github.com/PizenLabs/ohgo/internal/execution/tools"
 	"github.com/PizenLabs/ohgo/internal/security"
@@ -16,7 +17,7 @@ import (
 // The runner is rooted at the workspace directory and runs through the
 // platform's shell; the classifier is the exported form of the admission rule,
 // so the ASK confirmation gate and the runtime authority cannot drift.
-func attachShellEscape(program *tui.Program, root string, gate *securityGate) {
+func attachShellEscape(program *tui.Program, root string, gate *securityGate, txCfg agenttx.Config) {
 	hooks := tui.ShellHooks{
 		Run: func(ctx context.Context, command string, onChunk func(string)) (exec.EscapeResult, error) {
 			// The escape's execution boundary is the same authority decision
@@ -34,7 +35,7 @@ func attachShellEscape(program *tui.Program, root string, gate *securityGate) {
 			if gate != nil {
 				readOnly = gate.EvaluateCommand(command).ReadOnly
 			}
-			return exec.ShellRunner{Dir: root, ReadOnly: readOnly}.Run(ctx, command, onChunk)
+			return exec.ShellRunner{Dir: root, ReadOnly: readOnly, AgentTx: agentTxPointer(txCfg)}.Run(ctx, command, onChunk)
 		},
 		Mutates: func(command string) bool {
 			return tools.CommandMutatesInRoot(command, root)

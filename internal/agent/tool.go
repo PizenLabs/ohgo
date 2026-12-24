@@ -18,6 +18,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/jsonschema"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
+	"github.com/PizenLabs/ohgo/internal/security"
 )
 
 // Tier classifies what a tool can do, for approval purposes.
@@ -192,6 +193,15 @@ type Result struct {
 	// turn, so a budget refusal inside a tool is visible to the root instead
 	// of looking like an ordinary tool error.
 	Exhausted *budget.ExhaustedError
+	// SecretFindings records what the Control Plane secret boundary observed
+	// and withheld from this result. It carries classification and position,
+	// never a secret value or a reversible encoding.
+	SecretFindings []security.SecretFinding
+	// SecretVisibility is the visibility the boundary applied to this result.
+	SecretVisibility security.SecretVisibility
+	// SecretStatus distinguishes clean, redacted, blocked, and scanner-failure
+	// outcomes. Empty means the boundary did not run on this result.
+	SecretStatus security.SecretScanStatus
 }
 
 // NegativeObservation reports an error result that is a completed negative
@@ -225,7 +235,7 @@ func (r Result) Rejected() bool {
 		ToolFailureUnknownTool, ToolFailureUnsupported,
 		ToolFailureAuthorization, ToolFailureCorrectionBudget,
 		ToolFailureAnswerPlan, ToolFailureCapabilityUnavailable,
-		ToolFailureOutsideWorkspace:
+		ToolFailureOutsideWorkspace, ToolFailureSecretBlocked:
 		return true
 	}
 	return false

@@ -65,23 +65,35 @@ type Record struct {
 	Autonomy string `json:"autonomy,omitempty"`
 	Tool     string `json:"tool,omitempty"`
 	// ActionClass is the eligibility class ("observe", "verify", ...).
-	ActionClass   string    `json:"action_class,omitempty"`
-	Capability    string    `json:"capability,omitempty"`
-	Risk          string    `json:"risk,omitempty"`
-	Scope         string    `json:"scope,omitempty"`
-	Command       string    `json:"command,omitempty"`
-	Network       bool      `json:"network,omitempty"`
-	Mutates       bool      `json:"mutates,omitempty"`
-	PolicyOutcome string    `json:"policy_outcome,omitempty"`
-	PolicyRule    string    `json:"policy_rule,omitempty"`
-	PolicyVersion string    `json:"policy_version,omitempty"`
-	Reason        string    `json:"reason,omitempty"`
-	Files         []string  `json:"files_touched,omitempty"`
-	Verified      bool      `json:"verified,omitempty"`
-	Failed        bool      `json:"failed,omitempty"`
-	Executes      bool      `json:"executes,omitempty"`
-	Finished      bool      `json:"finished,omitempty"`
-	Timestamp     time.Time `json:"timestamp"`
+	ActionClass   string   `json:"action_class,omitempty"`
+	Capability    string   `json:"capability,omitempty"`
+	Risk          string   `json:"risk,omitempty"`
+	Scope         string   `json:"scope,omitempty"`
+	Command       string   `json:"command,omitempty"`
+	Network       bool     `json:"network,omitempty"`
+	Mutates       bool     `json:"mutates,omitempty"`
+	PolicyOutcome string   `json:"policy_outcome,omitempty"`
+	PolicyRule    string   `json:"policy_rule,omitempty"`
+	PolicyVersion string   `json:"policy_version,omitempty"`
+	Reason        string   `json:"reason,omitempty"`
+	Files         []string `json:"files_touched,omitempty"`
+	// Secret boundary evidence. It records that material was detected and
+	// withheld, with classification only — never a secret value, fragment, or
+	// reversible encoding.
+	SecretDetected   bool      `json:"secret_detected,omitempty"`
+	SecretRedacted   bool      `json:"secret_redacted,omitempty"`
+	SecretBlocked    bool      `json:"secret_blocked,omitempty"`
+	SecretScanFailed bool      `json:"secret_scan_failed,omitempty"`
+	SecretStatus     string    `json:"secret_status,omitempty"`
+	SecretVisibility string    `json:"secret_visibility,omitempty"`
+	SecretKinds      []string  `json:"secret_kinds,omitempty"`
+	SecretPaths      []string  `json:"secret_paths,omitempty"`
+	SecretSources    []string  `json:"secret_sources,omitempty"`
+	Verified         bool      `json:"verified,omitempty"`
+	Failed           bool      `json:"failed,omitempty"`
+	Executes         bool      `json:"executes,omitempty"`
+	Finished         bool      `json:"finished,omitempty"`
+	Timestamp        time.Time `json:"timestamp"`
 }
 
 // Store is one project's ledger file.

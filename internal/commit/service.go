@@ -11,6 +11,7 @@ import (
 
 	"github.com/PizenLabs/ohgo/internal/prompt"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
+	"github.com/PizenLabs/ohgo/internal/security"
 	"github.com/PizenLabs/ohgo/internal/vcs"
 )
 
@@ -593,7 +594,7 @@ func (s *Service) proposeText(ctx context.Context, snapshot *Snapshot, diag *Pro
 			diag.Phase = PhaseProposal
 			return Proposal{}, truncatedResponse(message, maxTokens, diag)
 		}
-		raw := message.Text()
+		raw := security.DefaultSecretPolicy().ScanSecrets(message.Text(), security.SecretContext{Tool: "commit"}).Text
 		if strings.TrimSpace(raw) == "" {
 			// Empty visible content is not an invalid message the model can
 			// correct: there is nothing to correct. Re-asking would only hide

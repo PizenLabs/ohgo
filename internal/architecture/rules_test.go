@@ -47,6 +47,7 @@ var domainOf = map[string]string{
 	"internal/intelligence/wire":        "intelligence",
 	"internal/external/knowledge":       "external",
 	"internal/external/search":          "external",
+	"internal/execution/agenttx":        "execution",
 	"internal/execution/sandbox":        "execution",
 	"internal/execution/shell":          "execution",
 

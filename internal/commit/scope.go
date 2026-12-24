@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/PizenLabs/ohgo/internal/security"
 	"github.com/PizenLabs/ohgo/internal/vcs"
 )
 
@@ -963,6 +964,13 @@ func (s *Snapshot) captureEvidence(ctx context.Context, repo *vcs.RepoInfo, cont
 		}
 	}
 	if diff != "" {
+		// A diff is raw repository content. The commit model is outside the
+		// Secret Boundary's tool path, so the evidence crossing to it is sealed
+		// here as well; a protected filename alone does not cover a secret in
+		// an otherwise ordinary config or source change.
+		diff = security.DefaultSecretPolicy().ScanSecrets(diff, security.SecretContext{
+			Tool: "commit",
+		}).Text
 		s.Diff = truncateUTF8(diff, maxDiffBytes)
 	}
 	if len(files) > 0 {
@@ -1038,7 +1046,9 @@ func (s *Snapshot) captureEvidence(ctx context.Context, repo *vcs.RepoInfo, cont
 		records = append(records, "", "relevant diff:", s.Diff)
 	}
 	evidence := strings.Join(records, "\n")
-	s.evidence = evidence
+	s.evidence = security.DefaultSecretPolicy().ScanSecrets(evidence, security.SecretContext{
+		Tool: "commit",
+	}).Text
 
 	// References are grounded only in the selected change evidence. A #123 in
 	// an old commit subject is not permission to invent it in this message.
@@ -1147,7 +1157,9 @@ func (s *Snapshot) RepairEvidence() string {
 			records = append(records, "", "change shape: implementation changes")
 		}
 	}
-	return strings.Join(records, "\n")
+	return security.DefaultSecretPolicy().ScanSecrets(strings.Join(records, "\n"), security.SecretContext{
+		Tool: "commit",
+	}).Text
 }
 
 // renderChanges formats a change list, or a short marker when empty.

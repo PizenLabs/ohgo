@@ -82,7 +82,7 @@ func runSessionWizard(cmd *cobra.Command, opts options, registry *ai.Registry, o
 	recoverer := openRecoveryService(opts.root)
 	defer func() { _ = recoverer.Close() }()
 	program.SetRecovery(recoverer)
-	attachShellEscape(program, opts.root, opts.security)
+	attachShellEscape(program, opts.root, opts.security, agentTxConfig(opts.root, opts.settings))
 	controller := installTaskContinuity(program, opts.root, loop.Tools(), func() workspace.Workspace {
 		return opts.authority()
 	}, opts.budget)

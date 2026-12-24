@@ -219,6 +219,69 @@ type Settings struct {
 	// the read-only sandbox regardless of this setting. On a platform without
 	// an enforceable boundary the command is refused rather than run unguarded.
 	SandboxIsolation bool `json:"sandboxIsolation,omitempty"`
+	// AgentTx routes shell execution through the external `agent-tx` (`tx`)
+	// CLI: `tx run --json` executes in a shadow workspace and returns the
+	// schema_version 1 receipt. It defaults to disabled so a missing binary
+	// never changes shell behaviour.
+	AgentTx *AgentTxSettings `json:"agentTx,omitempty"`
+	// Security configures control-plane security boundaries. Absence keeps
+	// the safe defaults: the model secret boundary is enabled and redacts.
+	Security *SecuritySettings `json:"security,omitempty"`
+}
+
+// AgentTxSettings configures the opt-in agent-tx execution boundary.
+//
+// The shell tool invokes the configured binary as `tx run --json` and consumes
+// the returned receipt. Enabled defaults to false; Binary defaults to "tx" when
+// enabled. Policy and Backend are passed through verbatim when set.
+type AgentTxSettings struct {
+	Enabled *bool  `json:"enabled,omitempty"`
+	Binary  string `json:"binary,omitempty"`
+	Policy  string `json:"policy,omitempty"`
+	Backend string `json:"backend,omitempty"`
+}
+
+// IsEnabled reports whether agent-tx execution was explicitly enabled.
+func (s *AgentTxSettings) IsEnabled() bool {
+	return s != nil && s.Enabled != nil && *s.Enabled
+}
+
+// SecuritySettings groups security boundary configuration.
+type SecuritySettings struct {
+	// Secrets configures the model-visible secret boundary.
+	Secrets *SecretBoundarySettings `json:"secrets,omitempty"`
+}
+
+// SecretBoundarySettings configures how detected secrets are exposed.
+//
+// The boundary is enabled unless explicitly disabled, and the default
+// visibility is REDACTED. A raw secret is never exposed by configuration; the
+// accepted visibility values are redacted, metadata_only, human_only, and
+// blocked. An unknown value resolves to redacted (fail-safe).
+type SecretBoundarySettings struct {
+	// Enabled turns the secret boundary on or off. Omitted means enabled.
+	Enabled *bool `json:"enabled,omitempty"`
+	// Visibility names the handling for detected secrets: redacted (default),
+	// metadata_only, human_only, or blocked.
+	Visibility string `json:"visibility,omitempty"`
+}
+
+// SecretBoundaryEnabled reports whether the model secret boundary is active.
+// An omitted setting keeps the safe default (enabled).
+func (s Settings) SecretBoundaryEnabled() bool {
+	if s.Security == nil || s.Security.Secrets == nil || s.Security.Secrets.Enabled == nil {
+		return true
+	}
+	return *s.Security.Secrets.Enabled
+}
+
+// SecretBoundaryVisibility returns the configured visibility ceiling, or
+// "REDACTED" when unset. The security boundary normalizes unknown values.
+func (s Settings) SecretBoundaryVisibility() string {
+	if s.Security == nil || s.Security.Secrets == nil {
+		return "REDACTED"
+	}
+	return s.Security.Secrets.Visibility
 }
 
 // Suggestion modes. They select when a post-turn suggestion may be requested;

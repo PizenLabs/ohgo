@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -410,6 +411,14 @@ func (g *securityGate) recordDecision(req security.Request, d security.Decision,
 		return
 	}
 	command := executionCommand(req)
+	if command != "" {
+		// A model-supplied command can contain a literal credential. The
+		// ledger is durable evidence, so it receives the boundary's redacted
+		// view, never the raw command text.
+		command = security.DefaultSecretPolicy().ScanSecrets(command, security.SecretContext{
+			Tool: req.ToolName,
+		}).Text
+	}
 	g.appendLedger(store, ledger.Record{
 		Stage:         ledger.StageDecision,
 		ActionID:      req.OperationID,
@@ -467,8 +476,64 @@ func (g *securityGate) RecordTurn(turn agent.Turn) {
 			rec.PolicyOutcome = string(out.Authorization.Outcome)
 			rec.PolicyRule = out.Authorization.Rule
 		}
+		recordSecretEvidence(&rec, out.Result)
 		g.appendLedger(store, rec)
 	}
+}
+
+// recordSecretEvidence attaches truthful secret-boundary metadata to a
+// ledger record. It copies classification, path, and source only; a finding
+// never carries the secret value, so nothing value-bearing can reach the
+// durable ledger.
+func recordSecretEvidence(rec *ledger.Record, result agent.Result) {
+	if rec == nil {
+		return
+	}
+	if len(result.SecretFindings) == 0 {
+		switch result.SecretStatus {
+		case security.SecretScanFailure:
+			rec.SecretStatus = string(result.SecretStatus)
+			rec.SecretVisibility = string(result.SecretVisibility)
+			rec.SecretScanFailed = true
+		case security.SecretScanBlocked:
+			rec.SecretStatus = string(result.SecretStatus)
+			rec.SecretVisibility = string(result.SecretVisibility)
+			rec.SecretBlocked = true
+			rec.SecretDetected = true
+		}
+		return
+	}
+	rec.SecretStatus = string(result.SecretStatus)
+	rec.SecretVisibility = string(result.SecretVisibility)
+	rec.SecretDetected = true
+	rec.SecretRedacted = result.SecretStatus == security.SecretScanRedacted
+	rec.SecretBlocked = result.SecretStatus == security.SecretScanBlocked
+	rec.SecretScanFailed = result.SecretStatus == security.SecretScanFailure
+	seenKind := map[string]bool{}
+	seenPath := map[string]bool{}
+	seenSource := map[string]bool{}
+	for _, finding := range result.SecretFindings {
+		if kind := string(finding.Kind); kind != "" && !seenKind[kind] {
+			seenKind[kind] = true
+			rec.SecretKinds = append(rec.SecretKinds, kind)
+		}
+		if finding.Path != "" && !seenPath[finding.Path] {
+			seenPath[finding.Path] = true
+			rec.SecretPaths = append(rec.SecretPaths, finding.Path)
+		}
+		if source := string(finding.Source); source != "" && !seenSource[source] {
+			seenSource[source] = true
+			rec.SecretSources = append(rec.SecretSources, source)
+		}
+	}
+	sort.Strings(rec.SecretKinds)
+	sort.Strings(rec.SecretPaths)
+	sort.Strings(rec.SecretSources)
+}
+
+// secretPolicyFromSettings translates settings into the Control Plane policy.
+func secretPolicyFromSettings(settings config.Settings) security.SecretPolicy {
+	return security.ValidateSecretPolicy(settings.SecretBoundaryEnabled(), settings.SecretBoundaryVisibility())
 }
 
 // appendLedger writes one record and counts the attempt.

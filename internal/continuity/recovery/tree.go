@@ -371,9 +371,9 @@ func (s *Scanner) Scan(ctx context.Context, sink BlobSink) (*Tree, error) {
 		rel := s.relative(path)
 		name := d.Name()
 		if d.IsDir() {
-			// VCS metadata and ohgo's own state are outside the workspace
+			// VCS metadata and runtime state are outside the workspace
 			// boundary: checkpointing them would be both enormous and wrong.
-			if name == ".git" || name == ".ohgo" {
+			if name == ".git" || name == ".ohgo" || name == ".agent-tx" {
 				return filepath.SkipDir
 			}
 			if matcher.Prunable(rel) {

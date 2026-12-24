@@ -803,6 +803,30 @@ startup.
 `OHGO_HISTORY_FILE` overrides the plain-REPL history location
 (`~/.ohgo/history` by default; empty disables it).
 
+### agent-tx execution boundary
+
+The shell tool can route commands through the external `agent-tx` (`tx`)
+CLI with `tx run --json`. It defaults to off; enabling it requires a `tx`
+binary on `PATH` or an explicit path:
+
+```json
+{
+  "agentTx": {
+    "enabled": true,
+    "binary": "tx",
+    "backend": "auto"
+  }
+}
+```
+
+Under BUILD authority, `ohgo` invokes `tx run --json --auto-commit`, parses
+the emitted `schema_version: 1` receipt, reads the captured stdout/stderr
+logs from `.agent-tx/<tx_id>/receipts/`, and reports the receipt metadata in
+the bash tool result. Read-only authority uses `--ephemeral`, so shadow writes
+are discarded. Background jobs and the human `!` shell escape use the same
+adapter. `OHGO_AGENT_TX=1`, `OHGO_TX_BIN`, `OHGO_TX_POLICY`, and
+`OHGO_TX_BACKEND` override the settings for one invocation.
+
 Machine-level paths live under `~/.ohgo`; project identity and project-local
 metadata live under `<root>/.ohgo`. Discovery and option resolution are
 read-only. Explicit creation paths are the interactive stdin setup
