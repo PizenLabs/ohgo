@@ -379,15 +379,26 @@ func MeasureRequest(in MeasureInput, c Compaction) RequestMeasurement {
 	if expected <= 0 {
 		expected = c.expectedOutput(window)
 	}
+	serviceOverhead := in.SystemTokens + in.ToolTokens + in.TaskStateTokens
+	// Provider usage.total counts the system prompt, tool schemas, and durable
+	// task state in addition to the conversation. The conversation threshold
+	// and predictive line are conversation budgets, so subtract the fixed
+	// overhead before comparing a provider total against them. Treating the
+	// total as conversation made a trigger smaller than the static overhead
+	// fire after every tool result.
+	providerConversation := in.ProviderTokens
+	if providerConversation > 0 {
+		providerConversation -= serviceOverhead
+		if providerConversation < 0 {
+			providerConversation = 0
+		}
+	}
 	context := in.ContextTokens
-	if in.ProviderTokens > context {
-		context = in.ProviderTokens
+	if providerConversation > context {
+		context = providerConversation
 	}
-	estimated := in.ContextTokens + in.SystemTokens + in.ToolTokens + in.TaskStateTokens
-	base := context
-	if estimated > base {
-		base = estimated
-	}
+	estimated := context + serviceOverhead
+	base := estimated
 	projected := base + expected + safety
 	threshold := resolveThresholdTokens(window, c)
 	unavoidable := expected + safety

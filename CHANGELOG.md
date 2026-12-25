@@ -40,6 +40,10 @@ immutable.
 
 ### Fixed
 
+- Compaction measurement now subtracts the per-request system, tool, and
+  durable-task overhead from a provider's reported total before comparing it
+  against the conversation trigger. A `maxContextTokens` budget below the
+  static overhead no longer compacts after every tool result.
 - A commit conflict now marks the shadow verification receipt `STALE`; a later
   host check cannot clear it or complete the task until the transaction is
   re-verified or aborted. Commit, abort, and conflict retire every non-staged
