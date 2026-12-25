@@ -692,6 +692,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 				fmt.Fprintf(os.Stderr, "ohgo: could not save task rail preference: %v\n", err)
 			}
 		})
+		installAgentTxSettings(program, &opts, loop)
 		program.SetCleanupSettings(opts.settings.AutoPruneEnabled(), opts.settings.KeepRecentSessions())
 		program.SetCleanupChangedHandler(func(autoPrune bool, keepRecent int) {
 			opts.settings.SetCleanup(autoPrune, keepRecent)

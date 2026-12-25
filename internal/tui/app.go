@@ -402,6 +402,10 @@ type Program struct {
 	// onTaskRailChanged persists the task-rail preference. Nil means
 	// session-only, which is also the safe default for embedded hosts.
 	onTaskRailChanged func(enabled bool)
+	// onAgentTxChanged persists and applies the optional execution boundary.
+	// agentTxState projects the current effective status when /settings opens.
+	onAgentTxChanged func(enabled bool) (status string, locked bool, err error)
+	agentTxState     func() (status string, locked bool)
 	// onCleanupChanged persists the retention preferences; onCleanupRun
 	// executes the immediate manual pass. Both are host-owned seams.
 	onCleanupChanged func(autoPrune bool, keepRecent int)

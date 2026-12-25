@@ -85,8 +85,33 @@ func (t *BashTool) txSession() *agenttx.Session {
 	return t.Transactions
 }
 
-func (t *BashTool) useAgentTx() bool {
-	return t != nil && t.AgentTx != nil && t.AgentTx.Enabled
+// AgentTxConfig returns the current optional agent-tx configuration. The
+// returned pointer must be treated as read-only; SetAgentTxConfig installs a
+// private copy so a live /settings toggle and an executing turn do not race.
+func (t *BashTool) AgentTxConfig() *agenttx.Config {
+	if t == nil {
+		return nil
+	}
+	t.txMu.Lock()
+	defer t.txMu.Unlock()
+	return t.AgentTx
+}
+
+// SetAgentTxConfig replaces the optional agent-tx configuration. Nil disables
+// the adapter and restores the native shell path. A non-nil config is copied so
+// the caller cannot mutate the active configuration underneath a running turn.
+func (t *BashTool) SetAgentTxConfig(cfg *agenttx.Config) {
+	if t == nil {
+		return
+	}
+	t.txMu.Lock()
+	defer t.txMu.Unlock()
+	if cfg == nil {
+		t.AgentTx = nil
+		return
+	}
+	copied := *cfg
+	t.AgentTx = &copied
 }
 
 // NewBashTool returns a bash tool rooted at root.
@@ -409,10 +434,11 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	// process, while the per-command timeout stays independent of it. When
 	// agent-tx is enabled, give tx's own timeout a grace window to return its
 	// exit-4 receipt before this context cancels the adapter process.
-	useTx := t.useAgentTx()
+	txCfg := t.AgentTxConfig()
+	useTx := txCfg != nil && txCfg.Enabled
 	if useTx {
-		if _, lookupErr := agenttx.LookupBinary(*t.AgentTx); lookupErr != nil {
-			if t.AgentTx.Strict() {
+		if _, lookupErr := agenttx.LookupBinary(*txCfg); lookupErr != nil {
+			if txCfg.Strict() {
 				return agent.Result{
 					Text:    fmt.Sprintf("command refused: agent-tx strict mode is enabled but tx is unavailable: %v", lookupErr),
 					IsError: true, Refused: true, MutationAttempt: mutationAttempt,
@@ -463,7 +489,7 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		session := t.txSession()
 		if !ctx.ReadOnly {
 			if active, ok := session.Active(); ok {
-				status, statusErr := agenttx.Status(runCtx, *t.AgentTx, t.Root, active.TxID)
+				status, statusErr := agenttx.Status(runCtx, *txCfg, t.Root, active.TxID)
 				if statusErr == nil && status == "active" {
 					txActiveID = active.TxID
 					txShadowRoot = active.ShadowRoot
@@ -486,9 +512,9 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		var result agenttx.Result
 		var runErr error
 		if txActiveID != "" {
-			result, runErr = agenttx.Exec(runCtx, *t.AgentTx, txActiveID, spec)
+			result, runErr = agenttx.Exec(runCtx, *txCfg, txActiveID, spec)
 		} else {
-			result, runErr = agenttx.Run(runCtx, *t.AgentTx, spec)
+			result, runErr = agenttx.Run(runCtx, *txCfg, spec)
 		}
 		elapsed = result.Duration
 		if runErr != nil {
@@ -520,8 +546,8 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			"risk_tier":         receipt.RiskTier,
 			"decision":          receipt.Decision,
 			"status":            result.Status,
-			"mode":              t.AgentTx.Mode,
-			"auto_apply":        t.AgentTx.AutoApply,
+			"mode":              txCfg.Mode,
+			"auto_apply":        txCfg.AutoApply,
 			"changed_files":     len(receipt.ChangedFiles),
 			"receipt_exit_code": receipt.ExitCode,
 			"timed_out":         receipt.TimedOut,
@@ -545,7 +571,7 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		case "active":
 			if txActiveID != "" {
 				session.ObserveChanges(receipt.TxID, receipt.ChangedFiles)
-			} else if !ctx.ReadOnly && !t.AgentTx.AutoApply && len(receipt.ChangedFiles) > 0 {
+			} else if !ctx.ReadOnly && !txCfg.AutoApply && len(receipt.ChangedFiles) > 0 {
 				session.SetActive(receipt.TxID, shadowRoot, receipt.ChangedFiles)
 			}
 		case "committed":
@@ -936,10 +962,11 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 		}
 	}
 
-	useTx := t.useAgentTx()
+	txCfg := t.AgentTxConfig()
+	useTx := txCfg != nil && txCfg.Enabled
 	if useTx {
-		if _, lookupErr := agenttx.LookupBinary(*t.AgentTx); lookupErr != nil {
-			if t.AgentTx.Strict() {
+		if _, lookupErr := agenttx.LookupBinary(*txCfg); lookupErr != nil {
+			if txCfg.Strict() {
 				return agent.Result{
 					Text:    fmt.Sprintf("command refused: agent-tx strict mode is enabled but tx is unavailable: %v", lookupErr),
 					IsError: true, Refused: true,
@@ -952,7 +979,7 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 	// AutoApply=false leaves changes in an active transaction; the host is
 	// unchanged, so the job must not be recorded as a host mutation.
 	hostMutates := mutates
-	if readOnly || (useTx && !t.AgentTx.AutoApply) {
+	if readOnly || (useTx && !txCfg.AutoApply) {
 		hostMutates = false
 	}
 	session := t.txSession()
@@ -988,7 +1015,7 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 			jobs.discard(id)
 			return agent.ErrorResult("%v", err)
 		}
-		cfg := *t.AgentTx
+		cfg := *txCfg
 		jobCtx, cancel := context.WithCancel(context.Background())
 		jobs.attachStop(id, cancel)
 		spec := agenttx.Spec{

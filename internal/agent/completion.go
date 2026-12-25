@@ -219,7 +219,7 @@ func EvaluateCompletion(turns []Turn, mutationIntent bool) Completion {
 		return needsReview("the request did not ask for a repository change but a change was observed")
 	}
 	if evidence.stagedUnverified > 0 {
-		return needsReview("an active agent-tx transaction holds staged changes that were not verified inside the transaction; verify the staged changes in its shadow or commit it and re-check the host")
+		return needsReview("%s", stagedUnverifiedReason(evidence))
 	}
 	if evidence.lastVerification < evidence.lastPotentialMutation {
 		return needsReview("the repository change or execution was not followed by a successful verification")
@@ -362,6 +362,12 @@ type transactionEvidence struct {
 	// verified is the outcome position of a successful check bound to this
 	// transaction's shadow, or -1 when no valid check exists.
 	verified int
+	// stale marks a previously valid verification receipt invalidated by a
+	// concurrent host change (commit conflict). The shadow bytes were checked
+	// against a host state that no longer exists, so the receipt cannot prove
+	// the current run; only a new in-transaction verification or an abort/retire
+	// clears it.
+	stale bool
 }
 
 // diagnosisRecord is one failed observation of a target at a run position.
@@ -438,6 +444,16 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 			}
 			touchedTxs := make([]string, 0, 1)
 			if !outcome.Refused() && !outcome.Result.Reused {
+				if txOutcome == TransactionConflict && txID != "" {
+					// Concurrent host drift invalidated the shadow receipt: the
+					// bytes that were verified no longer describe the host state
+					// the commit was judged against. Mark the receipt STALE so
+					// it cannot satisfy completion until the transaction is
+					// re-verified or retired.
+					tx := evidence.transaction(txID)
+					tx.stale = true
+					tx.verified = -1
+				}
 				if !outcome.Result.IsError && (txOutcome == TransactionApplied || txOutcome == TransactionDiscarded) && txID != "" {
 					delete(evidence.transactions, txID)
 				}
@@ -552,12 +568,14 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 					tx := evidence.transaction(txVerifyID)
 					if position >= tx.lastChange {
 						tx.verified = position
+						tx.stale = false
 					}
 				} else if len(touchedTxs) > 0 {
 					for _, id := range touchedTxs {
 						tx := evidence.transaction(id)
 						if position >= tx.lastChange {
 							tx.verified = position
+							tx.stale = false
 						}
 					}
 				}
@@ -610,6 +628,18 @@ func (e *completionEvidence) transaction(id string) *transactionEvidence {
 		e.transactions[id] = tx
 	}
 	return tx
+}
+
+// stagedUnverifiedReason names why an active transaction still blocks
+// completion. A commit conflict explicitly reports the stale receipt; every
+// other case is the ordinary unverified shadow.
+func stagedUnverifiedReason(e completionEvidence) string {
+	for _, tx := range e.transactions {
+		if tx != nil && tx.stale {
+			return "an agent-tx verification receipt is STALE after a commit conflict; the transaction remains active and must be re-verified in its shadow or aborted"
+		}
+	}
+	return "an active agent-tx transaction holds staged changes that were not verified inside the transaction; verify the staged changes in its shadow or commit it and re-check the host"
 }
 
 // observedExecutionEvidence reports whether the run observed a process
@@ -1251,7 +1281,7 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 		return needsReview("the request asked for an answer but the final assistant message only announces a further action")
 	}
 	if evidence.stagedUnverified > 0 {
-		return needsReview("an active agent-tx transaction holds staged changes that were not verified inside the transaction; verify the staged changes in its shadow or commit it and re-check the host")
+		return needsReview("%s", stagedUnverifiedReason(evidence))
 	}
 	limited := strings.TrimSpace(input.VerificationLimitation)
 	// Verification is outstanding when the last successful check does not

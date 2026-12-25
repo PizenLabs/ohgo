@@ -17,42 +17,42 @@ import pathlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MODEL_CLASS = {
-    "ollama/llama3.2:3b": "local/small",
-    "ollama/qwen2.5:7b": "local/medium",
-    "gemini/gemini-2.5-flash-lite": "remote/fast-primary",
+    "ollama/qwen2.5:1.5b": "local/small",
+    "opencode-go/muse-ember-1.1": "gateway/primary",
+    "gemini/gemini-3.5-flash-lite": "remote/fast-primary",
+    "openrouter/nvidia/nemotron-3.5-super-vl:free": "remote/free-model",
     "openrouter/openrouter/free": "remote/free-router",
-    "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free": "freetier/constrained",
 }
 PROVIDER_LIMITATIONS = [
     {
         "provider": "groq",
-        "condition": "all attempted Groq models",
-        "status": "HTTP 403 Forbidden on /models and chat completions",
-        "consequence": "no Groq quality result; not substituted",
+        "condition": "all Groq models",
+        "status": "HTTP 401 on /models and chat completions (GROQ_API_KEY rejected)",
+        "consequence": "no Groq condition in the matrix; not substituted",
     },
     {
-        "provider": "openrouter",
-        "condition": "paid rows",
-        "status": "HTTP 402 Payment Required (no credits)",
-        "consequence": "no paid remote quality result; not substituted",
+        "provider": "openai",
+        "condition": "openai/* models",
+        "status": "HTTP 401 at api.openai.com; OPENAI_API_KEY resolves as an OpenRouter key",
+        "consequence": "credentials are provider-specific; no openai condition in the matrix",
     },
     {
         "provider": "gemini",
         "condition": "gemini-2.5-flash-lite",
-        "status": "HTTP 429 free-tier quota exhausted after probes (retry ~3h)",
-        "consequence": "A/B/C control and cognitive attempts failed before turn 1; retained as provider evidence",
+        "status": "HTTP 404 no longer available to new users",
+        "consequence": "replaced by gemini-3.5-flash-lite after the smoke probe",
     },
     {
-        "provider": "gemini",
-        "condition": "gemini-3-flash-preview",
-        "status": "HTTP 400 missing thought_signature on replayed function call",
-        "consequence": "not used for the matrix",
+        "provider": "ollama",
+        "condition": "ollama/llama3.2:3b, ollama/qwen2.5:7b",
+        "status": "not installed locally",
+        "consequence": "pruned; qwen2.5:1.5b is the available local condition",
     },
     {
         "provider": "openrouter",
-        "condition": "google/gemma-4-31b-it:free",
-        "status": "HTTP 429 Too Many Requests",
-        "consequence": "not used for the matrix",
+        "condition": "nvidia/nemotron-3-ultra-550b-a55b:free",
+        "status": "provider returned error on probe",
+        "consequence": "pruned before the matrix; not substituted",
     },
 ]
 
@@ -198,10 +198,10 @@ def main() -> int:
     if "phase10-" in status or "docs/benchmarks/results" in status:
         common["git_status"] = "clean code tree; generated benchmark artifacts are untracked"
     common["matrix_note"] = (
-        "Full A-J + Phase 10 boundary + K1/K2/K7 coverage runs on the available "
-        "local/medium model. Local/small and free-router conditions use the "
-        "documented smaller subsets. Gemini attempts are retained as provider "
-        "quota evidence, not quality results."
+        "20-scenario matrix using smoke-tested models only. Infrastructure "
+        "failures (auth, unknown model, dial timeout, exhausted 429) carry an "
+        "infra_classification tag and are excluded from quality aggregates and "
+        "control/cognitive pairs."
     )
     common["controlled_variables"] = {
         "repository": "deterministic Phase 9 fixtures (phase9-fixture-v1)",
@@ -239,6 +239,10 @@ def main() -> int:
         "control_file": "phase10-control.json",
         "cognitive_file": "phase10-cognitive.json",
         "pairs": pairs,
+        "infra": {
+            "control": control_artifact["aggregate"]["infra_classifications"],
+            "cognitive": cognitive_artifact["aggregate"]["infra_classifications"],
+        },
         "aggregate": {
             "control": control_artifact["aggregate"],
             "cognitive": cognitive_artifact["aggregate"],

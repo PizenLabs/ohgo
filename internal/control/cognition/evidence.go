@@ -1716,12 +1716,22 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 		case agent.TransactionApplied:
 			// The commit retires the staged record before the host mutation
 			// replaces it; otherwise a path not in the commit's attribution
-			// would remain as a phantom pending change.
+			// would remain as a phantom pending change. A shadow verification
+			// receipt never becomes host proof: the post-commit host check is
+			// the only evidence that covers the applied workspace.
 			if s.retireStagedTransaction(outcome.Result.TransactionID) {
 				changed = true
 			}
 		case agent.TransactionDiscarded:
 			if s.retireStagedTransaction(outcome.Result.TransactionID) {
+				changed = true
+			}
+		case agent.TransactionConflict:
+			// Host drift invalidated the shadow verification receipt. Keep the
+			// staged change (the transaction remains active) but drop the
+			// receipt so compaction or resume cannot present it as current
+			// proof of the conflicted host state.
+			if s.retireStaleTransactionReceipts(outcome.Result.TransactionID) {
 				changed = true
 			}
 		}
@@ -1766,6 +1776,18 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 	// The limitation described that evidence state, not the repository, so it
 	// must not survive the observation that resolves it.
 	s.clearResolvedFacetLimitations()
+	if txID := outcomeShadowTxID(outcome); txID != "" {
+		// Every observation made against a transaction shadow belongs to that
+		// shadow, not to the host. Tagging the outcome's items lets abort,
+		// commit, and conflict retire the whole observation set instead of
+		// leaving a shadow read or verification to be replayed after
+		// compaction as if it described the host.
+		for i := range s.Items {
+			if s.Items[i].Seq == seq && s.Items[i].Source.TransactionID == "" {
+				s.Items[i].Source.TransactionID = txID
+			}
+		}
+	}
 	if delegationChanged {
 		changed = true
 	}
@@ -3172,17 +3194,20 @@ func structuralCoordinateID(kind, path string, line int, symbol string) string {
 	return prefix + ":" + path + ":" + itoa(line) + ":" + symbol
 }
 
-// retireStagedTransaction drops the staged mutation items belonging to a
-// transaction that was applied or discarded. An applied transaction's host
-// mutation is recorded separately; a discarded transaction leaves no change.
-// Keeping the staged item would let an aborted candidate satisfy a later
-// completion as if it were still pending or applied.
+// retireStagedTransaction drops the staged mutation items and shadow
+// verification receipts belonging to a transaction that was applied or
+// discarded. An applied transaction's host mutation is recorded separately; a
+// discarded transaction leaves no change. Keeping the staged item would let an
+// aborted candidate satisfy a later completion as if it were still pending or
+// applied, and keeping a shadow verification would let an aborted or applied
+// transaction's receipt satisfy the host verification requirement after
+// compaction.
 func (s *EvidenceState) retireStagedTransaction(txID string) bool {
 	txID = strings.TrimSpace(txID)
 	if s == nil || txID == "" {
 		return false
 	}
-	changed := false
+	changed := s.retireStaleTransactionReceipts(txID)
 	kept := s.Items[:0]
 	for _, item := range s.Items {
 		if strings.HasPrefix(item.ID, "mutation:") && item.Source.TransactionID == txID {
@@ -3198,6 +3223,49 @@ func (s *EvidenceState) retireStagedTransaction(txID string) bool {
 	}
 	s.Items = kept
 	return changed
+}
+
+// retireStaleTransactionReceipts drops every non-staged observation made
+// inside one transaction shadow: verification receipts, commands, and reads.
+// None of them describe the host workspace. A commit requires a post-commit
+// host check, an abort leaves nothing to verify, and a conflict makes the
+// receipt stale relative to the changed host state. Staged mutation evidence is
+// left for the commit/abort path to retire.
+func (s *EvidenceState) retireStaleTransactionReceipts(txID string) bool {
+	txID = strings.TrimSpace(txID)
+	if s == nil || txID == "" {
+		return false
+	}
+	kept := s.Items[:0]
+	changed := false
+	for _, item := range s.Items {
+		if item.Source.TransactionID == txID && !strings.HasPrefix(item.ID, "mutation:") {
+			delete(s.ObservedDigests, item.ID)
+			changed = true
+			continue
+		}
+		kept = append(kept, item)
+	}
+	s.Items = kept
+	return changed
+}
+
+// outcomeShadowTxID returns the active transaction shadow an outcome observed,
+// or "" when the outcome ran on the host (including commit/abort/conflict
+// control verbs).
+func outcomeShadowTxID(outcome agent.ToolOutcome) string {
+	id := strings.TrimSpace(outcome.Result.TransactionID)
+	if id == "" && outcome.Result.Verification != nil {
+		id = strings.TrimSpace(outcome.Result.Verification.TransactionID)
+	}
+	if id == "" {
+		return ""
+	}
+	switch outcome.Result.TransactionOutcome {
+	case agent.TransactionApplied, agent.TransactionDiscarded, agent.TransactionConflict:
+		return ""
+	}
+	return id
 }
 
 // addStagedMutations records changes held in an unapplied transaction shadow.

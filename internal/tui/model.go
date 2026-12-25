@@ -1019,6 +1019,11 @@ type State struct {
 	// toggle suppresses it. The rail still stays hidden unless an open task has
 	// at least one open todo.
 	TaskRailDisabled bool
+	// AgentTxStatus projects the optional execution boundary ("enabled",
+	// "disabled", "env override", or "fallback"). AgentTxLocked is true while
+	// an active transaction owns the workspace.
+	AgentTxStatus string
+	AgentTxLocked bool
 	// AutoPruneEnabled and KeepRecentMax record the durable transcript
 	// cleanup preference. Pruning itself is owned by the host; these fields
 	// only make /settings render and edit the configured values.
@@ -2156,6 +2161,14 @@ func (s *State) Apply(event Event) {
 
 	case TaskRailToggled:
 		s.TaskRailDisabled = !e.Enabled
+
+	case AgentTxChanged:
+		s.AgentTxStatus = e.Status
+		s.AgentTxLocked = e.Locked
+		if s.SettingsModal != nil {
+			s.SettingsModal.AgentTxStatus = e.Status
+			s.SettingsModal.AgentTxLocked = e.Locked
+		}
 
 	case SuggestionModeChanged:
 		s.SuggestionMode = config.NormalizeSuggestionMode(e.Mode)
@@ -4987,6 +5000,15 @@ func (SettingsClosed) eventKind() string { return "settings_closed" }
 type TaskRailToggled struct{ Enabled bool }
 
 func (TaskRailToggled) eventKind() string { return "task_rail_toggled" }
+
+// AgentTxChanged publishes the effective optional execution boundary after the
+// host applies a settings toggle or resolves the runtime status.
+type AgentTxChanged struct {
+	Status string
+	Locked bool
+}
+
+func (AgentTxChanged) eventKind() string { return "agent_tx_changed" }
 
 // CleanupSettingsChanged applies the durable session-retention preference.
 // The host owns persistence and the actual pruning pass.

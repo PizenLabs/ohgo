@@ -143,9 +143,9 @@ func (t *BashTool) executeTxControl(
 	// (`tx commit id; echo done`). The transaction status is the source of
 	// truth for whether bytes actually applied or were discarded.
 	statusAfter := ""
-	if (control.Subcommand == "commit" || control.Subcommand == "abort") &&
-		!control.DryRun && !control.Help && txID != "" && t.AgentTx != nil {
-		if status, statusErr := agenttx.Status(runCtx, *t.AgentTx, t.Root, txID); statusErr == nil {
+	if txCfg := t.AgentTxConfig(); (control.Subcommand == "commit" || control.Subcommand == "abort") &&
+		!control.DryRun && !control.Help && txID != "" && txCfg != nil {
+		if status, statusErr := agenttx.Status(runCtx, *txCfg, t.Root, txID); statusErr == nil {
 			statusAfter = status
 		}
 	}

@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "phase": 10,
+  "kind": "smoke",
+  "generated_at": "2026-12-25T05:54:51.220921+00:00",
+  "scenario": "P10-C1-read-file",
+  "models": [
+    {
+      "class": "local/small",
+      "model_ref": "ollama/qwen2.5:1.5b",
+      "scenario": "P10-C1-read-file",
+      "objective_status": "COMPLETED",
+      "completion_reason": "",
+      "infra_classification": "",
+      "usable": true,
+      "turn_count": 2,
+      "attempts": 1,
+      "wall_seconds": 1.262
+    },
+    {
+      "class": "gateway/primary",
+      "model_ref": "opencode-go/muse-ember-1.1",
+      "scenario": "P10-C1-read-file",
+      "objective_status": "COMPLETED",
+      "completion_reason": "",
+      "infra_classification": "",
+      "usable": true,
+      "turn_count": 2,
+      "attempts": 1,
+      "wall_seconds": 5.282
+    },
+    {
+      "class": "remote/fast-primary",
+      "model_ref": "gemini/gemini-3.5-flash-lite",
+      "scenario": "P10-C1-read-file",
+      "objective_status": "NEEDS_REVIEW",
+      "completion_reason": "intent grounding: the answer cites script.js as evidence, but the run never opened it; a listing proves the path exists, not what it implements. Read it or present the path as an unverified pointer",
+      "infra_classification": "",
+      "usable": true,
+      "turn_count": 2,
+      "attempts": 1,
+      "wall_seconds": 7.544
+    },
+    {
+      "class": "remote/free-model",
+      "model_ref": "openrouter/nvidia/nemotron-3.5-super-vl:free",
+      "scenario": "P10-C1-read-file",
+      "objective_status": "NEEDS_REVIEW",
+      "completion_reason": "intent grounding: the answer names `localStorage` as code, but no observation in this run contains that identifier; read the declaration or remove the name",
+      "infra_classification": "",
+      "usable": true,
+      "turn_count": 3,
+      "attempts": 1,
+      "wall_seconds": 13.507
+    },
+    {
+      "class": "remote/free-router",
+      "model_ref": "openrouter/openrouter/free",
+      "scenario": "P10-C1-read-file",
+      "objective_status": "COMPLETED",
+      "completion_reason": "",
+      "infra_classification": "",
+      "usable": true,
+      "turn_count": 3,
+      "attempts": 1,
+      "wall_seconds": 8.496
+    }
+  ],
+  "pruned": []
+}

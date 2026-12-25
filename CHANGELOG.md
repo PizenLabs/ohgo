@@ -7,6 +7,17 @@ immutable.
 
 ### Added
 
+- `/settings` exposes an Agent-TX row that writes only `agentTx.enabled` in
+  `~/.ohgo/settings.json` and shows `enabled`, `disabled`, `env override`, or
+  `fallback`. It refuses to toggle while an active transaction is open and
+  applies to the live shell tool without rebuilding.
+- `FAILED_INFRASTRUCTURE` is a distinct run classification for provider
+  environment failures before any model work (authentication, unknown model,
+  rate limit, unreachable endpoint). It pauses a durable task instead of
+  failing it, so the checkpoint and evidence remain resumable.
+- Phase 10 `--smoke` probes each configured model, prunes infrastructure
+  failures, and tags `infra_excluded` / `dial_timeout_paused` results so they
+  never enter quality aggregates or control/cognitive pairs.
 - Opt-in `agentTx` integration routes bash, background jobs, and shell escapes
   through `agent-tx` (`tx run --json`). The tool consumes the
   `schema_version: 1` receipt, reads the captured logs, uses `--ephemeral`
@@ -29,6 +40,12 @@ immutable.
 
 ### Fixed
 
+- A commit conflict now marks the shadow verification receipt `STALE`; a later
+  host check cannot clear it or complete the task until the transaction is
+  re-verified or aborted. Commit, abort, and conflict retire every non-staged
+  shadow observation (reads, commands, receipts) from durable evidence, so
+  compaction and evidence schema v14 resume cannot resurrect aborted or
+  conflicted evidence.
 - Optional external services now follow an active transaction shadow:
   language-server managers restart and rediscover project roots when the
   workspace root changes, MCP stdio servers use the effective root and reset

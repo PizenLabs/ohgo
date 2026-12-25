@@ -49,6 +49,12 @@ const (
 	// a review: the missing observation is a property of the workspace, and
 	// another turn cannot produce it.
 	RunCompletedLimited
+	// RunFailedInfrastructure means the run could not start any model work
+	// because the provider environment failed (rate limit, authentication,
+	// unknown model, unreachable endpoint, or transport timeout). Nothing
+	// executed, so the task state is untouched and remains resumable once the
+	// provider is reachable; it is distinct from a failed task verdict.
+	RunFailedInfrastructure
 )
 
 // String returns the machine-readable class of the verdict.
@@ -73,6 +79,8 @@ func (v RunVerdict) String() string {
 		return "CAPABILITY_UNAVAILABLE"
 	case RunCompletedLimited:
 		return "COMPLETED_LIMITED_VERIFICATION"
+	case RunFailedInfrastructure:
+		return "FAILED_INFRASTRUCTURE"
 	}
 	return "UNKNOWN"
 }
@@ -187,14 +195,6 @@ func ClassifyRunOutcome(err error, input CompletionInput, deadlineExpired bool) 
 			Reason:  strings.TrimPrefix(err.Error(), "agent: "),
 		}
 	case errors.Is(err, ErrProviderRequest), errors.Is(err, ErrProviderStream):
-		// A rate-limited or unavailable provider is an environmental blocker,
-		// not a task/program defect: report review so the operator sees the
-		// real cause instead of a terminal failure. Other provider transport
-		// failures before any turn completed keep the historical FAILED
-		// classification.
-		if reason := contract.ProviderFailureReason(err.Error()); reason == "provider rate limited" || reason == "provider model unavailable" {
-			return RunClassification{Verdict: RunNeedsReview, Reason: strings.TrimPrefix(err.Error(), "agent: ")}
-		}
 		// After at least one completed turn, the task is not failed: real work
 		// and possibly a mutation exist, and marking them FAILED would make a
 		// resumable interruption look unrecoverable. Review preserves the
@@ -202,7 +202,14 @@ func ClassifyRunOutcome(err error, input CompletionInput, deadlineExpired bool) 
 		if len(input.Turns) > 0 || input.Mutations.Captured {
 			return RunClassification{Verdict: RunNeedsReview, Reason: strings.TrimPrefix(err.Error(), "agent: ")}
 		}
-		return RunClassification{Verdict: RunFailed, Reason: err.Error()}
+		// Nothing ran before the provider failed. A rate limit, credential
+		// rejection, unknown model, or unreachable endpoint is an
+		// infrastructure failure, not a task verdict: the task state is
+		// untouched and a later attempt can start from the same checkpoint.
+		return RunClassification{
+			Verdict: RunFailedInfrastructure,
+			Reason:  strings.TrimPrefix(err.Error(), "agent: "),
+		}
 	case err != nil:
 		return RunClassification{Verdict: RunFailed, Reason: err.Error()}
 	}

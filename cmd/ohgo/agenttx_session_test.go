@@ -225,3 +225,81 @@ func TestAgentTxBackgroundJobContinuesActiveTransaction(t *testing.T) {
 		}
 	}
 }
+
+// Host drift while a transaction is open must invalidate the shadow receipt.
+// The conflict keeps the transaction active, a later successful command clears
+// the pending failure, and the stale receipt must still block completion with
+// an explicit STALE reason instead of reaching COMPLETED/PROVEN.
+func TestAgentTxHostDriftMarksReceiptStaleAndBlocksCompletion(t *testing.T) {
+	clearAgentTxEnv(t)
+	txBinary := agentTxTestBinary(t)
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/e2e\n\ngo 1.23\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "value.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "value_test.go"), []byte(
+		"package e2e\n\nimport \"testing\"\n\nfunc TestValue(t *testing.T) {}\n",
+	), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, bash, check, _ := sessionTools(t, root, txBinary)
+	ctx := agent.Context{Ctx: context.Background()}
+
+	staged := bash.Execute(ctx, map[string]any{"command": "printf 'shadow\\n' > value.txt"})
+	if staged.IsError || staged.TransactionOutcome != agent.TransactionActive || staged.TransactionID == "" {
+		t.Fatalf("staging command failed: %+v %s", staged, staged.Text)
+	}
+	checked := check.Execute(ctx, map[string]any{"mode": "run"})
+	if checked.IsError || !checked.Verifies || checked.Verification == nil ||
+		checked.Verification.TransactionID != staged.TransactionID {
+		t.Fatalf("shadow check failed: %+v %s", checked, checked.Text)
+	}
+
+	// Concurrent host drift: an external writer changes the same path while
+	// the transaction shadow is open and before commit.
+	if err := os.WriteFile(filepath.Join(root, "value.txt"), []byte("host\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	commit := bash.Execute(ctx, map[string]any{"command": "tx commit " + staged.TransactionID})
+	if !commit.IsError || commit.TransactionOutcome != agent.TransactionConflict {
+		t.Fatalf("host drift did not conflict: outcome=%q err=%v text=%s",
+			commit.TransactionOutcome, commit.IsError, commit.Text)
+	}
+	host, err := os.ReadFile(filepath.Join(root, "value.txt"))
+	if err != nil || string(host) != "host\n" {
+		t.Fatalf("host bytes after conflict = %q, err %v", host, err)
+	}
+
+	// A later successful command clears the generic pending-failure gate; the
+	// stale transaction receipt must remain the reason completion is withheld.
+	after := bash.Execute(ctx, map[string]any{"command": "cat value.txt"})
+	if after.IsError {
+		t.Fatalf("post-conflict read failed: %s", after.Text)
+	}
+
+	turns := []agent.Turn{
+		{Results: []agent.ToolOutcome{{ToolName: "bash", Result: staged}}},
+		{Results: []agent.ToolOutcome{{ToolName: "check", Result: checked}}},
+		{Results: []agent.ToolOutcome{{ToolName: "bash", Result: commit}}},
+		{Results: []agent.ToolOutcome{{ToolName: "bash", Result: after}}},
+		{Assistant: ai.AssistantMessage{
+			Content:    []ai.ContentBlock{ai.TextContent{Text: "done"}},
+			StopReason: ai.StopEndTurn,
+		}},
+	}
+	verdict := agent.EvaluateCompletion(turns, true)
+	if verdict.Complete() {
+		t.Fatalf("stale transaction receipt completed after host drift: %+v", verdict)
+	}
+	if !strings.Contains(verdict.Reason, "STALE") {
+		t.Fatalf("completion reason = %q, want the stale receipt class", verdict.Reason)
+	}
+	mutated, verified := agent.CompletionEvidence(turns, true)
+	if !mutated || verified {
+		t.Fatalf("CompletionEvidence = mutated:%v verified:%v, want mutated but unverified after conflict", mutated, verified)
+	}
+}

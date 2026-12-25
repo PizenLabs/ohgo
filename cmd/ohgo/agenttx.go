@@ -6,9 +6,106 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/config"
 	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
+	"github.com/PizenLabs/ohgo/internal/execution/tools"
+	"github.com/PizenLabs/ohgo/internal/tui"
 )
+
+// agentTxStatusEnabled names what the host reports for the optional boundary.
+const (
+	agentTxStatusEnabled     = "enabled"
+	agentTxStatusDisabled    = "disabled"
+	agentTxStatusEnvOverride = "env override"
+	agentTxStatusFallback    = "fallback"
+)
+
+// agentTxRuntimeStatus reports the effective optional execution boundary for
+// the /settings projection: an environment override wins, a configured but
+// unresolvable binary in auto mode is a fallback, and an unset opt-in is
+// disabled. It never writes configuration.
+func agentTxRuntimeStatus(root string, settings config.Settings) string {
+	if _, set := envFlag("OHGO_AGENT_TX"); set {
+		return agentTxStatusEnvOverride
+	}
+	res := resolveAgentTx(root, settings)
+	if !res.Configured {
+		return agentTxStatusDisabled
+	}
+	if res.Config.Enabled {
+		return agentTxStatusEnabled
+	}
+	return agentTxStatusFallback
+}
+
+// setAgentTxEnabled changes only the single agentTx.enabled line of settings,
+// preserving the binary, policy, backend, mode, and autoApply fields.
+func setAgentTxEnabled(settings *config.Settings, enabled bool) {
+	if settings == nil {
+		return
+	}
+	if settings.AgentTx == nil {
+		settings.AgentTx = &config.AgentTxSettings{}
+	}
+	value := enabled
+	settings.AgentTx.Enabled = &value
+}
+
+// applyAgentTxRuntime pushes the resolved setting into the live shell tool so
+// toggling /settings applies to the next command without rebuilding the loop.
+func applyAgentTxRuntime(toolSet []agent.Tool, root string, settings config.Settings) {
+	cfg := agentTxConfig(root, settings)
+	for _, tool := range toolSet {
+		if bash, ok := tool.(*tools.BashTool); ok {
+			bash.SetAgentTxConfig(agentTxPointer(cfg))
+		}
+	}
+}
+
+// agentTxTransactionActive reports whether a transaction shadow currently owns
+// the workspace. The settings toggle is refused while one is open.
+func agentTxTransactionActive(toolSet []agent.Tool) bool {
+	session := toolSetTransactionSession(toolSet)
+	if session == nil {
+		return false
+	}
+	_, active := session.Active()
+	return active
+}
+
+func agentTxToggleHandler(opts *options, loop *agent.Loop) func(enabled bool) (string, bool, error) {
+	return func(enabled bool) (string, bool, error) {
+		if agentTxTransactionActive(loop.Tools()) {
+			return agentTxRuntimeStatus(opts.root, opts.settings), true, fmt.Errorf("active transaction in progress")
+		}
+		if _, set := envFlag("OHGO_AGENT_TX"); set {
+			return agentTxStatusEnvOverride, false, fmt.Errorf("OHGO_AGENT_TX overrides agentTx.enabled")
+		}
+		setAgentTxEnabled(&opts.settings, enabled)
+		if err := config.Save(opts.settings); err != nil {
+			return agentTxRuntimeStatus(opts.root, opts.settings), false, err
+		}
+		applyAgentTxRuntime(loop.Tools(), opts.root, opts.settings)
+		return agentTxRuntimeStatus(opts.root, opts.settings), agentTxTransactionActive(loop.Tools()), nil
+	}
+}
+
+// installAgentTxSettings wires the /settings Agent-TX row to the host's
+// persistence and runtime seams. The row writes agentTx.enabled in
+// ~/.ohgo/settings.json and is disabled while an active transaction exists.
+func installAgentTxSettings(program *tui.Program, opts *options, loop *agent.Loop) {
+	if program == nil || opts == nil || loop == nil {
+		return
+	}
+	provider := func() (string, bool) {
+		return agentTxRuntimeStatus(opts.root, opts.settings), agentTxTransactionActive(loop.Tools())
+	}
+	program.SetAgentTxStateProvider(provider)
+	status, locked := provider()
+	program.SetAgentTxState(status, locked)
+	program.SetAgentTxChangedHandler(agentTxToggleHandler(opts, loop))
+}
 
 // agentTxResolution is the resolved runtime wiring for the agent-tx boundary.
 //

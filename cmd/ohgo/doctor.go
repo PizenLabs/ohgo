@@ -745,11 +745,13 @@ func doctorToolSafety(tool agent.Tool) string {
 
 // doctorToolBackend reports the runtime binding a tool will actually use.
 func doctorToolBackend(tool agent.Tool) string {
-	if bash, ok := tool.(*tools.BashTool); ok && bash.AgentTx != nil && bash.AgentTx.Enabled {
-		if _, err := agenttx.LookupBinary(*bash.AgentTx); err != nil {
-			return "agent-tx (unavailable)"
+	if bash, ok := tool.(*tools.BashTool); ok {
+		if cfg := bash.AgentTxConfig(); cfg != nil && cfg.Enabled {
+			if _, err := agenttx.LookupBinary(*cfg); err != nil {
+				return "agent-tx (unavailable)"
+			}
+			return "agent-tx"
 		}
-		return "agent-tx"
 	}
 	if reporter, ok := tool.(interface{ SearchBackend() (string, string) }); ok {
 		backend, path := reporter.SearchBackend()

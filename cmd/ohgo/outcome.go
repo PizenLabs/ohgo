@@ -34,9 +34,14 @@ const (
 	// runPaused means a resource or interruption stopped the run before a
 	// verdict could be reached.
 	runPaused runState = "PAUSED"
-	// runFailed means the run hit an execution or provider failure, or an
-	// authority refusal.
+	// runFailed means the run hit an execution failure, or an authority
+	// refusal.
 	runFailed runState = "FAILED"
+	// runFailedInfrastructure means the provider environment prevented any
+	// model work (authentication, unknown model, rate limit, unreachable
+	// endpoint). The task is untouched and resumable; this is not a task
+	// failure verdict.
+	runFailedInfrastructure runState = "FAILED_INFRASTRUCTURE"
 	// runCancelled means the user interrupted the process (SIGINT).
 	runCancelled runState = "CANCELLED"
 )
@@ -175,6 +180,11 @@ func projectRun(err error, turns []agent.Turn, intent contract.IntentContract, s
 		// ran, so it is reported with its own class instead of as a model
 		// failure; a script still sees a non-zero exit.
 		return newOutcome(runFailed, agent.RunBlocked.String()+": "+reason)
+	case agent.RunFailedInfrastructure:
+		// No model work happened; the provider environment failed. Report the
+		// class explicitly so an operator can retry without mistaking it for a
+		// task verdict.
+		return newOutcome(runFailedInfrastructure, reason)
 	default:
 		return newOutcome(runFailed, reason)
 	}

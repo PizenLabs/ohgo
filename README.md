@@ -870,6 +870,19 @@ native shell path with no runtime error and no doctor failure.
 - Environment overrides: `OHGO_AGENT_TX=1|0` (tri-state: `0` disables even
   when settings opted in), `OHGO_AGENT_TX_MODE`, `OHGO_TX_AUTO_APPLY`,
   `OHGO_TX_BIN`, `OHGO_TX_POLICY`, and `OHGO_TX_BACKEND`.
+- `/settings` exposes one Agent-TX row. It maps to the single
+  `agentTx.enabled` key in `~/.ohgo/settings.json`, preserves every sibling
+  field, applies to the running shell tool without rebuilding, and reports
+  `enabled`, `disabled`, `env override`, or `fallback`. The toggle is refused
+  while an active transaction owns the workspace.
+- Scope boundary: agent-tx is an optional adapter for the external `tx` CLI at
+  `tx run --json` schema version 1. It is not a universal adapter for other
+  coding agents, and the native shell path remains a first-class product path.
+- Concurrent host drift during an open transaction invalidates the shadow
+  verification receipt (`STALE`); a later host check cannot complete the task
+  until the transaction is re-verified or aborted. Commit, abort, and conflict
+  retire every shadow observation from durable evidence, so compaction and
+  resume cannot resurrect them.
 - `ohgo doctor --tools` reports agent-tx wiring separately from model/provider
   configuration: disabled is `OPTIONAL`, a missing `tx` in `auto` mode is
   `FALLBACK`, and a missing or broken `tx` in `strict` mode is `ERROR`.

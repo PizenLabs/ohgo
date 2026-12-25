@@ -166,3 +166,55 @@ func TestStagedChangesFromTurnsRetiresCommittedAndDiscardedTransactions(t *testi
 		t.Fatalf("aborted transaction staging survived: %+v", remaining)
 	}
 }
+
+func conflictOutcome(txID string) ToolOutcome {
+	return ToolOutcome{
+		CallID: "conflict-" + txID, ToolName: "bash",
+		Result: Result{
+			Text: "commit conflict: host changed", IsError: true,
+			Executes: true, Finished: true,
+			TransactionID: txID, TransactionOutcome: TransactionConflict,
+			FailureClass: ToolFailureRuntime,
+		},
+	}
+}
+
+// Concurrent host drift while a transaction is open invalidates the shadow
+// verification receipt. A later arbitrary host check must not clear the
+// failure and let the stale receipt reach completion.
+func TestConflictMarksVerificationReceiptStaleAndBlocksCompletion(t *testing.T) {
+	turns := []Turn{
+		txTurn(stagedOutcome("tx-1", false, "a.go")),
+		txTurn(checkOutcome("tx-1")),
+		txTurn(conflictOutcome("tx-1")),
+		txTurn(hostCheckOutcome()),
+		txAnswerTurn("done"),
+	}
+	verdict := EvaluateCompletion(turns, true)
+	if verdict.Complete() {
+		t.Fatal("a stale transaction receipt reached completion after a commit conflict")
+	}
+	if !strings.Contains(verdict.Reason, "STALE") {
+		t.Fatalf("reason = %q, want the receipt named STALE", verdict.Reason)
+	}
+	mutated, verified := CompletionEvidence(turns, true)
+	if !mutated || verified {
+		t.Fatalf("CompletionEvidence = mutated:%v verified:%v, want mutated but unverified after conflict", mutated, verified)
+	}
+}
+
+// A fresh in-transaction check after the conflict replaces the stale receipt;
+// the task is recoverable rather than permanently poisoned.
+func TestReVerificationAfterConflictClearsStaleReceipt(t *testing.T) {
+	turns := []Turn{
+		txTurn(stagedOutcome("tx-1", false, "a.go")),
+		txTurn(checkOutcome("tx-1")),
+		txTurn(conflictOutcome("tx-1")),
+		txTurn(stagedOutcome("tx-1", true, "a.go")),
+		txAnswerTurn("done"),
+	}
+	verdict := EvaluateCompletion(turns, true)
+	if !verdict.Complete() {
+		t.Fatalf("a re-verified transaction after conflict did not recover: %s", verdict.Reason)
+	}
+}
