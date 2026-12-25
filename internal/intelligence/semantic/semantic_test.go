@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,41 @@ func fakeManager(t *testing.T, mode string, maxServers int) *Manager {
 	manager := NewManager(t.TempDir(), []Spec{fakeSpec(t, mode, 20*time.Second)}, maxServers)
 	t.Cleanup(func() { _ = manager.Close() })
 	return manager
+}
+
+func TestManagerRootProviderRestartsServerForShadow(t *testing.T) {
+	host := t.TempDir()
+	shadow := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "roots.log")
+	spec := fakeSpec(t, "normal", 20*time.Second)
+	spec.Env = append(spec.Env, "OHGO_LSP_ROOT_LOG="+logPath)
+	current := host
+	manager := NewManager(host, []Spec{spec}, 1)
+	manager.SetRootProvider(func() string { return current })
+	t.Cleanup(func() { _ = manager.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	first, err := manager.Client(ctx, "fake")
+	if err != nil {
+		t.Fatalf("first Client: %v", err)
+	}
+	current = shadow
+	second, err := manager.Client(ctx, "fake")
+	if err != nil {
+		t.Fatalf("second Client: %v", err)
+	}
+	if second == first || first.Alive() {
+		t.Fatalf("root switch reused the host language server: first alive=%v same=%v", first.Alive(), second == first)
+	}
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read root log: %v", err)
+	}
+	lines := strings.Fields(strings.TrimSpace(string(raw)))
+	if len(lines) < 2 || lines[0] != FileURI(host) || lines[1] != FileURI(shadow) {
+		t.Fatalf("language server roots = %v, want %q then %q", lines, FileURI(host), FileURI(shadow))
+	}
 }
 
 func TestTransportRoundTripAndValidation(t *testing.T) {

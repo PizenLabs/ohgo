@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 )
 
 // LsTool limits.
@@ -32,7 +33,11 @@ type LsTool struct {
 	Base
 	// Root bounds every listing.
 	Root string
+	// Transactions, when active, lists the transaction shadow.
+	Transactions *agenttx.Session
 }
+
+func (t *LsTool) workspaceRoot() string { return workspaceRoot(t.Root, t.Transactions) }
 
 // NewLsTool returns a listing tool rooted at root.
 func NewLsTool(root string) *LsTool {
@@ -94,14 +99,14 @@ func (t *LsTool) Execute(ctx agent.Context, args map[string]any) agent.Result {
 		return agent.ErrorResult("%v", err)
 	}
 
-	target := t.Root
+	target := t.workspaceRoot()
 	if raw, ok := args["path"]; ok && raw != nil {
 		path, err := strArg(args, "path", "")
 		if err != nil {
 			return agent.ErrorResult("%v", err)
 		}
 		if strings.TrimSpace(path) != "" {
-			resolved, err := resolvePath(t.Root, path)
+			resolved, err := resolvePath(t.workspaceRoot(), path)
 			if err != nil {
 				return agent.ErrorResult("resolve path: %v", err)
 			}
@@ -160,7 +165,7 @@ func (t *LsTool) Execute(ctx agent.Context, args map[string]any) agent.Result {
 	// subtrees that would otherwise consume the entry limit.
 	var ign *ignorer
 	if depth > 0 && useGitignore {
-		ign = newIgnorer(t.Root, true)
+		ign = newIgnorer(t.workspaceRoot(), true)
 	}
 
 	var entries []lsEntry
@@ -184,7 +189,7 @@ func (t *LsTool) Execute(ctx agent.Context, args map[string]any) agent.Result {
 					continue
 				}
 				if ign != nil {
-					relPath := rel(t.Root, item.path)
+					relPath := rel(t.workspaceRoot(), item.path)
 					excluded := false
 					if item.isDir {
 						excluded = ign.prunable(relPath)
@@ -230,7 +235,7 @@ func (t *LsTool) Execute(ctx agent.Context, args map[string]any) agent.Result {
 		}
 	}
 
-	header := relativeToRoot(t.Root, target)
+	header := relativeToRoot(t.workspaceRoot(), target)
 	if header == "" {
 		header = "."
 	}

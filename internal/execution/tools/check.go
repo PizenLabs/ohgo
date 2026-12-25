@@ -19,6 +19,7 @@ import (
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
+	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 	"github.com/PizenLabs/ohgo/internal/execution/sandbox"
 	"github.com/PizenLabs/ohgo/internal/intelligence/ast"
 )
@@ -48,6 +49,22 @@ type CheckTool struct {
 	// manifest re-enables it.
 	mu            sync.Mutex
 	brokenScripts map[string]string
+	// Transactions is the optional active workspace transaction shared by the
+	// execution tools. While it holds a shadow, checks run against those staged
+	// bytes and their verification evidence is bound to the transaction.
+	Transactions *agenttx.Session
+}
+
+// workspace reports the root checks execute in and the active transaction id,
+// if any.
+func (t *CheckTool) workspace() (root, txID string) {
+	root = t.Root
+	if t != nil && t.Transactions != nil {
+		if active, ok := t.Transactions.Active(); ok {
+			return active.ShadowRoot, active.TxID
+		}
+	}
+	return root, ""
 }
 
 // Check bounds.
@@ -222,9 +239,10 @@ func (t *CheckTool) VerificationSignature(args map[string]any) (string, bool) {
 	if err != nil {
 		return "", false
 	}
+	root, txID := t.workspace()
 	scopeRel := "."
 	if strings.TrimSpace(pathRaw) != "" {
-		scope, err := checkPathScope(t.Root, pathRaw)
+		scope, err := checkPathScope(root, pathRaw)
 		if err != nil || scope == nil {
 			return "", false
 		}
@@ -236,8 +254,12 @@ func (t *CheckTool) VerificationSignature(args map[string]any) (string, bool) {
 			names = append(names, string(kind))
 		}
 	}
-	return fmt.Sprintf("check:%s:%s:explicit=%t:kinds=%s",
-		mode, scopeRel, explicit, strings.Join(names, ",")), true
+	signature := fmt.Sprintf("check:%s:%s:explicit=%t:kinds=%s",
+		mode, scopeRel, explicit, strings.Join(names, ","))
+	if txID != "" {
+		signature += "|tx:" + txID
+	}
+	return signature, true
 }
 
 // Execute implements agent.Tool.
@@ -277,7 +299,8 @@ func (t *CheckTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 		return agent.ErrorResult("%v", err)
 	}
 
-	scope, err := checkPathScope(t.Root, pathRaw)
+	root, _ := t.workspace()
+	scope, err := checkPathScope(root, pathRaw)
 	if err != nil {
 		return requestError(agent.ToolFailureInvalidArgument, "%v; nothing executed.", err)
 	}
@@ -286,14 +309,14 @@ func (t *CheckTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 		return agent.Result{Text: fmt.Sprintf("read repository inventory: %v", err), IsError: true,
 			FailureClass: agent.ToolFailureExecutionFailed}
 	}
-	plan := buildCheckPlan(t.Root, inventory, scope, kinds)
+	plan := buildCheckPlan(root, inventory, scope, kinds)
 	plan = t.applyBrokenScripts(plan)
 	if mode == "run" && !explicit && len(plan.Commands) == 0 {
 		// Tiered default: the test tier is the strongest automatic check. A
 		// repository without a usable test command falls back to the cheap
 		// static-plus-build tier (a typecheck/lint and a build) instead of
 		// returning NOT_RUN while a supported check exists.
-		fallback := buildCheckPlan(t.Root, inventory, scope, map[checkKind]bool{
+		fallback := buildCheckPlan(root, inventory, scope, map[checkKind]bool{
 			checkStatic: true, checkBuild: true,
 		})
 		fallback = t.applyBrokenScripts(fallback)
@@ -312,6 +335,9 @@ func (t *CheckTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 func (t *CheckTool) inventory(ctx context.Context) (ast.Inventory, error) {
 	if t.Source == nil {
 		return ast.Inventory{}, errors.New("no structural source is configured")
+	}
+	if t.Transactions != nil {
+		t.Source.SetTransactions(t.Transactions)
 	}
 	index, err := t.Source.Index()
 	if err != nil {
@@ -987,12 +1013,19 @@ func (t *CheckTool) runPlan(ctx agent.Context, plan checkPlan, timeout time.Dura
 	if t.Now == nil {
 		t.Now = time.Now
 	}
+	root, txID := t.workspace()
 	results := make([]checkResult, 0, len(plan.Commands))
 	for _, command := range plan.Commands {
 		if err := checkCancelled(ctx.Ctx); err != nil {
 			return agent.ErrorResult("%v", err)
 		}
-		if len(command.argv) == 0 || !checkDirWithin(t.Root, command.dir) {
+		execCommand := command
+		commandDir := command.dir
+		if !filepath.IsAbs(commandDir) {
+			commandDir = filepath.Join(root, commandDir)
+		}
+		execCommand.dir = commandDir
+		if len(execCommand.argv) == 0 || !checkDirWithin(root, execCommand.dir) {
 			results = append(results, checkResult{
 				Command:  command,
 				Status:   "FAIL",
@@ -1002,7 +1035,7 @@ func (t *CheckTool) runPlan(ctx agent.Context, plan checkPlan, timeout time.Dura
 			continue
 		}
 		started := t.Now()
-		execution := runner(ctx.Ctx, command, timeout)
+		execution := runner(ctx.Ctx, execCommand, timeout)
 		if err := checkCancelled(ctx.Ctx); err != nil {
 			// A command interrupted by cancellation is not a failing check.
 			// Reporting FAIL would turn an aborted run into a diagnosis of
@@ -1070,11 +1103,29 @@ func (t *CheckTool) runPlan(ctx agent.Context, plan checkPlan, timeout time.Dura
 			// A failing check is a diagnosis of the command's target, not a
 			// successful verification. Keeping the evidence on the result
 			// lets completion require the same target to recover later.
-			result.Verification = checkVerificationEvidence(t.Root, command)
+			result.Verification = checkVerificationEvidence(root, command)
+			if result.Verification != nil {
+				result.Verification.TransactionID = txID
+			}
 		}
 		results = append(results, result)
 	}
-	return checkRunResult(plan, results)
+	res := checkRunResult(plan, results)
+	if txID != "" {
+		res.TransactionID = txID
+		if res.Verification != nil {
+			res.Verification.TransactionID = txID
+		}
+		if res.Diagnosis != nil {
+			res.Diagnosis.TransactionID = txID
+		}
+		if details, ok := res.Details.(map[string]any); ok {
+			details["transaction_id"] = txID
+			details["workspace"] = "transaction"
+		}
+		res.Text += fmt.Sprintf("\nworkspace: transaction %s shadow (staged changes, not applied to host)", txID)
+	}
+	return res
 }
 
 func classifyCheck(kind checkKind, exit int, output string) (string, checkCounts) {

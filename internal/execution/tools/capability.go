@@ -1199,6 +1199,21 @@ func mutatingProgramInRoot(program string, args []string, root string) bool {
 		return hasMutatingSubcommand(program, args)
 	case "git":
 		return gitMutates(args)
+	case "tx", "agent-tx":
+		// Transaction control verbs can apply shadow bytes to the host. The
+		// optional backend is still a writable capability, so FUZZ/ASK must
+		// refuse commit, abort, run, exec, and rollback like any other shell
+		// mutation; status/diff/receipt and inspection flags are read-only.
+		if hasFlag(args, "--help") || hasFlag(args, "-h") {
+			return false
+		}
+		switch firstNonFlag(args) {
+		case "commit":
+			return !hasFlag(args, "--dry-run")
+		case "abort", "run", "exec", "begin", "checkpoint", "rollback":
+			return true
+		}
+		return false
 	case "find":
 		return findMutates(args)
 	}

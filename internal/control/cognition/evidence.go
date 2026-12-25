@@ -116,7 +116,8 @@ const (
 	// lifecycle; version 13 adds the bounded observed-digest index so a
 	// re-read after trim does not count as new evidence again. Older records
 	// stay readable because every new field is optional and additive.
-	EvidenceVersion = 13
+	// Version 14 adds Source.TransactionID for staged transaction evidence.
+	EvidenceVersion = 14
 )
 
 // Source records where one observation came from.
@@ -186,6 +187,10 @@ type Source struct {
 	// UnsupportedSources counts files whose language has no adapter. They are
 	// inventoried but their content is not observed structurally.
 	UnsupportedSources int `json:"unsupportedSources,omitempty"`
+	// TransactionID names the optional transaction shadow a staged mutation
+	// or transaction-bound verification belongs to. Empty means the host
+	// workspace.
+	TransactionID string `json:"transactionId,omitempty"`
 }
 
 // EvidenceItem is one durable fact.
@@ -1693,11 +1698,32 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 	case "conclude":
 		fact, changed = true, s.addConclusion(outcome, details, seq)
 	case "write", "edit", "delete":
-		fact, changed = true, s.addMutation(outcome, path, details, seq)
+		fact = true
+		if outcome.Result.Mutates {
+			changed = s.addMutation(outcome, path, details, seq)
+		}
+		if len(outcome.Result.StagedChanges) > 0 {
+			if s.addStagedMutations(outcome, seq) {
+				changed = true
+			}
+		}
 	case "bash", "check", "verify":
 		fact, changed = true, s.addBash(outcome, details, seq)
 		if detailBool(details, "external_observation") && s.addExternal(outcome, details, seq) {
 			changed = true
+		}
+		switch outcome.Result.TransactionOutcome {
+		case agent.TransactionApplied:
+			// The commit retires the staged record before the host mutation
+			// replaces it; otherwise a path not in the commit's attribution
+			// would remain as a phantom pending change.
+			if s.retireStagedTransaction(outcome.Result.TransactionID) {
+				changed = true
+			}
+		case agent.TransactionDiscarded:
+			if s.retireStagedTransaction(outcome.Result.TransactionID) {
+				changed = true
+			}
 		}
 		// A command that changed the workspace is a mutation even though its
 		// text named no path. The loop attributes an opaque interpreter's
@@ -3146,6 +3172,34 @@ func structuralCoordinateID(kind, path string, line int, symbol string) string {
 	return prefix + ":" + path + ":" + itoa(line) + ":" + symbol
 }
 
+// retireStagedTransaction drops the staged mutation items belonging to a
+// transaction that was applied or discarded. An applied transaction's host
+// mutation is recorded separately; a discarded transaction leaves no change.
+// Keeping the staged item would let an aborted candidate satisfy a later
+// completion as if it were still pending or applied.
+func (s *EvidenceState) retireStagedTransaction(txID string) bool {
+	txID = strings.TrimSpace(txID)
+	if s == nil || txID == "" {
+		return false
+	}
+	changed := false
+	kept := s.Items[:0]
+	for _, item := range s.Items {
+		if strings.HasPrefix(item.ID, "mutation:") && item.Source.TransactionID == txID {
+			if path := cleanPath(item.Source.Path); path != "" {
+				if s.LastMutationSeq[path] == item.Seq {
+					delete(s.LastMutationSeq, path)
+				}
+			}
+			changed = true
+			continue
+		}
+		kept = append(kept, item)
+	}
+	s.Items = kept
+	return changed
+}
+
 // addStagedMutations records changes held in an unapplied transaction shadow.
 //
 // The record uses the same mutation:<path> identity as a host change so target
@@ -3171,8 +3225,9 @@ func (s *EvidenceState) addStagedMutations(outcome agent.ToolOutcome, seq int) b
 			Summary:    bound(summary, MaxEvidenceSummaryBytes),
 			Value:      value,
 			Digest:     digest(value),
-			Source:     Source{Tool: outcome.ToolName, CallID: outcome.CallID, Path: path},
-			Seq:        seq,
+			Source: Source{Tool: outcome.ToolName, CallID: outcome.CallID, Path: path,
+				TransactionID: strings.TrimSpace(change.TransactionID)},
+			Seq: seq,
 		}) {
 			changed = true
 		}
@@ -3525,12 +3580,14 @@ func (s *EvidenceState) addBash(outcome agent.ToolOutcome, details map[string]an
 		target := ""
 		candidate := ""
 		reference := ""
+		txID := ""
 		if outcome.Result.Verification != nil {
 			check = string(outcome.Result.Verification.EffectiveCheck())
 			class = string(outcome.Result.Verification.Class.EffectiveClass())
 			target = outcome.Result.Verification.Target.Key()
 			candidate = outcome.Result.Verification.CandidateID
 			reference = outcome.Result.Verification.Reference
+			txID = outcome.Result.Verification.TransactionID
 			for _, s := range outcome.Result.Verification.Scopes {
 				if s.All {
 					scope = "*"
@@ -3540,6 +3597,9 @@ func (s *EvidenceState) addBash(outcome agent.ToolOutcome, details map[string]an
 					scope = s.Path
 				}
 			}
+		}
+		if txID == "" {
+			txID = outcome.Result.TransactionID
 		}
 		id := "verification:" + digest(idKey)
 		if s.upsert(EvidenceItem{
@@ -3551,7 +3611,8 @@ func (s *EvidenceState) addBash(outcome agent.ToolOutcome, details map[string]an
 			Value:      text,
 			Digest:     digest(text),
 			Source: Source{Tool: outcome.ToolName, CallID: outcome.CallID, Check: check,
-				Class: class, Scope: scope, Target: target, CandidateID: candidate, Reference: reference},
+				Class: class, Scope: scope, Target: target, CandidateID: candidate, Reference: reference,
+				TransactionID: txID},
 			Seq:      seq,
 			Executed: true,
 			Runtime:  runtime,

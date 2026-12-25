@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/execution/sandbox"
 )
 
@@ -105,6 +106,13 @@ type backgroundJob struct {
 	finishedAt time.Time
 	exitCode   int
 	timedOut   bool
+	// transactionID, transactionOutcome, stagedChanges, and affectedPaths
+	// carry the optional transaction lifecycle of an adapter-run job, so wait
+	// reports the same evidence a foreground shell result carries.
+	transactionID      string
+	transactionOutcome agent.TransactionOutcome
+	stagedChanges      []agent.StagedChange
+	affectedPaths      []string
 }
 
 // NewBackgroundJobs returns an empty job table.
@@ -255,6 +263,23 @@ func (t *BackgroundJobs) finish(id string, exitCode int, timedOut bool) {
 	job.stop = nil
 }
 
+// recordTransaction attaches the optional transaction lifecycle evidence an
+// adapter-run background job produced. It is recorded before finish so a wait
+// observing completion sees the change evidence in the same result.
+func (t *BackgroundJobs) recordTransaction(id string, txID string, outcome agent.TransactionOutcome, staged []agent.StagedChange, affected []string, hostMutates bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	job, ok := t.jobs[id]
+	if !ok {
+		return
+	}
+	job.transactionID = txID
+	job.transactionOutcome = outcome
+	job.stagedChanges = append([]agent.StagedChange(nil), staged...)
+	job.affectedPaths = append([]string(nil), affected...)
+	job.mutates = hostMutates
+}
+
 // StopAll terminates every running job's process group and returns how many
 // were still running. Completed jobs stay in the table so a final wait can
 // still observe their exit; only live processes are killed. It is the
@@ -350,6 +375,12 @@ type jobSnapshot struct {
 	// truncationNotice must prefix the text: old bytes were dropped at the
 	// cap and this is the first report since.
 	truncationNotice bool
+	// transactionID, transactionOutcome, stagedChanges, and affectedPaths
+	// mirror the job's optional transaction lifecycle for wait evidence.
+	transactionID      string
+	transactionOutcome agent.TransactionOutcome
+	stagedChanges      []agent.StagedChange
+	affectedPaths      []string
 }
 
 // consume returns the unread output of a job and advances its cursor, all
@@ -367,14 +398,18 @@ func (t *BackgroundJobs) consume(id string) jobSnapshot {
 // consumeLocked snapshots a job the caller already holds the lock for.
 func (t *BackgroundJobs) consumeLocked(job *backgroundJob) jobSnapshot {
 	snap := jobSnapshot{
-		ok:       true,
-		done:     job.done,
-		exitCode: job.exitCode,
-		timedOut: job.timedOut,
-		command:  job.command,
-		root:     job.root,
-		mutates:  job.mutates,
-		elapsed:  time.Since(job.startedAt),
+		ok:                 true,
+		done:               job.done,
+		exitCode:           job.exitCode,
+		timedOut:           job.timedOut,
+		command:            job.command,
+		root:               job.root,
+		mutates:            job.mutates,
+		elapsed:            time.Since(job.startedAt),
+		transactionID:      job.transactionID,
+		transactionOutcome: job.transactionOutcome,
+		stagedChanges:      append([]agent.StagedChange(nil), job.stagedChanges...),
+		affectedPaths:      append([]string(nil), job.affectedPaths...),
 	}
 	if job.done {
 		snap.elapsed = job.finishedAt.Sub(job.startedAt)

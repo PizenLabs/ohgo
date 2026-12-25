@@ -540,7 +540,7 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 				continue
 			}
 		case checkPass:
-			if evidence.lastVerification < evidence.lastPotentialMutation && !evidence.delegatedVerified() {
+			if (evidence.stagedUnverified > 0 || evidence.lastVerification < evidence.lastPotentialMutation) && !evidence.delegatedVerified() {
 				code = "unsupported_check_claim"
 				requirement = "a successful check"
 				action = "run the check, or state that it was not run"

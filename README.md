@@ -832,6 +832,32 @@ native shell path with no runtime error and no doctor failure.
   `tx abort <tx-id>`. Setting `autoApply: true` opts into the previous
   automatic workspace apply (`--auto-commit`). This is a workspace apply, never
   a Git commit; `ohgo` never runs `git commit`.
+- An active transaction is one candidate workspace. Later shell commands run
+  in the same shadow (`tx exec`), and read/edit/delete/grep/glob/ls, `check`,
+  `verify`, retrieval, symbols, graph, refs, and structure observe those
+  staged bytes instead of splitting across host and shadow. Absolute workspace
+  paths in transaction commands are rebased into the shadow. `check` and
+  `verify` evidence records the transaction id it observed; a host check
+  cannot verify staged bytes. Structural/retrieval indexes switch roots with
+  the transaction and return to the host snapshot when it closes.
+- Optional external services follow the same candidate workspace: discovered
+  language servers restart on the shadow root (including project-root
+  discovery), workspace-rooted MCP stdio servers restart in the shadow and
+  clear discovery/capability caches on a root transition, and the GRY
+  structural adapter and lifecycle hook run against the effective root with
+  root-aware caches and evidence scopes. A root switch stops the host process
+  so host observations cannot answer for staged bytes; returning to the host
+  root starts a host process again.
+- `tx commit`/`tx abort` and the read-only `tx status`/`tx diff`/`tx receipt`
+  verbs execute against host `.agent-tx` state from both the shell tool and the
+  human `!` escape, instead of being nested inside a fresh shadow where that
+  directory is absent. Commit/abort require writable authority.
+- A commit is a host mutation at its own position: completion requires a host
+  verification after it, while an aborted transaction retires its staged
+  change evidence. A staged change may complete only when the shadow bytes
+  themselves were verified. The active-transaction pointer resets at each new
+  run so a new prompt starts from the host workspace; uncommitted transactions
+  remain on disk for explicit recovery by id.
 - Receipts are the source of truth: `ohgo` parses the `schema_version: 1`
   receipt, reads the captured stdout/stderr logs from
   `.agent-tx/<tx_id>/receipts/`, and reports the receipt metadata in the bash

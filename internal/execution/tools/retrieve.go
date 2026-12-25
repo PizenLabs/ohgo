@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 	"github.com/PizenLabs/ohgo/internal/intelligence/retrieval"
 )
 
@@ -47,10 +48,14 @@ func NewRetrieveTool(source *StructuralSource, cacheDir string) *RetrieveTool {
 	if source != nil {
 		root = source.Root()
 	}
+	workspace := retrieval.NewWorkspace(root, cacheDir, retrieval.DefaultOptions())
+	if source != nil {
+		workspace.SetRootProvider(source.EffectiveRoot)
+	}
 	tool := &RetrieveTool{
 		Root:      root,
 		source:    source,
-		workspace: retrieval.NewWorkspace(root, cacheDir, retrieval.DefaultOptions()),
+		workspace: workspace,
 	}
 	tool.Base = NewBase("retrieve",
 		"Rank repository files by relevance to a task query before reading them. "+
@@ -100,6 +105,24 @@ func NewRetrieveTool(source *StructuralSource, cacheDir string) *RetrieveTool {
 	tool.SetActionClasses(agent.ActionObserve, agent.ActionStructure)
 	tool.SetGroup(ToolGroupSearchDiscovery)
 	return tool
+}
+
+// SetTransactions binds the retrieval corpus to the active optional
+// transaction shadow. The workspace root resolver already follows the source;
+// this keeps direct callers and composition wiring consistent.
+func (t *RetrieveTool) SetTransactions(session *agenttx.Session) {
+	if t == nil || t.source == nil {
+		return
+	}
+	t.source.SetTransactions(session)
+}
+
+// Source returns the structural source whose snapshot retrieval reconciles.
+func (t *RetrieveTool) Source() *StructuralSource {
+	if t == nil {
+		return nil
+	}
+	return t.source
 }
 
 // Workspace returns the shared live index, so the investigation orchestrator

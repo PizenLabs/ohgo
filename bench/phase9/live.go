@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -103,6 +104,28 @@ func resolveLive(ref string) (liveModel, error) {
 			stream: registry.StreamFn(),
 			ref:    ref,
 		}, nil
+	}
+	if strings.HasPrefix(ref, "opencode-go/") {
+		id := strings.TrimSpace(strings.TrimPrefix(ref, "opencode-go/"))
+		if id == "" {
+			return liveModel{}, fmt.Errorf("opencode-go reference %q has no model id", ref)
+		}
+		registry := ai.NewRegistry()
+		if model, err := catalog.Resolve(ref); err == nil {
+			return liveModel{model: model, stream: registry.StreamFn(), ref: ref}, nil
+		}
+		key, err := registry.ResolveAPIKey("opencode-go")
+		if err != nil {
+			return liveModel{}, fmt.Errorf("opencode-go reference %q: %w", ref, err)
+		}
+		baseURL, _ := catalog.ProviderBaseURL("opencode-go")
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		model, err := catalog.ResolveDynamic(ctx, http.DefaultClient, ref, baseURL, key)
+		if err != nil {
+			return liveModel{}, fmt.Errorf("resolve opencode-go model %q: %w", ref, err)
+		}
+		return liveModel{model: model, stream: registry.StreamFn(), ref: ref}, nil
 	}
 	if strings.HasPrefix(ref, "openrouter/") {
 		// The bundled catalog pins a small OpenRouter subset. A benchmark may

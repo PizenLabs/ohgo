@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 	"github.com/PizenLabs/ohgo/internal/intelligence/ast"
 )
 
@@ -41,7 +42,11 @@ type GlobTool struct {
 	Root string
 	// Timeout overrides GlobTimeout when non-zero.
 	Timeout time.Duration
+	// Transactions, when active, scans the transaction shadow.
+	Transactions *agenttx.Session
 }
+
+func (t *GlobTool) workspaceRoot() string { return workspaceRoot(t.Root, t.Transactions) }
 
 // NewGlobTool returns a glob tool rooted at root.
 func NewGlobTool(root string) *GlobTool {
@@ -139,14 +144,14 @@ func (t *GlobTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 
 	// The scan root: an explicit path narrows the walk, the pattern still
 	// matches relative to Root so results stay consistent.
-	scanRoot := t.Root
+	scanRoot := t.workspaceRoot()
 	if raw, ok := args["path"]; ok && raw != nil {
 		path, err := strArg(args, "path", "")
 		if err != nil {
 			return agent.ErrorResult("%v", err)
 		}
 		if strings.TrimSpace(path) != "" {
-			resolved, err := resolvePath(t.Root, path)
+			resolved, err := resolvePath(t.workspaceRoot(), path)
 			if err != nil {
 				return agent.ErrorResult("resolve path: %v", err)
 			}
@@ -171,13 +176,13 @@ func (t *GlobTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	scanCtx, cancel := context.WithTimeout(ctx.Ctx, timeout)
 	defer cancel()
 
-	ignorer := newIgnorer(t.Root, useGitignore)
+	ignorer := newIgnorer(t.workspaceRoot(), useGitignore)
 	if useGitignore {
 		// A requested path that the repository scope excludes is the silent
 		// empty result this tool must not produce. Name the rule and the
 		// override instead of scanning a tree that the rest of the tools call
 		// outside the workspace.
-		scopeRel := rel(t.Root, scanRoot)
+		scopeRel := rel(t.workspaceRoot(), scanRoot)
 		if scopeRel != "." && scopeRel != "" {
 			if excluded, reason := ignorer.exclusion(scopeRel, true); excluded {
 				return agent.Result{
@@ -300,7 +305,7 @@ func (t *GlobTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	details := map[string]any{
 		"matches":   len(matches),
 		"pattern":   pattern,
-		"path":      relativeToRoot(t.Root, scanRoot),
+		"path":      relativeToRoot(t.workspaceRoot(), scanRoot),
 		"timedOut":  timedOut,
 		"ignored":   exclusions.ignored,
 		"excluded":  exclusions.builtin,
@@ -349,7 +354,7 @@ func (t *GlobTool) scan(ctx context.Context, scanRoot, pattern string, hidden bo
 		default:
 		}
 
-		rel, relErr := filepath.Rel(t.Root, path)
+		rel, relErr := filepath.Rel(t.workspaceRoot(), path)
 		if relErr != nil {
 			return nil
 		}

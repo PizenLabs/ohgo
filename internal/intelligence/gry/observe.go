@@ -54,7 +54,7 @@ func (p *Provider) observation(project, generation, focus string) *observationBu
 		snapshot:      snapshot,
 		freshness:     evidence.FreshnessUnknown,
 		edgeFreshness: evidence.FreshnessUnknown,
-		scope:         evidence.Scope{Workspace: p.cfg.Root, Path: focus},
+		scope:         evidence.Scope{Workspace: p.root(), Path: focus},
 	}
 }
 
@@ -218,7 +218,7 @@ func (b *observationBuilder) finish() investigate.Observation {
 }
 
 func (p *Provider) query(ctx context.Context, name string, args []string) ([]byte, *failure) {
-	stdout, stderr, err := p.run(ctx, p.cfg, args)
+	stdout, stderr, err := p.run(ctx, p.cfgNow(), args)
 	if err != nil {
 		return nil, failureFromCommand(name, err, stderr)
 	}

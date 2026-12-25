@@ -9,6 +9,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/diff"
 	"github.com/PizenLabs/ohgo/internal/edit"
+	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 )
 
 // Mutation preview helpers used by the execution layer and the security gate.
@@ -75,6 +76,38 @@ func MutationPreviewForTool(toolName string, root string, args map[string]any) (
 	return agent.MutationPreview{}, false, nil
 }
 
+// stagedMutationResultFields maps a file-tool write to transaction evidence
+// when an active transaction shadow exists. A shadow write is staged, never a
+// host mutation; the session records the path so commit and verification see
+// the same candidate workspace.
+func stagedMutationResultFields(
+	session *agenttx.Session,
+	active agenttx.ActiveTransaction,
+	inTx bool,
+	shadowRoot, relPath string,
+	op agent.MutationOp,
+) (mutates bool, staged []agent.StagedChange, txID string, outcome agent.TransactionOutcome) {
+	if !inTx {
+		return true, nil, "", ""
+	}
+	opName := "modify"
+	switch op {
+	case agent.MutationCreate:
+		opName = "add"
+	case agent.MutationDelete:
+		opName = "delete"
+	}
+	if session != nil {
+		session.ObservePath(active.TxID, relPath, opName)
+	}
+	return false, []agent.StagedChange{{
+		Path:          relPath,
+		Op:            opName,
+		TransactionID: active.TxID,
+		ShadowRoot:    shadowRoot,
+	}}, active.TxID, agent.TransactionActive
+}
+
 // mutationPaths returns the canonical file a single-path mutation tool targets.
 // A malformed argument yields no path: Execute refuses the call before it can
 // change anything, so there is nothing for the dispatcher to serialize.
@@ -92,17 +125,17 @@ func mutationPaths(root string, args map[string]any) []string {
 
 // MutationPaths implements agent.MutationPathReporter.
 func (t *WriteTool) MutationPaths(args map[string]any) []string {
-	return mutationPaths(t.Root, args)
+	return mutationPaths(workspaceRoot(t.Root, t.Transactions), args)
 }
 
 // MutationPaths implements agent.MutationPathReporter.
 func (t *EditTool) MutationPaths(args map[string]any) []string {
-	return mutationPaths(t.Root, args)
+	return mutationPaths(workspaceRoot(t.Root, t.Transactions), args)
 }
 
 // MutationPaths implements agent.MutationPathReporter.
 func (t *DeleteTool) MutationPaths(args map[string]any) []string {
-	return mutationPaths(t.Root, args)
+	return mutationPaths(workspaceRoot(t.Root, t.Transactions), args)
 }
 
 // WriteTool preview.
@@ -118,7 +151,7 @@ func (t *WriteTool) MutationPreview(args map[string]any) (agent.MutationPreview,
 	if _, present := args["content"]; !present {
 		return agent.MutationPreview{}, true, fmt.Errorf("missing required argument %q", "content")
 	}
-	path, err := resolvePath(t.Root, raw)
+	path, err := resolvePath(workspaceRoot(t.Root, t.Transactions), raw)
 	if err != nil {
 		return agent.MutationPreview{}, true, err
 	}
@@ -160,7 +193,7 @@ func (t *EditTool) MutationPreview(args map[string]any) (agent.MutationPreview, 
 	if old == replacement {
 		return agent.MutationPreview{}, true, fmt.Errorf("old_string and new_string are identical")
 	}
-	path, err := resolvePath(t.Root, raw)
+	path, err := resolvePath(workspaceRoot(t.Root, t.Transactions), raw)
 	if err != nil {
 		return agent.MutationPreview{}, true, err
 	}
@@ -187,7 +220,7 @@ func (t *DeleteTool) MutationPreview(args map[string]any) (agent.MutationPreview
 	if err != nil {
 		return agent.MutationPreview{}, true, err
 	}
-	path, err := resolvePath(t.Root, raw)
+	path, err := resolvePath(workspaceRoot(t.Root, t.Transactions), raw)
 	if err != nil {
 		return agent.MutationPreview{}, true, err
 	}

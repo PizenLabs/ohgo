@@ -259,7 +259,11 @@ func renderFinished(id string, snap jobSnapshot) agent.Result {
 			// The process ran to a terminal state. A mutating command may
 			// have changed the workspace even when it then failed; a
 			// successful one certainly requires later verification.
-			Mutates: snap.mutates,
+			Mutates:            snap.mutates,
+			AffectedPaths:      snap.affectedPaths,
+			StagedChanges:      snap.stagedChanges,
+			TransactionID:      snap.transactionID,
+			TransactionOutcome: snap.transactionOutcome,
 			Details: map[string]any{
 				"job":      id,
 				"done":     true,
@@ -268,11 +272,19 @@ func renderFinished(id string, snap jobSnapshot) agent.Result {
 				"command":  snap.command,
 			},
 		}
+		if snap.transactionID != "" {
+			if details, ok := result.Details.(map[string]any); ok {
+				details["transaction_id"] = snap.transactionID
+			}
+		}
 		if !failed {
 			// Verification is the same Phase 4 evidence a foreground check
 			// produces: only a recognised, successful command counts, never a
 			// name or a bare zero exit.
 			if verification := VerificationForIn(snap.root, snap.command); verification != nil {
+				if snap.transactionOutcome == agent.TransactionActive {
+					verification.TransactionID = snap.transactionID
+				}
 				result.Verifies = true
 				result.Verification = verification
 			}

@@ -187,6 +187,9 @@ func assessProof(intent contract.IntentContract, turns []Turn, evidence completi
 // proofBehaviorVerified reports a successful check after the last observed
 // change, or a live runtime observation for an execution objective.
 func proofBehaviorVerified(evidence completionEvidence) bool {
+	if evidence.stagedUnverified > 0 {
+		return false
+	}
 	if evidence.runtimeObserved {
 		return true
 	}
@@ -204,6 +207,9 @@ func proofBehaviorVerified(evidence completionEvidence) bool {
 // proofVisualVerified reports a rendered-appearance observation after the last
 // observed change.
 func proofVisualVerified(evidence completionEvidence) bool {
+	if evidence.stagedUnverified > 0 {
+		return false
+	}
 	for _, record := range evidence.verifications {
 		if record.position < evidence.lastPotentialMutation {
 			continue

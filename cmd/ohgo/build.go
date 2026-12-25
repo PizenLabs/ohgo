@@ -16,6 +16,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/control/budget"
 	"github.com/PizenLabs/ohgo/internal/control/cognition"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
+	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 	"github.com/PizenLabs/ohgo/internal/execution/tools"
 	"github.com/PizenLabs/ohgo/internal/intelligence/ast"
 	gryintel "github.com/PizenLabs/ohgo/internal/intelligence/gry"
@@ -27,6 +28,21 @@ import (
 	"github.com/PizenLabs/ohgo/internal/provider/catalog"
 	"github.com/PizenLabs/ohgo/internal/state"
 )
+
+// workspaceRootProvider returns the workspace root every capability must
+// observe: the active transaction shadow when one is open, otherwise the host
+// root. It is the single seam the native tools and optional external services
+// share so a shadow never splits the candidate workspace.
+func workspaceRootProvider(session *agenttx.Session, fallback string) func() string {
+	return func() string {
+		if session != nil {
+			if active, ok := session.Active(); ok && active.ShadowRoot != "" {
+				return active.ShadowRoot
+			}
+		}
+		return fallback
+	}
+}
 
 // buildTools assembles the tool set for a session.
 //
@@ -49,7 +65,13 @@ func buildTools(opts options, registry *ai.Registry) []agent.Tool {
 	// The wait tool observes the bash tool's job table, so both are built
 	// from the same instance: two tables would let bash start jobs no wait
 	// call could ever see.
+	txSession := agenttx.NewSession(opts.root)
+	effectiveRoot := workspaceRootProvider(txSession, opts.root)
+	if opts.mcpRuntime != nil {
+		opts.mcpRuntime.setRootProvider(effectiveRoot)
+	}
 	bash := tools.NewBashTool(opts.root)
+	bash.Transactions = txSession
 	bash.SandboxIsolation = opts.settings.SandboxIsolation
 	if cfg := agentTxConfig(opts.root, opts.settings); cfg.Enabled {
 		bash.AgentTx = &cfg
@@ -109,6 +131,8 @@ func buildTools(opts options, registry *ai.Registry) []agent.Tool {
 	// Semantic intelligence is composed lazily: no language server starts at
 	// Ohgo startup, and a machine without gopls simply reports the provider as
 	// unavailable rather than pretending it looked.
+	gryProvider := gryintel.New(gryintel.FromEnv(opts.root))
+	gryProvider.SetRootProvider(effectiveRoot)
 	investigation := investigate.New(
 		&investigate.StructuralRouter{
 			// The native engine is the default and the fallback. The external
@@ -120,10 +144,10 @@ func buildTools(opts options, registry *ai.Registry) []agent.Tool {
 				Cache:  structuralCacheFor(structural),
 				Root:   opts.root,
 			},
-			External: gryintel.New(gryintel.FromEnv(opts.root)),
+			External: gryProvider,
 		},
 		&investigate.RetrievalProvider{Workspace: retrieve.Workspace(), Source: sourceFor(structural), Root: opts.root},
-		semanticProvider(opts.root, structural, nil),
+		semanticProviderWithRootProvider(opts.root, structural, nil, filepath.WalkDir, effectiveRoot),
 	)
 	toolSet := []agent.Tool{
 		tools.NewReadTool(opts.root),
@@ -155,7 +179,8 @@ func buildTools(opts options, registry *ai.Registry) []agent.Tool {
 		// could not produce a truthful chart is never advertised.
 		toolSet = append(toolSet, tools.NewRenderChartTool(newUsageChartProvider(opts.usage)))
 	}
-	toolSet = append(toolSet, externalTools(opts.settings, opts.root, opts.mcpRuntime)...)
+	toolSet = append(toolSet, externalTools(opts.settings, opts.root, opts.mcpRuntime, effectiveRoot)...)
+	attachWorkspaceTransactions(toolSet, txSession)
 
 	// The task tool is added last and gets a spawner that stands up a sibling
 	// with the same capabilities. It is omitted entirely for a read-only
@@ -165,6 +190,72 @@ func buildTools(opts options, registry *ai.Registry) []agent.Tool {
 		toolSet = append(toolSet, tools.NewTaskTool(spawner, 0, opts.maxDepth, buildSubagentPrompt(opts)))
 	}
 	return toolSet
+}
+
+// toolSetTransactionSession returns the shared optional transaction session
+// attached to the built tools, when any.
+func toolSetTransactionSession(toolSet []agent.Tool) *agenttx.Session {
+	for _, tool := range toolSet {
+		if bash, ok := tool.(*tools.BashTool); ok {
+			return bash.Transactions
+		}
+	}
+	return nil
+}
+
+// attachWorkspaceTransactions gives every workspace-reading or -mutating tool
+// the one shared optional transaction session. A tool that reads or writes
+// through the host root while a transaction shadow exists would split the
+// workspace across two candidate states.
+func attachWorkspaceTransactions(toolSet []agent.Tool, session *agenttx.Session) {
+	if session == nil {
+		return
+	}
+	for _, tool := range toolSet {
+		switch typed := tool.(type) {
+		case *tools.BashTool:
+			typed.Transactions = session
+		case *tools.ReadTool:
+			typed.Transactions = session
+		case *tools.WriteTool:
+			typed.Transactions = session
+		case *tools.EditTool:
+			typed.Transactions = session
+		case *tools.DeleteTool:
+			typed.Transactions = session
+		case *tools.GrepTool:
+			typed.Transactions = session
+		case *tools.GlobTool:
+			typed.Transactions = session
+		case *tools.LsTool:
+			typed.Transactions = session
+		case *tools.CheckTool:
+			typed.Transactions = session
+			if typed.Source != nil {
+				typed.Source.SetTransactions(session)
+			}
+		case *tools.SymbolsTool:
+			if typed.Source() != nil {
+				typed.Source().SetTransactions(session)
+			}
+		case *tools.GraphTool:
+			if typed.Source() != nil {
+				typed.Source().SetTransactions(session)
+			}
+		case *tools.RefsTool:
+			if typed.Source() != nil {
+				typed.Source().SetTransactions(session)
+			}
+		case *tools.StructureTool:
+			if typed.Source() != nil {
+				typed.Source().SetTransactions(session)
+			}
+		case *tools.RetrieveTool:
+			typed.SetTransactions(session)
+		case *tools.VerifyTool:
+			typed.Transactions = session
+		}
+	}
 }
 
 // buildSubagentPrompt renders the prompt a subagent is given.
@@ -195,6 +286,15 @@ func sourceFor(source *tools.StructuralSource) *astIndexSource {
 }
 
 type astIndexSource struct{ source *tools.StructuralSource }
+
+// WorkspaceRoot reports the effective workspace the source reads, so
+// investigation evidence names the transaction shadow when one is active.
+func (s *astIndexSource) WorkspaceRoot() string {
+	if s == nil || s.source == nil {
+		return ""
+	}
+	return s.source.EffectiveRoot()
+}
 
 func (s *astIndexSource) Inventory(ctx context.Context, query ast.InventoryQuery) (ast.Inventory, error) {
 	index, err := s.source.Index()
@@ -235,32 +335,59 @@ func semanticProvider(root string, source *tools.StructuralSource, lookPath look
 // semanticProviderWithWalk is semanticProvider with the workspace walk injected
 // so a test can prove composition does not scan the tree.
 func semanticProviderWithWalk(root string, source *tools.StructuralSource, lookPath lookPathFunc, walk projectWalkFunc) *investigate.SemanticProvider {
+	return semanticProviderWithRootProvider(root, source, lookPath, walk, nil)
+}
+
+// semanticProviderWithRootProvider allows the provider to follow an effective
+// workspace root that changes between semantic steps (an active transaction
+// shadow). Project roots are resolved per root and cached separately so a host
+// scan is never reused for staged bytes.
+func semanticProviderWithRootProvider(root string, source *tools.StructuralSource, lookPath lookPathFunc, walk projectWalkFunc, rootProvider func() string) *investigate.SemanticProvider {
 	commands := languageServerCommands(lookPath)
 	if len(commands) == 0 {
 		return &investigate.SemanticProvider{}
 	}
-	// Start is called per semantic step. Resolving the roots once and reusing
-	// them keeps a multi-step investigation from rescanning the tree.
 	var (
-		once  sync.Once
-		specs []semantic.Spec
+		mu    sync.Mutex
+		cache = map[string][]semantic.Spec{}
 	)
 	resolve := func() []semantic.Spec {
-		once.Do(func() {
-			specs = resolveProjectRoots(root, commands, walk)
-		})
+		current := root
+		if rootProvider != nil {
+			if effective := strings.TrimSpace(rootProvider()); effective != "" {
+				current = effective
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if specs, ok := cache[current]; ok {
+			return specs
+		}
+		specs := resolveProjectRoots(current, commands, walk)
+		cache[current] = specs
 		return specs
 	}
 	return &investigate.SemanticProvider{
-		Root: root,
+		Root:         root,
+		RootProvider: rootProvider,
 		// A symbol-only request has no path to derive a language from. The
 		// workspace's dominant supported language is the deterministic
 		// fallback; it is computed lazily so startup pays nothing.
 		DefaultLanguage: func() string { return dominantLanguage(source) },
 		SnapshotID:      func() string { return structuralSnapshotID(source) },
 		Start: func(context.Context) (*semantic.Manager, error) {
+			current := root
+			if rootProvider != nil {
+				if effective := strings.TrimSpace(rootProvider()); effective != "" {
+					current = effective
+				}
+			}
 			resolved := resolve()
-			return semantic.NewManager(root, resolved, len(resolved)), nil
+			manager := semantic.NewManager(current, resolved, len(resolved))
+			if rootProvider != nil {
+				manager.SetRootProvider(rootProvider)
+			}
+			return manager, nil
 		},
 	}
 }
@@ -479,6 +606,14 @@ func buildLoop(opts options, registry *ai.Registry, out io.Writer, store *sessio
 	}
 
 	toolSet := buildTools(opts, registry)
+	if session := toolSetTransactionSession(toolSet); session != nil && opts.security != nil {
+		opts.security.SetPreviewRoot(func() string {
+			if active, ok := session.Active(); ok && active.ShadowRoot != "" {
+				return active.ShadowRoot
+			}
+			return ""
+		})
+	}
 	if len(opts.benchmarkTools) > 0 {
 		filtered := toolSet[:0]
 		for _, tool := range toolSet {

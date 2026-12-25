@@ -23,6 +23,7 @@ import (
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
+	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 	"github.com/PizenLabs/ohgo/internal/execution/sandbox"
 )
 
@@ -65,6 +66,22 @@ type VerifyTool struct {
 	// browser through the DevTools protocol. Tests substitute it to assert the
 	// measurement contract without launching a browser.
 	GeometryProbe func(ctx context.Context, rawURL string, viewport verifyViewport, selectors []string, motion *verifyMotionSpec, timeout time.Duration) (verifyGeometryProbeResult, error)
+	// Transactions is the optional active workspace transaction shared by the
+	// execution tools. While it holds a shadow, verification runs against
+	// those staged bytes and the evidence is bound to the transaction id.
+	Transactions *agenttx.Session
+}
+
+// workspace reports the root this verification call observes and, when an
+// active transaction shadow is present, its identity.
+func (t *VerifyTool) workspace() (root, txID string) {
+	root = t.Root
+	if t != nil && t.Transactions != nil {
+		if active, ok := t.Transactions.Active(); ok {
+			return active.ShadowRoot, active.TxID
+		}
+	}
+	return root, ""
 }
 
 // NewVerifyTool returns the verification capability for one workspace.
@@ -238,7 +255,11 @@ func (t *VerifyTool) VerificationSignature(args map[string]any) (string, bool) {
 	if t == nil {
 		return "", false
 	}
-	return agent.CallSignature(t.Name(), args), true
+	signature := agent.CallSignature(t.Name(), args)
+	if _, txID := t.workspace(); txID != "" {
+		signature += "|tx:" + txID
+	}
+	return signature, true
 }
 
 // verifyCheckCommands returns the command checks in a verify plan. Service
@@ -435,10 +456,14 @@ func (t *VerifyTool) execute(ctx agent.Context, args map[string]any) agent.Resul
 		}
 	}
 	started := t.now()
+	_, txID := t.workspace()
 	details := map[string]any{
 		"verification": map[string]any{
 			"status": "STARTING",
 		},
+	}
+	if txID != "" {
+		details["transaction_id"] = txID
 	}
 	var service *verifyService
 	if plan.Service != nil {
@@ -506,16 +531,20 @@ func (t *VerifyTool) execute(ctx agent.Context, args map[string]any) agent.Resul
 	if verification != nil {
 		verification.CandidateID = plan.Candidate
 		verification.Reference = plan.Reference
+		if txID != "" {
+			verification.TransactionID = txID
+		}
 	}
 
 	base := agent.Result{
-		Text:         text,
-		Details:      details,
-		Executes:     service != nil || anyCommandCheck(results),
-		Finished:     true,
-		Verifies:     verdict.Status == "PASS" && anyCheckAsserts(results),
-		Verification: verification,
-		Mutates:      anyCheckMutated(results),
+		Text:          text,
+		Details:       details,
+		Executes:      service != nil || anyCommandCheck(results),
+		Finished:      true,
+		Verifies:      verdict.Status == "PASS" && anyCheckAsserts(results),
+		Verification:  verification,
+		Mutates:       anyCheckMutated(results) && txID == "",
+		TransactionID: txID,
 	}
 	if service != nil && verdict.Status == "PASS" && anyCheckAsserts(results) {
 		// A passing plan with a service is the observation a runtime objective
@@ -565,6 +594,7 @@ type verifyStartError struct {
 }
 
 func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*verifyService, *verifyStartError) {
+	root, txID := t.workspace()
 	dir, err := t.resolveDir(plan.Dir)
 	if err != nil {
 		return nil, &verifyStartError{text: "invalid service directory: " + err.Error(), details: map[string]any{"state": string(verifyFailed)}}
@@ -572,7 +602,9 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 	// A service command is arbitrary shell text supplied by the model. It
 	// crosses the same workspace boundary as a bash call: a relative path is
 	// resolved in the service directory, and a target outside the workspace is
-	// refused before the process exists.
+	// refused before the process exists. Authorization is checked against the
+	// host workspace root even when the process runs in a transaction shadow;
+	// absolute workspace references are then rebased into that shadow.
 	if target, outside := OutsideWorkspaceMutation(plan.Command, t.Root); outside {
 		return nil, &verifyStartError{
 			text:    fmt.Sprintf("service refused: %q is outside the workspace and outside the temporary execution area", target),
@@ -585,6 +617,12 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 			details: map[string]any{"state": string(verifyFailed), "command": plan.Command},
 		}
 	}
+	serviceCommand := plan.Command
+	if txID != "" {
+		if rebased, _, changed := agenttx.RebaseWorkspaceCommand(plan.Command, t.Root, t.Root, root); changed {
+			serviceCommand = rebased
+		}
+	}
 	// A declared service owns its readiness endpoint. Record whether
 	// something already accepts connections there before the service starts.
 	// If it does, readiness and every check would observe that process instead
@@ -595,9 +633,9 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 	endpoint := readinessEndpoint(plan.Readiness)
 	endpointPreexisting := endpoint != "" && probeTCP(ctx.Ctx, endpoint) == nil
 	cmd, err := sandbox.Command(ctx.Ctx, sandbox.Spec{
-		Argv:     []string{"sh", "-c", plan.Command},
+		Argv:     []string{"sh", "-c", serviceCommand},
 		Dir:      dir,
-		Root:     t.Root,
+		Root:     root,
 		ReadOnly: ctx.ReadOnly,
 	})
 	if err != nil {
@@ -792,16 +830,23 @@ func serviceAdvertisesEndpoint(output, endpoint string) bool {
 }
 
 func (t *VerifyTool) resolveDir(raw string) (string, error) {
+	root, txID := t.workspace()
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return t.Root, nil
+		return root, nil
+	}
+	if txID != "" && filepath.IsAbs(raw) {
+		if rel, err := filepath.Rel(t.Root, raw); err == nil &&
+			rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			raw = rel
+		}
 	}
 	// A model may name the workspace by its absolute path. The boundary is
 	// containment, not spelling: resolvePath accepts any spelling that stays
 	// inside the root and rejects anything that escapes it. Refusing the
 	// absolute form before resolution cost a turn and taught the model nothing
 	// about the project.
-	path, err := resolvePath(t.Root, raw)
+	path, err := resolvePath(root, raw)
 	if err != nil {
 		return "", err
 	}
@@ -1276,6 +1321,7 @@ func (t *VerifyTool) runChecks(ctx agent.Context, plan verifyPlan, service *veri
 		for index := range plan.Checks {
 			run(index)
 		}
+		stampCheckTransactionIdentity(results, t)
 		return results
 	}
 	sem := make(chan struct{}, MaxVerifyConcurrency)
@@ -1300,7 +1346,22 @@ func (t *VerifyTool) runChecks(ctx agent.Context, plan verifyPlan, service *veri
 		}()
 	}
 	wg.Wait()
+	stampCheckTransactionIdentity(results, t)
 	return results
+}
+
+// stampCheckTransactionIdentity binds every produced check evidence to the
+// transaction shadow the verification observed. Empty on the host path.
+func stampCheckTransactionIdentity(results []verifyCheckResult, t *VerifyTool) {
+	_, txID := t.workspace()
+	if txID == "" {
+		return
+	}
+	for index := range results {
+		if results[index].Verification != nil {
+			results[index].Verification.TransactionID = txID
+		}
+	}
 }
 
 func expandVerifyURL(raw, baseURL, port string) string {
@@ -1501,7 +1562,14 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 			return result
 		}
 		result.Target = check.Command
-		bash := NewBashTool(t.Root)
+		root, txID := t.workspace()
+		commandForRun := check.Command
+		if txID != "" {
+			if rebased, _, changed := agenttx.RebaseWorkspaceCommand(check.Command, t.Root, t.Root, root); changed {
+				commandForRun = rebased
+			}
+		}
+		bash := NewBashTool(root)
 		outcome := bash.Execute(agent.Context{
 			Ctx:      ctx.Ctx,
 			ToolName: "verify",
@@ -1509,14 +1577,16 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 			Budget:   ctx.Budget,
 			Deadline: ctx.Deadline,
 		}, map[string]any{
-			"command": check.Command,
+			"command": commandForRun,
 			"timeout": float64(timeout.Milliseconds()),
 		})
 		result.Duration = time.Since(started)
 		result.ExitCode = verificationExitCode(outcome)
 		result.Output = outcome.Text
-		result.Mutated = outcome.Mutates
-		result.Verification = VerificationForIn(t.Root, check.Command)
+		// A command inside the transaction shadow changes staged bytes, not
+		// the host workspace.
+		result.Mutated = outcome.Mutates && txID == ""
+		result.Verification = VerificationForIn(root, commandForRun)
 		if result.Verification == nil {
 			result.Verification = &agent.VerificationEvidence{
 				Command: check.Command,
@@ -1527,6 +1597,7 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 		if result.Verification.Target.Empty() {
 			result.Verification.Target = verifyCommandTarget(check.Command)
 		}
+		result.Verification.TransactionID = txID
 		if outcome.IsError {
 			result.Status = "FAIL"
 			result.FailureClass = outcome.FailureClass

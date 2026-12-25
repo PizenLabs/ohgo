@@ -82,6 +82,27 @@ func invalidInvocationAcquiredNoEvidence(result Result) bool {
 		!result.Executes && !result.Finished
 }
 
+// TransactionOutcome is the lifecycle transition a tool outcome produced in
+// an optional workspace transaction.
+type TransactionOutcome string
+
+// Transaction lifecycle outcomes.
+const (
+	// TransactionActive means an active transaction holds the outcome's staged
+	// changes (or the call ran inside the active transaction without applying
+	// it).
+	TransactionActive TransactionOutcome = "active"
+	// TransactionApplied means the transaction's staged changes were committed
+	// to the host workspace; the outcome is a host mutation.
+	TransactionApplied TransactionOutcome = "applied"
+	// TransactionDiscarded means the transaction was aborted or its changes
+	// were discarded without reaching the host.
+	TransactionDiscarded TransactionOutcome = "discarded"
+	// TransactionConflict means a commit was refused because host bytes
+	// changed concurrently; the transaction remains active.
+	TransactionConflict TransactionOutcome = "conflict"
+)
+
 // StagedChange is one file change held in an unapplied transaction shadow.
 //
 // It is runtime evidence from a transaction receipt, not a host mutation:
@@ -130,6 +151,15 @@ type Result struct {
 	// host workspace was not changed. Completion uses them to verify the
 	// staged result without silently applying it.
 	StagedChanges []StagedChange `json:"staged_changes,omitempty"`
+	// TransactionID names the transaction this outcome acted on: the active
+	// transaction holding StagedChanges, the transaction whose commit applied
+	// changes, or the transaction an abort discarded.
+	TransactionID string `json:"transaction_id,omitempty"`
+	// TransactionOutcome is the structured lifecycle transition this outcome
+	// produced. Empty means the call did not participate in a transaction.
+	// It is evidence, not model prose: completion uses it to retire staged
+	// changes on commit/abort and to require host verification after commit.
+	TransactionOutcome TransactionOutcome `json:"transaction_outcome,omitempty"`
 	// Executes reports that the tool started an arbitrary process. Such a
 	// process may have changed the workspace even when the runtime cannot prove
 	// it, so a mutation objective treats a successful execution as requiring a
@@ -361,6 +391,14 @@ type MutationPathReporter interface {
 	// MutationPaths returns the deduplicated canonical paths the invocation
 	// may change.
 	MutationPaths(args map[string]any) []string
+}
+
+// RunStateResetter is implemented by a tool that caches workspace state for
+// one run. The loop calls ResetRunState at the start of each Run so a new
+// prompt never inherits obsolete transaction shadows or staged assumptions
+// from an earlier prompt.
+type RunStateResetter interface {
+	ResetRunState()
 }
 
 // Tool is one capability the model can invoke.

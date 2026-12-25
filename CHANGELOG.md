@@ -29,6 +29,28 @@ immutable.
 
 ### Fixed
 
+- Optional external services now follow an active transaction shadow:
+  language-server managers restart and rediscover project roots when the
+  workspace root changes, MCP stdio servers use the effective root and reset
+  clients/caches on a root transition, and GRY structural/lifecycle adapters
+  use root-keyed project, binary, memo, command-directory, and evidence state.
+  Returning to the host root restores host-rooted services.
+- An active `agentTx` transaction is now one coherent candidate workspace:
+  later shell commands continue in the same shadow, and read/edit/delete/search
+  tools plus `check`, `verify`, retrieval, symbols, graph, refs, and structure
+  observe the staged bytes. `check` discovers manifests and scopes from the
+  shadow snapshot. `tx commit`/`abort` and `tx status`/`diff`/`receipt` run
+  against host `.agent-tx` state instead of failing inside a nested shadow;
+  absolute workspace paths are rebased into the shadow.
+- Transaction verification is a real lifecycle: a check bound to the shadow
+  satisfies staged work, a later staged edit invalidates that check, a commit
+  requires host verification after applying, and an abort retires the staged
+  change from completion and durable evidence instead of leaving a permanent
+  "not verified inside the transaction" veto. Child receipt exit codes 2/3/4
+  are no longer mistaken for policy blocks, commit conflicts, or supervisor
+  timeouts.
+- The active-transaction pointer resets at each new run so a new prompt does
+  not inherit an obsolete transaction shadow.
 - The live browser footer row no longer outlives its session: `browser_live`
   now retires a session when the browser exits, the idle TTL lapses, or the
   target dev server stops accepting connections, so `BROWSER ● LIVE host:port`

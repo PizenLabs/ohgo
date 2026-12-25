@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -55,9 +54,35 @@ type BashTool struct {
 	// enabled. The tx receipt is authoritative for exit status, output logs
 	// and changed files; nil preserves the direct shell path.
 	AgentTx *agenttx.Config
+	// Transactions tracks the active transaction shared with check, verify,
+	// and the file tools so later calls observe one candidate workspace.
+	// Nil lazily creates a session bound to Root.
+	Transactions *agenttx.Session
+	txMu         sync.Mutex
 	// jobs is the background job table. It is created with the tool and
 	// shared with the wait tool, so both observe the same jobs.
 	jobs *BackgroundJobs
+}
+
+// ResetRunState forgets the previous run's active transaction pointer so a new
+// prompt starts from the host workspace instead of silently continuing an
+// obsolete shadow. The transaction remains on disk for explicit recovery by id.
+func (t *BashTool) ResetRunState() {
+	if t != nil && t.Transactions != nil {
+		t.Transactions.Clear()
+	}
+}
+
+func (t *BashTool) txSession() *agenttx.Session {
+	if t == nil {
+		return nil
+	}
+	t.txMu.Lock()
+	defer t.txMu.Unlock()
+	if t.Transactions == nil {
+		t.Transactions = agenttx.NewSession(t.Root)
+	}
+	return t.Transactions
 }
 
 func (t *BashTool) useAgentTx() bool {
@@ -427,9 +452,29 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		txCommitted    bool
 		txStatus       string
 		stagedChanges  []agent.StagedChange
+		txActiveID     string
+		txShadowRoot   string
 	)
 
 	if useTx {
+		if control, ok := parseTxControlCommand(command); ok {
+			return t.executeTxControl(ctx, control, command, dir, timeout, runCtx, baseEnv, mutates, mutationAttempt, affectedPaths)
+		}
+		session := t.txSession()
+		if !ctx.ReadOnly {
+			if active, ok := session.Active(); ok {
+				status, statusErr := agenttx.Status(runCtx, *t.AgentTx, t.Root, active.TxID)
+				if statusErr == nil && status == "active" {
+					txActiveID = active.TxID
+					txShadowRoot = active.ShadowRoot
+				} else {
+					// An externally applied, aborted, or unreadable cached id
+					// is no longer the active workspace; fall back to a fresh
+					// transaction rather than executing into a closed shadow.
+					session.Clear()
+				}
+			}
+		}
 		spec := agenttx.Spec{
 			Root:     t.Root,
 			Dir:      dir,
@@ -438,7 +483,13 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			Timeout:  timeout,
 			ReadOnly: ctx.ReadOnly,
 		}
-		result, runErr := agenttx.Run(runCtx, *t.AgentTx, spec)
+		var result agenttx.Result
+		var runErr error
+		if txActiveID != "" {
+			result, runErr = agenttx.Exec(runCtx, *t.AgentTx, txActiveID, spec)
+		} else {
+			result, runErr = agenttx.Run(runCtx, *t.AgentTx, spec)
+		}
 		elapsed = result.Duration
 		if runErr != nil {
 			switch {
@@ -486,11 +537,25 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			return map[string]any{"command": command, "agent_tx": txDetails}
 		}
 		txChanged = receipt.ChangedFiles
-		if txStatus == "active" && !ctx.ReadOnly && len(txChanged) > 0 {
-			shadowRoot := filepath.Join(t.Root, ".agent-tx", receipt.TxID, "shadow")
-			if absRoot, absErr := filepath.Abs(shadowRoot); absErr == nil {
-				shadowRoot = absRoot
+		shadowRoot := txShadowRoot
+		if shadowRoot == "" {
+			shadowRoot = agenttx.ShadowRootFor(t.Root, receipt.TxID)
+		}
+		switch txStatus {
+		case "active":
+			if txActiveID != "" {
+				session.ObserveChanges(receipt.TxID, receipt.ChangedFiles)
+			} else if !ctx.ReadOnly && !t.AgentTx.AutoApply && len(receipt.ChangedFiles) > 0 {
+				session.SetActive(receipt.TxID, shadowRoot, receipt.ChangedFiles)
 			}
+		case "committed":
+			session.Clear()
+		case "conflict":
+			if !ctx.ReadOnly {
+				session.SetActive(receipt.TxID, shadowRoot, receipt.ChangedFiles)
+			}
+		}
+		if (txStatus == "active" || txStatus == "conflict") && !ctx.ReadOnly && len(txChanged) > 0 {
 			for _, change := range txChanged {
 				if change.Path == "" {
 					continue
@@ -503,19 +568,32 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 				})
 			}
 		}
-		if receipt.TimedOut || result.CliExitCode == agenttx.ExitTimeout {
+		if txActiveID != "" {
+			// A command run inside an existing transaction keeps that
+			// transaction active even when the child exits non-zero; its
+			// staged bytes remain the repair starting point.
+			txShadowRoot = shadowRoot
+		} else if txStatus == "active" || txStatus == "conflict" {
+			txShadowRoot = shadowRoot
+		}
+		if receipt.TimedOut || txStatus == "timeout" {
 			r := timeoutResult(txWrapped())
 			r.Mutates = false
+			r.StagedChanges = stagedChanges
+			r.TransactionID = receipt.TxID
+			if txStatus == "timeout" || txActiveID != "" {
+				r.TransactionOutcome = agent.TransactionActive
+			}
 			return r
 		}
-		if receipt.Decision == "blocked" || result.CliExitCode == agenttx.ExitBlocked {
+		if receipt.Decision == "blocked" || txStatus == "blocked" {
 			return agent.Result{
 				Text:    fmt.Sprintf("command blocked by agent-tx policy (tier %s): %s", receipt.RiskTier, command),
 				IsError: true, Refused: true, FailureClass: agent.ToolFailureAuthorization,
 				Executes: false, Finished: true, Details: txWrapped(),
 			}
 		}
-		if result.CliExitCode == agenttx.ExitConflict || result.Status == "conflict" {
+		if txStatus == "conflict" {
 			conflictText := ""
 			if len(result.Conflicts) > 0 {
 				conflictText = " on: " + strings.Join(result.Conflicts, ", ")
@@ -528,7 +606,11 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 					conflictText, receipt.TxID, receipt.TxID, receipt.TxID, command),
 				IsError: true, Mutates: false, MutationAttempt: mutationAttempt,
 				Executes: true, Finished: true,
-				FailureClass: agent.ToolFailureRuntime, Details: txWrapped(),
+				FailureClass:       agent.ToolFailureRuntime,
+				Details:            txWrapped(),
+				TransactionID:      receipt.TxID,
+				StagedChanges:      stagedChanges,
+				TransactionOutcome: agent.TransactionConflict,
 			}
 		}
 		stdout = string(result.Stdout)
@@ -644,28 +726,50 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		text += fmt.Sprintf("\n\n[output truncated at %d bytes]", BashMaxOutput)
 	}
 	text += fmt.Sprintf("\n\n[exit code %d, %s]", exitCode, elapsed.Round(time.Millisecond))
+	txResultID := ""
+	txResultOutcome := agent.TransactionOutcome("")
 	if txDetails != nil {
 		summary := changePaths(txChanged)
 		txID, _ := txDetails["tx_id"].(string)
+		txResultID = txID
 		switch txStatus {
 		case "active":
-			text += fmt.Sprintf(
-				"\n\n[agent-tx] changes held in transaction %s (not applied to host): %s. "+
-					"Apply with `tx commit %s` or discard with `tx abort %s`.",
-				txID, strings.Join(summary, ", "), txID, txID)
+			txResultOutcome = agent.TransactionActive
+			if len(summary) > 0 {
+				text += fmt.Sprintf(
+					"\n\n[agent-tx] changes held in transaction %s (not applied to host): %s. "+
+						"Apply with `tx commit %s` or discard with `tx abort %s`.",
+					txID, strings.Join(summary, ", "), txID, txID)
+			}
+		case "committed":
+			txResultOutcome = agent.TransactionApplied
+			if len(summary) > 0 {
+				text += fmt.Sprintf(
+					"\n\n[agent-tx] transaction %s applied to host: %s",
+					txID, strings.Join(summary, ", "))
+			}
 		case "aborted":
+			txResultOutcome = agent.TransactionDiscarded
 			if len(summary) > 0 {
 				text += fmt.Sprintf(
 					"\n\n[agent-tx] transaction %s aborted after failure; shadow changes discarded: %s",
 					txID, strings.Join(summary, ", "))
 			}
 		case "ephemeral":
+			txResultOutcome = agent.TransactionDiscarded
 			if len(summary) > 0 {
 				text += fmt.Sprintf(
 					"\n\n[agent-tx] ephemeral run discarded shadow changes: %s",
 					strings.Join(summary, ", "))
 			}
+		case "conflict":
+			txResultOutcome = agent.TransactionConflict
 		}
+	}
+
+	verifyRoot := t.Root
+	if txShadowRoot != "" {
+		verifyRoot = txShadowRoot
 	}
 
 	details := map[string]any{
@@ -701,7 +805,13 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			text += "\n\n[skipped_precondition] " + boundPrecondition(precondition) +
 				" — a generated build artifact is absent; this is a workspace precondition, not a failing source test."
 		}
-		text += shellRewriteHint(mutationAttempt, exitCode)
+		if len(stagedChanges) > 0 {
+			text += fmt.Sprintf(
+				"\n\n[transaction hint] staged changes remain in transaction %s: %s. Repair them, inspect with `tx diff %s`, or discard with `tx abort %s`.",
+				txResultID, changePaths(txChanged), txResultID, txResultID)
+		} else {
+			text += shellRewriteHint(mutationAttempt, exitCode)
+		}
 		if haveDelegatedResult {
 			details["delegated_result"] = delegatedResult
 		}
@@ -711,14 +821,17 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			// absence, not a broken capability. The exit status can be non-zero
 			// (git exits 128 on an unborn branch) while the observation itself
 			// is sound.
-			IsError:         true,
-			ObservedAbsence: absence || len(gitAbsent) > 0,
-			Mutates:         mutates,
-			MutationAttempt: mutationAttempt,
-			AffectedPaths:   affectedPaths,
-			Executes:        true,
-			Finished:        true,
-			Details:         details,
+			IsError:            true,
+			ObservedAbsence:    absence || len(gitAbsent) > 0,
+			Mutates:            mutates,
+			MutationAttempt:    mutationAttempt,
+			AffectedPaths:      affectedPaths,
+			StagedChanges:      stagedChanges,
+			TransactionID:      txResultID,
+			TransactionOutcome: txResultOutcome,
+			Executes:           true,
+			Finished:           true,
+			Details:            details,
 		}
 		switch {
 		case absence || len(gitAbsent) > 0:
@@ -730,14 +843,17 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			// diagnosis of the source, so it must not enter the diagnosis or
 			// verification-failure ledger.
 			result.FailureClass = agent.ToolFailureCommand
-		case VerificationForIn(t.Root, command) != nil:
+		case VerificationForIn(verifyRoot, command) != nil:
 			// A recognised check that exits non-zero contradicts the final
 			// state it was meant to prove, so it stays a hard failure that
 			// requires a fix and a later successful check. The same evidence
 			// is a diagnosis: it names the command target that failed, so a
 			// later pass on that command is a recovery of the same object.
 			result.FailureClass = agent.ToolFailureVerification
-			result.Diagnosis = VerificationForIn(t.Root, command)
+			result.Diagnosis = VerificationForIn(verifyRoot, command)
+			if result.Diagnosis != nil && txResultOutcome == agent.TransactionActive {
+				result.Diagnosis.TransactionID = txResultID
+			}
 		default:
 			// The command ran to completion and returned a non-zero status.
 			// That is the command's own result, not a broken capability: the
@@ -749,21 +865,26 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		}
 		return result
 	}
-	verification := VerificationForIn(t.Root, command)
+	verification := VerificationForIn(verifyRoot, command)
+	if verification != nil && txResultOutcome == agent.TransactionActive {
+		verification.TransactionID = txResultID
+	}
 	if haveDelegatedResult {
 		details["delegated_result"] = delegatedResult
 	}
 	return agent.Result{
-		Text:            text,
-		Mutates:         mutates,
-		MutationAttempt: mutationAttempt,
-		AffectedPaths:   affectedPaths,
-		StagedChanges:   stagedChanges,
-		Executes:        true,
-		Finished:        true,
-		Verifies:        verification != nil,
-		Verification:    verification,
-		Details:         details,
+		Text:               text,
+		Mutates:            mutates,
+		MutationAttempt:    mutationAttempt,
+		AffectedPaths:      affectedPaths,
+		StagedChanges:      stagedChanges,
+		TransactionID:      txResultID,
+		TransactionOutcome: txResultOutcome,
+		Executes:           true,
+		Finished:           true,
+		Verifies:           verification != nil,
+		Verification:       verification,
+		Details:            details,
 	}
 }
 
@@ -834,9 +955,18 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 	if readOnly || (useTx && !t.AgentTx.AutoApply) {
 		hostMutates = false
 	}
+	session := t.txSession()
+	activeTx, hasActiveTx := agenttx.ActiveTransaction{}, false
+	if useTx && !readOnly {
+		activeTx, hasActiveTx = session.Active()
+	}
+	verifyRoot := t.Root
+	if hasActiveTx && activeTx.ShadowRoot != "" {
+		verifyRoot = activeTx.ShadowRoot
+	}
 
 	jobs := t.Jobs()
-	id, err := jobs.reserve(command, hostMutates, t.Root)
+	id, err := jobs.reserve(command, hostMutates, verifyRoot)
 	if err != nil {
 		return agent.ErrorResult("%v", err)
 	}
@@ -871,11 +1001,18 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 		}
 		go func() {
 			defer cancel()
-			result, runErr := agenttx.Run(jobCtx, cfg, spec)
+			var result agenttx.Result
+			var runErr error
+			if hasActiveTx {
+				result, runErr = agenttx.Exec(jobCtx, cfg, activeTx.TxID, spec)
+			} else {
+				result, runErr = agenttx.Run(jobCtx, cfg, spec)
+			}
 			if runErr != nil {
 				if jobCtx.Err() == nil {
 					jobs.append(id, []byte(fmt.Sprintf("agent-tx: %v\n", runErr)))
 				}
+				jobs.recordTransaction(id, "", "", nil, nil, false)
 				jobs.finish(id, -1, false)
 				return
 			}
@@ -885,45 +1022,79 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 			if len(result.Stderr) > 0 {
 				jobs.append(id, result.Stderr)
 			}
-			summary := strings.Join(changePaths(result.Receipt.ChangedFiles), ", ")
-			if result.Receipt.Decision == "blocked" || result.CliExitCode == agenttx.ExitBlocked {
+			receipt := result.Receipt
+			summary := strings.Join(changePaths(receipt.ChangedFiles), ", ")
+			shadowRoot := agenttx.ShadowRootFor(t.Root, receipt.TxID)
+			if hasActiveTx && activeTx.ShadowRoot != "" {
+				shadowRoot = activeTx.ShadowRoot
+			}
+			if result.Receipt.Decision == "blocked" || result.Status == "blocked" {
 				jobs.append(id, []byte("agent-tx: command blocked by policy\n"))
+				jobs.recordTransaction(id, "", "", nil, nil, false)
 				jobs.finish(id, agenttx.ExitBlocked, false)
 				return
 			}
-			if result.CliExitCode == agenttx.ExitConflict || result.Status == "conflict" {
+			txOutcome := agent.TransactionOutcome("")
+			hostMutated := false
+			var stagedChanges []agent.StagedChange
+			var affectedPaths []string
+			switch result.Status {
+			case "conflict":
+				txOutcome = agent.TransactionConflict
 				paths := ""
 				if len(result.Conflicts) > 0 {
 					paths = " on: " + strings.Join(result.Conflicts, ", ")
 				}
 				jobs.append(id, []byte(fmt.Sprintf(
 					"agent-tx: concurrent host changes prevented commit%s; host preserved, transaction %s left active\n",
-					paths, result.Receipt.TxID)))
+					paths, receipt.TxID)))
+				if !readOnly && len(receipt.ChangedFiles) > 0 {
+					session.SetActive(receipt.TxID, shadowRoot, receipt.ChangedFiles)
+					stagedChanges = stagedChangesFor(receipt.TxID, shadowRoot, receipt.ChangedFiles)
+				}
+				jobs.recordTransaction(id, receipt.TxID, txOutcome, stagedChanges, nil, false)
 				jobs.finish(id, agenttx.ExitConflict, false)
 				return
-			}
-			switch result.Status {
 			case "active":
+				txOutcome = agent.TransactionActive
+				if !readOnly && len(receipt.ChangedFiles) > 0 {
+					if hasActiveTx && activeTx.TxID == receipt.TxID {
+						session.ObserveChanges(receipt.TxID, receipt.ChangedFiles)
+					} else if !cfg.AutoApply {
+						session.SetActive(receipt.TxID, shadowRoot, receipt.ChangedFiles)
+					}
+					stagedChanges = stagedChangesFor(receipt.TxID, shadowRoot, receipt.ChangedFiles)
+				}
 				jobs.append(id, []byte(fmt.Sprintf(
 					"[agent-tx] changes held in transaction %s (not applied to host): %s; run `tx commit %s` to apply\n",
-					result.Receipt.TxID, summary, result.Receipt.TxID)))
+					receipt.TxID, summary, receipt.TxID)))
+			case "committed":
+				txOutcome = agent.TransactionApplied
+				hostMutated = true
+				affectedPaths = rawChangePaths(receipt.ChangedFiles)
+				jobs.append(id, []byte(fmt.Sprintf(
+					"[agent-tx] transaction %s applied to host: %s\n",
+					receipt.TxID, strings.Join(affectedPaths, ", "))))
 			case "aborted":
+				txOutcome = agent.TransactionDiscarded
 				if summary != "" {
 					jobs.append(id, []byte(fmt.Sprintf(
 						"[agent-tx] transaction %s aborted after failure; shadow changes discarded: %s\n",
-						result.Receipt.TxID, summary)))
+						receipt.TxID, summary)))
 				}
 			case "ephemeral":
+				txOutcome = agent.TransactionDiscarded
 				if summary != "" {
 					jobs.append(id, []byte(fmt.Sprintf(
 						"[agent-tx] ephemeral run discarded shadow changes: %s\n", summary)))
 				}
 			}
-			exitCode := result.Receipt.ExitCode
+			exitCode := receipt.ExitCode
 			if exitCode < 0 {
 				exitCode = result.CliExitCode
 			}
-			jobs.finish(id, exitCode, result.Receipt.TimedOut)
+			jobs.recordTransaction(id, receipt.TxID, txOutcome, stagedChanges, affectedPaths, hostMutated)
+			jobs.finish(id, exitCode, receipt.TimedOut)
 		}()
 		return agent.Result{
 			Text: fmt.Sprintf("$ %s\n\n[background job %s started under agent-tx — killed after %s if still running; use wait to collect output]",
@@ -1123,6 +1294,37 @@ func changePaths(changes []agenttx.FileChange) []string {
 			op = "modify"
 		}
 		out = append(out, op+" "+change.Path)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// stagedChangesFor converts receipt changes into staged transition evidence
+// bound to one transaction shadow.
+func stagedChangesFor(txID, shadowRoot string, changes []agenttx.FileChange) []agent.StagedChange {
+	out := make([]agent.StagedChange, 0, len(changes))
+	for _, change := range changes {
+		if change.Path == "" {
+			continue
+		}
+		out = append(out, agent.StagedChange{
+			Path: change.Path, Op: change.Op,
+			TransactionID: txID, ShadowRoot: shadowRoot,
+		})
+	}
+	return out
+}
+
+// rawChangePaths returns the repository-relative paths a receipt changed.
+func rawChangePaths(changes []agenttx.FileChange) []string {
+	out := make([]string, 0, len(changes))
+	seen := make(map[string]bool, len(changes))
+	for _, change := range changes {
+		if change.Path == "" || seen[change.Path] {
+			continue
+		}
+		seen[change.Path] = true
+		out = append(out, change.Path)
 	}
 	sort.Strings(out)
 	return out

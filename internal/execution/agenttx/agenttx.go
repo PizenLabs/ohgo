@@ -174,6 +174,23 @@ type Result struct {
 // carries the child exit code and decision, and the caller decides how to
 // report it. A missing or malformed receipt is always an error.
 func Run(ctx context.Context, cfg Config, spec Spec) (Result, error) {
+	return invoke(ctx, cfg, spec, "")
+}
+
+// Exec runs one command in an existing active transaction shadow through
+// `tx exec --json`. Unlike Run, a non-zero child exit keeps the transaction
+// active: its staged bytes are the repair starting point, not discarded work.
+func Exec(ctx context.Context, cfg Config, txID string, spec Spec) (Result, error) {
+	if err := validTxID(txID); err != nil {
+		return Result{CliExitCode: -1}, err
+	}
+	if spec.ReadOnly {
+		return Result{CliExitCode: -1}, errors.New("agent-tx: read-only execution cannot continue an active transaction")
+	}
+	return invoke(ctx, cfg, spec, txID)
+}
+
+func invoke(ctx context.Context, cfg Config, spec Spec, activeTxID string) (Result, error) {
 	result := Result{CliExitCode: -1}
 	if !cfg.Enabled {
 		return result, errors.New("agent-tx: integration is not enabled")
@@ -185,7 +202,15 @@ func Run(ctx context.Context, cfg Config, spec Spec) (Result, error) {
 		return result, errors.New("agent-tx: command is required")
 	}
 
-	command, err := commandInDir(spec.Root, spec.Dir, spec.Command)
+	shellCommand := spec.Command
+	shadowRoot := ""
+	if activeTxID != "" {
+		shadowRoot = ShadowRootFor(spec.Root, activeTxID)
+	}
+	if rewritten, prelude, changed := RebaseWorkspaceCommand(shellCommand, spec.Root, spec.Dir, shadowRoot); changed {
+		shellCommand = prelude + rewritten
+	}
+	command, err := commandInDir(spec.Root, spec.Dir, shellCommand)
 	if err != nil {
 		return result, err
 	}
@@ -193,22 +218,29 @@ func Run(ctx context.Context, cfg Config, spec Spec) (Result, error) {
 	if err != nil {
 		return result, err
 	}
-	args := []string{"run", "--json"}
-	if spec.ReadOnly {
-		args = append(args, "--ephemeral")
-	} else if cfg.AutoApply {
-		// Workspace apply is explicit and opt-in. Without it, `tx run` leaves
-		// changes in an active transaction and never touches the host.
-		args = append(args, "--auto-commit")
+	var args []string
+	if activeTxID != "" {
+		args = []string{"exec", activeTxID, "--json"}
+	} else {
+		args = []string{"run", "--json"}
+		if spec.ReadOnly {
+			args = append(args, "--ephemeral")
+		} else if cfg.AutoApply {
+			// Workspace apply is explicit and opt-in. Without it, `tx run` leaves
+			// changes in an active transaction and never touches the host.
+			args = append(args, "--auto-commit")
+		}
 	}
 	if policy := strings.TrimSpace(cfg.Policy); policy != "" {
 		args = append(args, "--policy", policy)
 	}
-	if backend := strings.TrimSpace(cfg.Backend); backend != "" {
-		args = append(args, "--backend", backend)
-	}
-	if spec.Timeout > 0 {
-		args = append(args, "--timeout-sec", strconv.FormatUint(timeoutSeconds(spec.Timeout), 10))
+	if activeTxID == "" {
+		if backend := strings.TrimSpace(cfg.Backend); backend != "" {
+			args = append(args, "--backend", backend)
+		}
+		if spec.Timeout > 0 {
+			args = append(args, "--timeout-sec", strconv.FormatUint(timeoutSeconds(spec.Timeout), 10))
+		}
 	}
 	args = append(args, "--", "sh", "-c", command)
 
@@ -271,8 +303,16 @@ func Run(ctx context.Context, cfg Config, spec Spec) (Result, error) {
 		}
 		result.Stderr = data
 	}
-	result.Status = resultStatus(result, cfg, spec)
-	if result.CliExitCode == ExitConflict || result.Status == "conflict" {
+	if activeTxID != "" {
+		// `tx exec` never applies or discards the transaction; a blocked or
+		// timed-out command still leaves the shadow and its prior changes in
+		// place, so the lifecycle status stays active unless commit conflict
+		// was detected.
+		result.Status = execStatus(result)
+	} else {
+		result.Status = resultStatus(result, cfg, spec)
+	}
+	if result.Status == "conflict" {
 		// `tx run --json` keeps the stdout contract to the receipt object.
 		// The transaction stays active on conflict, so read the exact
 		// conflicting paths through the dry-run commit contract.
@@ -283,15 +323,64 @@ func Run(ctx context.Context, cfg Config, spec Spec) (Result, error) {
 	return result, nil
 }
 
+// execStatus names the lifecycle outcome of one command in an existing
+// transaction. The transaction remains active regardless of the child exit;
+// only the documented supervisor outcomes are distinct. A child that happens
+// to exit with 2, 3, or 4 is not mistaken for a policy block, commit conflict,
+// or supervisor timeout: those decisions live in the receipt, not the child's
+// exit status.
+func execStatus(result Result) string {
+	receipt := result.Receipt
+	switch {
+	case receipt.TimedOut:
+		return "timeout"
+	case receipt.Decision == "blocked":
+		return "blocked"
+	default:
+		return "active"
+	}
+}
+
+// Status reports the lifecycle status of one transaction id (active,
+// committed, aborted, …) without changing it. Callers use it to reject a
+// cached active id that a human or another process already applied or
+// discarded.
+func Status(ctx context.Context, cfg Config, root, txID string) (string, error) {
+	if err := validTxID(txID); err != nil {
+		return "", err
+	}
+	binary, err := LookupBinary(cfg)
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(ctx, binary, "status", txID, "--json")
+	cmd.Dir = root
+	sandbox.Configure(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("agent-tx: status %s: %w", txID, err)
+	}
+	var doc struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		return "", fmt.Errorf("agent-tx: decode status: %w", err)
+	}
+	return strings.TrimSpace(doc.Status), nil
+}
+
 // resultStatus names the lifecycle outcome visible to the caller.
 func resultStatus(result Result, cfg Config, spec Spec) string {
 	receipt := result.Receipt
 	switch {
-	case receipt.TimedOut || result.CliExitCode == ExitTimeout:
+	case receipt.TimedOut:
 		return "timeout"
-	case receipt.Decision == "blocked" || result.CliExitCode == ExitBlocked:
+	case receipt.Decision == "blocked":
 		return "blocked"
-	case result.CliExitCode == ExitConflict:
+	case !spec.ReadOnly && result.CliExitCode == ExitConflict && receipt.ExitCode == 0:
+		// An auto-commit conflict exits 3 with a zero child exit code; a
+		// child that itself exited 3 has receipt.ExitCode == 3 and is an
+		// aborted transaction, not a commit conflict.
 		return "conflict"
 	case receipt.ExitCode != 0:
 		return "aborted"

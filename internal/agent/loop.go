@@ -858,7 +858,8 @@ func (l *Loop) noteEvidence(result Result) {
 	l.evidenceMu.Lock()
 	defer l.evidenceMu.Unlock()
 	l.evidenceSeq++
-	if result.Mutates && !result.IsError {
+	if !result.IsError && (result.Mutates || len(result.StagedChanges) > 0 ||
+		result.TransactionOutcome == TransactionApplied || result.TransactionOutcome == TransactionDiscarded) {
 		l.lastChangeSeq = l.evidenceSeq
 	}
 	if result.Verifies && !result.IsError {
@@ -1083,7 +1084,8 @@ func (l *Loop) noteObservation(call ai.ToolCall, result Result, turnIndex int) {
 	}
 	l.observationMu.Lock()
 	defer l.observationMu.Unlock()
-	if result.Mutates || result.MutationAttempt {
+	if result.Mutates || result.MutationAttempt || len(result.StagedChanges) > 0 ||
+		result.TransactionOutcome == TransactionApplied || result.TransactionOutcome == TransactionDiscarded {
 		l.observations = map[string]observationRecord{}
 		return
 	}
@@ -1447,6 +1449,11 @@ func (l *Loop) SystemBlocks() []ai.SystemPromptBlock {
 // attempted even after cancellation: the mutation already happened, so its
 // recovery point must not be dropped merely because the turn stopped early.
 func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runErr error) {
+	for _, tool := range l.cfg.Tools {
+		if resetter, ok := tool.(RunStateResetter); ok {
+			resetter.ResetRunState()
+		}
+	}
 	l.mutationMu.Lock()
 	l.runSeq++
 	runID := fmt.Sprintf("run-%d", l.runSeq)

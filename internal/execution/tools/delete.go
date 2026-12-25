@@ -6,6 +6,7 @@ import (
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
+	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 )
 
 // DeleteTool removes a file.
@@ -13,6 +14,8 @@ type DeleteTool struct {
 	Base
 	// Root bounds every delete.
 	Root string
+	// Transactions, when active, routes deletes into the transaction shadow.
+	Transactions *agenttx.Session
 }
 
 // NewDeleteTool returns a delete tool rooted at root.
@@ -46,7 +49,9 @@ func (t *DeleteTool) Execute(ctx agent.Context, args map[string]any) agent.Resul
 	if err != nil {
 		return agent.ErrorResult("%v", err)
 	}
-	path, err := resolvePath(t.Root, raw)
+	root := workspaceRoot(t.Root, t.Transactions)
+	active, inTx := activeTransaction(t.Transactions)
+	path, err := resolvePath(root, raw)
 	if err != nil {
 		return agent.ErrorResult("resolve path: %v", err)
 	}
@@ -58,11 +63,17 @@ func (t *DeleteTool) Execute(ctx agent.Context, args map[string]any) agent.Resul
 	if err := os.Remove(path); err != nil {
 		return agent.ErrorResult("delete %q: %v", raw, err)
 	}
+	relPath := repositoryPath(root, path, raw)
+	mutates, staged, txID, txOutcome := stagedMutationResultFields(t.Transactions, active, inTx, root, relPath, agent.MutationDelete)
+	text := fmt.Sprintf("Deleted %s.", raw)
+	if inTx {
+		text += fmt.Sprintf(" Staged in transaction %s (not applied to host).", active.TxID)
+	}
 	binary := !isTextContent(original)
 	p := makePreview(raw, agent.MutationDelete, original, "", binary)
 	ev := evidenceFromPreview(p, "success")
 	details := map[string]any{
-		"path":              repositoryPath(t.Root, path, raw),
+		"path":              relPath,
 		"operation":         string(agent.MutationDelete),
 		"mutation":          string(agent.MutationDelete),
 		"mutation_type":     string(agent.MutationDelete),
@@ -77,9 +88,16 @@ func (t *DeleteTool) Execute(ctx agent.Context, args map[string]any) agent.Resul
 		"status":            "success",
 		"mutation_evidence": ev,
 	}
+	if inTx {
+		details["transaction_id"] = active.TxID
+		details["staged"] = true
+	}
 	return agent.Result{
-		Text:    fmt.Sprintf("Deleted %s.", raw),
-		Mutates: true,
-		Details: details,
+		Text:               text,
+		Mutates:            mutates,
+		StagedChanges:      staged,
+		TransactionID:      txID,
+		TransactionOutcome: txOutcome,
+		Details:            details,
 	}
 }

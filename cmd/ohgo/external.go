@@ -16,11 +16,34 @@ import (
 // so the UI can inspect the same manager the tools use instead of opening a
 // second set of server connections, and so session shutdown closes it once.
 type mcpRuntime struct {
-	mu       sync.Mutex
-	manager  *mcp.Manager
-	settings config.MCPSettings
-	has      bool
-	failures map[string]string
+	mu           sync.Mutex
+	manager      *mcp.Manager
+	settings     config.MCPSettings
+	has          bool
+	failures     map[string]string
+	rootProvider func() string
+}
+
+// setRootProvider records the session's effective workspace root resolver.
+// MCP servers default to that root so they observe the active transaction
+// shadow when one is open.
+func (r *mcpRuntime) setRootProvider(provider func() string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.rootProvider = provider
+	r.mu.Unlock()
+}
+
+func (r *mcpRuntime) effectiveRootProvider() func() string {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	provider := r.rootProvider
+	r.mu.Unlock()
+	return provider
 }
 
 // set records the manager. The first non-nil manager wins: a session builds
@@ -127,13 +150,20 @@ func (r *mcpRuntime) close() error {
 // A missing block means the capability is not offered. A present but malformed
 // block keeps the tool visible with a configuration failure, so the model and
 // the user see the problem instead of a capability silently disappearing.
-func externalTools(settings config.Settings, root string, runtime *mcpRuntime) []agent.Tool {
+func externalTools(settings config.Settings, root string, runtime *mcpRuntime, rootProviders ...func() string) []agent.Tool {
 	var out []agent.Tool
+	var rootProvider func() string
+	if len(rootProviders) > 0 {
+		rootProvider = rootProviders[0]
+	}
+	if runtime != nil && rootProvider != nil {
+		runtime.setRootProvider(rootProvider)
+	}
 	if settings.Search != nil {
 		out = append(out, searchToolFromSettings(*settings.Search))
 	}
 	if settings.MCP != nil {
-		out = append(out, mcpToolsFromSettings(*settings.MCP, root, runtime)...)
+		out = append(out, mcpToolsFromSettings(*settings.MCP, root, runtime, rootProvider)...)
 	}
 	if settings.Browser != nil {
 		out = append(out, tools.NewBrowserTool(browserConfigFromSettings(*settings.Browser)))
@@ -184,16 +214,20 @@ func searchToolFromSettings(settings config.SearchSettings) *tools.SearchTool {
 // Disabled servers contribute nothing: disabling MCP removes capabilities
 // without changing native execution. An MCP block with no enabled server
 // contributes no tools at all.
-func mcpToolsFromSettings(settings config.MCPSettings, root string, runtime *mcpRuntime) []agent.Tool {
+func mcpToolsFromSettings(settings config.MCPSettings, root string, runtime *mcpRuntime, rootProviders ...func() string) []agent.Tool {
 	if runtime != nil {
 		runtime.configure(settings)
+	}
+	var rootProvider func() string
+	if len(rootProviders) > 0 {
+		rootProvider = rootProviders[0]
 	}
 	servers := make([]mcp.ServerConfig, 0, len(settings.Servers))
 	for _, server := range settings.Servers {
 		if !server.IsEnabled() {
 			continue
 		}
-		servers = append(servers, mcpServerConfig(server, root))
+		servers = append(servers, mcpServerConfig(server, root, rootProvider))
 	}
 	if len(servers) == 0 {
 		if len(settings.Servers) == 0 {
@@ -206,6 +240,9 @@ func mcpToolsFromSettings(settings config.MCPSettings, root string, runtime *mcp
 		return nil
 	}
 	manager, err := mcp.NewManager(servers)
+	if err == nil && rootProvider != nil {
+		manager.SetWorkspaceRootProvider(rootProvider)
+	}
 	list := tools.NewMCPListTool(manager)
 	read := tools.NewMCPReadTool(manager)
 	call := tools.NewMCPCallTool(manager)
@@ -217,10 +254,14 @@ func mcpToolsFromSettings(settings config.MCPSettings, root string, runtime *mcp
 }
 
 // mcpServerConfig converts one persisted server into the manager's config.
-func mcpServerConfig(server config.MCPServer, root string) mcp.ServerConfig {
+func mcpServerConfig(server config.MCPServer, root string, rootProviders ...func() string) mcp.ServerConfig {
 	dir := server.Dir
 	if dir == "" {
 		dir = root
+	}
+	var dirProvider func() string
+	if server.Dir == "" && len(rootProviders) > 0 {
+		dirProvider = rootProviders[0]
 	}
 	return mcp.ServerConfig{
 		Name:             server.Name,
@@ -228,6 +269,7 @@ func mcpServerConfig(server config.MCPServer, root string) mcp.ServerConfig {
 		Command:          server.Command,
 		Args:             server.Args,
 		Dir:              dir,
+		DirProvider:      dirProvider,
 		URL:              server.URL,
 		HeaderEnv:        server.HeaderEnv,
 		Env:              server.Env,

@@ -219,7 +219,7 @@ func EvaluateCompletion(turns []Turn, mutationIntent bool) Completion {
 		return needsReview("the request did not ask for a repository change but a change was observed")
 	}
 	if evidence.stagedUnverified > 0 {
-		return needsReview("an active agent-tx transaction holds staged changes that were not verified inside the transaction; run the check in the same transaction")
+		return needsReview("an active agent-tx transaction holds staged changes that were not verified inside the transaction; verify the staged changes in its shadow or commit it and re-check the host")
 	}
 	if evidence.lastVerification < evidence.lastPotentialMutation {
 		return needsReview("the repository change or execution was not followed by a successful verification")
@@ -241,7 +241,7 @@ func CompletionEvidence(turns []Turn, mutationIntent bool) (mutated, verifiedAft
 	if !evidence.mutated {
 		return false, false
 	}
-	return true, evidence.lastVerification >= evidence.lastPotentialMutation
+	return true, evidence.stagedUnverified == 0 && evidence.lastVerification >= evidence.lastPotentialMutation
 }
 
 // CompletionVerificationKinds reports the check kinds and observation classes
@@ -324,10 +324,15 @@ type completionEvidence struct {
 	// candidates records the enumerated components a reference-bound task can
 	// select. The list is an observation, never a selection.
 	candidates []TargetCandidate
-	// stagedUnverified counts active transaction outcomes that hold staged
-	// changes without a successful check in the same transaction command. A
-	// later host check cannot cover bytes that exist only in the shadow.
+	// stagedUnverified counts active transactions whose staged changes have no
+	// successful verification of the same shadow bytes. A later host check
+	// cannot cover bytes that exist only in the shadow, and a commit or abort
+	// retires the staged obligation instead of leaving a permanent veto.
 	stagedUnverified int
+	// transactions tracks staged transaction state across outcomes so a later
+	// check, commit, or abort updates the transaction it belongs to instead of
+	// accumulating a one-way failure count.
+	transactions map[string]*transactionEvidence
 	// delegated records a completed child-agent command with structured
 	// completion evidence. A conductor delegates both repository mutation and
 	// verification to that child; the parent must not require its own mutation
@@ -345,6 +350,18 @@ type completionEvidence struct {
 	// post-change verification kinds/classes from its structured result.
 	delegationChecks  []string
 	delegationClasses []string
+}
+
+// transactionEvidence tracks one transaction's staged changes and the last
+// verification that observed those bytes.
+type transactionEvidence struct {
+	// changes are the latest staged change per repository-relative path.
+	changes map[string]StagedChange
+	// lastChange is the outcome position of the newest staged change.
+	lastChange int
+	// verified is the outcome position of a successful check bound to this
+	// transaction's shadow, or -1 when no valid check exists.
+	verified int
 }
 
 // diagnosisRecord is one failed observation of a target at a run position.
@@ -381,6 +398,7 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 		lastRuntime:            -1,
 		pendingFailures:        map[string]int{},
 		pendingFailureClasses:  map[string]string{},
+		transactions:           map[string]*transactionEvidence{},
 	}
 	position := 0
 	for _, turn := range turns {
@@ -408,6 +426,42 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 					evidence: outcome.Result.Diagnosis,
 				})
 			}
+			// Transaction lifecycle transitions are evidence independent of
+			// whether the command succeeded: a failed command inside an
+			// active transaction may still have staged bytes that require
+			// repair, while a commit or abort retires that transaction's
+			// staged obligation.
+			txOutcome := outcome.Result.TransactionOutcome
+			txID := strings.TrimSpace(outcome.Result.TransactionID)
+			if txID == "" && len(outcome.Result.StagedChanges) > 0 {
+				txID = strings.TrimSpace(outcome.Result.StagedChanges[0].TransactionID)
+			}
+			touchedTxs := make([]string, 0, 1)
+			if !outcome.Refused() && !outcome.Result.Reused {
+				if !outcome.Result.IsError && (txOutcome == TransactionApplied || txOutcome == TransactionDiscarded) && txID != "" {
+					delete(evidence.transactions, txID)
+				}
+				if txOutcome != TransactionApplied && txOutcome != TransactionDiscarded {
+					for _, change := range outcome.Result.StagedChanges {
+						changeTx := strings.TrimSpace(change.TransactionID)
+						if changeTx == "" {
+							changeTx = txID
+						}
+						if changeTx == "" {
+							changeTx = "<unidentified>"
+						}
+						tx := evidence.transaction(changeTx)
+						path := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(change.Path)), "./")
+						if path == "" {
+							continue
+						}
+						change.Path = path
+						tx.changes[path] = change
+						tx.lastChange = position
+						touchedTxs = append(touchedTxs, changeTx)
+					}
+				}
+			}
 			if outcome.Result.IsError {
 				// A malformed call never executed, so it is not an observation
 				// that can contradict the objective. Counting it would let a
@@ -433,8 +487,13 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 				evidence.terminalConclusion = true
 			}
 
-			staged := len(outcome.Result.StagedChanges) > 0
-			definite := outcome.Result.Mutates || (outcome.Authorization != nil && outcome.Authorization.Mutates) || staged
+			// Staged changes are definite changes in the transaction shadow,
+			// but they enter the run-level mutation scalars only after the
+			// scan, so an abort cannot leave a phantom mutation behind. A
+			// commit is a host mutation at its own position.
+			txBound := txOutcome != "" || outcome.Result.TransactionID != "" || len(touchedTxs) > 0
+			authMutates := outcome.Authorization != nil && outcome.Authorization.Mutates && !txBound
+			definite := outcome.Result.Mutates || authMutates || txOutcome == TransactionApplied
 			if definite {
 				evidence.mutated = true
 				evidence.lastPotentialMutation = position
@@ -442,13 +501,14 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 					evidence.firstMutation = position
 				}
 			} else if mutationIntent && outcome.Result.Executes && !outcome.ReadOnly() &&
-				!outcome.Result.Verifies {
+				!outcome.Result.Verifies && txOutcome == "" && len(outcome.Result.StagedChanges) == 0 {
 				// Without a captured journal the runtime cannot prove this
 				// process did not change the repository, so a mutation
 				// objective must verify after it. A read-only authorization is
 				// the exception: the sandbox prevented a write, so an
 				// investigation execution (FUZZ probing the service) does not
-				// create a verification debt.
+				// create a verification debt. A transaction receipt already
+				// accounts for what changed, so it is not ambiguous.
 				evidence.lastAmbiguousExecution = position
 				if !journalCaptured {
 					// A captured journal is the authority on what changed, but
@@ -480,13 +540,31 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 					position: position,
 					evidence: outcome.Result.Verification,
 				})
+				// Bind the check to the transaction shadow it observed. A
+				// host check (empty TransactionID) never marks a staged
+				// transaction verified. A compound command that staged and
+				// checked in one outcome verifies its own staged changes.
+				txVerifyID := ""
+				if outcome.Result.Verification != nil {
+					txVerifyID = strings.TrimSpace(outcome.Result.Verification.TransactionID)
+				}
+				if txVerifyID != "" {
+					tx := evidence.transaction(txVerifyID)
+					if position >= tx.lastChange {
+						tx.verified = position
+					}
+				} else if len(touchedTxs) > 0 {
+					for _, id := range touchedTxs {
+						tx := evidence.transaction(id)
+						if position >= tx.lastChange {
+							tx.verified = position
+						}
+					}
+				}
 				// A successful verification is evidence that the final state
 				// is sound, so earlier failures no longer block completion.
 				evidence.pendingFailures = map[string]int{}
 				evidence.pendingFailureClasses = map[string]string{}
-			}
-			if staged && !outcome.Result.Verifies {
-				evidence.stagedUnverified++
 			}
 			if evidence.pendingFailures[outcome.ToolName] > 0 {
 				// Any later success of the same capability supersedes its
@@ -499,7 +577,39 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 			position++
 		}
 	}
+	// An active staged transaction is a definite observed change in the
+	// candidate workspace. If its changed bytes were not verified after the
+	// latest change, it remains one review boundary; if they were, the normal
+	// scalar ordering (lastVerification >= lastPotentialMutation) holds.
+	for _, tx := range evidence.transactions {
+		if len(tx.changes) == 0 {
+			continue
+		}
+		if tx.verified < tx.lastChange {
+			evidence.stagedUnverified++
+		}
+		evidence.mutated = true
+		if tx.lastChange > evidence.lastPotentialMutation {
+			evidence.lastPotentialMutation = tx.lastChange
+		}
+		if evidence.firstMutation < 0 || tx.lastChange < evidence.firstMutation {
+			evidence.firstMutation = tx.lastChange
+		}
+	}
 	return evidence
+}
+
+// transaction returns the evidence record for id, creating it on first use.
+func (e *completionEvidence) transaction(id string) *transactionEvidence {
+	if e.transactions == nil {
+		e.transactions = map[string]*transactionEvidence{}
+	}
+	tx, ok := e.transactions[id]
+	if !ok {
+		tx = &transactionEvidence{changes: map[string]StagedChange{}, lastChange: -1, verified: -1}
+		e.transactions[id] = tx
+	}
+	return tx
 }
 
 // observedExecutionEvidence reports whether the run observed a process
@@ -1141,7 +1251,7 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 		return needsReview("the request asked for an answer but the final assistant message only announces a further action")
 	}
 	if evidence.stagedUnverified > 0 {
-		return needsReview("an active agent-tx transaction holds staged changes that were not verified inside the transaction; run the check in the same transaction")
+		return needsReview("an active agent-tx transaction holds staged changes that were not verified inside the transaction; verify the staged changes in its shadow or commit it and re-check the host")
 	}
 	limited := strings.TrimSpace(input.VerificationLimitation)
 	// Verification is outstanding when the last successful check does not
@@ -2296,6 +2406,9 @@ func AssessAlignment(intent contract.IntentContract, structural StructuralEviden
 
 // verificationsAfter returns successful checks at or after a run position.
 func (e completionEvidence) verificationsAfter(position int) []verificationRecord {
+	if e.stagedUnverified > 0 {
+		return nil
+	}
 	var out []verificationRecord
 	for _, record := range e.verifications {
 		if record.position >= position {

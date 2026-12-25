@@ -3,6 +3,7 @@ package retrieval
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 )
 
@@ -13,11 +14,12 @@ import (
 // persist two competing index files. Sync happens under the workspace lock, so
 // concurrent searches see one consistent index rather than racing refreshes.
 type Workspace struct {
-	root    string
-	indexer *Indexer
-	mu      sync.Mutex
-	index   *Index
-	stats   SyncStats
+	root         string
+	rootProvider func() string
+	indexer      *Indexer
+	mu           sync.Mutex
+	index        *Index
+	stats        SyncStats
 }
 
 // NewWorkspace returns a lazy index for root. cacheDir empty disables
@@ -31,7 +33,38 @@ func (w *Workspace) Root() string {
 	if w == nil {
 		return ""
 	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.syncRootLocked()
 	return w.root
+}
+
+// SetRootProvider installs a resolver for the workspace root. When the
+// resolver reports a different root (for example an active transaction
+// shadow), the next Search reconciles against that root with a fresh index
+// instead of serving documents from the previous candidate workspace.
+func (w *Workspace) SetRootProvider(provider func() string) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.rootProvider = provider
+	w.mu.Unlock()
+}
+
+func (w *Workspace) syncRootLocked() {
+	if w.rootProvider == nil {
+		return
+	}
+	root := strings.TrimSpace(w.rootProvider())
+	if root == "" || root == w.root {
+		return
+	}
+	w.root = root
+	if w.indexer != nil {
+		w.indexer.Root = root
+	}
+	w.index = nil
 }
 
 // Search reconciles the index with source and ranks documents for q.
@@ -41,6 +74,7 @@ func (w *Workspace) Root() string {
 func (w *Workspace) Search(ctx context.Context, source Source, q Query) (Result, SyncStats, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.syncRootLocked()
 	index, stats, err := w.indexer.Refresh(ctx, source, w.index)
 	if err != nil {
 		return Result{}, w.stats, err
@@ -59,6 +93,7 @@ var ErrNotReady = errors.New("retrieval: workspace index is not ready")
 // the normal tool path uses Search so it never serves a stale corpus.
 func (w *Workspace) Query(q Query) (Result, error) {
 	w.mu.Lock()
+	w.syncRootLocked()
 	index := w.index
 	w.mu.Unlock()
 	if index == nil {
@@ -72,6 +107,7 @@ func (w *Workspace) Query(q Query) (Result, error) {
 func (w *Workspace) Refresh(ctx context.Context, source Source) (SyncStats, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.syncRootLocked()
 	index, stats, err := w.indexer.Refresh(ctx, source, w.index)
 	if err != nil {
 		return w.stats, err

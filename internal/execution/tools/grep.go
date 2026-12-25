@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 )
 
 // Grep limits, mirroring the published contract of the original tool.
@@ -54,7 +55,11 @@ type GrepTool struct {
 	// PATH-plus-standard-directory resolver.
 	// A resolution failure selects the native scanner; it is not a call error.
 	LookPath func(string) (string, error)
+	// Transactions, when active, searches the transaction shadow.
+	Transactions *agenttx.Session
 }
+
+func (t *GrepTool) workspaceRoot() string { return workspaceRoot(t.Root, t.Transactions) }
 
 // NewGrepTool returns a grep tool rooted at root.
 func NewGrepTool(root string) *GrepTool {
@@ -190,7 +195,7 @@ func (t *GrepTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	}
 
 	// Resolve the search scope: a file narrows to that file, a directory walks.
-	scope := t.Root
+	scope := t.workspaceRoot()
 	singleFile := false
 	var scopeSize int64
 	var notes []string
@@ -200,11 +205,11 @@ func (t *GrepTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			return agent.ErrorResult("%v", err)
 		}
 		if strings.TrimSpace(path) != "" {
-			resolved, err := resolvePath(t.Root, path)
+			resolved, err := resolvePath(t.workspaceRoot(), path)
 			if err != nil {
 				return agent.ErrorResult("resolve path: %v", err)
 			}
-			if isProjectState(t.Root, resolved) {
+			if isProjectState(t.workspaceRoot(), resolved) {
 				return agent.ErrorResult("%s is this run's own task state (objective, plan, progress), not project source; "+
 					"it is already part of your context. Search the project files the change needs instead.", path)
 			}
@@ -221,7 +226,7 @@ func (t *GrepTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			if singleFile && scopeSize > GrepMaxFileBytes {
 				notes = append(notes, fmt.Sprintf(
 					"note: %s exceeds the %d MiB search window; matches past it are not shown",
-					relativeToRoot(t.Root, scope), GrepMaxFileBytes/(1024*1024)))
+					relativeToRoot(t.workspaceRoot(), scope), GrepMaxFileBytes/(1024*1024)))
 			}
 		}
 	}
@@ -238,13 +243,13 @@ func (t *GrepTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		perFile = GrepSingleFileMatches
 	}
 
-	ignorer := newIgnorer(t.Root, useGitignore)
+	ignorer := newIgnorer(t.workspaceRoot(), useGitignore)
 	if useGitignore {
 		// An explicit target is not silently exempt from the scope. Asking
 		// for an ignored directory is exactly the case where an empty result
 		// used to send the model probing the same hidden path again; name the
 		// rule and the one argument that changes the answer.
-		scopeRel := rel(t.Root, scope)
+		scopeRel := rel(t.workspaceRoot(), scope)
 		if scopeRel != "." && scopeRel != "" {
 			if excluded, reason := ignorer.exclusion(scopeRel, !singleFile); excluded {
 				return agent.Result{
@@ -271,9 +276,9 @@ func (t *GrepTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		candidates = []grepCandidate{{path: scope, size: scopeSize}}
 	} else {
 		var walkErr error
-		candidates, exclusions, walkErr = collectFiles(t.Root, scope, ignorer)
+		candidates, exclusions, walkErr = collectFiles(t.workspaceRoot(), scope, ignorer)
 		if walkErr != nil {
-			return agent.ErrorResult("scan %q: %v", relativeToRoot(t.Root, scope), walkErr)
+			return agent.ErrorResult("scan %q: %v", relativeToRoot(t.workspaceRoot(), scope), walkErr)
 		}
 	}
 
@@ -376,7 +381,7 @@ func (t *GrepTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 
 	var sb strings.Builder
 	for _, file := range window {
-		sb.WriteString(relativeToRoot(t.Root, file.rel))
+		sb.WriteString(relativeToRoot(t.workspaceRoot(), file.rel))
 		sb.WriteByte(':')
 		sb.WriteByte('\n')
 		for _, match := range file.matches {

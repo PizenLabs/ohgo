@@ -258,6 +258,10 @@ type ServerConfig struct {
 	// its project from the working directory sees the same repository the
 	// agent does.
 	Dir string
+	// DirProvider optionally resolves the current working directory. When set
+	// it takes precedence over Dir so a server rooted at the workspace follows
+	// an active transaction shadow instead of observing host files.
+	DirProvider func() string
 	// URL is the streamable-HTTP endpoint. It is human configuration and must
 	// be absolute http/https.
 	URL string
@@ -296,6 +300,18 @@ type ServerConfig struct {
 	MaxArgumentBytes int
 	// IdleTimeout kills an idle server process.
 	IdleTimeout time.Duration
+}
+
+// currentDir resolves the child working directory. An explicit Dir wins when
+// no provider is configured; the provider lets the workspace-rooted default
+// follow an active transaction shadow.
+func (c ServerConfig) currentDir() string {
+	if c.DirProvider != nil {
+		if dir := strings.TrimSpace(c.DirProvider()); dir != "" {
+			return dir
+		}
+	}
+	return c.Dir
 }
 
 // normalized returns a config with every bound filled and clamped.
@@ -609,6 +625,11 @@ type Manager struct {
 	order   []string
 	start   func(ServerConfig) (serverProcess, error)
 	closed  bool
+
+	rootMu       sync.Mutex
+	rootProvider func() string
+	rootValue    string
+	rootSet      bool
 }
 
 // serverEntry holds one configured server, its lazily started client, and the
@@ -654,6 +675,68 @@ func newManager(configs []ServerConfig, start func(ServerConfig) (serverProcess,
 		manager.order = append(manager.order, cfg.Name)
 	}
 	return manager, nil
+}
+
+// SetWorkspaceRootProvider makes the manager follow an effective workspace
+// root that can change between calls (for example an active transaction
+// shadow). A transition stops running servers and clears discovery caches, so
+// a server rooted in the host tree can never answer for staged files.
+func (m *Manager) SetWorkspaceRootProvider(provider func() string) {
+	if m == nil {
+		return
+	}
+	m.rootMu.Lock()
+	m.rootProvider = provider
+	m.rootMu.Unlock()
+}
+
+func (m *Manager) syncRoot() {
+	if m == nil {
+		return
+	}
+	m.rootMu.Lock()
+	provider := m.rootProvider
+	if provider == nil {
+		m.rootMu.Unlock()
+		return
+	}
+	root := strings.TrimSpace(provider())
+	if root == "" {
+		m.rootMu.Unlock()
+		return
+	}
+	if !m.rootSet {
+		m.rootSet = true
+		m.rootValue = root
+		m.rootMu.Unlock()
+		return
+	}
+	if root == m.rootValue {
+		m.rootMu.Unlock()
+		return
+	}
+	m.rootValue = root
+	m.rootMu.Unlock()
+
+	m.mu.Lock()
+	entries := make([]*serverEntry, 0, len(m.servers))
+	for _, entry := range m.servers {
+		entries = append(entries, entry)
+	}
+	m.mu.Unlock()
+	for _, entry := range entries {
+		entry.stateMu.Lock()
+		entry.cache = nil
+		entry.cachedAt = time.Time{}
+		m.mu.Lock()
+		client := entry.client
+		entry.client = nil
+		m.mu.Unlock()
+		entry.stateMu.Unlock()
+		if client != nil {
+			_ = client.Close()
+		}
+	}
 }
 
 // Names returns the enabled server names in order.
@@ -862,6 +945,7 @@ func (m *Manager) Discover(ctx context.Context, name string, meter Meter) (Disco
 	if err := ctx.Err(); err != nil {
 		return Discovery{}, contextFailure(ctx)
 	}
+	m.syncRoot()
 	entry, err := m.entryFor(name)
 	if err != nil {
 		return Discovery{}, err
@@ -874,6 +958,7 @@ func (m *Manager) Refresh(ctx context.Context, name string, meter Meter) (Discov
 	if err := ctx.Err(); err != nil {
 		return Discovery{}, contextFailure(ctx)
 	}
+	m.syncRoot()
 	entry, err := m.entryFor(name)
 	if err != nil {
 		return Discovery{}, err
@@ -1056,6 +1141,7 @@ func (m *Manager) ReadResource(ctx context.Context, name, uri string, meter Mete
 	if strings.TrimSpace(uri) == "" {
 		return ResourceResult{}, knowledge.Fail(knowledge.FailureInvalidRequest, false, "resource URI is required")
 	}
+	m.syncRoot()
 	client, cfg, err := m.clientFor(name)
 	if err != nil {
 		return ResourceResult{}, err
@@ -1087,6 +1173,7 @@ func (m *Manager) CallTool(ctx context.Context, name, tool string, args map[stri
 	if args == nil {
 		args = map[string]any{}
 	}
+	m.syncRoot()
 	client, cfg, err := m.clientFor(name)
 	if err != nil {
 		return ToolResult{}, err
@@ -1218,6 +1305,7 @@ func (m *Manager) GetPrompt(ctx context.Context, name, prompt string, args map[s
 	if args == nil {
 		args = map[string]any{}
 	}
+	m.syncRoot()
 	client, cfg, err := m.clientFor(name)
 	if err != nil {
 		return PromptResult{}, err

@@ -66,6 +66,54 @@ func TestStdioMCPHelper(t *testing.T) {
 
 // The production stdio client must frame JSON-RPC lines, filter the
 // environment, and complete a real discover/call/close cycle.
+func TestManagerRootProviderRestartsServersForShadow(t *testing.T) {
+	rootA := t.TempDir()
+	rootB := t.TempDir()
+	current := rootA
+	var dirs []string
+	var processes []*scriptedProcess
+	cfg := ServerConfig{
+		Name:        "test",
+		Command:     "fake",
+		Dir:         rootA,
+		DirProvider: func() string { return current },
+		Tools:       map[string]string{"read_tool": "read"},
+	}
+	manager, err := newManager([]ServerConfig{cfg}, func(c ServerConfig) (serverProcess, error) {
+		dirs = append(dirs, c.currentDir())
+		process := &scriptedProcess{handler: standardHandler(t, []any{
+			map[string]any{"name": "read_tool", "description": "read", "inputSchema": map[string]any{"type": "object"}},
+		}, nil)}
+		processes = append(processes, process)
+		return process, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.SetWorkspaceRootProvider(func() string { return current })
+	t.Cleanup(func() { _ = manager.Close() })
+
+	if _, err := manager.Discover(context.Background(), "test", Meter{}); err != nil {
+		t.Fatalf("first Discover: %v", err)
+	}
+	current = rootB
+	if _, err := manager.Discover(context.Background(), "test", Meter{}); err != nil {
+		t.Fatalf("second Discover: %v", err)
+	}
+	if len(dirs) < 2 || dirs[0] != rootA || dirs[1] != rootB {
+		t.Fatalf("MCP server dirs = %v, want %q then %q", dirs, rootA, rootB)
+	}
+	if len(processes) < 2 {
+		t.Fatalf("MCP server was not restarted on root change: %d process(es)", len(processes))
+	}
+	processes[0].mu.Lock()
+	killed := processes[0].killed
+	processes[0].mu.Unlock()
+	if !killed {
+		t.Fatal("host MCP server remained alive after switching to the shadow")
+	}
+}
+
 func TestStdioClientRoundTrip(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping subprocess test in short mode")

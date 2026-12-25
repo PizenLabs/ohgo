@@ -192,6 +192,7 @@ func applyMCPChanges(ctx context.Context, opts options, changes []tui.MCPChange)
 	}
 
 	manager := (*mcp.Manager)(nil)
+	rootProvider := opts.mcpRuntime.effectiveRootProvider()
 	if opts.mcpRuntime != nil {
 		manager = opts.mcpRuntime.getManager()
 	}
@@ -210,13 +211,16 @@ func applyMCPChanges(ctx context.Context, opts options, changes []tui.MCPChange)
 	// explicit enable below, not on picker open.
 	if manager == nil {
 		desired := desiredServerSettings(current, changes)
-		if configs := enabledServerConfigs(desired, opts.root); len(configs) > 0 {
+		if configs := enabledServerConfigs(desired, opts.root, rootProvider); len(configs) > 0 {
 			created, createErr := mcp.NewManager(configs)
 			if createErr != nil {
 				for _, change := range changes {
 					results = append(results, tui.MCPApplyResult{Name: change.Name, Enabled: change.Enabled, Error: boundedMCPError(createErr)})
 				}
 				return results
+			}
+			if rootProvider != nil {
+				created.SetWorkspaceRootProvider(rootProvider)
 			}
 			opts.mcpRuntime.set(created)
 			manager = created
@@ -232,7 +236,7 @@ func applyMCPChanges(ctx context.Context, opts options, changes []tui.MCPChange)
 			continue
 		}
 		server := current.Servers[idx]
-		cfg := mcpServerConfig(server, opts.root)
+		cfg := mcpServerConfig(server, opts.root, rootProvider)
 		result := tui.MCPApplyResult{Name: name, Enabled: change.Enabled}
 
 		if manager != nil {
@@ -291,7 +295,7 @@ func applyMCPChanges(ctx context.Context, opts options, changes []tui.MCPChange)
 				if !known {
 					continue
 				}
-				_ = manager.SetServerEnabled(mcpServerConfig(current.Servers[idx], opts.root), was)
+				_ = manager.SetServerEnabled(mcpServerConfig(current.Servers[idx], opts.root, rootProvider), was)
 			}
 		}
 		for i := range results {
@@ -343,13 +347,13 @@ func desiredServerSettings(settings config.MCPSettings, changes []tui.MCPChange)
 }
 
 // enabledServerConfigs converts every enabled server for manager creation.
-func enabledServerConfigs(settings config.MCPSettings, root string) []mcp.ServerConfig {
+func enabledServerConfigs(settings config.MCPSettings, root string, rootProviders ...func() string) []mcp.ServerConfig {
 	configs := make([]mcp.ServerConfig, 0, len(settings.Servers))
 	for _, server := range settings.Servers {
 		if !server.IsEnabled() {
 			continue
 		}
-		configs = append(configs, mcpServerConfig(server, root))
+		configs = append(configs, mcpServerConfig(server, root, rootProviders...))
 	}
 	return configs
 }
