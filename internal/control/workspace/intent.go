@@ -1173,7 +1173,7 @@ var executeHeads = map[string]bool{
 	"implement": true, "fix": true, "modify": true, "change": true,
 	"support": true, "refactor": true, "restructure": true, "create": true, "add": true,
 	"remove": true, "delete": true, "rename": true, "move": true,
-	"apply": true, "run": true, "execute": true, "write": true,
+	"apply": true, "run": true, "execute": true, "call": true, "invoke": true, "abort": true, "write": true,
 	"patch": true, "edit": true, "update": true, "upgrade": true,
 	"build": true, "rebuild": true, "install": true, "uninstall": true,
 	"migrate": true, "commit": true, "revert": true, "replace": true,
@@ -1230,6 +1230,7 @@ var investigatePhrases = []string{
 // informational sentence that merely names an action is not promoted.
 var executePhrases = []string{
 	"run the tests", "run the test", "run tests", "run the suite",
+	"call the", "invoke the", "abort the", "execute the", "run the tx", "tx commit", "tx abort",
 	"run the build", "run the command", "run it", "run this", "run them",
 	"fix it", "fix this", "fix that", "fix the", "fix a", "fix my",
 	"implement the", "implement a", "implement it", "implement this",
@@ -1393,7 +1394,7 @@ func visualMutationRequest(text string) bool {
 var layoutMutationPattern = regexp.MustCompile(`(?i)(?:` +
 	`\b(?:i|we)(?:'d| would| want| need)\b[^.]{0,160}\b(?:screen|page|section|hero|header|footer|main|content|layout|panel|card|sidebar|region|band|install|navigation|nav|viewport|row|grid)\b[^.]{0,160}\bto\s+(?:occupy|sit|span|start|begin|be\s+(?:placed|positioned|separated|detached|attached|stacked|aligned|centered|moved)|have\s+(?:its|their|a|an|the)?\s*(?:own\s+)?(?:space|room|width|band|row|column)|take\s+(?:its|their)\s+own\s+(?:space|room)|fill\s+the\s+(?:width|viewport|row))\b` +
 	`|\bshould\s+(?:occupy|sit|span|start|begin|be\s+(?:placed|positioned|separated|detached|attached|stacked|aligned|centered|moved))\b` +
-	`|\b(?:move|place|position|split|separate|extract|detach|attach|stack|align|center|span|make|adjust|tweak|refine|balance|fix|correct|even|reorder|restructure|resize|widen|narrow|shift|push|pull|give)\b[^.]{0,90}\b(?:layout|space|spacing|position|placement|band|section|hero|header|footer|column|row|grid|viewport|width|margin|padding|gap)\b` +
+	`|\b(?:move|place|position|split|separate|extract|detach|attach|stack|align|center|span|make|adjust|tweak|refine|balance|fix|correct|even|reorder|restructure|resize|widen|narrow|push|pull|give)\b[^.]{0,90}\b(?:layout|space|spacing|position|placement|band|section|hero|header|footer|column|row|grid|viewport|width|margin|padding|gap)\b` +
 	`)`)
 
 // layoutMutationRequest reports a layout outcome with an explicit change frame.

@@ -7101,9 +7101,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	blocks := systemContextBlocks(contextText)
 	if !conversationalTurn && p.task.Context != nil {
 		if taskContext := p.task.Context(); len(taskContext) > 0 {
-			blocks = append(blocks, "Task continuity (runtime state, not a new user request):\n\n"+
-				strings.Join(taskContext, "\n")+
-				"\n\nThis task state is authoritative orientation for where execution stopped. The user's current message remains the instruction; when a resume directive is present, continue from that checkpoint and do not re-plan from the objective or repeat completed discovery unless current evidence is insufficient. Missing todos or a persisted plan are not blockers; derive the remaining steps internally and continue.")
+			blocks = append(blocks, prompt.TaskContinuityBlock(taskContext))
 		}
 	}
 	// A standing human proposal decision rides the same reconstructed context

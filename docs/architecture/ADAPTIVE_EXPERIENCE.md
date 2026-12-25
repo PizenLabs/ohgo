@@ -225,7 +225,8 @@ No transcript reconstruction is required.
 - Global experience is supported by the engine and tests but is not written by
   a normal runtime path; promotion is an explicit host operation.
 - The runtime records project-scoped experience in the TUI path. `ohgo run`
-  remains stateless and does not create a durable task or experience store.
+  shares the durable task controller but does not create or write the
+  experience store.
 - A regression reference is linked and test-checked, but the runtime does not
   execute Go tests during a turn; the repository test suite is the executor.
 - Recurrence validation is not a probability. `Observations`,

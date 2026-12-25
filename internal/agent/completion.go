@@ -1237,6 +1237,16 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	if effective.Kind == contract.ObjectiveMutation && !evidence.mutated && !input.PriorChange {
 		return needsReview("the request asked for a repository change but no change was observed")
 	}
+	if effective.Kind == contract.ObjectiveInformational && !effective.Deferred &&
+		contract.ImperativeActionRequested(effective.Objective) &&
+		!evidence.executed && !evidence.delegated && !evidence.runtimeObserved {
+		// The model may describe the action, admit it was not performed, and
+		// publish that prose, but a description is not the requested state
+		// transition. This is the defense for a legacy or misclassified
+		// informational contract; the classifier now routes the directive as
+		// execution, which makes the same requirement explicit earlier.
+		return needsReview("the request asked for an action to be performed; no successful execution was observed")
+	}
 	if effective.Kind == contract.ObjectiveExecution &&
 		effective.ExecutionMode == contract.ExecutionRuntime && !evidence.runtimeObserved {
 		// "Run this project" is not proven by any process that finished. The

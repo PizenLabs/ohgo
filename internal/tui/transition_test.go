@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/PizenLabs/ohgo/internal/control/workspace"
 )
 
 // errSwitchRefused stands in for an owner that rejects the transition.
@@ -232,26 +234,53 @@ func TestEscRejectsWithoutSwitching(t *testing.T) {
 // chrome is the normal target identity.
 func TestAcceptedProposalSwitchesThroughTheOwner(t *testing.T) {
 	var requests int32
-	p, owner := newTransitionProgram(t, &requests)
+	owner := newCountingOwner("ASK")
+	p := NewProgram(countingLoop(t, &requests), "test", 0)
+	owner.install(p, func(text string, _ bool) (TurnTransition, bool) {
+		requirement := workspace.AnalyzeRequest(text)
+		decision := workspace.DecideTransition(workspace.Ask, workspace.ContractFor(workspace.Ask), requirement)
+		if !decision.Proposed() {
+			return TurnTransition{}, false
+		}
+		current, proposed := decision.Current.Style(), decision.Target.Style()
+		kind := TransitionKindWorkspace
+		if decision.NeedsConfirmation() && !workspace.Ask.Encompasses(decision.Target) {
+			kind = TransitionKindHandoff
+		}
+		return TurnTransition{
+			Kind:           kind,
+			Current:        current.Label,
+			Proposed:       proposed.Label,
+			CurrentAccent:  current.Accent,
+			ProposedAccent: proposed.Accent,
+			Intent:         strings.ToUpper(string(requirement.Intent)),
+			Strength:       string(requirement.Strength),
+			Question:       decision.Question,
+			Reason:         decision.Reason,
+			Automatic:      decision.Automatic(),
+		}, true
+	})
+	p.state.Status.Workspace = "ASK"
+	p.state.Status.WorkspaceAccent = ModeAccentAsk
 
-	typeAndEnter(p, "why does this work?")
+	typeAndEnter(p, "fix the bug")
 	press(p, tea.KeyMsg{Type: tea.KeyRight})
 	cmd := press(p, tea.KeyMsg{Type: tea.KeyEnter})
 
 	if p.state.Transition != nil {
 		t.Error("the proposal survived acceptance")
 	}
-	if got := owner.asked(); len(got) != 1 || got[0] != "ASK" {
-		t.Fatalf("switches = %v, want exactly [ASK]", got)
+	if got := owner.asked(); len(got) != 1 || got[0] != "BUILD" {
+		t.Fatalf("switches = %v, want exactly [BUILD]", got)
 	}
-	if owner.ws() != "ASK" {
-		t.Errorf("owner workspace = %q, want ASK", owner.ws())
+	if owner.ws() != "BUILD" {
+		t.Errorf("owner workspace = %q, want BUILD", owner.ws())
 	}
-	if p.state.Status.Workspace != "ASK" {
-		t.Errorf("displayed workspace = %q, want the normal ASK identity", p.state.Status.Workspace)
+	if p.state.Status.Workspace != "BUILD" {
+		t.Errorf("displayed workspace = %q, want the normal BUILD identity", p.state.Status.Workspace)
 	}
-	if p.state.Status.WorkspaceAccent != ModeAccentAsk {
-		t.Errorf("accent = %q, want the ASK semantic accent %q", p.state.Status.WorkspaceAccent, ModeAccentAsk)
+	if p.state.Status.WorkspaceAccent != ModeAccentBuild {
+		t.Errorf("accent = %q, want the BUILD semantic accent %q", p.state.Status.WorkspaceAccent, ModeAccentBuild)
 	}
 	if cmd == nil {
 		t.Fatal("an accepted proposal did not run the turn")

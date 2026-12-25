@@ -173,9 +173,10 @@ func TestContinuationAuthorityPreservationKeepsBuildMutationAuthority(t *testing
 	}
 }
 
-// The reconciliation must not become sticky BUILD. A request that explicitly
-// forbids repository mutation is not a refinement, must not inherit the open
-// implementation, and must not reach the write tool.
+// A request that explicitly forbids repository mutation is not a refinement,
+// must not inherit the open implementation, and must not reach the write tool.
+// It stays under BUILD's read capability with read-only grounding instead of
+// forcing an ASK transition.
 func TestImplementationRefinementStopsAtAnExplicitNoMutationRequest(t *testing.T) {
 	root := t.TempDir()
 	writeReadinessModule(t, root)
@@ -205,25 +206,18 @@ func TestImplementationRefinementStopsAtAnExplicitNoMutationRequest(t *testing.T
 	if r2.program.continuesOpenTask(stop) {
 		t.Fatal("a no-mutation request inherited the open implementation task")
 	}
-	if cmd := r2.program.submit(stop); cmd != nil {
-		t.Fatal("the no-mutation request ran before the ASK boundary decision")
-	}
-	pending := r2.program.state.Transition
-	if pending == nil || pending.Proposed != "ASK" || pending.Automatic {
-		t.Fatalf("transition = %+v, want the ASK confirmation boundary", pending)
-	}
-	if *r2.role != workspace.Build {
-		t.Fatalf("the pending decision moved authority to %s", r2.role.Label())
-	}
-	_, cmd := r2.program.resolveTransition(true)
+	cmd := r2.program.submit(stop)
 	if cmd == nil {
-		t.Fatal("accepting the ASK boundary produced no turn")
+		t.Fatal("the no-mutation request was refused despite BUILD holding the read capability")
+	}
+	if r2.program.state.Transition != nil {
+		t.Fatalf("transition = %+v, want no workspace transition for a capable read", r2.program.state.Transition)
 	}
 	cmd()
 	drainProgram(r2.program)
 
-	if *r2.role != workspace.Ask {
-		t.Fatalf("accepted no-mutation role = %s, want ASK", r2.role.Label())
+	if *r2.role != workspace.Build {
+		t.Fatalf("no-mutation role = %s, want BUILD", r2.role.Label())
 	}
 	current := r2.currentTask()
 	if current.ID == "" {

@@ -294,7 +294,7 @@ func TestReadinessC06WideningPolicyShape(t *testing.T) {
 // reports APPLIED or changes the live role.
 func TestReadinessC07FailedSwitchDoesNotReportApplied(t *testing.T) {
 	root := t.TempDir()
-	role := workspace.Fuzz
+	role := workspace.Ask
 	controller := task.NewController(task.NewStore(root), nil)
 	controller.SetRoleSource(func() workspace.Workspace { return role })
 	program := NewProgram(scriptedLoop(t, "started", "implemented"), "test", 0)
@@ -329,19 +329,19 @@ func TestReadinessC07FailedSwitchDoesNotReportApplied(t *testing.T) {
 		},
 	})
 	program.SetTaskHooks(runtimeHooks(controller))
-	program.runTurn("fix the flaky test")
+	program.runTurn("fix the parser test")
 	if _, ok := controller.Current(); !ok {
 		t.Fatal("RC-C07: the initial turn recorded no task")
 	}
-	program.state.Apply(InputChanged{Text: "why does this work?"})
-	if cmd := program.submit("why does this work?"); cmd != nil {
+	program.state.Apply(InputChanged{Text: "fix the flaky test"})
+	if cmd := program.submit("fix the flaky test"); cmd != nil {
 		t.Fatal("RC-C07: the handoff ran before the decision")
 	}
 	if program.state.Transition == nil {
-		t.Fatal("RC-C07: no ASK-boundary decision was proposed")
+		t.Fatal("RC-C07: no BUILD-boundary decision was proposed")
 	}
 	program.resolveTransition(true)
-	if role != workspace.Fuzz {
+	if role != workspace.Ask {
 		t.Fatalf("RC-C07: a failed switch moved authority to %s", role)
 	}
 	current, _ := controller.Current()
@@ -351,7 +351,7 @@ func TestReadinessC07FailedSwitchDoesNotReportApplied(t *testing.T) {
 	if current.Handoff.Status == task.HandoffApplied || current.ActiveRole == workspace.Build {
 		t.Fatalf("RC-C07: a failed switch was reported as applied: %+v", current)
 	}
-	if !strings.Contains(program.state.Input, "why does this work?") {
+	if !strings.Contains(program.state.Input, "fix the flaky test") {
 		t.Fatalf("RC-C07: the refused request was not restored: %q", program.state.Input)
 	}
 }

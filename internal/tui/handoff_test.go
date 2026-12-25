@@ -161,10 +161,10 @@ func TestHandoffThroughTurnEntrypointPreservesTaskAndAuthority(t *testing.T) {
 	}
 }
 
-// Declining an ASK-boundary handoff leaves authority, task identity, and
-// context untouched. The request is restored, never run under FUZZ just because
-// the user declined the read-only workspace.
-func TestDeclinedAskHandoffLeavesAuthorityAndTaskUnchanged(t *testing.T) {
+// Declining a BUILD-boundary handoff from a standalone FUZZ task leaves
+// authority, task identity, and context untouched. The request is restored,
+// never run under BUILD just because the user declined the widening workspace.
+func TestDeclinedBuildHandoffLeavesAuthorityAndTaskUnchanged(t *testing.T) {
 	role := workspace.Fuzz
 	controller := task.NewController(task.NewStore(t.TempDir()), nil)
 	controller.SetRoleSource(func() workspace.Workspace { return role })
@@ -173,14 +173,14 @@ func TestDeclinedAskHandoffLeavesAuthorityAndTaskUnchanged(t *testing.T) {
 		Current:          func() string { return string(role) },
 		Switch:           switchWorkspaceForTest(&role, controller),
 		SwitchWithReason: switchWorkspaceWithReasonForTest(&role, controller),
-		Predict:          predictTransition(func() workspace.Workspace { return role }),
+		Predict:          predictStandalone(func() workspace.Workspace { return role }),
 	})
 	program.SetTaskHooks(runtimeHooks(controller))
 
-	program.runTurn("fix the flaky test")
+	program.runTurn("fix the parser test")
 	first, _ := controller.Current()
-	program.state.Apply(InputChanged{Text: "why does this work?"})
-	program.submit("why does this work?")
+	program.state.Apply(InputChanged{Text: "fix the flaky test"})
+	program.submit("fix the flaky test")
 	if program.state.Transition == nil {
 		t.Fatal("no ASK handoff proposal was shown")
 	}
@@ -195,7 +195,7 @@ func TestDeclinedAskHandoffLeavesAuthorityAndTaskUnchanged(t *testing.T) {
 	if after.Handoff != nil {
 		t.Fatalf("declining recorded a handoff: %+v", after.Handoff)
 	}
-	if !strings.Contains(program.state.Input, "why does this work?") {
+	if !strings.Contains(program.state.Input, "fix the flaky test") {
 		t.Fatalf("declining lost the request: %q", program.state.Input)
 	}
 }
@@ -212,6 +212,39 @@ func predictTransition(active func() workspace.Workspace) func(string, bool) (Tu
 		}
 		requirement := workspace.AnalyzeRequest(text)
 		decision := workspace.DecideTransition(current, workspace.ContractFor(workspace.Build), requirement)
+		if !decision.Proposed() {
+			return TurnTransition{}, false
+		}
+		from, to := decision.Current.Style(), decision.Target.Style()
+		kind := TransitionKindWorkspace
+		if decision.NeedsConfirmation() && !current.Encompasses(decision.Target) {
+			kind = TransitionKindHandoff
+		}
+		return TurnTransition{
+			Kind:           kind,
+			Current:        from.Label,
+			Proposed:       to.Label,
+			CurrentAccent:  from.Accent,
+			ProposedAccent: to.Accent,
+			Intent:         strings.ToUpper(string(requirement.Intent)),
+			Strength:       string(requirement.Strength),
+			Question:       decision.Question,
+			Reason:         decision.Reason,
+			Automatic:      decision.Automatic(),
+		}, true
+	}
+}
+
+// predictStandalone mirrors a standalone workspace (no broader persisted
+// contract) so widening to BUILD still requires a human handoff decision.
+func predictStandalone(active func() workspace.Workspace) func(string, bool) (TurnTransition, bool) {
+	return func(text string, _ bool) (TurnTransition, bool) {
+		current := active()
+		if !current.Valid() {
+			return TurnTransition{}, false
+		}
+		requirement := workspace.AnalyzeRequest(text)
+		decision := workspace.DecideTransition(current, workspace.ContractFor(current), requirement)
 		if !decision.Proposed() {
 			return TurnTransition{}, false
 		}

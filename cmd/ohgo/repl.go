@@ -345,6 +345,11 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 				if title != "" {
 					_ = h.store.SetTitle(sess.ID, title)
 				}
+				if h.tasks != nil {
+					if err := h.tasks.detach(); err != nil {
+						_, _ = fmt.Fprintf(out, "task detach: %v\n", err)
+					}
+				}
 				history = nil
 				h.bindSession(&sess)
 				lastEditDiff = ""
@@ -384,7 +389,7 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 				_, _ = fmt.Fprintln(out, h.JobsReport())
 				continue
 			case "task":
-				_, _ = fmt.Fprintln(out, "task continuity is available in the full-screen UI; the plain REPL is stateless")
+				_, _ = fmt.Fprintln(out, h.tasks.report())
 				continue
 			case "audit":
 				_, _ = fmt.Fprintln(out, "the context audit is available in the full-screen UI; set OHGO_DEBUG_CONTEXT=1 to print projection decisions in stateless runs")
@@ -504,9 +509,10 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 		if h.newBudget != nil {
 			h.loop.SetBudget(h.newBudget())
 		}
-		// The line-oriented REPL has no durable task controller, so the
-		// request contract is the demand evidence. The policy is consulted
-		// before every provider request after the fresh grant is installed,
+		// The line-oriented REPL shares the durable task controller with the
+		// full-screen host. The request contract is still the demand evidence;
+		// policy is consulted before every provider request after the fresh
+		// grant is installed,
 		// and the automatic BUILD <-> FUZZ handoff changes the model under it.
 		reasoningIntent := workspace.BuildIntentContract(text)
 		reasoningRequirement := workspace.AnalyzeRequest(text)
@@ -521,7 +527,7 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 		// session this turn belongs to and cleared afterwards.
 		h.loop.SetJournal(h.journal())
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		_, turns := runHeadlessTurnAs(ctx, h.loop, h.root, out, text, history, authority)
+		_, turns := runHeadlessTurnWithTask(ctx, h.loop, h.root, out, text, history, authority, h.tasks)
 		h.loop.SetReasoningPolicy(nil)
 		h.loop.SetJournal(nil)
 		stop()

@@ -629,3 +629,154 @@ func todoSnapshot(todo *tools.TodoTool) []task.Todo {
 	}
 	return out
 }
+
+// headlessTaskHost wires the same durable task controller behind the plain
+// REPL and one-shot entrypoints that the TUI uses. The UI is only a
+// presentation layer: beginning a task, folding observations, and recording
+// the terminal lifecycle all go through task.Controller.
+type headlessTaskHost struct {
+	controller *task.Controller
+	artifacts  *artifactBuffer
+}
+
+// newHeadlessTaskHost creates the headless task boundary. An empty root has no
+// project-local store to own, so the caller keeps the stateless path.
+func newHeadlessTaskHost(root string, toolSet []agent.Tool, role func() workspace.Workspace) *headlessTaskHost {
+	if strings.TrimSpace(root) == "" {
+		return nil
+	}
+	controller := task.NewController(task.NewStore(root), todoSource(toolSet))
+	if reset := todoResetter(toolSet); reset != nil {
+		controller.SetTodoResetter(reset)
+	}
+	if role != nil {
+		controller.SetRoleSource(role)
+	}
+	return &headlessTaskHost{
+		controller: controller,
+		artifacts:  attachArtifactSink(toolSet, controller),
+	}
+}
+
+// begin attaches the turn to the canonical task state. A different objective
+// is a new task boundary: the previous task is archived as resumable before the
+// new one starts, matching the TUI's new-intent boundary.
+func (h *headlessTaskHost) begin(intent contract.IntentContract, snapshot *agent.TargetSnapshot) bool {
+	if h == nil || h.controller == nil {
+		return false
+	}
+	if current, ok := h.controller.Current(); ok && current.ID != "" {
+		objective := current.Objective
+		if current.Contract != nil && strings.TrimSpace(current.Contract.Objective) != "" {
+			objective = current.Contract.Objective
+		}
+		if strings.TrimSpace(objective) != strings.TrimSpace(intent.Objective) || current.Status.IsTerminal() {
+			if _, _, err := h.controller.Detach(); err != nil {
+				fmt.Fprintf(os.Stderr, "ohgo: task detach: %v\n", err)
+				return false
+			}
+		}
+	}
+	if _, err := h.controller.Begin(intent, snapshot); err != nil {
+		// A process race can leave a conflicting checkpoint; park it once and
+		// retry so the current turn still records its own task.
+		if _, _, detachErr := h.controller.Detach(); detachErr == nil {
+			if _, retryErr := h.controller.Begin(intent, snapshot); retryErr == nil {
+				return true
+			} else {
+				err = retryErr
+			}
+		}
+		fmt.Fprintf(os.Stderr, "ohgo: task state: %v\n", err)
+		return false
+	}
+	return true
+}
+
+func (h *headlessTaskHost) evidence() *cognition.EvidenceState {
+	if h == nil || h.controller == nil {
+		return nil
+	}
+	return h.controller.Evidence()
+}
+
+// detach archives the current task at an explicit session boundary (/new).
+// A non-terminal task stays resumable; a terminal task moves to history.
+func (h *headlessTaskHost) detach() error {
+	if h == nil || h.controller == nil {
+		return nil
+	}
+	_, _, err := h.controller.Detach()
+	return err
+}
+
+// report renders the current durable task for the plain REPL's /task command.
+func (h *headlessTaskHost) report() string {
+	if h == nil || h.controller == nil {
+		return "task continuity is unavailable"
+	}
+	current, ok := h.controller.Current()
+	if !ok || current.ID == "" {
+		return "no active task"
+	}
+	line := fmt.Sprintf("%s · %s · %s", current.Status, current.ObjectiveState(), current.Objective)
+	if current.ReviewReason != "" {
+		line += " · " + current.ReviewReason
+	}
+	return line
+}
+
+func (h *headlessTaskHost) context() []string {
+	if h == nil || h.controller == nil {
+		return nil
+	}
+	return h.controller.Context()
+}
+
+// finish folds the completed run into the same durable task lifecycle the TUI
+// uses. It never changes the run verdict; a persistence failure is reported so
+// the task cannot silently claim a state it did not record.
+func (h *headlessTaskHost) finish(outcome runOutcome, turns []agent.Turn, mutations agent.MutationProvenance) {
+	if h == nil || h.controller == nil {
+		return
+	}
+	if current, ok := h.controller.Current(); !ok || current.ID == "" {
+		return
+	}
+	h.controller.ObserveTurns(turns)
+	if mutations.Captured {
+		position := agent.MutationTurnPosition(turns, mutations.Turn)
+		if mutations.HasOutcomeIndex {
+			position = mutations.OutcomeIndex + 1
+		}
+		h.controller.ObserveJournal(mutations, position)
+	}
+	if h.artifacts != nil {
+		if err := h.artifacts.drain(); err != nil {
+			fmt.Fprintf(os.Stderr, "ohgo: task artifact: %v\n", err)
+		}
+	}
+	var err error
+	switch outcome.State {
+	case runCompleted:
+		answered := len(turns) > 0 && strings.TrimSpace(turns[len(turns)-1].AnswerText()) != ""
+		_, err = h.controller.CompleteWithEvidence(task.CompletionEvidence{
+			Complete:               true,
+			Answered:               answered,
+			VerificationLimitation: strings.TrimSpace(outcome.Reason),
+		})
+	case runNeedsReview:
+		_, err = h.controller.NeedsReview(outcome.Reason)
+	case runPaused, runCancelled, runFailedInfrastructure:
+		// Cancellation and infrastructure failure are interruptions, not
+		// failed work. Pause preserves the checkpoint and authority for resume.
+		_, err = h.controller.Pause(outcome.Reason)
+	case runFailed:
+		_, err = h.controller.Fail(outcome.Reason)
+	default:
+		_, err = h.controller.Sync()
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ohgo: task state: %v\n", err)
+	}
+}

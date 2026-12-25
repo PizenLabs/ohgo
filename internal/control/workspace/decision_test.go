@@ -68,7 +68,7 @@ func TestDecideTransitionMatrix(t *testing.T) {
 		{"build execute", Build, Build, "Run the tests.", DecisionStay, Build, false, false},
 		{"build moderate read", Build, Build, "Check this project.", DecisionStay, Build, false, false},
 		{"build read-only shell", Build, Build, "cat .gitignore", DecisionStay, Build, false, false},
-		{"build strong question", Build, Build, "Why does this work?", DecisionConfirm, Ask, false, true},
+		{"build strong question", Build, Build, "Why does this work?", DecisionStay, Build, false, false},
 		{"build investigate", Build, Build, "Reproduce the failure under load.", DecisionAutomatic, Fuzz, true, false},
 		{"build staged", Build, Build, stagedWorkflowPrompt, DecisionStay, Build, false, false},
 
@@ -76,7 +76,7 @@ func TestDecideTransitionMatrix(t *testing.T) {
 		{"fuzz execute", Fuzz, Fuzz, "Run the tests.", DecisionStay, Fuzz, false, false},
 		{"fuzz moderate read", Fuzz, Fuzz, "Check this project.", DecisionStay, Fuzz, false, false},
 		{"fuzz read-only shell", Fuzz, Fuzz, "git diff --stat", DecisionStay, Fuzz, false, false},
-		{"fuzz strong question", Fuzz, Fuzz, "Why does this work?", DecisionConfirm, Ask, false, true},
+		{"fuzz strong question", Fuzz, Fuzz, "Why does this work?", DecisionStay, Fuzz, false, false},
 		{"fuzz staged", Fuzz, Fuzz, stagedWorkflowPrompt, DecisionStay, Fuzz, false, false},
 		// A task authorized for mutation may hand off automatically. A
 		// standalone FUZZ task has no such authority and must ask.

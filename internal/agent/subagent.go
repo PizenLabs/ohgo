@@ -242,6 +242,7 @@ func RunSubagent(ctx context.Context, parent Config, spec SubagentSpec) (Subagen
 		System:                      spec.System,
 		Tools:                       tools,
 		MaxTokens:                   maxTokens,
+		NoProgressRequest:           parent.NoProgressRequest,
 		AnswerRequest:               parent.AnswerRequest,
 		ExecutionRecoveryRequest:    parent.ExecutionRecoveryRequest,
 		ProtocolRecoveryRequest:     parent.ProtocolRecoveryRequest,

@@ -32,6 +32,12 @@ immutable.
 
 ### Changed
 
+- A request for read or explanation stays in the current capable workspace
+  (BUILD/FUZZ) with read-only grounding; it no longer forces an ASK transition.
+  Action directives such as `Call the tx commit subcommand` are execution
+  objectives, so a plan or prose claim cannot complete them without an observed
+  execution. Plain REPL `/task` now reports the durable task, and `/new`
+  detaches it.
 - `agentTx.autoApply` defaults to `false`: BUILD changes stay in an active
   transaction for explicit `tx commit`/`tx abort` gating instead of an implicit
   `--auto-commit`. Active, aborted, ephemeral, and conflict outcomes surface
@@ -40,6 +46,12 @@ immutable.
 
 ### Fixed
 
+- A model that repeats a reused or empty tool observation transitions from
+  progress to a bounded no-progress recovery instead of looping until the turn
+  cap.
+- The plain REPL and `ohgo run` now attach the same durable task controller as
+  the full-screen UI; task identity, evidence, review state, and completion
+  proof persist under `.ohgo` for every entrypoint.
 - Compaction measurement now subtracts the per-request system, tool, and
   durable-task overhead from a provider's reported total before comparing it
   against the conversation trigger. A `maxContextTokens` budget below the

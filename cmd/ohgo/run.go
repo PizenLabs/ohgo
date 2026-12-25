@@ -213,10 +213,10 @@ func runOnce(cmd *cobra.Command, text string) error {
 	}
 	defer tools.StopToolProcesses(loop.Tools())
 	loop.SetUsageLog(usage)
-	// One-shot turns have no durable task controller, so the request contract
-	// and the run's budget are the demand evidence. The setting is applied
-	// before the first provider request; automatic tool-boundary handoffs keep
-	// it, because reasoning is independent of role.
+	// One-shot turns attach the shared durable task controller; the request
+	// contract and the run's budget remain the demand evidence. The setting is
+	// applied before the first provider request; automatic tool-boundary
+	// handoffs keep it, because reasoning is independent of role.
 	reasoningHost := &harness{
 		loop: loop, settings: &opts.settings, model: opts.model,
 		reasoningFlag: opts.reasoningFlag, effortFlag: opts.effortFlag,
@@ -299,7 +299,8 @@ func runOnce(cmd *cobra.Command, text string) error {
 		defer loop.SetJournal(nil)
 	}
 
-	outcome, turns := runHeadlessTurnAs(ctx, loop, opts.root, out, text, history, route.Active.String())
+	tasks := newHeadlessTaskHost(opts.root, loop.Tools(), func() workspace.Workspace { return opts.authority() })
+	outcome, turns := runHeadlessTurnWithTask(ctx, loop, opts.root, out, text, history, route.Active.String(), tasks)
 	usage.Add(turns)
 	recordRunUsage(store, sess, turns)
 	if outcome.State == runCompleted {
@@ -805,6 +806,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 	plain.projectID = opts.projectID
 	plain.support = surface
 	plain.updateNotice = updateAlert
+	plain.tasks = newHeadlessTaskHost(opts.root, plain.loop.Tools(), func() workspace.Workspace { return plain.activeWorkspace() })
 	// A plain-REPL prompt is one run, exactly like a TUI turn: it starts a
 	// fresh root grant, while the holder keeps every spawner pointed at the
 	// grant the loop is currently enforcing.

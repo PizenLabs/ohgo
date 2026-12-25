@@ -916,11 +916,14 @@ user's request before execution and the evidence the runtime observed.
 - **Task context.** Structured role-independent context is persisted in the
   checkpoint, assembled for the active role only, and never grants authority or
   completes a task; see [`TASK_CONTINUITY.md`](TASK_CONTINUITY.md).
-- **Stateless paths.** `ohgo run` and the plain REPL use the same evaluator and
-  print one verdict: `COMPLETED`, `NEEDS_REVIEW: reason`, `PAUSED: reason`,
-  `FAILED: reason`, or `CANCELLED: reason`. They do not create a durable task.
-  `ohgo run` exits `0` completed, `2` review, `3` paused, `1` failed, and `130`
-  cancelled. The REPL prints the verdict and continues.
+- **Headless paths.** `ohgo run` and the plain REPL use the same evaluator,
+  print one verdict (`COMPLETED`, `NEEDS_REVIEW: reason`, `PAUSED: reason`,
+  `FAILED: reason`, or `CANCELLED: reason`), and attach the same durable task
+  controller as the full-screen UI. Task identity, evidence, review state, and
+  completion proof persist under `.ohgo`; `/task` reports the current task in
+  the plain REPL, and `/new` detaches it. The bare `runHeadlessTurn` helper
+  remains stateless for embedders and tests. `ohgo run` exits `0` completed,
+  `2` review, `3` paused, `1` failed, and `130` cancelled.
 - **Background evidence.** A spawn reports `Executes` but not `Finished` and
   not `Mutates`. `wait` reports a finished job as `IsError` when it timed out
   or exited non-zero, reports a mutating job's mutation, and reports

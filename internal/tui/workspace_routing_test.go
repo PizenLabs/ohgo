@@ -142,10 +142,10 @@ func TestAskReadOnlyShellRequestStaysAskWithoutDecision(t *testing.T) {
 	}
 }
 
-// Scenario D: BUILD may inspect, but an explicit analysis request still asks
-// before crossing into the read-only ASK authority. Nothing runs until the
-// human decision, and accepting changes no repository source.
-func TestBuildAnalysisConfirmsAskBoundary(t *testing.T) {
+// Scenario D: BUILD may inspect. An explicit analysis request stays under the
+// capable BUILD authority with read-only grounding; it neither forces an ASK
+// transition nor changes repository source.
+func TestBuildAnalysisStaysInBuildWithReadCapability(t *testing.T) {
 	root := t.TempDir()
 	writeReadinessModule(t, root)
 	r := newReadinessRuntime(t, root, workspace.Build,
@@ -155,20 +155,12 @@ func TestBuildAnalysisConfirmsAskBoundary(t *testing.T) {
 			readinessAnswer("The order/checkout flow is represented by the tools package in this snapshot."),
 		})
 
-	if cmd := r.program.submit("Check this project and understand how the order/checkout flow works."); cmd != nil {
-		t.Fatalf("BUILD analysis ran before the ASK decision: %+v", r.program.state.Transition)
-	}
-	pending := r.program.state.Transition
-	if pending == nil || pending.Proposed != "ASK" || pending.Automatic {
-		t.Fatalf("transition = %+v, want a confirmed ASK boundary", pending)
-	}
-	if *r.role != workspace.Build {
-		t.Fatalf("the pending decision moved authority to %s", *r.role)
-	}
-
-	_, cmd := r.program.resolveTransition(true)
+	cmd := r.program.submit("Check this project and understand how the order/checkout flow works.")
 	if cmd == nil {
-		t.Fatal("accepting the ASK boundary did not release the turn")
+		t.Fatal("BUILD analysis was refused despite the read capability being available")
+	}
+	if r.program.state.Transition != nil {
+		t.Fatalf("transition = %+v, want no workspace transition for a capable read", r.program.state.Transition)
 	}
 	cmd()
 	drainProgram(r.program)
@@ -180,15 +172,15 @@ func TestBuildAnalysisConfirmsAskBoundary(t *testing.T) {
 	if current.Completion != nil && current.Completion.Observed {
 		t.Fatal("an investigation with no change claimed a proven repository change")
 	}
-	if *r.role != workspace.Ask {
-		t.Fatalf("role = %s, want ASK", *r.role)
+	if *r.role != workspace.Build {
+		t.Fatalf("role = %s, want BUILD", *r.role)
 	}
 }
 
-// Scenario G: a strong human-facing question from an execution workspace asks
-// before moving to ASK; accepting moves through the owner, and rejecting keeps
-// the request under the capable current workspace.
-func TestBuildStrongQuestionConfirmsAskBoundary(t *testing.T) {
+// Scenario G: a strong human-facing question from an execution workspace stays
+// there because BUILD already holds the read capability and the read-only
+// grounding prevents mutation.
+func TestBuildStrongQuestionStaysInBuildAuthority(t *testing.T) {
 	root := t.TempDir()
 	writeReadinessModule(t, root)
 	r := newReadinessRuntime(t, root, workspace.Build,
@@ -196,29 +188,17 @@ func TestBuildStrongQuestionConfirmsAskBoundary(t *testing.T) {
 		[]ai.AssistantMessage{readinessAnswer("The repository is organized by vertical slice.")})
 
 	r.program.state.Apply(InputChanged{Text: "Why is this repository structured this way?"})
-	if cmd := r.program.submit("Why is this repository structured this way?"); cmd != nil {
-		t.Fatal("the ASK boundary ran before the human decision")
-	}
-	pending := r.program.state.Transition
-	if pending == nil || pending.Proposed != "ASK" {
-		t.Fatalf("transition = %+v, want the ASK boundary", pending)
-	}
-	if pending.Automatic {
-		t.Fatal("crossing ASK was marked automatic")
-	}
-	if *r.role != workspace.Build {
-		t.Fatalf("the prompt moved authority to %s", *r.role)
-	}
-
-	// Declining keeps BUILD, and the request runs there because BUILD can read.
-	_, cmd := r.program.resolveTransition(false)
+	cmd := r.program.submit("Why is this repository structured this way?")
 	if cmd == nil {
-		t.Fatal("declining a narrowing decision did not release the turn")
+		t.Fatal("the question was refused despite BUILD holding the read capability")
+	}
+	if r.program.state.Transition != nil {
+		t.Fatalf("transition = %+v, want no workspace transition for a capable read", r.program.state.Transition)
 	}
 	cmd()
 	drainProgram(r.program)
 	if *r.role != workspace.Build {
-		t.Fatalf("declining moved authority to %s", *r.role)
+		t.Fatalf("the read prompt moved authority to %s", *r.role)
 	}
 }
 

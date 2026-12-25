@@ -62,6 +62,17 @@ func (p Proof) Clone() Proof {
 // Proof is the evidence the runtime actually established, independent of
 // whether the completion gate accepted the result.
 //
+// The fields are the terminal-truth stages, kept separate so no single model
+// claim can collapse them:
+//
+//	Published   — the model produced an accepted answer (MODEL_SAYS_DONE)
+//	Implemented — a change, execution, or runtime was observed (EXECUTION_DONE)
+//	BehaviorVerified / VisualVerified — a check/sample followed it (VERIFICATION_DONE)
+//
+// Only EvaluateTaskCompletion decides TERMINAL_PROVEN, and only that verdict
+// maps to CompletionComplete. A model answer, an execution, or a check alone
+// is never sufficient for the contract it does not cover.
+//
 // A host can show IMPLEMENTED / BEHAVIOR_VERIFIED / VISUAL_VERIFIED without
 // re-deriving evidence from the reason string. The booleans are not a
 // confidence score: each one is backed by a specific observation, and Missing

@@ -773,10 +773,17 @@ A role transition spans four existing owners and adds no package:
 | The actual authority move | `harness.SwitchWorkspace` (the existing seam) |
 
 `workspace.DecideTransition` classifies each request as `stay`, an automatic
-BUILD ↔ FUZZ handoff, or a human confirmation across ASK. It never changes
-authority by being computed; the TUI applies the automatic target or presents
-the confirmation. The plain REPL applies automatic BUILD ↔ FUZZ moves and asks
-for an explicit command before crossing ASK.
+BUILD ↔ FUZZ handoff, or a human confirmation for widening authority. Read
+requests stay under the current capable workspace with read-only grounding. It
+never changes authority by being computed; the TUI applies the automatic target
+or presents the confirmation. The plain REPL applies automatic BUILD ↔ FUZZ
+moves and asks for an explicit command before widening authority.
+
+All three entrypoints share the same durable `task.Controller`: the TUI host,
+the plain REPL, and `ohgo run` begin, observe, complete/review, and detach tasks
+through it. The headless host in `cmd/ohgo/taskcontinuity.go` keeps the task
+state project-local and feeds the controller context into compaction, so the
+UI is only a presentation layer rather than the owner of task lifecycle.
 
 ### 8.2 State model
 

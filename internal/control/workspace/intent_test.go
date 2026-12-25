@@ -334,17 +334,18 @@ func TestTraceFlowIsRead(t *testing.T) {
 
 // The exact product regression: a project-analysis request opened with the
 // ambiguous verb "check" and a later explicit "analyze" clause. The later read
-// verb is the request's objective, so the turn must reach the ASK authority
-// boundary instead of silently staying in BUILD.
-func TestProjectAnalysisPromptRoutesToAsk(t *testing.T) {
+// verb is the request's objective; BUILD can perform the read capability, so
+// the request stays in BUILD under the read-only grounding rather than forcing
+// an unnecessary ASK transition.
+func TestProjectAnalysisPromptRoutesToCapableWorkspace(t *testing.T) {
 	text := "check this project and analyze what this project is about?"
 	prediction := ClassifyPrediction(text)
 	if prediction.Intent != IntentRead || prediction.Strength != StrengthStrong {
 		t.Fatalf("prediction = %+v, want a strong READ signal", prediction)
 	}
 	decision := DecideTransition(Build, ContractFor(Build), AnalyzeRequest(text))
-	if !decision.NeedsConfirmation() || decision.Target != Ask {
-		t.Fatalf("decision = %+v, want the ASK confirmation boundary", decision)
+	if decision.Kind != DecisionStay || decision.Target != Build {
+		t.Fatalf("decision = %+v, want the capable BUILD workspace", decision)
 	}
 }
 
@@ -904,17 +905,18 @@ func TestIntentSelectsMinimumSufficientAuthority(t *testing.T) {
 }
 
 // A whole-change prohibition with a read request is informational even when a
-// discourse opener keeps the read verb out of the head position. The request
-// must reach the ASK boundary instead of remaining an ambiguous BUILD turn.
-func TestWholeChangeProhibitionWithReadRequestNarrowsToAsk(t *testing.T) {
+// discourse opener keeps the read verb out of the head position. BUILD can
+// perform the read capability, so the request stays there with the no-mutation
+// grounding limit instead of forcing an ASK transition.
+func TestWholeChangeProhibitionWithReadRequestStaysInCapableWorkspace(t *testing.T) {
 	text := "Actually don't change anything. Explain the current architecture."
 	prediction := ClassifyPrediction(text)
 	if prediction.Intent != IntentRead || prediction.Strength != StrengthStrong {
 		t.Fatalf("prediction = %+v, want a strong READ signal", prediction)
 	}
 	decision := DecideTransition(Build, ContractFor(Build), AnalyzeRequest(text))
-	if !decision.NeedsConfirmation() || decision.Target != Ask {
-		t.Fatalf("decision = %+v, want the ASK confirmation boundary", decision)
+	if decision.Kind != DecisionStay || decision.Target != Build {
+		t.Fatalf("decision = %+v, want the capable BUILD workspace", decision)
 	}
 	contract := BuildIntentContract(text)
 	if contract.Kind != ObjectiveInformational {

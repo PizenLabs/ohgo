@@ -520,9 +520,10 @@ work before every provider request. An invocation `--effort` or `--reasoning`
 is a per-run override, but choosing Auto during the session restores demand for
 that role. The model picker offers Auto as an effort choice, and changing only
 a role's model preserves its Auto mode: the next request resolves against the
-new model's own ladder instead of writing a fixed level. `/task` manages
-durable task continuity, which exists only in the full-screen UI; the plain
-REPL reports it as unavailable.
+new model's own ladder instead of writing a fixed level. `/task` reports the
+current durable task in both interfaces; task picking/resume remains in the
+full-screen UI, while the plain REPL records the same project-local task state
+and detaches it on `/new`.
 
 ### Model picker
 

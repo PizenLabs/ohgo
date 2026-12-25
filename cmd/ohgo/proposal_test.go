@@ -172,11 +172,11 @@ func TestTurnTransitionPrefersWorkspaceNarrowing(t *testing.T) {
 	h := routedHarness(gate, nil, "BUILD")
 	h.root = t.TempDir()
 
-	proposal, ok := turnTransition(h, workspace.ContractFor(workspace.Build), "why does this function return nil here?")
+	proposal, ok := turnTransition(h, workspace.ContractFor(workspace.Build), "reproduce the failure")
 	if !ok {
-		t.Fatal("a strong informational request produced no proposal")
+		t.Fatal("a strong investigation request produced no proposal")
 	}
-	if proposal.Kind != tui.TransitionKindWorkspace || proposal.Proposed != "ASK" {
-		t.Errorf("got kind %q proposed %q, want the workspace move to ASK", proposal.Kind, proposal.Proposed)
+	if proposal.Kind != tui.TransitionKindWorkspace || proposal.Proposed != "FUZZ" {
+		t.Errorf("got kind %q proposed %q, want the workspace move to FUZZ", proposal.Kind, proposal.Proposed)
 	}
 }

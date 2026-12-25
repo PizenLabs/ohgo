@@ -75,6 +75,9 @@ type harness struct {
 	// newBudget grants a fresh root budget for one REPL turn. Nil means the
 	// loop's current grant is used as-is (one-shot runs, tests).
 	newBudget func() *budget.Budget
+	// tasks is the durable task boundary shared with the TUI. Nil keeps the
+	// stateless behavior for tests and embedders that constructed a bare harness.
+	tasks *headlessTaskHost
 	// rec is the workspace recovery authority. Nil means the REPL was built
 	// without one (tests), in which case /undo and /redo say so.
 	rec *recoveryService

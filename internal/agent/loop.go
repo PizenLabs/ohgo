@@ -279,6 +279,10 @@ type Config struct {
 	// requests and confines the volatile bytes to the tail. Set it with
 	// SetRuntimeContext before Run.
 	RuntimeContext []string
+	// NoProgressRequest is the directive carried once when consecutive tool
+	// turns produced only reused or empty evidence. It asks for a changed
+	// strategy or the final answer instead of repeating the same observation.
+	NoProgressRequest string
 	// AnswerRequest is the directive carried on the next request when an
 	// answer-only request returned no visible text.
 	//
@@ -1526,6 +1530,15 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// while still offering others, and the refusal must still influence the
 	// continuation decision.
 	const maxUnproductiveTurns = 2
+	// maxNoProgressTurns is the loop-level safety net for turns whose every
+	// executed result only restated an observation already current or returned
+	// no new information. It is semantic no-progress (the evidence frontier did
+	// not move), not a per-tool call count: a productive action in any turn
+	// resets it. It sits above the projector's dedicated 8-turn verification
+	// window and 4-turn generic window so the control plane's specific semantic
+	// stop owns those cases first; this net catches a surface that keeps replaying
+	// without ever reaching a projector stop.
+	const maxNoProgressTurns = 12
 	// A schema-invalid conclude invocation is correction feedback, not a
 	// failed verdict. Give the model bounded corrected attempts instead of
 	// closing the conclusion window on the first invalid_argument.
@@ -1545,6 +1558,8 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	}
 
 	unproductiveTurns := 0
+	noProgressTurns := 0
+	noProgressStop := false
 	// forceAnswer closes the action surface for one request after the model
 	// has twice responded only with refused proposals. The run then ends with
 	// the model's answer instead of a hard block; completion still decides
@@ -3439,6 +3454,35 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			unproductiveTurns = 0
 			conclusionInvalidAttempts = 0
 			conclusionNoValidAttempts = 0
+			// A turn whose every executed result restated an observation already
+			// current (or returned nothing new) did not move the evidence frontier.
+			// Bound that semantic no-progress state instead of asking the model
+			// to produce the same call again; the recovery closes the action
+			// surface so the final answer or a concrete blocker is the only
+			// remaining output.
+			if turnAddedNoEvidence(outcomes) {
+				noProgressTurns++
+			} else {
+				noProgressTurns = 0
+			}
+			if noProgressTurns >= maxNoProgressTurns {
+				if !forceAnswer && !closed {
+					noProgressStop = true
+					forceAnswer = true
+					directive := strings.TrimSpace(l.cfg.NoProgressRequest)
+					if directive == "" {
+						directive = strings.TrimSpace(l.cfg.AnswerRequest)
+					}
+					if directive != "" {
+						nudges = append(nudges, directive)
+					}
+					reportTurn()
+					continue
+				}
+				reason := fmt.Sprintf("the last %d tool turns added no new evidence or workspace state", noProgressTurns)
+				reportTurn()
+				return turns, fmt.Errorf("%w: %s", ErrTaskBlocked, reason)
+			}
 			reportTurn()
 			continue
 		}
@@ -3538,6 +3582,8 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		reason := strings.TrimSpace(stopReason)
 		if reason == "" {
 			switch {
+			case noProgressStop:
+				reason = fmt.Sprintf("the last %d tool turns added no new evidence or workspace state", noProgressTurns)
 			case rejected > 0 && offeredRefusals == 0:
 				reason = "the runtime rejected every proposed invocation and the model did not submit a corrected action"
 			case closed:
@@ -3605,6 +3651,25 @@ func lastOutcomeError(outcomes []ToolOutcome) string {
 		}
 	}
 	return ""
+}
+
+// turnAddedNoEvidence reports whether a turn's executed outcomes all only
+// restated evidence already current or returned no information. It is derived
+// from the runtime's Reused/Useless result flags, not from tool names or a
+// repetition threshold; any new observation or action makes the turn progress.
+func turnAddedNoEvidence(outcomes []ToolOutcome) bool {
+	sawNoEvidence := false
+	for _, outcome := range outcomes {
+		if outcome.Refused() {
+			continue
+		}
+		if outcome.Result.Reused || outcome.Result.Useless {
+			sawNoEvidence = true
+			continue
+		}
+		return false
+	}
+	return sawNoEvidence
 }
 
 // allFailureRejected reports whether every outcome in the batch was refused

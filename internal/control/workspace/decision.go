@@ -330,10 +330,6 @@ func DecideTransition(active Workspace, contract ExecutionContract, requirement 
 		}
 		return confirmDecision(active, Fuzz, requirement,
 			"The task is not authorized for autonomous investigation; approve FUZZ to begin it.")
-	case requirement.Capability == CapabilityRead && (active == Build || active == Fuzz) &&
-		requirement.Strength == StrengthStrong && !requirement.Inspection:
-		return confirmDecision(active, Ask, requirement,
-			"This request asks for a human-facing explanation; ASK keeps the session read-only.")
 	}
 	if canPerform(active, requirement.Capability) {
 		return decision
