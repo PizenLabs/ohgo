@@ -16,6 +16,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/budget"
 	"github.com/PizenLabs/ohgo/internal/control/cognition"
+	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/prompt"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
@@ -299,6 +300,9 @@ func runLiveScenarioWithOptions(ctx context.Context, sc scenario, live liveModel
 		metrics.ProviderCostUSD += live.model.Cost.Total(turn.Assistant.Usage)
 	}
 	deadlineExpired := !deadline.IsZero() && !time.Now().Before(deadline)
+	recordEvidence := func() {
+		recordLiveEvidence(&metrics, turns, contract, root, snapshot)
+	}
 	if runErr != nil {
 		resourceStop := deadlineExpired || errors.Is(runErr, agent.ErrTurnLimit) ||
 			errors.Is(runErr, context.DeadlineExceeded) || errors.Is(runErr, budget.ErrExhausted)
@@ -316,7 +320,7 @@ func runLiveScenarioWithOptions(ctx context.Context, sc scenario, live liveModel
 				metrics.ObjectiveStatus = "PAUSED"
 				metrics.CompletionReason = runErr.Error()
 			}
-			metrics.VerificationStatus = "not_applicable"
+			recordEvidence()
 			return metrics, nil
 		}
 		metrics.ObjectiveStatus = "FAILED"
@@ -350,6 +354,23 @@ func runLiveScenarioWithOptions(ctx context.Context, sc scenario, live liveModel
 	} else {
 		metrics.ObjectiveStatus = "NEEDS_REVIEW"
 	}
+	recordEvidence()
+	if evidence != nil {
+		encoded, _ := json.Marshal(evidence)
+		metrics.EvidenceBytes = len(encoded)
+		metrics.EvidenceItems = len(evidence.Items)
+	}
+	return metrics, nil
+}
+
+// recordLiveEvidence projects mutation and verification evidence into the
+// metrics. Both the normal completion path and the resource-stop path call it,
+// so a run that completed on proven evidence before the turn/deadline bound is
+// never recorded as mutated=false or unverified.
+func recordLiveEvidence(metrics *runMetrics, turns []agent.Turn, contract contract.IntentContract, root string, snapshot *agent.TargetSnapshot) {
+	if metrics == nil {
+		return
+	}
 	mutated, verified := agent.CompletionEvidence(turns, contract.Kind == workspace.ObjectiveMutation)
 	metrics.Mutated = mutated
 	metrics.Verified = verified
@@ -364,12 +385,6 @@ func runLiveScenarioWithOptions(ctx context.Context, sc scenario, live liveModel
 	} else {
 		metrics.VerificationStatus = "not_applicable"
 	}
-	if evidence != nil {
-		encoded, _ := json.Marshal(evidence)
-		metrics.EvidenceBytes = len(encoded)
-		metrics.EvidenceItems = len(evidence.Items)
-	}
-	return metrics, nil
 }
 
 // projectionMode names the arm in the artifact without inferring it from the

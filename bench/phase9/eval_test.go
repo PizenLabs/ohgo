@@ -4,6 +4,9 @@ import (
 	"context"
 	"testing"
 
+	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/control/contract"
+
 	"github.com/PizenLabs/ohgo/internal/provider/catalog"
 )
 
@@ -166,6 +169,39 @@ func scenarioByID(t *testing.T, id string) scenario {
 	}
 	t.Fatalf("unknown scenario %q", id)
 	return scenario{}
+}
+
+// TestRecordLiveEvidenceProjectsMutationAndVerification proves the evidence
+// recorder used by the resource-stop path does not drop mutation/verification
+// facts. A completed budget stop previously returned before populating them.
+func TestRecordLiveEvidenceProjectsMutationAndVerification(t *testing.T) {
+	root := t.TempDir()
+	turns := []agent.Turn{
+		{Results: []agent.ToolOutcome{{
+			ToolName: "write",
+			Result: agent.Result{
+				Text: "wrote README.md", Mutates: true, AffectedPaths: []string{"README.md"},
+			},
+		}}},
+		{Results: []agent.ToolOutcome{{
+			ToolName: "bash",
+			Result: agent.Result{
+				Text: "go test ./... PASS", Executes: true, Finished: true, Verifies: true,
+				Verification: &agent.VerificationEvidence{Command: "go test ./..."},
+			},
+		}}},
+	}
+	var metrics runMetrics
+	recordLiveEvidence(&metrics, turns, contract.IntentContract{
+		Objective: "create README.md", Kind: contract.ObjectiveMutation,
+	}, root, nil)
+	if !metrics.Mutated || !metrics.Verified || metrics.VerificationStatus != "verified" {
+		t.Fatalf("recorded evidence = mutated:%v verified:%v status:%q, want all three recorded",
+			metrics.Mutated, metrics.Verified, metrics.VerificationStatus)
+	}
+	if len(metrics.MutatedPaths) != 1 || metrics.MutatedPaths[0] != "README.md" {
+		t.Fatalf("mutated paths = %v, want [README.md]", metrics.MutatedPaths)
+	}
 }
 
 // TestEvidenceMatrix is the authority, evidence, and stop-condition contract
