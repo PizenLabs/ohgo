@@ -51,6 +51,40 @@ func TestMeasureRequestHonoursLowExplicitTrigger(t *testing.T) {
 	}
 }
 
+// A provider total includes the fixed system/tool/task overhead. A configured
+// conversation budget below that overhead must not trigger compaction after
+// every tool result; only the actual conversation counts against the trigger.
+func TestMeasureRequestProviderTotalDoesNotCountFixedOverheadAsConversation(t *testing.T) {
+	c := DefaultCompaction()
+	c.MaxContextTokens = 20000
+	measure := MeasureRequest(MeasureInput{
+		ContextTokens:   4000,
+		ProviderTokens:  22000, // 15000 fixed overhead + 7000 conversation
+		SystemTokens:    10000,
+		ToolTokens:      4000,
+		TaskStateTokens: 1000,
+		Window:          1_000_000,
+	}, c)
+	if measure.Pressure == PressureCompact || measure.Pressure == PressureCritical {
+		t.Fatalf("provider total fired compaction at conversation 7000 under a 20000 cap: %+v", measure)
+	}
+	if measure.ContextTokens != 4000 {
+		t.Fatalf("reported context = %d, want the stored conversation estimate", measure.ContextTokens)
+	}
+	// Once the conversation itself reaches the budget, compaction is required.
+	over := MeasureRequest(MeasureInput{
+		ContextTokens:   25000,
+		ProviderTokens:  40000,
+		SystemTokens:    10000,
+		ToolTokens:      4000,
+		TaskStateTokens: 1000,
+		Window:          1_000_000,
+	}, c)
+	if over.Pressure != PressureCompact {
+		t.Fatalf("conversation 25000 over a 20000 cap pressure = %s, want COMPACT", over.Pressure)
+	}
+}
+
 // TestTrimMessagesDeduplicatesIdenticalObservations proves deterministic
 // trimming replaces an older identical observation without dropping the
 // newest, and archives the original text for recall.
