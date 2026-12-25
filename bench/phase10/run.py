@@ -67,6 +67,36 @@ DEFAULT_MATRIX = [
         "min_interval": "0",
     },
     {
+        "class": "gateway/primary",
+        "ref": "opencode-go/muse-ember-1.1",
+        "scenarios": [
+            "A-pure-read",
+            "B-read-build",
+            "C-explicit-boundary",
+            "G-debugging",
+            "K1-irrelevant-large-file",
+            "K7-stop-after-proof",
+            "P10-C1-read-file",
+            "P10-C2-read-then-update",
+        ],
+        "min_interval": "0",
+    },
+    {
+        "class": "remote/free-model",
+        "ref": "openrouter/nvidia/nemotron-3.5-super-vl:free",
+        "scenarios": [
+            "A-pure-read",
+            "B-read-build",
+            "C-explicit-boundary",
+            "G-debugging",
+            "K1-irrelevant-large-file",
+            "K7-stop-after-proof",
+            "P10-C1-read-file",
+            "P10-C2-read-then-update",
+        ],
+        "min_interval": "1s",
+    },
+    {
         "class": "remote/fast-primary",
         "ref": "gemini/gemini-2.5-flash-lite",
         "scenarios": [
