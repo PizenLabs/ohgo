@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -59,5 +60,37 @@ func TestBashRefusesForcedTransactionCommit(t *testing.T) {
 	}
 	if !strings.Contains(result.Text, "--force") || !strings.Contains(result.Text, "host changes") {
 		t.Fatalf("refusal text = %q, want force/host-overwrite boundary", result.Text)
+	}
+}
+
+// Auto-mode fallback on runners without tx must not pass --force to a native
+// shell or to another executable that happens to be named tx on PATH.
+func TestBashRefusesForcedTransactionCommitWithoutTxBinary(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  func(string) *agenttx.Config
+	}{
+		{"auto missing binary", func(binary string) *agenttx.Config {
+			return &agenttx.Config{Enabled: true, Binary: binary, Mode: "auto"}
+		}},
+		{"strict missing binary", func(binary string) *agenttx.Config {
+			return &agenttx.Config{Enabled: true, Binary: binary, Mode: "strict"}
+		}},
+		{"disabled", func(string) *agenttx.Config { return nil }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bash := NewBashTool(t.TempDir())
+			bash.SetAgentTxConfig(tc.cfg(filepath.Join(t.TempDir(), "tx")))
+			result := bash.Execute(agent.Context{Ctx: context.Background()}, map[string]any{
+				"command": "tx commit tx-1 --force",
+			})
+			if !result.IsError || !result.Refused || result.Executes {
+				t.Fatalf("forced commit reached a shell: %+v", result)
+			}
+			if !strings.Contains(result.Text, "--force") || !strings.Contains(result.Text, "host changes") {
+				t.Fatalf("refusal text = %q, want force/host-overwrite boundary", result.Text)
+			}
+		})
 	}
 }

@@ -27,6 +27,30 @@ func parseTxControlCommand(command string) (txControlCommand, bool) {
 	return agenttx.ParseControlCommand(command)
 }
 
+// refuseForcedTxControl enforces the human-only conflict override before any
+// binary lookup or native-shell fallback, so a missing tx binary cannot let
+// --force reach an arbitrary executable on PATH.
+func (t *BashTool) refuseForcedTxControl(
+	control txControlCommand,
+	mutationAttempt bool,
+	affectedPaths []string,
+) agent.Result {
+	txID := strings.TrimSpace(control.TxID)
+	if txID == "" {
+		if active, ok := t.txSession().Active(); ok {
+			txID = active.TxID
+		}
+	}
+	return agent.Result{
+		Text: fmt.Sprintf("command refused: transaction %s --force would overwrite concurrent host changes; resolve the conflict or abort the transaction",
+			control.Subcommand),
+		IsError: true, Refused: true,
+		MutationAttempt: mutationAttempt, AffectedPaths: affectedPaths,
+		FailureClass:  agent.ToolFailureAuthorization,
+		TransactionID: txID,
+	}
+}
+
 // executeTxControl runs a transaction control command on the host workspace,
 // updates the shared transaction session from its outcome, and returns a
 // result with structured transaction evidence.
@@ -47,16 +71,6 @@ func (t *BashTool) executeTxControl(
 		txID = activeBefore.TxID
 	}
 	writes := control.Subcommand == "commit" || control.Subcommand == "abort"
-	if control.Force {
-		return agent.Result{
-			Text: fmt.Sprintf("command refused: transaction %s --force would overwrite concurrent host changes; resolve the conflict or abort the transaction",
-				control.Subcommand),
-			IsError: true, Refused: true,
-			MutationAttempt: mutationAttempt, AffectedPaths: affectedPaths,
-			FailureClass:  agent.ToolFailureAuthorization,
-			TransactionID: txID,
-		}
-	}
 	if ctx.ReadOnly && writes && !control.DryRun && !control.Help {
 		return agent.Result{
 			Text: fmt.Sprintf("command refused: transaction %s requires writable authority; nothing ran",

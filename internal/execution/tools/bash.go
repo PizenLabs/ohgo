@@ -450,6 +450,11 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		defer func() { _ = os.Remove(resultFile) }()
 	}
 
+	// Refuse the human-only --force override before tx binary resolution so
+	// auto-mode fallback cannot pass it to another executable on PATH.
+	if control, ok := parseTxControlCommand(command); ok && control.Force {
+		return t.refuseForcedTxControl(control, mutationAttempt, affectedPaths)
+	}
 	// The request context is the parent so a run-level abort still kills the
 	// process, while the per-command timeout stays independent of it. When
 	// agent-tx is enabled, give tx's own timeout a grace window to return its
