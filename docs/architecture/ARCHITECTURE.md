@@ -348,7 +348,14 @@ tx commit` or `tx abort`) keeps the execution completion contract but carries
 mutation grounding so its writable tool call is admitted. The model-facing
 control path refuses `tx commit --force`, so concurrent host drift cannot be
 overwritten by a model override; conflict resolution remains a human action.
-The validation rules and evidence facets are canonical in
+A complete recursive root inventory whose every listed file was read is a
+complete source review: it can support broad architecture-absence statements
+(no server, backend, or test file) without demanding another scan. Entity
+mentions in contrasts or examples (`uses textContent, not innerHTML`,
+`e.g. localStorage`) and unused-declaration reports are not invented-code
+claims; mutation answers are judged by target and verification evidence
+rather than the informational negative-claim audit. The validation rules and
+evidence facets are canonical in
 [`INTENT_GROUNDING.md`](INTENT_GROUNDING.md); `$sup` is not invoked
 automatically on the common path.
 
@@ -1807,9 +1814,10 @@ inventory and the manifests it already observed; it starts no process.
    the directory each would run in, and every reason a command was omitted.
 2. `mode=run` executes only the requested kinds, sequentially, with one
    bounded timeout each and a 64 KiB output tail per command. Without explicit
-   kinds it runs the test tier; when no test command is discovered it falls
-   back to the static-plus-build tier (for example `tsc --noEmit` plus the
-   build) instead of reporting `NOT_RUN` while a supported check exists. A
+   kinds it runs the test tier; when no test command is discovered or the
+   inventory contains no conventional test source file it falls back to the
+   static-plus-build tier (for example `tsc --noEmit` plus the build) instead
+   of reporting `NOT_RUN` while a supported check exists. A
    TypeScript project plans the compiler check alongside a `lint` script,
    because lint and typecheck observe different failures. A package script the
    installed tool rejects as a broken command (an invalid subcommand or project
@@ -1836,6 +1844,13 @@ A passing run reports `Verifies` with the strongest successful check
 (`test` > `build` > `vet`/static) and the command scope; a failing run is an
 observed failure with its exit code and bounded output, not an unavailable
 observation. Discovery reports `TierRead`; execution reports `TierExec`.
+
+Shell verification preserves compound `&&` chains: a check followed only by
+benign observations (`echo`, `test`, `ls`, `grep`, `wc`, `git status`) keeps
+its evidence, while `||`, pipelines, and `;` after the check mask failure and
+invalidate it. Redirection tokens such as `2>&1` are not command separators.
+`node --check` is a static/build check, and conventional `make test|race|check|
+build|vet` targets are recognised from their target name.
 
 ## Concurrency
 

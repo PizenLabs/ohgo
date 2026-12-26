@@ -311,6 +311,19 @@ func (t *CheckTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 	}
 	plan := buildCheckPlan(root, inventory, scope, kinds)
 	plan = t.applyBrokenScripts(plan)
+	if mode == "run" && !explicit && len(plan.Commands) > 0 && !inventoryHasTestFile(inventory) {
+		// The test command is discoverable but there are no test files to
+		// execute. A default run must not stop at NOT_RUN while static and
+		// build checks are available for the changed code.
+		fallback := buildCheckPlan(root, inventory, scope, map[checkKind]bool{
+			checkStatic: true, checkBuild: true,
+		})
+		fallback = t.applyBrokenScripts(fallback)
+		if len(fallback.Commands) > 0 {
+			fallback.Notes = append([]string{"no test files discovered; static and build checks selected"}, fallback.Notes...)
+			plan = fallback
+		}
+	}
 	if mode == "run" && !explicit && len(plan.Commands) == 0 {
 		// Tiered default: the test tier is the strongest automatic check. A
 		// repository without a usable test command falls back to the cheap
@@ -329,6 +342,22 @@ func (t *CheckTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 		return checkDiscoveryResult(plan)
 	}
 	return t.runPlan(ctx, plan, timeout)
+}
+
+// inventoryHasTestFile reports whether the inventory contains a conventional
+// test source file. It is used only for the default-check tier: an explicit
+// test request still reports NOT_RUN rather than guessing another tier.
+func inventoryHasTestFile(inventory ast.Inventory) bool {
+	for _, file := range inventory.Files {
+		base := strings.ToLower(path.Base(filepath.ToSlash(file.Path)))
+		if strings.HasSuffix(base, "_test.go") ||
+			strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") ||
+			strings.HasSuffix(base, "_test.py") ||
+			(strings.HasPrefix(base, "test_") && strings.HasSuffix(base, ".py")) {
+			return true
+		}
+	}
+	return false
 }
 
 // inventory reads the shared structural snapshot without parsing source.

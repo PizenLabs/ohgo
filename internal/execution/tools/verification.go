@@ -45,19 +45,39 @@ func VerificationForIn(root, command string) *agent.VerificationEvidence {
 	return verificationFor(root, command)
 }
 
+// verificationSegment is one command segment with the operator that linked it
+// to the previous segment.
+type verificationSegment struct {
+	text string
+	op   string
+}
+
 // verificationFor walks the command in execution order so a directory change
-// is applied to the check that follows it. The last executable segment must
-// still be the check; a later command would mask whether it is the evidence.
+// is applied to the check that follows it. A trailing command linked with
+// `&&` is harmless when it is an observation and does not mask the check; a
+// disjunction, pipeline, or semicolon after the check can mask a failure and
+// invalidates its evidence.
 func verificationFor(root, command string) *agent.VerificationEvidence {
 	rootDir, rootKnown := verificationRoot(root)
 	absDir := rootDir
 	dir := "."
 	outside := false
 	var evidence *agent.VerificationEvidence
-	lastIsCheck := false
 
-	for _, segment := range shellSegments(command) {
-		words := shellWords(segment)
+	setCandidate := func(candidate *agent.VerificationEvidence) {
+		if evidence == nil || verificationCheckRank(candidate.Check) >= verificationCheckRank(evidence.Check) {
+			evidence = candidate
+		}
+	}
+
+	for _, segment := range verificationSegments(command) {
+		if segment.op != "" && segment.op != "&&" {
+			// A disjunction, pipeline, or statement separator can hide a
+			// failure of an earlier check. Only a check after this break can
+			// establish the final state.
+			evidence = nil
+		}
+		words := shellWords(segment.text)
 		program, args := programAndArgs(words)
 		if program == "" {
 			continue
@@ -66,7 +86,6 @@ func verificationFor(root, command string) *agent.VerificationEvidence {
 
 		switch base {
 		case "cd", "pushd":
-			lastIsCheck = false
 			target, ok := cdDirectory(args)
 			if !ok || !rootKnown {
 				outside = true
@@ -96,7 +115,6 @@ func verificationFor(root, command string) *agent.VerificationEvidence {
 			// popd restores an earlier directory from a stack the verifier
 			// does not model. Treating the result as unknown is the safe
 			// direction: it becomes review, never a guessed coverage.
-			lastIsCheck = false
 			outside = true
 			absDir = ""
 			dir = ""
@@ -104,25 +122,26 @@ func verificationFor(root, command string) *agent.VerificationEvidence {
 		}
 
 		if !verificationProgram(base, args) {
-			lastIsCheck = false
+			if evidence != nil && (segment.op != "&&" || !verificationBenignTail(segment.text)) {
+				evidence = nil
+			}
 			continue
 		}
 		if outside {
 			if rootKnown {
-				lastIsCheck = false
+				evidence = nil
 				continue
 			}
 			// Without a root the command is still a recognised check, but its
 			// directory cannot be located. Omit the scopes rather than claim a
 			// coverage the caller cannot prove.
 			check := verificationCheck(base, args)
-			evidence = &agent.VerificationEvidence{
+			setCandidate(&agent.VerificationEvidence{
 				Command: command,
 				Check:   check,
 				Class:   verificationClass(check),
 				Target:  verifyCommandTarget(command),
-			}
-			lastIsCheck = true
+			})
 			continue
 		}
 
@@ -136,23 +155,126 @@ func verificationFor(root, command string) *agent.VerificationEvidence {
 		if base == "go" {
 			scopes, ok := goVerificationScopes(args)
 			if !ok {
-				lastIsCheck = false
+				evidence = nil
 				continue
 			}
 			scopes, ok = rebaseVerificationScopes(dir, scopes)
 			if !ok {
-				lastIsCheck = false
+				evidence = nil
 				continue
 			}
 			candidate.Scopes = scopes
 		}
-		evidence = candidate
-		lastIsCheck = true
-	}
-	if !lastIsCheck {
-		return nil
+		setCandidate(candidate)
 	}
 	return evidence
+}
+
+// verificationSegments splits a shell command into segments and preserves the
+// separator before each one. Unlike shellSegments, redirection ampersands
+// (`2>&1`) are part of the segment rather than an operator.
+func verificationSegments(command string) []verificationSegment {
+	var out []verificationSegment
+	var current strings.Builder
+	quoted := false
+	var quote rune
+	op := ""
+	flush := func() {
+		out = append(out, verificationSegment{text: current.String(), op: op})
+		current.Reset()
+	}
+	runes := []rune(command)
+	depth := 0
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if quoted {
+			current.WriteRune(r)
+			if r == quote {
+				quoted = false
+			}
+			continue
+		}
+		if r == '(' {
+			depth++
+			current.WriteRune(r)
+			continue
+		}
+		if r == ')' {
+			if depth > 0 {
+				depth--
+			}
+			current.WriteRune(r)
+			continue
+		}
+		if depth > 0 {
+			current.WriteRune(r)
+			continue
+		}
+		switch r {
+		case '\'', '"':
+			quoted = true
+			quote = r
+			current.WriteRune(r)
+		case ';', '\n':
+			flush()
+			op = ";"
+		case '&':
+			if i+1 < len(runes) && runes[i+1] == '&' {
+				flush()
+				op = "&&"
+				i++
+				continue
+			}
+			// Redirection (`2>&1`, `&>file`) is not a command separator.
+			if (i > 0 && (runes[i-1] == '>' || runes[i-1] == '<')) ||
+				(i+1 < len(runes) && runes[i+1] == '>') {
+				current.WriteRune(r)
+				continue
+			}
+			flush()
+			op = "&"
+		case '|':
+			if i+1 < len(runes) && runes[i+1] == '|' {
+				flush()
+				op = "||"
+				i++
+				continue
+			}
+			flush()
+			op = "|"
+		default:
+			current.WriteRune(r)
+		}
+	}
+	flush()
+	return out
+}
+
+// verificationBenignTail reports whether a command chained after a check with
+// `&&` only observes the result. A mutation or arbitrary execution after the
+// check would change the state the check proved, so it invalidates the
+// evidence.
+func verificationBenignTail(segment string) bool {
+	segment = strings.TrimSpace(segment)
+	segment = strings.TrimLeft(segment, "(")
+	if cut := strings.Index(segment, "||"); cut >= 0 {
+		segment = segment[:cut]
+	}
+	words := shellWords(segment)
+	program, args := programAndArgs(words)
+	if program == "" {
+		return true
+	}
+	switch path.Base(program) {
+	case "echo", "printf", "true", "pwd", "ls", "stat", "wc", "cat",
+		"head", "tail", "grep", "rg", "test", "[", "od", "file":
+		return true
+	case "git":
+		sub, _ := gitSubcommand(args)
+		return sub == "status" || sub == "log" || sub == "diff" || sub == "show" ||
+			sub == "rev-parse" || sub == "branch" || sub == "describe"
+	}
+	return false
 }
 
 // verificationRoot resolves the workspace root the command starts in.
@@ -285,11 +407,11 @@ func verificationCheck(program string, args []string) contract.VerificationCheck
 		}
 	case "make":
 		switch sub {
-		case "test":
+		case "test", "race":
 			return contract.CheckTest
 		case "build":
 			return contract.CheckBuild
-		case "check":
+		case "check", "vet":
 			return contract.CheckVet
 		}
 	case "mvn", "gradle", "gradlew":
@@ -312,6 +434,10 @@ func verificationCheck(program string, args []string) contract.VerificationCheck
 		}
 	case "tsc":
 		return contract.CheckBuild
+	case "node":
+		if hasFlag(args, "--check") {
+			return contract.CheckBuild
+		}
 	case "staticcheck", "golangci-lint":
 		return contract.CheckVet
 	}
@@ -407,7 +533,8 @@ func verificationProgram(program string, args []string) bool {
 		return pythonCheck(args)
 	case "make":
 		sub := firstNonFlag(args)
-		return sub == "test" || sub == "check" || sub == "build"
+		return sub == "test" || sub == "check" || sub == "build" ||
+			sub == "race" || sub == "vet"
 	case "mvn", "gradle", "gradlew":
 		sub := firstNonFlag(args)
 		return sub == "test" || sub == "verify" || sub == "build"
@@ -421,6 +548,8 @@ func verificationProgram(program string, args []string) bool {
 		return firstNonFlag(args) == "test" || firstNonFlag(args) == "check"
 	case "tsc":
 		return hasFlag(args, "--noEmit")
+	case "node":
+		return hasFlag(args, "--check")
 	case "staticcheck":
 		return true
 	case "golangci-lint":

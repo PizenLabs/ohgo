@@ -29,19 +29,28 @@ var (
 	// negative observation, so it must not be reviewed as an invented fact.
 	negativeEntityObservation = regexp.MustCompile(
 		`(?i)\b(?:not\s+found|not\s+observed|not\s+present|absent|missing|` +
+			`not\s+used|not\s+referenced|not\s+implemented|` +
 			`could\s+not\s+find|couldn't\s+find|no\s+such|does\s+not\s+exist|doesn't\s+exist)\b`)
 
 	// entityAbsenceClaim matches a negative existential conclusion about an
 	// explicit code entity. It is the contradiction side of the association
 	// check: a negative claim is only affordable when the entity was not
-	// observed, and a positive observation refutes it.
+	// observed, and a positive observation refutes it. Use/reference claims
+	// are not existential: an observed declaration can still be unused.
 	entityAbsenceClaim = regexp.MustCompile(
 		`(?i)(?:` + "`" + `[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*` + "`" + `)\s+` +
 			`(?:does\s+not|doesn't|is\s+not|isn't|was\s+not|wasn't)\s+` +
-			`(?:exist|present|defined|declared|used|referenced|implemented)\b|` +
+			`(?:exist|present|defined|declared)\b|` +
 			`\b(?:there\s+(?:is|are)|contains?|has|have)\s+no\s+` + "`" +
 			`[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*` + "`")
 )
+
+// nonAssertiveIdentifierContext reports a backticked identifier that is
+// mentioned as a contrast or an example rather than claimed as a declaration:
+// "uses `textContent`, not `innerHTML`" and "e.g. `localStorage`".
+var nonAssertiveIdentifierContext = regexp.MustCompile(
+	`(?i)(?:^|[^A-Za-z0-9_])(?:not|no|never|without|instead\s+of|` +
+		`rather\s+than|as\s+opposed\s+to|e\.g\.|for\s+example|such\s+as)[\s,]*$`)
 
 // imperativeClaimStart identifies advice or a next step. An imperative sentence
 // recommends an external API; it does not assert that the project contains it.
@@ -60,7 +69,7 @@ func entityClaimIssues(sentence, observed string, sources []sourceObservation) [
 	}
 	if match := entityAbsenceClaim.FindString(sentence); match != "" {
 		for _, entity := range backtickedCodeEntity.FindAllStringSubmatch(match, -1) {
-			if len(entity) < 2 {
+			if len(entity) < 2 || !entityLooksProjectSpecific(entity[1]) {
 				continue
 			}
 			if entityIdentifierObserved(observed, sources, entity[1]) {
@@ -84,16 +93,19 @@ func entityClaimIssues(sentence, observed string, sources []sourceObservation) [
 	}
 	seen := map[string]bool{}
 	var issues []claimIssue
-	for _, match := range backtickedCodeEntity.FindAllStringSubmatch(sentence, -1) {
-		if len(match) < 2 {
+	for _, match := range backtickedCodeEntity.FindAllStringSubmatchIndex(sentence, -1) {
+		if len(match) < 4 {
 			continue
 		}
-		identifier := strings.TrimSpace(match[1])
+		identifier := strings.TrimSpace(sentence[match[2]:match[3]])
 		if identifier == "" || seen[identifier] {
 			continue
 		}
 		seen[identifier] = true
 		if !entityLooksProjectSpecific(identifier) {
+			continue
+		}
+		if nonAssertiveIdentifierContext.MatchString(sentence[:match[0]]) {
 			continue
 		}
 		if entityIdentifierObserved(observed, sources, identifier) {
@@ -418,6 +430,21 @@ type sourceObservation struct {
 func entityIdentifierObserved(observed string, sources []sourceObservation, identifier string) bool {
 	if codeTokenObserved(observed, identifier) {
 		return true
+	}
+	// A dotted reference such as a markup/CSS selector (`header.topbar`) is
+	// observed when every named segment occurs in the observation, even though
+	// the literal dotted spelling never does.
+	if segments := strings.Split(identifier, "."); len(segments) > 1 {
+		all := true
+		for _, segment := range segments {
+			if strings.TrimSpace(segment) == "" || !tokenObservedBoundary(observed, segment) {
+				all = false
+				break
+			}
+		}
+		if all {
+			return true
+		}
 	}
 	dot := strings.LastIndexByte(identifier, '.')
 	if dot <= 0 || dot >= len(identifier)-1 {

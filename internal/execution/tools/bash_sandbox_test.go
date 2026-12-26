@@ -258,10 +258,51 @@ func TestIsVerificationCommand(t *testing.T) {
 		"make",
 		"golangci-lint linters",
 		"",
+		"go test ./... || true",
+		"go test ./...; echo done",
+		"go test ./... && rm -f x",
+		"go test ./... && echo done; ls",
 	}
 	for _, command := range no {
 		if IsVerificationCommand(command) {
 			t.Errorf("IsVerificationCommand(%q) = true, want false", command)
+		}
+	}
+}
+
+func TestCompoundVerificationKeepsCheckEvidence(t *testing.T) {
+	yes := []struct {
+		command string
+		check   string
+	}{
+		{"go test ./... -v 2>&1", "test"},
+		{"make test && make build && test -s README.md && echo VERIFICATION_OK", "test"},
+		{"make build && make test && make race && wc -c README.md", "test"},
+		{"make build && go vet ./... && ls -la && (git status --porcelain 2>/dev/null || echo \"not a git repository\")", "build"},
+		{"python3 -c \"assert True\" && node --check script.js && echo OK", "build"},
+	}
+	for _, tc := range yes {
+		evidence := VerificationForIn(t.TempDir(), tc.command)
+		if evidence == nil {
+			t.Errorf("VerificationForIn(%q) = nil, want evidence", tc.command)
+			continue
+		}
+		if string(evidence.Check) != tc.check {
+			t.Errorf("VerificationForIn(%q) check = %s, want %s", tc.command, evidence.Check, tc.check)
+		}
+	}
+}
+
+func TestCompoundVerificationRejectsMaskedChains(t *testing.T) {
+	no := []string{
+		"make test && make build && echo done; ls",
+		"make test || echo ok",
+		"make test | tee log.txt",
+		"make test && python3 edit.py",
+	}
+	for _, command := range no {
+		if evidence := VerificationForIn(t.TempDir(), command); evidence != nil {
+			t.Errorf("VerificationForIn(%q) = %+v, want nil", command, evidence)
 		}
 	}
 }

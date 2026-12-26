@@ -46,6 +46,22 @@ immutable.
 
 ### Fixed
 
+- Compound shell checks linked with `&&` (including trailing benign `echo`,
+  `test`, `grep`, `wc`, `ls`, or `git status` observations) now retain
+  verification evidence; redirections such as `2>&1` are parsed correctly,
+  `make race`/`make vet` and `node --check` are recognised, and masking `||`,
+  pipeline, or semicolon tails still invalidate the check.
+- The default `check` run falls back to static/build checks when the
+  inventory contains no conventional test source files, instead of returning
+  `NOT_RUN` while a build check is available.
+- Intent grounding no longer treats entity mentions in contrasts/examples or
+  unused-declaration reports as invented code, and a complete recursive root
+  inventory whose every file was read can support broad concept/test absence.
+  Mutation answers are judged by target and verification evidence instead of
+  the informational negative-claim audit.
+- The live benchmark harness exposes the same structured `check`, `verify`,
+  `structure`, `conclude`, and `prepare_answer` capabilities as the CLI, so a
+  model following the runtime prompt is not asked to call an absent tool.
 - A request that frames a repository change through an execution instrument
   (`Use one bash command to modify main.go...`) now carries a mutation
   objective instead of being classified as execution-only and having its

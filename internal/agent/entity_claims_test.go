@@ -371,3 +371,24 @@ func TestRuntimeVerdictVocabularyIsNotAnInventedCodeEntity(t *testing.T) {
 		t.Fatalf("an unobserved project identifier was accepted: %+v", issues)
 	}
 }
+
+// A contrast, an example, or an unused-field statement mentions an identifier
+// without claiming it is a declaration. The entity audit must not turn those
+// prose forms into invented-code findings.
+func TestEntityClaimSkipsContrastExampleAndUnusedMentions(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{
+		readOutcome("index.html", "<header class=\"topbar\"><main></main></header>"),
+		readOutcome("script.js", "function render() { el.textContent = note.text; }"),
+		readOutcome("tui/approval.go", "package tui\n\ntype Approval struct {\n\tTool, Reason, Preview string\n}\n\nfunc (a Approval) Describe() string { return a.Tool }\n"),
+	}}}
+	for _, answer := range []string{
+		"It renders the note with `textContent`, not `innerHTML`.",
+		"The `Preview` field is not used by `Describe()` in the observed code.",
+		"Header markup is `<header class=\"topbar\">`, referenced as `header.topbar`.",
+		"Limitations: the snapshot mechanism (e.g., `localStorage`) is not confirmed by observation.",
+	} {
+		if issues := claimScopeIssues(answer, turns); len(issues) != 0 {
+			t.Fatalf("mention was reviewed as an invented entity: %q -> %+v", answer, issues)
+		}
+	}
+}
