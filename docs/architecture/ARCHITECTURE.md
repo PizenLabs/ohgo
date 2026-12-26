@@ -426,7 +426,7 @@ Every outbound request therefore has exactly three regions, in this order:
 
 ```text
 stable prefix        system blocks (identity, environment, authority contract,
-                     project instructions, settings) + tool definitions
+                     project card, project instructions, settings) + tool definitions
 append-only history  user, assistant, and tool-result messages
 runtime suffix       ONE ai.RuntimeStateMessage: the per-turn briefing
 ```
