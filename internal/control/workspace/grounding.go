@@ -61,6 +61,14 @@ func buildGrounding(text string, intent contract.IntentContract) *contract.Inten
 		// command narrative be refused by the answer audit.
 		actions = []contract.GroundingAction{contract.GroundingExecute}
 	}
+	// An execution directive can explicitly name a mutating control action
+	// ("call tx commit", "call tx abort"). The completion contract stays
+	// ObjectiveExecution because the requested deliverable is the observed
+	// execution result, while the grounding must still admit the mutating
+	// tool call those commands require.
+	if hasGroundingAction(actions, contract.GroundingMutate) && !contract.NoMutationRequested(text) {
+		grounding.MutationIntent = true
+	}
 	if len(actions) == 0 && grounding.MutationIntent {
 		actions = append(actions, contract.GroundingMutate)
 	}
@@ -195,11 +203,41 @@ func groundingActions(text string) []contract.GroundingAction {
 			add(contract.GroundingInvestigate)
 		case headMatches(executeHeads, head), containsPhrase(clauseText, executePhrases):
 			add(contract.GroundingExecute)
+			if contract.ImperativeActionRequested(clauseText) && groundingMutatingExecution(clauseText) {
+				add(contract.GroundingMutate)
+			}
 		case headMatches(readHeads, head):
 			add(contract.GroundingRead)
 		}
 	}
 	return out
+}
+
+// groundingMutatingExecution reports whether an execution clause names a
+// transaction control action that writes or discards workspace state. The
+// phrase is normalized so backticks around a command do not hide it.
+func groundingMutatingExecution(clause string) bool {
+	normalized := " " + normalizeRequest(clause) + " "
+	for _, phrase := range []string{
+		"tx commit", "tx abort", "tx rollback", "tx checkpoint", "tx begin",
+		"tx run", "tx exec", "agent tx commit", "agent tx abort",
+		"agent tx rollback", "agent tx checkpoint", "agent tx begin",
+	} {
+		if strings.Contains(normalized, " "+phrase+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+// hasGroundingAction reports whether an action list contains action.
+func hasGroundingAction(actions []contract.GroundingAction, action contract.GroundingAction) bool {
+	for _, candidate := range actions {
+		if candidate == action {
+			return true
+		}
+	}
+	return false
 }
 
 // negatedClause reports a clause that forbids an action rather than requesting

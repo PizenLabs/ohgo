@@ -50,7 +50,10 @@ immutable.
   (`Use one bash command to modify main.go...`) now carries a mutation
   objective instead of being classified as execution-only and having its
   mutation refused as ungrounded. Pure read/test instruments stay
-  non-mutating.
+  non-mutating. Execution directives that call mutating transaction controls
+  (`tx commit`, `tx abort`) keep their execution completion contract but carry
+  mutation grounding, so the writable shell call is admitted instead of being
+  refused as ungrounded.
 - Plain REPL `/compact` now receives the same validated durable task
   projection as the full-screen host through `cognition.TaskCompactionProjection`,
   so manual compaction reconstructs from checkpoint state instead of degrading

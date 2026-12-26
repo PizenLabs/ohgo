@@ -11,22 +11,32 @@ import (
 // explanation.
 func TestTransactionSubcommandDirectivesAreExecution(t *testing.T) {
 	cases := []struct {
-		name string
-		text string
-		kind contract.ObjectiveKind
-		cap  Capability
+		name     string
+		text     string
+		kind     contract.ObjectiveKind
+		cap      Capability
+		mutation bool
 	}{
 		{
-			name: "commit directive",
-			text: "Call the tx commit subcommand for the staged README transaction tx-1 and report the exact result. Do not retry and do not abort.",
-			kind: contract.ObjectiveExecution,
-			cap:  CapabilityExecute,
+			name:     "commit directive",
+			text:     "Call the tx commit subcommand for the staged README transaction tx-1 and report the exact result. Do not retry and do not abort.",
+			kind:     contract.ObjectiveExecution,
+			cap:      CapabilityExecute,
+			mutation: true,
 		},
 		{
-			name: "abort directive",
-			text: "Abort the conflicted README transaction tx-1 with the tx abort subcommand, then show git diff -- README.md.",
-			kind: contract.ObjectiveExecution,
-			cap:  CapabilityExecute,
+			name:     "backticked commit command",
+			text:     "Call bash with `tx commit tx-1` and report the exact result.",
+			kind:     contract.ObjectiveExecution,
+			cap:      CapabilityExecute,
+			mutation: true,
+		},
+		{
+			name:     "abort directive",
+			text:     "Abort the conflicted README transaction tx-1 with the tx abort subcommand, then show git diff -- README.md.",
+			kind:     contract.ObjectiveExecution,
+			cap:      CapabilityExecute,
+			mutation: true,
 		},
 		{
 			name: "explanation about commit",
@@ -50,6 +60,15 @@ func TestTransactionSubcommandDirectivesAreExecution(t *testing.T) {
 			requirement := AnalyzeRequest(tc.text)
 			if requirement.Capability != tc.cap {
 				t.Fatalf("capability = %s, want %s (requirement=%+v)", requirement.Capability, tc.cap, requirement)
+			}
+			if intent.Grounding == nil {
+				t.Fatal("grounding missing")
+			}
+			if intent.Grounding.MutationIntent != tc.mutation {
+				t.Fatalf("grounding mutation = %v, want %v", intent.Grounding.MutationIntent, tc.mutation)
+			}
+			if tc.mutation && !intent.Grounding.HasAction(contract.GroundingMutate) {
+				t.Fatalf("grounding lacks mutate action: %+v", intent.Grounding)
 			}
 		})
 	}

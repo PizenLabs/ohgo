@@ -342,7 +342,10 @@ block; and `agent.EvaluateTaskCompletion` calls `AssessGrounding` before
 returning `COMPLETED`. Task persistence carries the grounding inside the
 existing `IntentContract`. An execution instrument that frames a mutation
 (`Use bash to modify main.go`) grounds the mutation in that clause; the same
-instrument with a read or test infinitive remains non-mutating. The validation
+instrument with a read or test infinitive remains non-mutating. An execution
+directive that names a mutating transaction control action (`Call bash with
+tx commit` or `tx abort`) keeps the execution completion contract but carries
+mutation grounding so its writable tool call is admitted. The validation
 rules and evidence facets are canonical in
 [`INTENT_GROUNDING.md`](INTENT_GROUNDING.md); `$sup` is not invoked
 automatically on the common path.
