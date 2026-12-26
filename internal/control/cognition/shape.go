@@ -634,8 +634,11 @@ func BuildShape(intent contract.IntentContract, params ShapeParams) TaskShape {
 		shape.Verification = nil
 	}
 
+	groundedMutation := intent.Grounding != nil && intent.Grounding.MutationIntent
 	shape.Mutation = MutationScope{
-		Allowed:   authority == "build" && shape.Kind == contract.ObjectiveMutation,
+		Allowed: authority == "build" &&
+			(shape.Kind == contract.ObjectiveMutation ||
+				(shape.Kind == contract.ObjectiveExecution && groundedMutation)),
 		Workspace: intent.MutationScope.Workspace(),
 		Targets:   append([]contract.Target(nil), intent.Targets...),
 	}
