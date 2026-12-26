@@ -185,6 +185,8 @@ func groundingActions(text string) []contract.GroundingAction {
 		}
 		head := clauseHead(clauseText)
 		switch {
+		case instrumentalMutationClause(clauseText):
+			add(contract.GroundingMutate)
 		case headMatches(mutationHeads, head), containsPhrase(clauseText, mutationPhrases),
 			!headMatches(readHeads, head) && clauseDesiresChange(clauseText):
 			add(contract.GroundingMutate)

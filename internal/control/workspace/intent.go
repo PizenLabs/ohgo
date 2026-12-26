@@ -1438,6 +1438,32 @@ func RequestsMutation(text string) bool {
 	return visualMutationRequest(request)
 }
 
+// instrumentalMutationClause reports whether a "use/using <tool or command>
+// to <change>" clause asks for a repository change through an instrument head.
+//
+// "Use one bash command to modify main.go" is a mutation request even though
+// its leading verb is the execution instrument "use". The instrument head must
+// still be explicit and the infinitive must name a mutation verb, so
+// "Use live-server to check the page" and "Use bash to run go test ./..." stay
+// execution/investigation requests rather than acquiring mutation authority.
+func instrumentalMutationClause(clause string) bool {
+	head := strings.ToLower(clauseHead(clause))
+	if head != "use" && head != "using" {
+		return false
+	}
+	fields := strings.Fields(strings.ToLower(clause))
+	for i := 0; i+1 < len(fields); i++ {
+		if fields[i] != "to" {
+			continue
+		}
+		token := strings.Trim(fields[i+1], ".,;:!?`\"'()[]{}")
+		if token != "" && headMatches(mutationHeads, token) {
+			return true
+		}
+	}
+	return false
+}
+
 // clauseRequestsMutation reports whether one parsed clause asks for a
 // repository change.
 //
@@ -1451,6 +1477,9 @@ func clauseRequestsMutation(entry clause) bool {
 		// request the change. Stating it as a mutation objective would make
 		// completion demand evidence the user never asked for.
 		return false
+	}
+	if instrumentalMutationClause(entry.text) {
+		return true
 	}
 	head := clauseHead(entry.text)
 	if headMatches(mutationHeads, head) && !attributiveParticipleHead(entry.text) {

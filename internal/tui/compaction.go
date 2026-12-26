@@ -277,26 +277,12 @@ func (p *Program) compactionProjection() (agent.ContextProjection, bool) {
 	if authority == "" {
 		authority = strings.ToLower(strings.TrimSpace(current.Role))
 	}
-	if authority == "" {
-		authority = "ask"
-	}
-	shape := cognition.BuildShape(intent, cognition.ShapeParams{
-		Authority: authority,
-		Intent:    "compact",
-	})
-	projection := cognition.CompactionProjection(shape, evidence, current.ObjectiveState, "", blocks)
-	if projection.Objective == "" {
-		projection.Objective = current.Objective
-	}
-	if err := projection.Validate(); err != nil {
-		return agent.ContextProjection{}, false
-	}
-	// The control plane validates the candidate against a baseline built from
-	// the same authoritative fields. A projection that changed authority,
-	// objective, or completion is refused and the command falls back.
-	baseline := cognition.CompactionProjection(shape, nil, current.ObjectiveState, "", blocks)
-	if err := cognition.ValidateCompactionProjection(projection, baseline); err != nil {
-		return agent.ContextProjection{}, false
-	}
-	return projection, true
+	return cognition.TaskCompactionProjection(
+		intent,
+		current.Objective,
+		string(current.ObjectiveState),
+		authority,
+		blocks,
+		evidence,
+	)
 }

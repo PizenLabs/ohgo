@@ -46,6 +46,15 @@ immutable.
 
 ### Fixed
 
+- A request that frames a repository change through an execution instrument
+  (`Use one bash command to modify main.go...`) now carries a mutation
+  objective instead of being classified as execution-only and having its
+  mutation refused as ungrounded. Pure read/test instruments stay
+  non-mutating.
+- Plain REPL `/compact` now receives the same validated durable task
+  projection as the full-screen host through `cognition.TaskCompactionProjection`,
+  so manual compaction reconstructs from checkpoint state instead of degrading
+  to a semantic summary when task state is available.
 - The pre-action observation window is fixed from the task shape's grant
   snapshot instead of being recomputed from the shrinking remaining turns on
   every projection. A tight grant no longer closes at roughly half its turns

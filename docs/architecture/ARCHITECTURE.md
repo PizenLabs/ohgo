@@ -340,8 +340,11 @@ ungrounded mutating call before the security gate; `cognition` projects the
 entities, ambiguity, and evidence-derived claim classes into the runtime state
 block; and `agent.EvaluateTaskCompletion` calls `AssessGrounding` before
 returning `COMPLETED`. Task persistence carries the grounding inside the
-existing `IntentContract`. The validation rules and evidence facets are
-canonical in [`INTENT_GROUNDING.md`](INTENT_GROUNDING.md); `$sup` is not invoked
+existing `IntentContract`. An execution instrument that frames a mutation
+(`Use bash to modify main.go`) grounds the mutation in that clause; the same
+instrument with a read or test infinitive remains non-mutating. The validation
+rules and evidence facets are canonical in
+[`INTENT_GROUNDING.md`](INTENT_GROUNDING.md); `$sup` is not invoked
 automatically on the common path.
 
 ## The turn
@@ -389,7 +392,11 @@ prefers deterministic trimming and a state-first rebuild from
 refuses an enabled compaction with neither seam. The projection is supplied by
 the control/continuity plane (`cognition.CompactionProjection`), validated
 before use, includes the accepted `EvidenceState` summaries even when task
-orientation blocks are present, and never includes model prose. The default
+orientation blocks are present, and never includes model prose. Both the
+full-screen host and the plain REPL build the manual `/compact` projection
+through `cognition.TaskCompactionProjection` from the durable task state, so a
+manual compaction does not degrade to a model summary while a checkpoint is
+available. The default
 compaction threshold is capped by `MaxContextTokens` (131,072 tokens) so a
 large-window model compacts accepted evidence on a bounded working set instead
 of replaying the full transcript until a percentage of its window fills it.

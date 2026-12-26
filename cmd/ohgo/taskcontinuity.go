@@ -733,6 +733,56 @@ func (h *headlessTaskHost) context() []string {
 	return h.controller.Context()
 }
 
+// compactionProjection builds the authoritative /compact projection from the
+// same durable task state the TUI uses. Without it, the plain REPL would fall
+// back to a model summary even while a durable checkpoint exists.
+func (h *headlessTaskHost) compactionProjection(authority string) (agent.ContextProjection, bool) {
+	if h == nil || h.controller == nil {
+		return agent.ContextProjection{}, false
+	}
+	current, ok := h.controller.Current()
+	if !ok || current.ID == "" {
+		return agent.ContextProjection{}, false
+	}
+	blocks := h.controller.Context()
+	if len(blocks) == 0 {
+		return agent.ContextProjection{}, false
+	}
+	var evidence *cognition.EvidenceState
+	if source := h.controller.Evidence(); source != nil {
+		evidence = source.Clone()
+	}
+	intent := contract.IntentContract{
+		Objective: current.Objective,
+		Kind:      contract.ObjectiveInformational,
+	}
+	if current.Contract != nil && strings.TrimSpace(current.Contract.Objective) != "" {
+		intent = *current.Contract
+	}
+	if strings.TrimSpace(authority) == "" {
+		authority = string(current.LastRole())
+	}
+	return cognition.TaskCompactionProjection(
+		intent,
+		current.Objective,
+		string(current.ObjectiveState()),
+		authority,
+		blocks,
+		evidence,
+	)
+}
+
+// sync checkpoints the current task after a context transition without
+// changing its status, matching the full-screen host's post-compaction sync.
+func (h *headlessTaskHost) sync() {
+	if h == nil || h.controller == nil {
+		return
+	}
+	if _, err := h.controller.Sync(); err != nil {
+		fmt.Fprintf(os.Stderr, "ohgo: task state: %v\n", err)
+	}
+}
+
 // finish folds the completed run into the same durable task lifecycle the TUI
 // uses. It never changes the run verdict; a persistence failure is reported so
 // the task cannot silently claim a state it did not record.

@@ -292,7 +292,14 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 				copyREPL(out, history, lastEditDiff, command.Args)
 				continue
 			case "compact":
-				result, err := h.CompactHistory(context.Background(), tui.CompactionRequest{History: history})
+				request := tui.CompactionRequest{History: history}
+				if h.tasks != nil {
+					if projection, ok := h.tasks.compactionProjection(h.workspace); ok {
+						request.Projection = projection
+						request.HasProjection = true
+					}
+				}
+				result, err := h.CompactHistory(context.Background(), request)
 				if err != nil {
 					_, _ = fmt.Fprintf(out, "%s\n", tui.CompactionErrorText(err))
 					continue
@@ -302,6 +309,9 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 					continue
 				}
 				history = result.Messages
+				if h.tasks != nil {
+					h.tasks.sync()
+				}
 				_, _ = fmt.Fprintln(out, tui.CompactionResultText(result))
 				continue
 			case "connect":
