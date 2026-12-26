@@ -13,6 +13,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/control/cognition"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
+	"github.com/PizenLabs/ohgo/internal/prompt"
 	"github.com/PizenLabs/ohgo/internal/startup"
 )
 
@@ -34,9 +35,14 @@ const (
 	// runPaused means a resource or interruption stopped the run before a
 	// verdict could be reached.
 	runPaused runState = "PAUSED"
-	// runFailed means the run hit an execution or provider failure, or an
-	// authority refusal.
+	// runFailed means the run hit an execution failure, or an authority
+	// refusal.
 	runFailed runState = "FAILED"
+	// runFailedInfrastructure means the provider environment prevented any
+	// model work (authentication, unknown model, rate limit, unreachable
+	// endpoint). The task is untouched and resumable; this is not a task
+	// failure verdict.
+	runFailedInfrastructure runState = "FAILED_INFRASTRUCTURE"
 	// runCancelled means the user interrupted the process (SIGINT).
 	runCancelled runState = "CANCELLED"
 )
@@ -57,6 +63,10 @@ type runOutcome struct {
 	State runState
 	// Reason explains a non-success verdict in evidence terms.
 	Reason string
+	// Conclusion is the runtime-authored terminal semantic outcome when the
+	// projection produced one. The durable headless task records it through
+	// the same ReviewUnresolved transition the TUI uses.
+	Conclusion *agent.RunConclusion
 }
 
 // newOutcome builds a verdict with its fixed exit status.
@@ -175,6 +185,11 @@ func projectRun(err error, turns []agent.Turn, intent contract.IntentContract, s
 		// ran, so it is reported with its own class instead of as a model
 		// failure; a script still sees a non-zero exit.
 		return newOutcome(runFailed, agent.RunBlocked.String()+": "+reason)
+	case agent.RunFailedInfrastructure:
+		// No model work happened; the provider environment failed. Report the
+		// class explicitly so an operator can retry without mistaking it for a
+		// task verdict.
+		return newOutcome(runFailedInfrastructure, reason)
 	default:
 		return newOutcome(runFailed, reason)
 	}
@@ -196,8 +211,9 @@ func refuseHeadless(out io.Writer, route workspace.Route) runOutcome {
 // the verdict.
 //
 // The turns are returned for the REPL's history and usage ledger; `ohgo run`
-// ignores them. The function does not create a durable task: the stateless
-// modes are explicitly non-durable and say so in their output.
+// ignores them. The bare helper stays stateless for embedders and tests; the
+// production `ohgo run` and plain REPL entrypoints call
+// runHeadlessTurnWithTask with the shared durable task controller.
 func runHeadlessTurn(ctx context.Context, loop *agent.Loop, root string, out io.Writer, text string, history []agent.Message) (runOutcome, []agent.Turn) {
 	return runHeadlessTurnAs(ctx, loop, root, out, text, history, "")
 }
@@ -210,6 +226,14 @@ func runHeadlessTurn(ctx context.Context, loop *agent.Loop, root string, out io.
 // an investigative turn delegated to FUZZ, and a state block that names BUILD
 // while the gate is FUZZ is a false observation.
 func runHeadlessTurnAs(ctx context.Context, loop *agent.Loop, root string, out io.Writer, text string, history []agent.Message, authority string) (runOutcome, []agent.Turn) {
+	return runHeadlessTurnWithTask(ctx, loop, root, out, text, history, authority, nil)
+}
+
+// runHeadlessTurnWithTask is the headless entrypoint with the canonical task
+// controller attached. The controller is the same durable state machine the
+// TUI uses: it owns task identity, evidence, completion proof, and the terminal
+// lifecycle. A nil host keeps the old stateless embedder path.
+func runHeadlessTurnWithTask(ctx context.Context, loop *agent.Loop, root string, out io.Writer, text string, history []agent.Message, authority string, tasks *headlessTaskHost) (runOutcome, []agent.Turn) {
 	intent := workspace.BuildIntentContract(text)
 	resolver := structuralResolver(loop.Tools())
 
@@ -294,19 +318,32 @@ func runHeadlessTurnAs(ctx context.Context, loop *agent.Loop, root string, out i
 		Snapshot:  snapshot,
 		Budget:    cognition.BudgetShapeFrom(loop.Budget().Snapshot()),
 	})
+	taskActive := false
+	var taskBlocks []string
+	evidence := cognition.NewEvidenceState()
+	if tasks != nil && !cognition.ConversationalIntent(intent, authority, facts) {
+		if tasks.begin(intent, snapshot) {
+			taskActive = true
+			taskBlocks = tasks.context()
+			if shared := tasks.evidence(); shared != nil {
+				evidence = shared
+			}
+		}
+	}
 	// The conclusion vocabulary belongs to this turn, like grounding. A plain
 	// answer must not be recordable as SAFE/BUG; only a failure investigation
 	// gets the defect verdicts.
 	loop.SetConclusionMode(contract.ConclusionModeFor(shapeIntent.Kind, shapeIntent.Objective))
 	defer loop.SetConclusionMode("")
-	projector := cognition.NewProjector(shape, cognition.NewEvidenceState(), facts)
+	projector := cognition.NewProjector(shape, evidence, facts)
 	loop.SetProjectionHook(projector.Project)
-	// A stateless run has no durable task checkpoint, but it still has
-	// authoritative authority, objective, and contract. Compaction reconstructs
-	// from those rather than from a model summary.
-	compactionBaseline := cognition.CompactionProjection(shape, nil, "", "", nil)
+	// A bare stateless run has no durable task checkpoint, but it still has
+	// authoritative authority, objective, and contract. The production headless
+	// host attaches the shared task controller; either way compaction
+	// reconstructs from authoritative state rather than a model summary.
+	compactionBaseline := cognition.CompactionProjection(shape, nil, "", "", taskBlocks)
 	loop.SetCompactionProjection(func() (agent.ContextProjection, bool) {
-		projection := cognition.CompactionProjection(shape, projector.Evidence, "", "", nil)
+		projection := cognition.CompactionProjection(shape, projector.Evidence, "", "", taskBlocks)
 		if err := cognition.ValidateCompactionProjection(projection, compactionBaseline); err != nil {
 			return agent.ContextProjection{}, false
 		}
@@ -326,8 +363,17 @@ func runHeadlessTurnAs(ctx context.Context, loop *agent.Loop, root string, out i
 	user, mentionContext := resolveTurnMentions(root, text, loop.Model(), func(warning string) {
 		_, _ = fmt.Fprintln(os.Stderr, "ohgo: "+warning)
 	})
+	runtimeBlocks := make([]string, 0, 2)
+	if block := prompt.TaskContinuityBlock(taskBlocks); block != "" {
+		runtimeBlocks = append(runtimeBlocks, block)
+	}
 	if strings.TrimSpace(mentionContext) != "" {
-		loop.SetRuntimeContext(append(loop.RuntimeContext(), mentionContext))
+		runtimeBlocks = append(runtimeBlocks, mentionContext)
+	}
+	if len(runtimeBlocks) == 0 {
+		loop.SetRuntimeContext(nil)
+	} else {
+		loop.SetRuntimeContext(runtimeBlocks)
 	}
 	request := append(append([]agent.Message(nil), history...), user)
 	turns, err := loop.Run(ctx, request)
@@ -358,7 +404,7 @@ func runHeadlessTurnAs(ctx context.Context, loop *agent.Loop, root string, out i
 	// a real shell-only diff is invisible to the projection and the final
 	// verdict reports "no change observed".
 	mutations := loop.LastMutation()
-	if mutations.Captured {
+	if mutations.Captured && !taskActive {
 		position := agent.MutationTurnPosition(turns, mutations.Turn)
 		if mutations.HasOutcomeIndex {
 			position = mutations.OutcomeIndex + 1
@@ -366,6 +412,13 @@ func runHeadlessTurnAs(ctx context.Context, loop *agent.Loop, root string, out i
 		projector.Evidence.ObserveJournal(mutations, position)
 	}
 	outcome := projectRun(err, turns, intent, snapshot, resolver, deadlineExpired, review, provenance, mutations, unresolved, unresolvedFacets, verificationLimited)
+	if haveReport && lastReport.Conclusion != nil {
+		conclusion := *lastReport.Conclusion
+		outcome.Conclusion = &conclusion
+	}
+	if taskActive {
+		tasks.finish(outcome, turns, mutations)
+	}
 	if responseAuditEnabled() {
 		audit := struct {
 			Response       agent.ResponseAudit `json:"response"`

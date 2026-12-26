@@ -24,7 +24,7 @@ func unrelatedCheckFailure(root string, turns []Turn, snapshot *TargetSnapshot, 
 	if len(evidence.pendingFailures) == 0 || root == "" {
 		return false
 	}
-	if evidence.lastVerification < 0 || evidence.lastVerification < evidence.lastPotentialMutation {
+	if evidence.stagedUnverified > 0 || evidence.lastVerification < 0 || evidence.lastVerification < evidence.lastPotentialMutation {
 		return false
 	}
 	for tool := range evidence.pendingFailures {

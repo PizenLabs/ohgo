@@ -12,6 +12,21 @@ import (
 	"github.com/PizenLabs/ohgo/internal/intelligence/structural"
 )
 
+// workspaceRooter is the optional seam a source can implement to report the
+// effective workspace root (for example an active transaction shadow).
+type workspaceRooter interface {
+	WorkspaceRoot() string
+}
+
+func providerWorkspaceRoot(fallback string, source any) string {
+	if rooter, ok := source.(workspaceRooter); ok {
+		if root := strings.TrimSpace(rooter.WorkspaceRoot()); root != "" {
+			return root
+		}
+	}
+	return fallback
+}
+
 // StructuralProvider adapts the adaptive structural analyzer to the provider
 // contract. It observes; it never runs a strategy the planner did not select.
 type StructuralProvider struct {
@@ -55,7 +70,7 @@ func (p *StructuralProvider) Observe(ctx context.Context, req Request, step plan
 		snapshotID = fmt.Sprintf("structural:%s:%d", analysis.AnalyzerVersion, analysis.Coverage.Files)
 	}
 	freshness := structuralFreshness(analysis)
-	scope := evidence.Scope{Workspace: p.Root, Path: focus}
+	scope := evidence.Scope{Workspace: providerWorkspaceRoot(p.Root, p.Source), Path: focus}
 	observation := Observation{
 		Outcome:    outcome,
 		Source:     "native",
@@ -341,7 +356,7 @@ func (p *RetrievalProvider) Observe(ctx context.Context, req Request, _ planner.
 			Relation: "ranked_for", Object: capText(req.Question, 120),
 			State: evidence.Observed, Confidence: clamp01(0.4 + hit.Score/20),
 			Freshness:  evidence.FreshnessCurrent,
-			Scope:      evidence.Scope{Workspace: p.Root, Path: hit.Path},
+			Scope:      evidence.Scope{Workspace: providerWorkspaceRoot(p.Root, p.Source), Path: hit.Path},
 			Refs:       []evidence.Ref{{Path: hit.Path}},
 			SnapshotID: fmt.Sprintf("retrieval:%d", result.Documents),
 			Note:       "bm25 " + strings.Join(hit.Matches, ","),

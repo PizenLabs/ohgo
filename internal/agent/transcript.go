@@ -60,10 +60,11 @@ func ConversationMessages(turns []Turn) []Message {
 		out = append(out, AssistantMessage{Message: turn.Assistant})
 		for _, outcome := range turn.Results {
 			out = append(out, ToolResultMessage{
-				ToolCallID: outcome.CallID,
-				ToolName:   outcome.ToolName,
-				Content:    ai.TextBlocks(outcome.Result.Text),
-				IsError:    outcome.Result.IsError,
+				ToolCallID:  outcome.CallID,
+				ToolName:    outcome.ToolName,
+				Content:     ai.TextBlocks(outcome.Result.Text),
+				IsError:     outcome.Result.IsError,
+				Observation: outcome.Result.Observation || observationTool(outcome.ToolName),
 			})
 		}
 	}

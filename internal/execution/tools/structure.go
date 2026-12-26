@@ -164,6 +164,15 @@ func (t *StructureTool) index() (*ast.Index, error) {
 	return structuralSourceIndex(t.source, "structure")
 }
 
+func (t *StructureTool) workspaceRoot() string {
+	if t.source != nil {
+		if root := t.source.EffectiveRoot(); root != "" {
+			return root
+		}
+	}
+	return t.Root
+}
+
 // Source returns the structural source the tool reads.
 func (t *StructureTool) Source() *StructuralSource { return t.source }
 
@@ -201,7 +210,7 @@ func (t *StructureTool) annotateExcludedTarget(result *agent.Result, details map
 	}
 	pathArg = filepath.Clean(pathArg)
 	if filepath.IsAbs(pathArg) {
-		if relPath, err := filepath.Rel(t.Root, pathArg); err == nil {
+		if relPath, err := filepath.Rel(t.workspaceRoot(), pathArg); err == nil {
 			pathArg = relPath
 		}
 	}
@@ -416,7 +425,8 @@ func (t *StructureTool) execute(ctx agent.Context, args map[string]any) agent.Re
 	// Resolve every model-supplied path through the workspace containment
 	// authority before the index sees it.
 	if pathArg != "" {
-		resolved, err := resolvePath(t.Root, pathArg)
+		root := t.workspaceRoot()
+		resolved, err := resolvePath(root, pathArg)
 		if err != nil {
 			return requestError(agent.ToolFailureInvalidArgument,
 				"resolve path %q: %v; nothing executed.", pathArg, err)
@@ -428,7 +438,7 @@ func (t *StructureTool) execute(ctx agent.Context, args map[string]any) agent.Re
 			return agent.Result{Text: fmt.Sprintf("stat %q: %v", pathArg, err), IsError: true,
 				FailureClass: agent.ToolFailureExecutionFailed}
 		}
-		rel, err := filepath.Rel(t.Root, resolved)
+		rel, err := filepath.Rel(root, resolved)
 		if err != nil {
 			return requestError(agent.ToolFailureInvalidArgument,
 				"relativize %q: %v; nothing executed.", pathArg, err)

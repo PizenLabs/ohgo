@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/control/contract"
 )
 
 // CompactionStateBounds bound the durable-state projection a compaction
@@ -61,6 +62,53 @@ func CompactionProjection(shape TaskShape, evidence *EvidenceState, completionSt
 		Blocks:     blocks,
 		Counts:     CompactionCounts(shape, evidence),
 	}
+}
+
+// TaskCompactionProjection builds and validates the authoritative projection
+// for a manual or automatic compaction from durable task state.
+//
+// It centralises the fallback intent, authority normalization, and baseline
+// validation shared by the full-screen and plain-REPL hosts, so a manual
+// /compact reconstructs from the same durable task state instead of silently
+// degrading to a model summary. It returns false when no durable blocks exist
+// or the candidate cannot preserve authority, objective, and completion.
+func TaskCompactionProjection(
+	intent contract.IntentContract,
+	objective, objectiveState, authority string,
+	blocks []string,
+	evidence *EvidenceState,
+) (agent.ContextProjection, bool) {
+	if len(blocks) == 0 {
+		return agent.ContextProjection{}, false
+	}
+	if strings.TrimSpace(intent.Objective) == "" {
+		intent = contract.IntentContract{
+			Objective: objective,
+			Kind:      contract.ObjectiveInformational,
+		}
+	}
+	if strings.TrimSpace(authority) == "" {
+		authority = "ask"
+	}
+	shape := BuildShape(intent, ShapeParams{
+		Authority: strings.ToLower(strings.TrimSpace(authority)),
+		Intent:    "compact",
+	})
+	projection := CompactionProjection(shape, evidence, objectiveState, "", blocks)
+	if projection.Objective == "" {
+		projection.Objective = objective
+	}
+	if err := projection.Validate(); err != nil {
+		return agent.ContextProjection{}, false
+	}
+	// The control plane validates the candidate against a baseline built from
+	// the same authoritative fields. A projection that changed authority,
+	// objective, or completion is refused and the caller falls back.
+	baseline := CompactionProjection(shape, nil, objectiveState, "", blocks)
+	if err := ValidateCompactionProjection(projection, baseline); err != nil {
+		return agent.ContextProjection{}, false
+	}
+	return projection, true
 }
 
 // compactionAuthority renders the live authority as a fact.

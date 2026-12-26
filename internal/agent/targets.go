@@ -1193,6 +1193,7 @@ func ClassifyMutations(root string, turns []Turn, intent contract.IntentContract
 		return os.IsNotExist(err)
 	}
 
+	activeStaged := activeStagedPathSet(turns)
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
 			if outcome.Result.IsError {
@@ -1200,11 +1201,13 @@ func ClassifyMutations(root string, turns []Turn, intent contract.IntentContract
 			}
 			staged := map[string]bool{}
 			for _, change := range outcome.Result.StagedChanges {
-				if rel, ok := repositoryRelative(root, change.Path); ok {
+				if rel, ok := repositoryRelative(root, change.Path); ok && activeStaged[rel] {
 					staged[rel] = true
 				}
 			}
-			mutates := outcome.Result.Mutates || (outcome.Authorization != nil && outcome.Authorization.Mutates) || len(staged) > 0
+			txBound := outcome.Result.TransactionOutcome != "" || outcome.Result.TransactionID != "" || len(outcome.Result.StagedChanges) > 0
+			authMutates := outcome.Authorization != nil && outcome.Authorization.Mutates && !txBound
+			mutates := outcome.Result.Mutates || authMutates || len(staged) > 0
 			if !mutates {
 				continue
 			}
@@ -1220,6 +1223,13 @@ func ClassifyMutations(root string, turns []Turn, intent contract.IntentContract
 				continue
 			}
 			for _, path := range paths {
+				if len(outcome.Result.StagedChanges) > 0 && !staged[path] &&
+					!outcome.Result.Mutates && !authMutates {
+					// The path came only from a staged change whose
+					// transaction was applied or discarded later; the commit
+					// outcome reports the host mutation separately.
+					continue
+				}
 				if !staged[path] && transient(path) {
 					continue
 				}
@@ -1257,17 +1267,94 @@ func UnexpectedMutationsWithProvenance(root string, turns []Turn, intent contrac
 	return uniqueSorted(out)
 }
 
-// StagedChangesFromTurns returns every active transaction change observed in
-// the run, in turn order. Later entries for the same path win in the target
-// overlay.
+// StagedChangesFromTurns returns the staged changes of transactions that are
+// still active at the end of the run, in first-observed transaction order.
+// A commit or abort retires the transaction it names: its former shadow bytes
+// are no longer a candidate workspace or verification target.
 func StagedChangesFromTurns(turns []Turn) []StagedChange {
-	var out []StagedChange
+	order, buckets := activeStagedChangeIndex(turns)
+	out := make([]StagedChange, 0)
+	for _, txID := range order {
+		paths := make([]string, 0, len(buckets[txID]))
+		for path := range buckets[txID] {
+			paths = append(paths, path)
+		}
+		sort.Strings(paths)
+		for _, path := range paths {
+			out = append(out, buckets[txID][path])
+		}
+	}
+	return out
+}
+
+// activeStagedChangeIndex folds transaction outcomes into the staged changes
+// that remain active at run end.
+func activeStagedChangeIndex(turns []Turn) ([]string, map[string]map[string]StagedChange) {
+	order := make([]string, 0)
+	buckets := map[string]map[string]StagedChange{}
+	ensure := func(id string) map[string]StagedChange {
+		bucket, ok := buckets[id]
+		if !ok {
+			bucket = map[string]StagedChange{}
+			buckets[id] = bucket
+			order = append(order, id)
+		}
+		return bucket
+	}
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
-			if outcome.Result.IsError || len(outcome.Result.StagedChanges) == 0 {
+			if outcome.Refused() || outcome.Result.Reused {
 				continue
 			}
-			out = append(out, outcome.Result.StagedChanges...)
+			txID := strings.TrimSpace(outcome.Result.TransactionID)
+			switch outcome.Result.TransactionOutcome {
+			case TransactionApplied, TransactionDiscarded:
+				if !outcome.Result.IsError && txID != "" {
+					delete(buckets, txID)
+				}
+				continue
+			}
+			for _, change := range outcome.Result.StagedChanges {
+				changeTx := strings.TrimSpace(change.TransactionID)
+				if changeTx == "" {
+					changeTx = txID
+				}
+				if changeTx == "" {
+					changeTx = "<unidentified>"
+				}
+				path := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(change.Path)), "./")
+				if path == "" {
+					continue
+				}
+				change.Path = path
+				ensure(changeTx)[path] = change
+			}
+		}
+	}
+	// Drop buckets that ended empty (removed by a commit/abort after creation)
+	// and keep each surviving id once.
+	kept := order[:0]
+	seen := map[string]bool{}
+	for _, id := range order {
+		if seen[id] {
+			continue
+		}
+		if _, ok := buckets[id]; ok {
+			seen[id] = true
+			kept = append(kept, id)
+		}
+	}
+	return kept, buckets
+}
+
+// activeStagedPathSet returns the repository-relative paths currently held by
+// active transactions.
+func activeStagedPathSet(turns []Turn) map[string]bool {
+	_, buckets := activeStagedChangeIndex(turns)
+	out := map[string]bool{}
+	for _, bucket := range buckets {
+		for path := range bucket {
+			out[path] = true
 		}
 	}
 	return out
@@ -1298,17 +1385,21 @@ func ObservedMutationPathsWithProvenance(root string, turns []Turn, snapshot *Ta
 			add(rel)
 		}
 	}
+	activeStaged := activeStagedPathSet(turns)
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
 			if outcome.Result.IsError {
 				continue
 			}
 			for _, change := range outcome.Result.StagedChanges {
-				if rel, ok := repositoryRelative(root, change.Path); ok {
+				if rel, ok := repositoryRelative(root, change.Path); ok && activeStaged[rel] {
 					add(rel)
 				}
 			}
-			mutates := outcome.Result.Mutates || (outcome.Authorization != nil && outcome.Authorization.Mutates)
+			mutates := outcome.Result.Mutates ||
+				(outcome.Authorization != nil && outcome.Authorization.Mutates &&
+					outcome.Result.TransactionOutcome == "" && outcome.Result.TransactionID == "") ||
+				outcome.Result.TransactionOutcome == TransactionApplied
 			if !mutates {
 				continue
 			}

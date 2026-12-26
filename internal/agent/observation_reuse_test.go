@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -189,6 +190,95 @@ func TestSameBatchObservationIsNotReused(t *testing.T) {
 	}
 	if got := len(tool.invoked()); got != 2 {
 		t.Fatalf("tool invocations = %d, want both same-batch calls to run", got)
+	}
+}
+
+// observingScriptedTool models the shell's ObservationReporter seam: its
+// invocation is classified as a pure read-only observation.
+type observingScriptedTool struct{ *scriptedTool }
+
+func (observingScriptedTool) ObservationCall(map[string]any) bool { return true }
+
+// A capability that classifies one invocation as a pure read-only observation
+// (the shell's git status/diff inspection) is replayed instead of executed
+// again, and the replay carries the observation class.
+func TestObservationReporterReusesReadOnlyShellCall(t *testing.T) {
+	base := newScriptedTool("bash", "clean working tree")
+	tool := observingScriptedTool{base}
+	streamFn, _ := scriptedStream(
+		reuseCallMessage(ai.ToolCall{ID: "bash-1", Name: "bash", Arguments: map[string]any{"value": "git status --short"}}),
+		reuseCallMessage(ai.ToolCall{ID: "bash-2", Name: "bash", Arguments: map[string]any{"value": "git status --short"}}),
+		reuseAnswerMessage("done"),
+	)
+	loop, err := New(Config{Model: catalog.MustResolve("anthropic/claude-sonnet-4-5"), Stream: streamFn, Tools: []Tool{tool}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "check the tree"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := len(base.invoked()); got != 1 {
+		t.Fatalf("shell invocations = %d, want the duplicate inspection reused", got)
+	}
+	reused := turns[1].Results[0].Result
+	if !reused.Reused || !reused.Useless || !reused.Observation {
+		t.Fatalf("reused inspection result = %+v, want Reused+Useless+Observation", reused)
+	}
+}
+
+// A model that keeps polling the same read-only shell inspection must hit the
+// semantic no-progress bound and be forced to answer instead of spending the
+// turn grant on identical process executions.
+func TestRepeatedObservationToolTurnsStopAtNoProgressBound(t *testing.T) {
+	base := newScriptedTool("bash", "120 bytes of unchanged status")
+	tool := observingScriptedTool{base}
+	messages := make([]ai.AssistantMessage, 0, 14)
+	for i := 1; i <= 13; i++ {
+		messages = append(messages, reuseCallMessage(ai.ToolCall{
+			ID:   fmt.Sprintf("bash-%d", i),
+			Name: "bash", Arguments: map[string]any{"value": "cd repo && git status --short && git diff --stat"},
+		}))
+	}
+	messages = append(messages, reuseAnswerMessage("no change was observed."))
+	streamFn, _ := scriptedStream(messages...)
+	var offered [][]string
+	baseStream := streamFn
+	streamFn = func(ctx context.Context, req ai.Request) (*ai.Stream, error) {
+		names := make([]string, 0, len(req.Tools))
+		for _, spec := range req.Tools {
+			names = append(names, spec.Name)
+		}
+		offered = append(offered, names)
+		return baseStream(ctx, req)
+	}
+	loop, err := New(Config{
+		Model:             catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream:            streamFn,
+		Tools:             []Tool{tool},
+		MaxTurns:          20,
+		NoProgressRequest: "stop polling; answer or change strategy",
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "check the tree"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := len(base.invoked()); got != 1 {
+		t.Fatalf("shell invocations = %d, want the initial observation only", got)
+	}
+	if len(turns) != 14 {
+		t.Fatalf("turns = %d, want thirteen tool turns plus the forced answer", len(turns))
+	}
+	if len(offered[13]) != 0 {
+		t.Fatalf("tools offered after no-progress threshold = %v, want none", offered[13])
+	}
+	for i := 1; i <= 12; i++ {
+		if !turns[i].Results[0].Result.Reused {
+			t.Fatalf("turn %d result was not reused: %+v", i, turns[i].Results[0].Result)
+		}
 	}
 }
 

@@ -340,8 +340,23 @@ ungrounded mutating call before the security gate; `cognition` projects the
 entities, ambiguity, and evidence-derived claim classes into the runtime state
 block; and `agent.EvaluateTaskCompletion` calls `AssessGrounding` before
 returning `COMPLETED`. Task persistence carries the grounding inside the
-existing `IntentContract`. The validation rules and evidence facets are
-canonical in [`INTENT_GROUNDING.md`](INTENT_GROUNDING.md); `$sup` is not invoked
+existing `IntentContract`. An execution instrument that frames a mutation
+(`Use bash to modify main.go`) grounds the mutation in that clause; the same
+instrument with a read or test infinitive remains non-mutating. An execution
+directive that names a mutating transaction control action (`Call bash with
+tx commit` or `tx abort`) keeps the execution completion contract but carries
+mutation grounding so its writable tool call is admitted. The model-facing
+control path refuses `tx commit --force`, so concurrent host drift cannot be
+overwritten by a model override; conflict resolution remains a human action.
+A complete recursive root inventory whose every listed file was read is a
+complete source review: it can support broad architecture-absence statements
+(no server, backend, or test file) without demanding another scan. Entity
+mentions in contrasts or examples (`uses textContent, not innerHTML`,
+`e.g. localStorage`) and unused-declaration reports are not invented-code
+claims; mutation answers are judged by target and verification evidence
+rather than the informational negative-claim audit. The validation rules and
+evidence facets are canonical in
+[`INTENT_GROUNDING.md`](INTENT_GROUNDING.md); `$sup` is not invoked
 automatically on the common path.
 
 ## The turn
@@ -374,13 +389,26 @@ because re-appending to a pre-compaction list would resurrect summarised
 context. `Loop.Context()` returns the host-projected conversation (including a
 compaction rewrite) and drops narration, reasoning-only attempts, and withheld
 drafts, so host history and the model context cannot diverge at the boundary.
+Before building the next multi-turn request, the plain REPL, one-shot resume,
+and TUI call `Loop.CompactHistoryToolResults`: oversized tool results from
+earlier turns are replaced with bounded derived summaries (coordinate, size,
+verdict, and a short preview), small results stay exact, and the original
+payload is archived through the recall store when available. This is a
+deliberate compaction rewind, not a per-request projection: the host owns the
+transition, the persisted transcript remains the exact record, and the loop
+does not restore the earlier bytes as a suppressed rewrite. It bounds
+multi-prompt context growth without shrinking the current run's evidence.
 Compaction itself is injected, never constructed in the loop. `agent.CompactWith`
 prefers deterministic trimming and a state-first rebuild from
 `agent.ContextProjection`; the semantic summarizer is the fallback, and `New`
 refuses an enabled compaction with neither seam. The projection is supplied by
 the control/continuity plane (`cognition.CompactionProjection`), validated
 before use, includes the accepted `EvidenceState` summaries even when task
-orientation blocks are present, and never includes model prose. The default
+orientation blocks are present, and never includes model prose. Both the
+full-screen host and the plain REPL build the manual `/compact` projection
+through `cognition.TaskCompactionProjection` from the durable task state, so a
+manual compaction does not degrade to a model summary while a checkpoint is
+available. The default
 compaction threshold is capped by `MaxContextTokens` (131,072 tokens) so a
 large-window model compacts accepted evidence on a bounded working set instead
 of replaying the full transcript until a percentage of its window fills it.
@@ -916,11 +944,14 @@ user's request before execution and the evidence the runtime observed.
 - **Task context.** Structured role-independent context is persisted in the
   checkpoint, assembled for the active role only, and never grants authority or
   completes a task; see [`TASK_CONTINUITY.md`](TASK_CONTINUITY.md).
-- **Stateless paths.** `ohgo run` and the plain REPL use the same evaluator and
-  print one verdict: `COMPLETED`, `NEEDS_REVIEW: reason`, `PAUSED: reason`,
-  `FAILED: reason`, or `CANCELLED: reason`. They do not create a durable task.
-  `ohgo run` exits `0` completed, `2` review, `3` paused, `1` failed, and `130`
-  cancelled. The REPL prints the verdict and continues.
+- **Headless paths.** `ohgo run` and the plain REPL use the same evaluator,
+  print one verdict (`COMPLETED`, `NEEDS_REVIEW: reason`, `PAUSED: reason`,
+  `FAILED: reason`, or `CANCELLED: reason`), and attach the same durable task
+  controller as the full-screen UI. Task identity, evidence, review state, and
+  completion proof persist under `.ohgo`; `/task` reports the current task in
+  the plain REPL, and `/new` detaches it. The bare `runHeadlessTurn` helper
+  remains stateless for embedders and tests. `ohgo run` exits `0` completed,
+  `2` review, `3` paused, `1` failed, and `130` cancelled.
 - **Background evidence.** A spawn reports `Executes` but not `Finished` and
   not `Mutates`. `wait` reports a finished job as `IsError` when it timed out
   or exited non-zero, reports a mutating job's mutation, and reports
@@ -1112,8 +1143,13 @@ the model said. Two properties keep the loop honest and small:
   not progress toward a change: a search that keeps finding new files still has
   not changed the repository. Pre-action observation — `StageExplore` and
   `StageAct` for a mutation or execution — shares one window,
-  `PreActionObservationAllowance`, derived from the remaining turn grant: at
-  most half of it, never below `PreActionObservationFloor`. `StageVerify` has its
+  `PreActionObservationAllowance`, derived from the turn grant snapshot: at
+  most half of it, never below `PreActionObservationFloor`. The projector
+  evaluates that allowance against the shape snapshot that created it, not
+  against the running remainder it folds for each request; otherwise the
+  shrinking remainder makes the threshold move while observations accrue and
+  closes a tight grant before the model can apply the change. The model-turn
+  budget still owns the final resource stop. `StageVerify` has its
   own constant window (`MaxVerifyObservationTurns`), which restarts whenever a
   new change is observed: it bounds waiting for the check, not iterating on it,
   and it is the sole bound at that boundary. The generic no-progress counter
@@ -1237,6 +1273,24 @@ the model said. Two properties keep the loop honest and small:
   a reused observation, never fresh verification evidence, and the completion
   evaluator still reads the pass at its original position. Any later change
   retires the record, so the check must run again.
+- **A pure read-only shell inspection is an observation, not an action.** The
+  shell classifies a deterministic inspection invocation (repository
+  `git status`/`git diff`/`git log`, `sed` without `-i`, `grep`/`cat`/`ls`, and
+  the `cd`/`pushd`/`popd` directory changes that select them) through the same
+  `ObservationReporter` seam the dedicated readers use. An identical invocation
+  in the same workspace snapshot is answered from the loop's observation cache,
+  a workspace change invalidates it, and the reused replay is recorded as a
+  derived evidence item so the projection summarizes it instead of repeating
+  the payload. A general execution that cannot be proven read-only stays exact
+  in compaction and keeps the conservative verification-debt rule.
+- **A targetless defect repair starts with a Hypothesis Gate.** A mutation
+  objective that states a defect without naming a concrete path, symbol, or
+  package must establish a reproduced failing observation on a specific target
+  before mutation tools are offered; the acceptance ledger names the criterion
+  and the runtime block states the reproduction step. When the bounded
+  observation window is spent without that confirmation, the terminal outcome
+  is `UNRESOLVED · diagnosis_not_established` (with the completed progress and
+  next step) rather than generic `progress_stalled`.
 - **Prose before a mutation is a plan, not a result.** Under a mutation intent,
   a tool-free turn that produced prose while no change was observed and a
   workspace-change capability is still offered is withheld as narration. One
@@ -1449,16 +1503,27 @@ the model said. Two properties keep the loop honest and small:
 - **Observation before an action is proportional to the grant.** A change or an
   execution whose deliverable is an action may spend at most
   `cognition.PreActionObservationAllowance(shape)` projections observing: half
-  the model turns still available, never below
-  `cognition.PreActionObservationFloor`. The explore and act stages share that
+  the model turns available at the shape snapshot, never below
+  `cognition.PreActionObservationFloor`. The projector uses that snapshot
+  allowance rather than recomputing from the running remainder, because the
+  latter shrinks as observations accrue and closes a tight grant at roughly
+  half its turns before the action turn. The explore and act stages share that
   one window because they name different evidence states, not different
   budgets; a per-stage window let one phase silently double the other. The
   window is not a fixed small constant because how much reading a change needs
   is a property of the project — a page, its script and a 38 KB stylesheet are
   several reads before the first edit — and a constant small enough to be
-  aggressive closes a legitimate first pass before the change is applied. The
-  window is still finite: a model that only ever observes reaches
-  `BlockProgressStalled` with the observation budget named as the reason.
+  aggressive closes a legitimate first pass before the change is applied. A
+  pure read-only shell inspection counts as an observation even though it ran a
+  process, and a recognized check result (`verify`/`check`) is an observation of
+  test state rather than a workspace action; only an execution that is the
+  requested action or may have changed the workspace is exempt (an opaque
+  interpreter or build keeps the exemption, and its closure says the change was
+  "not observed" rather than "not performed"). The window is still finite: a model that only ever observes
+  reaches `BlockProgressStalled` with the observation budget named as the
+  reason. Repeated failed/skipped investigation results are diagnostics, not
+  novel evidence, so they cannot reset the semantic stagnation counters; the
+  investigation budget and the mutation/repair budget are separate.
 
 Budgets remain safety bounds, never the reason a run concludes. A weaker model
 may therefore spend more turns reaching the same evidence; the stop follows the
@@ -1749,9 +1814,10 @@ inventory and the manifests it already observed; it starts no process.
    the directory each would run in, and every reason a command was omitted.
 2. `mode=run` executes only the requested kinds, sequentially, with one
    bounded timeout each and a 64 KiB output tail per command. Without explicit
-   kinds it runs the test tier; when no test command is discovered it falls
-   back to the static-plus-build tier (for example `tsc --noEmit` plus the
-   build) instead of reporting `NOT_RUN` while a supported check exists. A
+   kinds it runs the test tier; when no test command is discovered or the
+   inventory contains no conventional test source file it falls back to the
+   static-plus-build tier (for example `tsc --noEmit` plus the build) instead
+   of reporting `NOT_RUN` while a supported check exists. A
    TypeScript project plans the compiler check alongside a `lint` script,
    because lint and typecheck observe different failures. A package script the
    installed tool rejects as a broken command (an invalid subcommand or project
@@ -1778,6 +1844,13 @@ A passing run reports `Verifies` with the strongest successful check
 (`test` > `build` > `vet`/static) and the command scope; a failing run is an
 observed failure with its exit code and bounded output, not an unavailable
 observation. Discovery reports `TierRead`; execution reports `TierExec`.
+
+Shell verification preserves compound `&&` chains: a check followed only by
+benign observations (`echo`, `test`, `ls`, `grep`, `wc`, `git status`) keeps
+its evidence, while `||`, pipelines, and `;` after the check mask failure and
+invalidate it. Redirection tokens such as `2>&1` are not command separators.
+`node --check` is a static/build check, and conventional `make test|race|check|
+build|vet` targets are recognised from their target name.
 
 ## Concurrency
 

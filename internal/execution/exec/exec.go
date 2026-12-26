@@ -132,6 +132,15 @@ func (r ShellRunner) Run(ctx context.Context, command string, onChunk func(strin
 	shell, flag := r.shell()
 	useTx := r.AgentTx != nil && r.AgentTx.Enabled
 	if useTx {
+		if control, ok := agenttx.ParseControlCommand(command); ok {
+			if r.ReadOnly && (control.Subcommand == "commit" || control.Subcommand == "abort") &&
+				!control.DryRun && !control.Help {
+				return result, fmt.Errorf("transaction %s requires writable authority", control.Subcommand)
+			}
+			// Transaction control verbs operate on host .agent-tx state; wrapping
+			// them in a fresh transaction shadow would hide that directory.
+			useTx = false
+		}
 		if _, err := agenttx.LookupBinary(*r.AgentTx); err != nil {
 			if r.AgentTx.Strict() {
 				return result, err

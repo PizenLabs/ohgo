@@ -402,6 +402,10 @@ type Program struct {
 	// onTaskRailChanged persists the task-rail preference. Nil means
 	// session-only, which is also the safe default for embedded hosts.
 	onTaskRailChanged func(enabled bool)
+	// onAgentTxChanged persists and applies the optional execution boundary.
+	// agentTxState projects the current effective status when /settings opens.
+	onAgentTxChanged func(enabled bool) (status string, locked bool, err error)
+	agentTxState     func() (status string, locked bool)
 	// onCleanupChanged persists the retention preferences; onCleanupRun
 	// executes the immediate manual pass. Both are host-owned seams.
 	onCleanupChanged func(autoPrune bool, keepRecent int)
@@ -6928,6 +6932,9 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	defer p.loop.SetEvidenceGap(nil)
 	defer p.loop.SetAnswerFinalizer(nil)
 
+	if len(history) > 0 {
+		history, _ = p.loop.CompactHistoryToolResults(history)
+	}
 	request := append(append([]agent.Message(nil), history...), user)
 
 	// Reasoning is selected from the work, not the role. The policy is
@@ -7097,9 +7104,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	blocks := systemContextBlocks(contextText)
 	if !conversationalTurn && p.task.Context != nil {
 		if taskContext := p.task.Context(); len(taskContext) > 0 {
-			blocks = append(blocks, "Task continuity (runtime state, not a new user request):\n\n"+
-				strings.Join(taskContext, "\n")+
-				"\n\nThis task state is authoritative orientation for where execution stopped. The user's current message remains the instruction; when a resume directive is present, continue from that checkpoint and do not re-plan from the objective or repeat completed discovery unless current evidence is insufficient. Missing todos or a persisted plan are not blockers; derive the remaining steps internally and continue.")
+			blocks = append(blocks, prompt.TaskContinuityBlock(taskContext))
 		}
 	}
 	// A standing human proposal decision rides the same reconstructed context

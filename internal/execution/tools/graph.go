@@ -100,6 +100,15 @@ func (t *GraphTool) index() (*ast.Index, error) {
 	return t.source.Index()
 }
 
+func (t *GraphTool) workspaceRoot() string {
+	if t.source != nil {
+		if root := t.source.EffectiveRoot(); root != "" {
+			return root
+		}
+	}
+	return t.Root
+}
+
 // Source returns the structural source the tool reads.
 func (t *GraphTool) Source() *StructuralSource { return t.source }
 
@@ -177,11 +186,12 @@ func (t *GraphTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 		if language, ok := ast.LanguageForPath(pathArg); ok && language != ast.LanguageGo {
 			return agent.ErrorResult("graph is the Go package import graph; use structure or refs for %s", language)
 		}
-		resolved, err := resolvePath(t.Root, pathArg)
+		root := t.workspaceRoot()
+		resolved, err := resolvePath(root, pathArg)
 		if err != nil {
 			return agent.ErrorResult("resolve path: %v", err)
 		}
-		rel, err := filepath.Rel(t.Root, resolved)
+		rel, err := filepath.Rel(root, resolved)
 		if err != nil {
 			return agent.ErrorResult("relativize %q: %v", pathArg, err)
 		}

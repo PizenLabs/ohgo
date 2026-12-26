@@ -128,10 +128,39 @@ func (r Result) OK() bool {
 // The key includes stage, task, targets and changed paths, so a second edit to
 // a different file is never suppressed.
 type Runner struct {
-	cfg Config
+	cfg          Config
+	rootProvider func() string
 
 	mu   sync.Mutex
 	memo map[string]Result
+}
+
+// SetRootProvider makes the hook runner observe an effective workspace root
+// that can change between lifecycle calls (an active transaction shadow). The
+// root is part of the memo key, so a host hook result is never reused for
+// staged bytes.
+func (r *Runner) SetRootProvider(provider func() string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.rootProvider = provider
+	r.mu.Unlock()
+}
+
+func (r *Runner) root() string {
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	provider := r.rootProvider
+	r.mu.Unlock()
+	if provider != nil {
+		if root := strings.TrimSpace(provider()); root != "" {
+			return root
+		}
+	}
+	return r.cfg.Root
 }
 
 // New validates the adapter configuration.
@@ -225,7 +254,7 @@ func (r *Runner) key(stage string, req Request) string {
 	return strings.Join([]string{
 		stage, req.TaskID, req.Task,
 		strings.Join(targets, "\x1f"), strings.Join(paths, "\x1f"),
-		fmt.Sprint(r.cfg.MaxTokens), r.cfg.Timeout.String(),
+		r.root(), fmt.Sprint(r.cfg.MaxTokens), r.cfg.Timeout.String(),
 	}, "\x1e")
 }
 
@@ -250,11 +279,11 @@ func (r *Runner) execute(parent context.Context, stage string, req Request) Resu
 		args = append(args, "--target", target)
 	}
 	for _, path := range req.ChangedPaths {
-		args = append(args, "--changed-path", relativePath(r.cfg.Root, path))
+		args = append(args, "--changed-path", relativePath(r.root(), path))
 	}
 
 	cmd := exec.CommandContext(ctx, r.cfg.Binary, args...)
-	cmd.Dir = r.cfg.Root
+	cmd.Dir = r.root()
 	cmd.Env = filteredEnv(r.cfg.CacheDir)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &limitedWriter{w: &stdout, remaining: maxOutputBytes}

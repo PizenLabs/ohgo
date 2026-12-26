@@ -129,6 +129,18 @@ const (
 	// defaultBoundToolBytes bounds one tool result when deterministic dedup
 	// alone cannot reduce the context below the trigger.
 	defaultBoundToolBytes = 1024
+	// historyToolResultKeepBytes is the size at which a historical tool result
+	// is kept exact when the host compacts completed turns. Small observations
+	// (a status line, a short diff, a verdict) are already cheap and stay
+	// byte-identical, so the normal prompt cache still covers them.
+	historyToolResultKeepBytes = 512
+	// historyToolResultPreviewBytes bounds the single-line preview in a
+	// compacted historical observation. It keeps enough context to recognize
+	// what was observed without replaying the payload.
+	historyToolResultPreviewBytes = 240
+	// historyToolResultMarker identifies a historical observation summary so
+	// repeated host compactions are idempotent.
+	historyToolResultMarker = "[prior tool result compacted:"
 	// minBoundToolBytes is the emergency bound used when even the default
 	// bound cannot make the request fit.
 	minBoundToolBytes = 128
@@ -379,15 +391,26 @@ func MeasureRequest(in MeasureInput, c Compaction) RequestMeasurement {
 	if expected <= 0 {
 		expected = c.expectedOutput(window)
 	}
+	serviceOverhead := in.SystemTokens + in.ToolTokens + in.TaskStateTokens
+	// Provider usage.total counts the system prompt, tool schemas, and durable
+	// task state in addition to the conversation. The conversation threshold
+	// and predictive line are conversation budgets, so subtract the fixed
+	// overhead before comparing a provider total against them. Treating the
+	// total as conversation made a trigger smaller than the static overhead
+	// fire after every tool result.
+	providerConversation := in.ProviderTokens
+	if providerConversation > 0 {
+		providerConversation -= serviceOverhead
+		if providerConversation < 0 {
+			providerConversation = 0
+		}
+	}
 	context := in.ContextTokens
-	if in.ProviderTokens > context {
-		context = in.ProviderTokens
+	if providerConversation > context {
+		context = providerConversation
 	}
-	estimated := in.ContextTokens + in.SystemTokens + in.ToolTokens + in.TaskStateTokens
-	base := context
-	if estimated > base {
-		base = estimated
-	}
+	estimated := context + serviceOverhead
+	base := estimated
 	projected := base + expected + safety
 	threshold := resolveThresholdTokens(window, c)
 	unavoidable := expected + safety
@@ -966,10 +989,11 @@ func BoundToolResults(messages []Message, recall *RecallStore, maxBytes int) ([]
 		report.ToolResultsTrimmed++
 		report.BytesRemoved += len(text) - len(replacement)
 		out[i] = ToolResultMessage{
-			ToolCallID: result.ToolCallID,
-			ToolName:   result.ToolName,
-			Content:    ai.TextBlocks(replacement),
-			IsError:    result.IsError,
+			ToolCallID:  result.ToolCallID,
+			ToolName:    result.ToolName,
+			Content:     ai.TextBlocks(replacement),
+			IsError:     result.IsError,
+			Observation: result.Observation,
 		}
 	}
 	return out, report
@@ -977,6 +1001,90 @@ func BoundToolResults(messages []Message, recall *RecallStore, maxBytes int) ([]
 
 // utf8RuneStart reports whether b begins a UTF-8 rune.
 func utf8RuneStart(b byte) bool { return b&0xC0 != 0x80 }
+
+// CompactHistoryToolResults replaces oversized tool results in a host-owned
+// multi-turn conversation with bounded derived summaries.
+//
+// The model context for a plain REPL or full-screen session is the complete
+// transcript: a prompt after a tool-using turn replayed every earlier raw
+// read/bash payload verbatim, so cost grew with prompt count even when the
+// prompts were independent. The per-request projector cannot elide those
+// results because it is intentionally a function of the current run's
+// evidence, and changing their bytes in place would look like a projector
+// rewrite rather than a deliberate compaction. This method is that deliberate
+// transition: it returns a copy for the next Run, leaves user and assistant
+// messages untouched, keeps small results exact, and archives each replaced
+// observation in the recall store when one is installed.
+//
+// The caller must invoke it outside a Run, before constructing the next
+// request. When it changes anything, the loop drops its append-only prefix
+// baseline and records the next request as an expected rewind instead of
+// restoring the old bytes as a suppressed rewrite. Repeated calls are
+// idempotent because the replacement carries a stable marker.
+func (l *Loop) CompactHistoryToolResults(messages []Message) ([]Message, TrimReport) {
+	var recall *RecallStore
+	if l != nil {
+		recall = l.cfg.Recall
+	}
+	out, report := compactHistoryToolResults(messages, recall)
+	if report.ToolResultsTrimmed > 0 && l != nil {
+		l.forgetFrozenHistory()
+		l.lastProviderTokens = 0
+	}
+	return out, report
+}
+
+// compactHistoryToolResults builds the summarized copy without loop state.
+func compactHistoryToolResults(messages []Message, recall *RecallStore) ([]Message, TrimReport) {
+	report := TrimReport{}
+	out := append([]Message(nil), messages...)
+	if len(out) == 0 {
+		return out, report
+	}
+	calls := toolCallsByID(out)
+	for i, message := range out {
+		result, ok := message.(ToolResultMessage)
+		if !ok {
+			continue
+		}
+		text := result.Text()
+		if len(text) <= historyToolResultKeepBytes ||
+			strings.HasPrefix(text, historyToolResultMarker) {
+			continue
+		}
+		action := result.ToolName
+		if call, ok := calls[result.ToolCallID]; ok {
+			if rendered := compactionToolAction(call); rendered != "" {
+				action = rendered
+			}
+		}
+		status := "ok"
+		if result.IsError {
+			status = "error"
+		}
+		lines := strings.Count(text, "\n") + 1
+		ref := recallReference(recall, result.ToolName, result.ToolCallID, text)
+		if ref == "" {
+			ref = "re-run the tool if the full output is needed"
+		}
+		replacement := fmt.Sprintf("%s %s · %s · %d bytes, %d lines; %s]\n%s",
+			historyToolResultMarker, action, status, len(text), lines, ref,
+			singleLine(text, historyToolResultPreviewBytes))
+		if len(replacement) >= len(text) {
+			continue
+		}
+		out[i] = ToolResultMessage{
+			ToolCallID:  result.ToolCallID,
+			ToolName:    result.ToolName,
+			Content:     ai.TextBlocks(replacement),
+			IsError:     result.IsError,
+			Observation: result.Observation,
+		}
+		report.ToolResultsTrimmed++
+		report.BytesRemoved += len(text) - len(replacement)
+	}
+	return out, report
+}
 
 // TrimReport records deterministic trimming.
 type TrimReport struct {
@@ -1058,9 +1166,10 @@ func TrimMessages(messages []Message, c Compaction, recall *RecallStore) ([]Mess
 		}
 		report.BytesRemoved += len(original) - len(replacement)
 		out[index] = ToolResultMessage{
-			ToolCallID: result.ToolCallID,
-			ToolName:   result.ToolName,
-			Content:    ai.TextBlocks(replacement),
+			ToolCallID:  result.ToolCallID,
+			ToolName:    result.ToolName,
+			Content:     ai.TextBlocks(replacement),
+			Observation: result.Observation,
 		}
 	}
 	return out, report
@@ -1105,7 +1214,7 @@ func toolCallsByID(messages []Message) map[string]ai.ToolCall {
 // current state, but the older one is evidence of what changed, and collapsing
 // it would erase history.
 func toolInvocationKey(result ToolResultMessage, calls map[string]ai.ToolCall) string {
-	if !observationTool(result.ToolName) {
+	if !observationTool(result.ToolName) && !result.Observation {
 		return ""
 	}
 	call, ok := calls[result.ToolCallID]

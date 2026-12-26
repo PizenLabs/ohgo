@@ -2,6 +2,8 @@ package agent
 
 import (
 	"fmt"
+	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -27,7 +29,7 @@ var (
 	negativeThereIsPattern = regexp.MustCompile(
 		`(?i)\bthere\s+(?:is|are)\s+no\s+([a-z0-9][a-z0-9 _./-]{0,40})`)
 	negativeNoPattern = regexp.MustCompile(
-		`(?i)\bno\s+((?:[a-z0-9_.+#-]+\s+){0,3}?(?:README(?:\.md)?|documentation|docs|tests?|config(?:uration)?|source\s+files?|files?))\b`)
+		`(?i)\bno\s+((?:[a-z0-9_+#-]+\s+){0,3}?(?:README(?:\.md)?|documentation|docs|tests?|config(?:uration)?|source\s+files?|files?))\b`)
 	negativeExistPattern = regexp.MustCompile(
 		`(?i)\b([a-z0-9][a-z0-9_./-]{1,60})\s+(?:does\s+not|doesn't|do\s+not|don't)\s+(?:exist|contain|include)\b`)
 	negativeAbsentPattern = regexp.MustCompile(
@@ -409,7 +411,8 @@ func AssessGroundingWithLimits(intent contract.IntentContract, turns []Turn, ans
 	if contract.DelegatedExecutionRequested(intent.Objective) {
 		return assessment
 	}
-	if claims := negativeClaims(answer); len(claims) > 0 {
+	claims := negativeClaims(answer)
+	if intent.Kind != contract.ObjectiveMutation && len(claims) > 0 {
 		coverage := collectGroundingCoverage(turns)
 		// The most specific subject leads. One sentence can produce both a
 		// precise claim ("portfolio file") and the bare noun a pattern matched
@@ -656,8 +659,11 @@ func negativeClaims(answer string) []negativeClaim {
 	var out []negativeClaim
 	add := func(value string, global bool, start, end int) {
 		value = cleanClaimSubject(value)
+		lower := strings.ToLower(value)
 		if value == "" || claimSubjectIsEvidenceGap(value) || claimSubjectIsAdjectival(value) ||
-			claimSubjectIsAnaphoric(value) {
+			claimSubjectIsAnaphoric(value) ||
+			strings.HasPrefix(lower, "other ") || strings.HasPrefix(lower, "additional ") ||
+			strings.HasPrefix(lower, "further ") {
 			return
 		}
 		for _, existing := range out {
@@ -1417,6 +1423,9 @@ func claimSubjectKey(value string) string {
 // cleanClaimSubject trims a captured negative subject to the thing named,
 // without swallowing a qualifier into the claim.
 func cleanClaimSubject(value string) string {
+	if cut := strings.Index(value, ". "); cut > 0 {
+		value = value[:cut]
+	}
 	value = strings.TrimSpace(strings.ToLower(value))
 	value = strings.TrimPrefix(value, "known ")
 	value = strings.Trim(value, " .,;:!?")
@@ -1458,6 +1467,13 @@ type groundingCoverage struct {
 	testlessPackages []string
 	// rootListing is a complete listing of the repository root.
 	rootListing bool
+	// recursiveListing is a complete recursive root listing with no ignored
+	// or built-in excluded subtrees: it is the complete file inventory.
+	recursiveListing bool
+	// completeFileReview reports that the run read every file in a complete
+	// recursive inventory. For a small repository this is enough to establish
+	// that a non-file concept (a server, a backend, a build step) is absent.
+	completeFileReview bool
 	// external reports a successful observation of a remote surface: a
 	// knowledge call, or a command that talked to a remote (a remote check, a
 	// push, an API call).
@@ -1736,6 +1752,48 @@ type globScan struct {
 	text    string
 }
 
+// completeReviewSupportsConcept reports whether a complete file review can
+// support absence of a broad architecture concept. Concrete repository
+// artifacts (documentation, configuration, manifests, dependencies) keep their
+// inventory rules instead of inheriting source-review confidence.
+func (c groundingCoverage) completeReviewSupportsConcept(subject string) bool {
+	for _, artifact := range []string{
+		"readme", "documentation", "docs", "config", "configuration",
+		"manifest", "package", "dependency", "dependencies",
+	} {
+		if strings.Contains(subject, artifact) {
+			return false
+		}
+	}
+	if strings.Contains(subject, "build step") || strings.Contains(subject, "compile") {
+		return false
+	}
+	if isFileClaim(subject) && c.contradicts(subject) != "" {
+		return false
+	}
+	return true
+}
+
+// observedTestFileCount counts test paths in the observed inventory. It is
+// used only after completeFileReview proved every inventory file was read.
+func (c groundingCoverage) observedTestFileCount() int {
+	count := 0
+	seen := map[string]bool{}
+	for _, entry := range c.observedPaths {
+		lower := strings.ToLower(strings.TrimSuffix(filepath.ToSlash(strings.TrimSpace(entry)), "/"))
+		if lower == "" || seen[lower] {
+			continue
+		}
+		seen[lower] = true
+		base := path.Base(lower)
+		if strings.HasSuffix(base, "_test.go") || strings.Contains(base, ".test.") ||
+			strings.Contains(base, "_test.") || strings.Contains(base, ".spec.") {
+			count++
+		}
+	}
+	return count
+}
+
 // contradicts returns the observed path that refutes an absence claim, or "".
 //
 // The subject is a noun phrase ("portfolio file", "frontend module"), so the
@@ -1871,6 +1929,24 @@ func (c groundingCoverage) supports(claim negativeClaim, sentence string) bool {
 	}
 	if c.supportsGoTestFiles(claim.Subject) {
 		return true
+	}
+	if c.completeFileReview {
+		subject := strings.ToLower(claim.Subject)
+		if strings.Contains(subject, "test") {
+			return c.observedTestFileCount() == 0
+		}
+		if c.completeReviewSupportsConcept(subject) {
+			return true
+		}
+	}
+	if c.recursiveListing {
+		subject := strings.ToLower(claim.Subject)
+		if isFileClaim(subject) && c.contradicts(subject) == "" {
+			return true
+		}
+		if strings.Contains(subject, "test file") && c.observedTestFileCount() == 0 {
+			return true
+		}
 	}
 	if strings.Contains(claim.Subject, "test") && c.supportsTestlessPackage(sentence) {
 		return true
@@ -2185,6 +2261,16 @@ func collectGroundingCoverage(turns []Turn) groundingCoverage {
 				if (path == "" || path == "." || path == "./") && complete {
 					coverage.rootListing = true
 				}
+				if path == "" || path == "." || path == "./" {
+					lsDetails, _ := outcome.Result.Details.(map[string]any)
+					depth := detailValueInt(lsDetails, "depth")
+					truncated, _ := lsDetails["truncated"].(bool)
+					ignored := detailValueInt(lsDetails, "ignored")
+					excluded := detailValueInt(lsDetails, "excluded")
+					if complete && depth > 0 && !truncated && ignored == 0 && excluded == 0 {
+						coverage.recursiveListing = true
+					}
+				}
 			case "glob":
 				pattern := proposalArgString(outcome.Args, "pattern")
 				path := proposalArgString(outcome.Args, "path")
@@ -2205,11 +2291,34 @@ func collectGroundingCoverage(turns []Turn) groundingCoverage {
 						pattern: pattern,
 						text:    outcome.Result.Text,
 					})
+					cleanPattern := strings.TrimSpace(strings.ToLower(pattern))
+					if cleanPattern == "**" || cleanPattern == "**/*" || cleanPattern == "**/**" {
+						coverage.recursiveListing = true
+					}
 				}
 			case "structure":
 				structureDetails, _ := outcome.Result.Details.(map[string]any)
-				if detailValueString(structureDetails, "view") == "tests" {
+				view := detailValueString(structureDetails, "view")
+				if view == "tests" {
 					coverage.testInventoryObserved = true
+				}
+				if view == "files" {
+					for _, file := range claimFileRows(structureDetails["files"]) {
+						if p := detailValueString(file, "path"); p != "" && !IsBuildArtifactPath(p) {
+							coverage.observedPaths = append(coverage.observedPaths, p)
+						}
+					}
+					truncated := detailValueBool(structureDetails, "truncated")
+					total := detailValueInt(structureDetails, "total")
+					returned := detailValueInt(structureDetails, "returned")
+					completeInventory := !truncated && total > 0 && returned == total &&
+						detailValueBool(structureDetails, "scope_complete") &&
+						detailValueBool(structureDetails, "inventory_complete") &&
+						len(claimFileRows(structureDetails["excluded_roots"])) == 0 &&
+						detailValueInt(structureDetails, "excluded_source_files") == 0
+					if completeInventory && proposalArgString(outcome.Args, "path") == "" {
+						coverage.recursiveListing = true
+					}
 				}
 				if count := detailValueInt(structureDetails, "test_files"); count > coverage.testFiles {
 					coverage.testFiles = count
@@ -2220,7 +2329,56 @@ func collectGroundingCoverage(turns []Turn) groundingCoverage {
 			}
 		}
 	}
+	coverage.completeFileReview = completeFileReview(coverage)
 	return coverage
+}
+
+// completeFileReview reports whether a complete recursive root listing
+// contains only files this run read. It requires at least one file and no
+// unread visible file.
+func completeFileReview(coverage groundingCoverage) bool {
+	if !coverage.recursiveListing || len(coverage.observedPaths) == 0 {
+		return false
+	}
+	readPaths := make(map[string]bool, len(coverage.observedSources))
+	for _, source := range coverage.observedSources {
+		if normalized := normalizeSourcePath(source.path); normalized != "" {
+			readPaths[normalized] = true
+		}
+	}
+	files := 0
+	for _, path := range coverage.observedPaths {
+		cleaned := normalizeSourcePath(path)
+		if cleaned == "" || strings.HasSuffix(strings.TrimSpace(path), "/") ||
+			IsBuildArtifactPath(cleaned) || nonCodeReviewAsset(cleaned) {
+			continue
+		}
+		files++
+		matched := false
+		for observed := range readPaths {
+			if observed == cleaned || strings.HasSuffix(observed, "/"+cleaned) || strings.HasSuffix(cleaned, "/"+observed) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return files > 0
+}
+
+// nonCodeReviewAsset reports a presentation or media asset whose content
+// cannot carry a server/backend/test implementation. Missing such a read does
+// not make the source inventory incomplete for concept absence.
+func nonCodeReviewAsset(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".css", ".scss", ".sass", ".less", ".svg", ".png", ".jpg", ".jpeg",
+		".gif", ".webp", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".eot",
+		".mp4", ".webm", ".mp3", ".wav", ".pdf", ".log":
+		return true
+	}
+	return false
 }
 
 // structureProvesNoTestFiles reports a complete, unscoped structure tests

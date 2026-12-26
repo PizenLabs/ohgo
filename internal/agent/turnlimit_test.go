@@ -44,7 +44,10 @@ func finiteToolStream(name string, calls int) ai.StreamFn {
 			}), nil
 		}
 		return ai.NewCompletedStream(ai.AssistantMessage{
-			Content:    []ai.ContentBlock{ai.ToolCall{ID: fmt.Sprintf("call-%d", position), Name: name, Arguments: map[string]any{"value": "x"}}},
+			Content: []ai.ContentBlock{ai.ToolCall{
+				ID: fmt.Sprintf("call-%d", position), Name: name,
+				Arguments: map[string]any{"value": fmt.Sprintf("x-%d", position)},
+			}},
 			StopReason: ai.StopToolUse,
 		}), nil
 	}
@@ -105,16 +108,16 @@ func TestTurnBudgetsCompleteWithinTheDefaultLimit(t *testing.T) {
 	}
 }
 
-// Repeated identical actions are bounded by the same turn budget; there is no
-// second no-progress rule to disagree with it.
+// A model that keeps repeating an answer already current is stopped by the
+// semantic no-progress recovery before the turn grant is spent.
 func TestRepeatedIdenticalCallsAreBounded(t *testing.T) {
 	loop := turnLimitLoop(t, alwaysToolStream("read"), 20)
 	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "go"}})
-	if !errors.Is(err, ErrTurnLimit) {
-		t.Fatalf("err = %v, want ErrTurnLimit", err)
+	if !errors.Is(err, ErrTaskBlocked) {
+		t.Fatalf("err = %v, want ErrTaskBlocked at the no-progress recovery", err)
 	}
-	if len(turns) != 20 {
-		t.Fatalf("turns = %d, want 20", len(turns))
+	if len(turns) >= 20 {
+		t.Fatalf("turns = %d, want the no-progress recovery before the turn cap", len(turns))
 	}
 }
 

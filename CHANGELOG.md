@@ -7,6 +7,17 @@ immutable.
 
 ### Added
 
+- `/settings` exposes an Agent-TX row that writes only `agentTx.enabled` in
+  `~/.ohgo/settings.json` and shows `enabled`, `disabled`, `env override`, or
+  `fallback`. It refuses to toggle while an active transaction is open and
+  applies to the live shell tool without rebuilding.
+- `FAILED_INFRASTRUCTURE` is a distinct run classification for provider
+  environment failures before any model work (authentication, unknown model,
+  rate limit, unreachable endpoint). It pauses a durable task instead of
+  failing it, so the checkpoint and evidence remain resumable.
+- Phase 10 `--smoke` probes each configured model, prunes infrastructure
+  failures, and tags `infra_excluded` / `dial_timeout_paused` results so they
+  never enter quality aggregates or control/cognitive pairs.
 - Opt-in `agentTx` integration routes bash, background jobs, and shell escapes
   through `agent-tx` (`tx run --json`). The tool consumes the
   `schema_version: 1` receipt, reads the captured logs, uses `--ephemeral`
@@ -21,6 +32,12 @@ immutable.
 
 ### Changed
 
+- A request for read or explanation stays in the current capable workspace
+  (BUILD/FUZZ) with read-only grounding; it no longer forces an ASK transition.
+  Action directives such as `Call the tx commit subcommand` are execution
+  objectives, so a plan or prose claim cannot complete them without an observed
+  execution. Plain REPL `/task` now reports the durable task, and `/new`
+  detaches it.
 - `agentTx.autoApply` defaults to `false`: BUILD changes stay in an active
   transaction for explicit `tx commit`/`tx abort` gating instead of an implicit
   `--auto-commit`. Active, aborted, ephemeral, and conflict outcomes surface
@@ -29,6 +46,110 @@ immutable.
 
 ### Fixed
 
+- Compound shell checks linked with `&&` (including trailing benign `echo`,
+  `test`, `grep`, `wc`, `ls`, or `git status` observations) now retain
+  verification evidence; redirections such as `2>&1` are parsed correctly,
+  `make race`/`make vet` and `node --check` are recognised, and masking `||`,
+  pipeline, or semicolon tails still invalidate the check.
+- The default `check` run falls back to static/build checks when the
+  inventory contains no conventional test source files, instead of returning
+  `NOT_RUN` while a build check is available.
+- Intent grounding no longer treats entity mentions in contrasts/examples or
+  unused-declaration reports as invented code, and a complete recursive root
+  inventory whose source files were read can support broad concept/test absence.
+  Mutation answers are judged by target and verification evidence instead of
+  the informational negative-claim audit.
+- Verification-claim review no longer reads the noun "rendering" in a
+  documentation summary as a browser observation claim. Read-only shell
+  observations after a successful check no longer reopen mutation debt, and
+  negative-claim extraction no longer crosses a sentence boundary or treats
+  relative "other"/"additional" scopes as repository-wide absences.
+- The live benchmark harness exposes the same structured `check`, `verify`,
+  `structure`, `conclude`, and `prepare_answer` capabilities as the CLI, so a
+  model following the runtime prompt is not asked to call an absent tool.
+- A request that frames a repository change through an execution instrument
+  (`Use one bash command to modify main.go...`) now carries a mutation
+  objective instead of being classified as execution-only and having its
+  mutation refused as ungrounded. Pure read/test instruments stay
+  non-mutating. Execution directives that call mutating transaction controls
+  (`tx commit`, `tx abort`) keep their execution completion contract but carry
+  mutation grounding, so the writable shell call is admitted instead of being
+  refused as ungrounded. Their observed host change is no longer rejected as an
+  invented mutation, and `tx commit --force` is refused on the model-facing
+  transaction control path so concurrent host drift cannot be overwritten.
+- Plain REPL `/compact` now receives the same validated durable task
+  projection as the full-screen host through `cognition.TaskCompactionProjection`,
+  so manual compaction reconstructs from checkpoint state instead of degrading
+  to a semantic summary when task state is available.
+- The pre-action observation window is fixed from the task shape's grant
+  snapshot instead of being recomputed from the shrinking remaining turns on
+  every projection. A tight grant no longer closes at roughly half its turns
+  while the model is still observing, before it can apply the requested change;
+  the model-turn budget still owns the resource stop.
+- Multi-prompt REPL and TUI sessions no longer replay every earlier raw tool
+  payload. Large historical tool results are replaced at the prompt boundary
+  with a bounded derived summary (coordinate, size, verdict, short preview and
+  recall reference), small results stay exact, and the persisted transcript is
+  unchanged. The loop records the deliberate prefix rewind instead of treating
+  it as a suppressed projection rewrite.
+- A pure read-only shell inspection (`git status`/`git diff`, `sed -n`, `grep`,
+  `cat`, and the directory changes that select them) is classified as an
+  observation: an identical invocation is replayed from the runtime, its reused
+  payload projects as a derived summary instead of being repeated verbatim, and
+  it counts toward the pre-action observation window rather than being credited
+  as an action attempt. A mutation run that polls repository status can no
+  longer spend most of its turn grant with zero edits.
+- The shell autonomy classifier recognizes `cd`/`pushd`/`popd`, read-only
+  `sed`, and non-`-o` `sort` as local commands, so read-only status checks and
+  inspection pipelines no longer inflate the sensitive/high-risk prompt rate.
+- A failed or skipped investigation outcome is recorded as a diagnostic rather
+  than novel repository evidence, and a provider that returns `FAILED` is
+  demoted for the rest of that investigation. Repeated dead investigations now
+  reach the semantic stagnation bound instead of consuming the observation
+  allowance.
+- A defect-repair objective that names no concrete file, symbol, or package
+  must reproduce a failing observation on a specific target before mutation
+  tools are offered (the Hypothesis Gate). When the hypothesis window is spent
+  without a reproduced defect, the terminal outcome is
+  `UNRESOLVED · diagnosis_not_established`, not generic `progress_stalled`.
+- A model that repeats a reused or empty tool observation transitions from
+  progress to a bounded no-progress recovery instead of looping until the turn
+  cap.
+- The plain REPL and `ohgo run` now attach the same durable task controller as
+  the full-screen UI; task identity, evidence, review state, and completion
+  proof persist under `.ohgo` for every entrypoint.
+- Compaction measurement now subtracts the per-request system, tool, and
+  durable-task overhead from a provider's reported total before comparing it
+  against the conversation trigger. A `maxContextTokens` budget below the
+  static overhead no longer compacts after every tool result.
+- A commit conflict now marks the shadow verification receipt `STALE`; a later
+  host check cannot clear it or complete the task until the transaction is
+  re-verified or aborted. Commit, abort, and conflict retire every non-staged
+  shadow observation (reads, commands, receipts) from durable evidence, so
+  compaction and evidence schema v14 resume cannot resurrect aborted or
+  conflicted evidence.
+- Optional external services now follow an active transaction shadow:
+  language-server managers restart and rediscover project roots when the
+  workspace root changes, MCP stdio servers use the effective root and reset
+  clients/caches on a root transition, and GRY structural/lifecycle adapters
+  use root-keyed project, binary, memo, command-directory, and evidence state.
+  Returning to the host root restores host-rooted services.
+- An active `agentTx` transaction is now one coherent candidate workspace:
+  later shell commands continue in the same shadow, and read/edit/delete/search
+  tools plus `check`, `verify`, retrieval, symbols, graph, refs, and structure
+  observe the staged bytes. `check` discovers manifests and scopes from the
+  shadow snapshot. `tx commit`/`abort` and `tx status`/`diff`/`receipt` run
+  against host `.agent-tx` state instead of failing inside a nested shadow;
+  absolute workspace paths are rebased into the shadow.
+- Transaction verification is a real lifecycle: a check bound to the shadow
+  satisfies staged work, a later staged edit invalidates that check, a commit
+  requires host verification after applying, and an abort retires the staged
+  change from completion and durable evidence instead of leaving a permanent
+  "not verified inside the transaction" veto. Child receipt exit codes 2/3/4
+  are no longer mistaken for policy blocks, commit conflicts, or supervisor
+  timeouts.
+- The active-transaction pointer resets at each new run so a new prompt does
+  not inherit an obsolete transaction shadow.
 - The live browser footer row no longer outlives its session: `browser_live`
   now retires a session when the browser exits, the idle TTL lapses, or the
   target dev server stops accepting connections, so `BROWSER ● LIVE host:port`

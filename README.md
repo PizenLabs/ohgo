@@ -520,9 +520,10 @@ work before every provider request. An invocation `--effort` or `--reasoning`
 is a per-run override, but choosing Auto during the session restores demand for
 that role. The model picker offers Auto as an effort choice, and changing only
 a role's model preserves its Auto mode: the next request resolves against the
-new model's own ladder instead of writing a fixed level. `/task` manages
-durable task continuity, which exists only in the full-screen UI; the plain
-REPL reports it as unavailable.
+new model's own ladder instead of writing a fixed level. `/task` reports the
+current durable task in both interfaces; task picking/resume remains in the
+full-screen UI, while the plain REPL records the same project-local task state
+and detaches it on `/new`.
 
 ### Model picker
 
@@ -832,6 +833,32 @@ native shell path with no runtime error and no doctor failure.
   `tx abort <tx-id>`. Setting `autoApply: true` opts into the previous
   automatic workspace apply (`--auto-commit`). This is a workspace apply, never
   a Git commit; `ohgo` never runs `git commit`.
+- An active transaction is one candidate workspace. Later shell commands run
+  in the same shadow (`tx exec`), and read/edit/delete/grep/glob/ls, `check`,
+  `verify`, retrieval, symbols, graph, refs, and structure observe those
+  staged bytes instead of splitting across host and shadow. Absolute workspace
+  paths in transaction commands are rebased into the shadow. `check` and
+  `verify` evidence records the transaction id it observed; a host check
+  cannot verify staged bytes. Structural/retrieval indexes switch roots with
+  the transaction and return to the host snapshot when it closes.
+- Optional external services follow the same candidate workspace: discovered
+  language servers restart on the shadow root (including project-root
+  discovery), workspace-rooted MCP stdio servers restart in the shadow and
+  clear discovery/capability caches on a root transition, and the GRY
+  structural adapter and lifecycle hook run against the effective root with
+  root-aware caches and evidence scopes. A root switch stops the host process
+  so host observations cannot answer for staged bytes; returning to the host
+  root starts a host process again.
+- `tx commit`/`tx abort` and the read-only `tx status`/`tx diff`/`tx receipt`
+  verbs execute against host `.agent-tx` state from both the shell tool and the
+  human `!` escape, instead of being nested inside a fresh shadow where that
+  directory is absent. Commit/abort require writable authority.
+- A commit is a host mutation at its own position: completion requires a host
+  verification after it, while an aborted transaction retires its staged
+  change evidence. A staged change may complete only when the shadow bytes
+  themselves were verified. The active-transaction pointer resets at each new
+  run so a new prompt starts from the host workspace; uncommitted transactions
+  remain on disk for explicit recovery by id.
 - Receipts are the source of truth: `ohgo` parses the `schema_version: 1`
   receipt, reads the captured stdout/stderr logs from
   `.agent-tx/<tx_id>/receipts/`, and reports the receipt metadata in the bash
@@ -844,6 +871,19 @@ native shell path with no runtime error and no doctor failure.
 - Environment overrides: `OHGO_AGENT_TX=1|0` (tri-state: `0` disables even
   when settings opted in), `OHGO_AGENT_TX_MODE`, `OHGO_TX_AUTO_APPLY`,
   `OHGO_TX_BIN`, `OHGO_TX_POLICY`, and `OHGO_TX_BACKEND`.
+- `/settings` exposes one Agent-TX row. It maps to the single
+  `agentTx.enabled` key in `~/.ohgo/settings.json`, preserves every sibling
+  field, applies to the running shell tool without rebuilding, and reports
+  `enabled`, `disabled`, `env override`, or `fallback`. The toggle is refused
+  while an active transaction owns the workspace.
+- Scope boundary: agent-tx is an optional adapter for the external `tx` CLI at
+  `tx run --json` schema version 1. It is not a universal adapter for other
+  coding agents, and the native shell path remains a first-class product path.
+- Concurrent host drift during an open transaction invalidates the shadow
+  verification receipt (`STALE`); a later host check cannot complete the task
+  until the transaction is re-verified or aborted. Commit, abort, and conflict
+  retire every shadow observation from durable evidence, so compaction and
+  resume cannot resurrect them.
 - `ohgo doctor --tools` reports agent-tx wiring separately from model/provider
   configuration: disabled is `OPTIONAL`, a missing `tx` in `auto` mode is
   `FALLBACK`, and a missing or broken `tx` in `strict` mode is `ERROR`.

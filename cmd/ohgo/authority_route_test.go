@@ -172,9 +172,10 @@ func TestAskRefusesInvestigation(t *testing.T) {
 	}
 }
 
-// TestBuildRequiresAnExplicitAskSwitch: BUILD cannot become conversational
-// ASK semantics behind the workspace badge.
-func TestBuildRequiresAnExplicitAskSwitch(t *testing.T) {
+// TestBuildReadStaysUnderBuildAuthority: a read request is answerable by
+// BUILD's read capability under read-only grounding. The model may run, but a
+// mutating proposal is refused and the active authority does not move to ASK.
+func TestBuildReadStaysUnderBuildAuthority(t *testing.T) {
 	t.Setenv("OHGO_HISTORY_FILE", "")
 	write := &spyTool{name: "write", tier: agent.TierWrite}
 	stream := &routeStream{call: writeCall()}
@@ -199,8 +200,8 @@ func TestBuildRequiresAnExplicitAskSwitch(t *testing.T) {
 	if got := write.executions(); got != 0 {
 		t.Errorf("mutations = %d, want 0 for an informational turn", got)
 	}
-	if got := stream.requests(); got != 0 {
-		t.Errorf("provider requests = %d, want 0 before the workspace decision", got)
+	if got := stream.requests(); got != 2 {
+		t.Errorf("provider requests = %d, want the read turn to run and answer", got)
 	}
 	if h.activeWorkspace() != workspace.Build {
 		t.Errorf("active workspace = %s, want BUILD", h.activeWorkspace())
@@ -208,8 +209,8 @@ func TestBuildRequiresAnExplicitAskSwitch(t *testing.T) {
 	if h.workspace != "BUILD" {
 		t.Errorf("workspace label = %q, want BUILD", h.workspace)
 	}
-	if !strings.Contains(out.String(), "this request needs ASK authority") {
-		t.Errorf("the required ASK transition was not reported:\n%s", out.String())
+	if strings.Contains(out.String(), "this request needs ASK authority") {
+		t.Errorf("a capable BUILD read was refused:\n%s", out.String())
 	}
 }
 
@@ -246,9 +247,9 @@ func TestBuildExecutesExplicitMutation(t *testing.T) {
 	}
 }
 
-// TestFuzzRequiresAnExplicitAskSwitch keeps informational work out of the
-// FUZZ investigation contract unless the user explicitly switches.
-func TestFuzzRequiresAnExplicitAskSwitch(t *testing.T) {
+// TestFuzzReadStaysUnderFuzzAuthority keeps an informational question in FUZZ
+// when FUZZ already holds the read capability; a mutating proposal stays denied.
+func TestFuzzReadStaysUnderFuzzAuthority(t *testing.T) {
 	t.Setenv("OHGO_HISTORY_FILE", "")
 	write := &spyTool{name: "write", tier: agent.TierWrite}
 	stream := &routeStream{call: writeCall()}
@@ -262,14 +263,14 @@ func TestFuzzRequiresAnExplicitAskSwitch(t *testing.T) {
 	if got := write.executions(); got != 0 {
 		t.Errorf("mutations = %d, want 0", got)
 	}
-	if got := stream.requests(); got != 0 {
-		t.Errorf("provider requests = %d, want 0 before the workspace decision", got)
+	if got := stream.requests(); got != 2 {
+		t.Errorf("provider requests = %d, want the read turn to run and answer", got)
 	}
 	if h.activeWorkspace() != workspace.Fuzz {
 		t.Errorf("active workspace = %s, want FUZZ", h.activeWorkspace())
 	}
-	if !strings.Contains(out.String(), "this request needs ASK authority") {
-		t.Errorf("the required ASK transition was not reported:\n%s", out.String())
+	if strings.Contains(out.String(), "this request needs ASK authority") {
+		t.Errorf("a capable FUZZ read was refused:\n%s", out.String())
 	}
 }
 
@@ -365,7 +366,7 @@ func TestCrossWorkspaceSessionKeepsAuthority(t *testing.T) {
 		"Implement the fix.",            // BUILD + EXECUTE → mutation
 		"/fuzz",                         // explicit switch to FUZZ
 		"Try to break the fix.",         // FUZZ + INVESTIGATE
-		"Why did this edge case fail?",  // FUZZ + READ is refused
+		"Why did this edge case fail?",  // FUZZ + READ stays in FUZZ under read grounding
 		"/ask",                          // explicit switch to ASK
 		"Why did this edge case fail?",  // ASK + READ
 		"/quit",
@@ -381,8 +382,8 @@ func TestCrossWorkspaceSessionKeepsAuthority(t *testing.T) {
 	if h.activeWorkspace() != workspace.Ask {
 		t.Errorf("active workspace = %s, want ASK after the explicit switch", h.activeWorkspace())
 	}
-	if !strings.Contains(out.String(), "this request needs ASK authority") {
-		t.Errorf("the incompatible FUZZ informational request was not refused:\n%s", out.String())
+	if strings.Contains(out.String(), "this request needs ASK authority") {
+		t.Errorf("a capable FUZZ read was refused:\n%s", out.String())
 	}
 	if strings.Contains(out.String(), "BUILD · ASK / READ") || strings.Contains(out.String(), "FUZZ · ASK / READ") {
 		t.Errorf("a redundant per-turn workspace node was displayed:\n%s", out.String())
@@ -454,7 +455,7 @@ func TestRouteNeverNarrowedTheBuildGate(t *testing.T) {
 // A refused BUILD+READ must leave the live gate and the following mutation
 // path intact. This is the observable half of "an explicit switch is
 // required": refusal is not a silent transition.
-func TestRefusedBuildReadDoesNotPoisonLaterMutation(t *testing.T) {
+func TestBuildReadDoesNotPoisonLaterMutation(t *testing.T) {
 	t.Setenv("OHGO_HISTORY_FILE", "")
 	write := &spyTool{name: "write", tier: agent.TierWrite}
 	stream := &routeStream{call: writeCall()}
@@ -469,15 +470,15 @@ func TestRefusedBuildReadDoesNotPoisonLaterMutation(t *testing.T) {
 	if got := write.executions(); got != 1 {
 		t.Fatalf("mutations = %d, want the one explicit execution turn", got)
 	}
-	if got := stream.requests(); got != 2 {
-		t.Fatalf("provider requests = %d, want only the admitted mutation round trip", got)
+	if got := stream.requests(); got != 4 {
+		t.Fatalf("provider requests = %d, want one read turn and one mutation turn", got)
 	}
 	if gate.Workspace() != workspace.Build || h.activeWorkspace() != workspace.Build {
-		t.Fatalf("authority moved after a refused read: gate=%s active=%s",
+		t.Fatalf("authority moved after a read: gate=%s active=%s",
 			gate.Workspace(), h.activeWorkspace())
 	}
-	if !strings.Contains(out.String(), "this request needs ASK authority") {
-		t.Fatalf("the refused read did not explain the ASK requirement:\n%s", out.String())
+	if strings.Contains(out.String(), "this request needs ASK authority") {
+		t.Fatalf("the capable BUILD read was refused:\n%s", out.String())
 	}
 }
 

@@ -136,3 +136,59 @@ func normalizeConstraintText(text string) string {
 	}
 	return strings.TrimSpace(b.String())
 }
+
+// ImperativeActionRequested reports whether a request directs this runtime to
+// perform an action rather than explain one. It is a contract-shape guard, not
+// an authority decision: a request can be an action directive in a read-only
+// workspace (it is then blocked by authority) or in a writable workspace (it is
+// execution evidence that must be observed before completion).
+//
+// The recognizer is deliberately narrow: the first clause must open with an
+// action verb after optional politeness, and a leading negation or a trailing
+// question mark makes it explanatory rather than directive. A phrase such as
+// "explain how to call the tx commit subcommand" stays informational; "Call
+// the tx commit subcommand" does not.
+func ImperativeActionRequested(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || strings.HasSuffix(trimmed, "?") {
+		return false
+	}
+	// The leading clause carries the directive; a subordinate "and explain"
+	// does not erase it, while a second-sentence question cannot promote one.
+	first := trimmed
+	if cut := strings.IndexAny(first, "\n;."); cut >= 0 {
+		first = first[:cut]
+	}
+	words := strings.Fields(normalizeConstraintText(first))
+	for len(words) > 0 && politenessWords[words[0]] {
+		words = words[1:]
+	}
+	if len(words) == 0 {
+		return false
+	}
+	if negationWords[words[0]] {
+		return false
+	}
+	return imperativeActionHeads[words[0]]
+}
+
+var politenessWords = map[string]bool{
+	"please": true, "now": true, "then": true, "just": true,
+	"can": true, "could": true, "would": true, "will": true,
+	"you": true, "go": true, "ahead": true,
+}
+
+var negationWords = map[string]bool{
+	"do": true, "don": true, "dont": true, "never": true,
+	"without": true, "not": true, "no": true,
+}
+
+// imperativeActionHeads are the verbs that ask this runtime to execute or
+// apply something. Explanation heads ("explain", "describe", "show") and
+// questions are intentionally absent.
+var imperativeActionHeads = map[string]bool{
+	"call": true, "invoke": true, "execute": true, "run": true,
+	"abort": true, "commit": true, "apply": true, "stage": true,
+	"delegate": true, "launch": true, "trigger": true, "perform": true,
+	"retry": true,
+}

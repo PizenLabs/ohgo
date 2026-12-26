@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -65,6 +66,11 @@ type Manager struct {
 	specs      []Spec
 	maxServers int
 
+	rootMu       sync.Mutex
+	rootProvider func() string
+	rootValue    string
+	rootSet      bool
+
 	mu       sync.Mutex
 	entries  map[string]*managed
 	failures map[string]int
@@ -103,12 +109,78 @@ func (m *Manager) Servers() []string {
 	return names
 }
 
+// SetRootProvider makes the manager follow an effective workspace root that
+// can change between requests (for example an active transaction shadow). A
+// root change stops every running server and clears crash state, so a process
+// loaded against the host tree can never answer for staged bytes.
+func (m *Manager) SetRootProvider(provider func() string) {
+	if m == nil {
+		return
+	}
+	m.rootMu.Lock()
+	m.rootProvider = provider
+	m.rootMu.Unlock()
+}
+
+func (m *Manager) effectiveRoot() string {
+	m.rootMu.Lock()
+	provider := m.rootProvider
+	root := m.rootValue
+	set := m.rootSet
+	m.rootMu.Unlock()
+	if !set {
+		root = m.root
+	}
+	if provider != nil {
+		if current := strings.TrimSpace(provider()); current != "" {
+			root = current
+		}
+	}
+	return root
+}
+
+// syncRoot detects a workspace-root transition and discards clients started
+// against the previous candidate workspace. It returns the root this request
+// should use.
+func (m *Manager) syncRoot() string {
+	root := m.effectiveRoot()
+	if root == "" {
+		return ""
+	}
+	m.rootMu.Lock()
+	previous := m.rootValue
+	wasSet := m.rootSet
+	if !wasSet || root != previous {
+		m.rootValue = root
+		m.rootSet = true
+	}
+	m.rootMu.Unlock()
+	if !wasSet || root == previous {
+		return root
+	}
+	m.mu.Lock()
+	clients := make([]*Client, 0, len(m.entries))
+	for _, entry := range m.entries {
+		if entry.client != nil {
+			clients = append(clients, entry.client)
+		}
+	}
+	m.entries = make(map[string]*managed)
+	m.failures = make(map[string]int)
+	m.mu.Unlock()
+	for _, client := range clients {
+		_ = client.Close()
+	}
+	return root
+}
+
 // Client returns a live client for name, starting it if needed.
 func (m *Manager) Client(ctx context.Context, name string) (*Client, error) {
 	spec, ok := m.spec(name)
 	if !ok {
 		return nil, fmt.Errorf("%w: %q", ErrUnknownServer, name)
 	}
+	root := m.syncRoot()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -128,7 +200,7 @@ func (m *Manager) Client(ctx context.Context, name string) (*Client, error) {
 	if len(m.entries) >= m.maxServers {
 		return nil, fmt.Errorf("%w: %d already running", ErrServerLimit, len(m.entries))
 	}
-	client, err := StartClient(ctx, m.serverRoot(spec), spec)
+	client, err := StartClient(ctx, m.serverRoot(spec, root), spec)
 	if err != nil {
 		restarts++
 		m.failures[name] = restarts
@@ -143,9 +215,12 @@ func (m *Manager) Client(ctx context.Context, name string) (*Client, error) {
 }
 
 // serverRoot returns the workspace root this server should load.
-func (m *Manager) serverRoot(spec Spec) string {
+func (m *Manager) serverRoot(spec Spec, root string) string {
 	if spec.Root != "" {
 		return spec.Root
+	}
+	if root != "" {
+		return root
 	}
 	return m.root
 }
@@ -164,6 +239,7 @@ func (m *Manager) ForLanguage(ctx context.Context, language string) (*Client, er
 
 // Statuses reports the current lifecycle state without starting anything.
 func (m *Manager) Statuses() []ServerStatus {
+	m.syncRoot()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	statuses := make([]ServerStatus, 0, len(m.specs))

@@ -125,6 +125,7 @@ func sealToolResult(result Result, toolName string, args map[string]any, policy 
 func clearResultStructuredFields(result *Result) {
 	result.AffectedPaths = nil
 	result.StagedChanges = nil
+	result.TransactionID = ""
 	result.Candidates = nil
 	result.Verification = nil
 	result.Diagnosis = nil

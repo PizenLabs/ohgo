@@ -226,6 +226,25 @@ func ChatBlocks() []ai.SystemPromptBlock {
 // the transcript.
 const AnswerRequest = `Runtime: no tool is available for this response. Write the final visible answer to the user now, using the observations already gathered. Do not emit internal planning, a tool-selection thought, or a promise to continue. State what the run completed, the specific blocker or evidence gap that remains, and the next concrete step. Do not propose or describe another tool call. Evidence is scoped to this task: do not cite a check from an earlier task as verification here; repeat the check or state the claim as unverified. Keep the answer substantive; name only a limitation that materially bounds it and do not add a generic coverage disclaimer.`
 
+// TaskContinuityBlock renders the controller's durable task orientation as a
+// runtime-state suffix. It is not a new user request and never a system block:
+// placing it at the tail keeps the cached conversation prefix stable while
+// every surface (TUI, REPL, one-shot) reads the same task state machine.
+func TaskContinuityBlock(blocks []string) string {
+	if len(blocks) == 0 {
+		return ""
+	}
+	return "Task continuity (runtime state, not a new user request):\n\n" +
+		strings.Join(blocks, "\n") +
+		"\n\nThis task state is authoritative orientation for where execution stopped. The user's current message remains the instruction; when a resume directive is present, continue from that checkpoint and do not re-plan from the objective or repeat completed discovery unless current evidence is insufficient. Missing todos or a persisted plan are not blockers; derive the remaining steps internally and continue."
+}
+
+// NoProgressRequest is the directive carried when consecutive tool turns
+// produced only reused or empty evidence. The action surface is about to close;
+// the model must stop repeating the same observation and either answer from the
+// evidence it has or name the concrete blocker.
+const NoProgressRequest = `Runtime progress boundary: your last tool calls added no new evidence and changed no workspace state, so repeating the same call cannot make progress. Do not run the same check, read, or observation again. Either take a different concrete action that changes the task state, or write the final answer from the evidence already observed and state the remaining blocker or limitation honestly.`
+
 // AnswerPlanRequest is the directive carried when the control plane has
 // reached its answer boundary but the pre-prose claim preflight has not
 // passed. It asks for claims, not prose: the runtime audits each one against

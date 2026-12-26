@@ -8,6 +8,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/edit"
+	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 )
 
 // EditTool replaces an exact string in a file.
@@ -15,6 +16,8 @@ type EditTool struct {
 	Base
 	// Root bounds every edit.
 	Root string
+	// Transactions, when active, routes edits into the transaction shadow.
+	Transactions *agenttx.Session
 }
 
 // NewEditTool returns an edit tool rooted at root.
@@ -80,7 +83,9 @@ func (t *EditTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		return agent.ErrorResult("old_string and new_string are identical")
 	}
 
-	path, err := resolvePath(t.Root, raw)
+	root := workspaceRoot(t.Root, t.Transactions)
+	active, inTx := activeTransaction(t.Transactions)
+	path, err := resolvePath(root, raw)
 	if err != nil {
 		return agent.ErrorResult("resolve path: %v", err)
 	}
@@ -123,32 +128,45 @@ func (t *EditTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		// trust in every other edit.
 		text += fmt.Sprintf(" Matched approximately (confidence %.2f).", match.Confidence)
 	}
+	relPath := repositoryPath(root, path, raw)
+	mutates, staged, txID, txOutcome := stagedMutationResultFields(t.Transactions, active, inTx, root, relPath, agent.MutationModify)
+	if inTx {
+		text += fmt.Sprintf(" Staged in transaction %s (not applied to host).", active.TxID)
+	}
 
 	op := agent.MutationModify
 	binary := !isTextContent(original) || !isTextContent(updated)
 	p := makePreview(raw, op, original, updated, binary)
 	ev := evidenceFromPreview(p, "success")
+	details := map[string]any{
+		"path":              relPath,
+		"line":              line,
+		"confidence":        match.Confidence,
+		"operation":         string(op),
+		"mutation":          string(op),
+		"mutation_type":     string(op),
+		"type":              string(op),
+		"op":                string(op),
+		"diff":              p.Diff,
+		"delta":             p.Delta,
+		"content_delta":     p.Delta,
+		"binary":            p.Binary,
+		"unsupported":       p.Unsupported,
+		"result":            "success",
+		"status":            "success",
+		"mutation_evidence": ev,
+	}
+	if inTx {
+		details["transaction_id"] = active.TxID
+		details["staged"] = true
+	}
 	return agent.Result{
-		Text:    text,
-		Mutates: true,
-		Details: map[string]any{
-			"path":              repositoryPath(t.Root, path, raw),
-			"line":              line,
-			"confidence":        match.Confidence,
-			"operation":         string(op),
-			"mutation":          string(op),
-			"mutation_type":     string(op),
-			"type":              string(op),
-			"op":                string(op),
-			"diff":              p.Diff,
-			"delta":             p.Delta,
-			"content_delta":     p.Delta,
-			"binary":            p.Binary,
-			"unsupported":       p.Unsupported,
-			"result":            "success",
-			"status":            "success",
-			"mutation_evidence": ev,
-		},
+		Text:               text,
+		Mutates:            mutates,
+		StagedChanges:      staged,
+		TransactionID:      txID,
+		TransactionOutcome: txOutcome,
+		Details:            details,
 	}
 }
 

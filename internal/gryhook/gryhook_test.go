@@ -36,6 +36,43 @@ func enabledConfig(t *testing.T, bin, project, log string) Config {
 
 const okPayload = `{"hook":{"stage":"before_edit","status":"ok","cached":false},"context":{"status":"ok","evidence":{"freshness":"fresh","complete_for_scope":true,"repository_scan":false},"files":[{"path":"src/a.go"}],"nodes":[{"qn":"pkg.A","file":"src/a.go"}],"unknowns":[],"evidence":{"reasons":[]}},"failure":null}`
 
+func TestRunnerRootProviderUsesEffectiveRoot(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "args.log")
+	bin := writeScript(t, dir, "gry", `pwd >> "@LOG@"
+echo '{"hook":{"stage":"before_plan","status":"ok"},"context":{},"failure":null}'`)
+	cfg := enabledConfig(t, bin, "proj", log)
+	host := t.TempDir()
+	shadow := t.TempDir()
+	current := host
+	runner, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.SetRootProvider(func() string { return current })
+	if result := runner.Run(context.Background(), "before_plan", Request{TaskID: "r"}); !result.OK() || result.Cached {
+		t.Fatalf("host hook = %+v", result)
+	}
+	current = shadow
+	if result := runner.Run(context.Background(), "before_plan", Request{TaskID: "r"}); !result.OK() || result.Cached {
+		t.Fatalf("shadow hook was not re-run for the new root: %+v", result)
+	}
+	raw, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Fields(strings.TrimSpace(string(raw)))
+	if len(lines) < 2 {
+		t.Fatalf("hook cwd log = %v", lines)
+	}
+	if resolved, err := filepath.EvalSymlinks(host); err == nil && lines[0] != resolved {
+		t.Fatalf("first hook cwd = %q, want %q", lines[0], resolved)
+	}
+	if resolved, err := filepath.EvalSymlinks(shadow); err == nil && lines[1] != resolved {
+		t.Fatalf("second hook cwd = %q, want %q", lines[1], resolved)
+	}
+}
+
 func TestRunInvokesStageAndMemoizesIdenticalRequests(t *testing.T) {
 	dir := t.TempDir()
 	log := filepath.Join(dir, "args.log")

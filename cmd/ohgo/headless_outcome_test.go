@@ -54,6 +54,7 @@ func TestHeadlessExitCodes(t *testing.T) {
 		{runNeedsReview, 2},
 		{runPaused, 3},
 		{runFailed, 1},
+		{runFailedInfrastructure, 1},
 		{runCancelled, 130},
 	} {
 		if got := newOutcome(tc.state, "reason").exitCode(); got != tc.code {
@@ -266,8 +267,8 @@ func TestHeadlessModelFailureIsFailed(t *testing.T) {
 		return nil, errors.New("provider unavailable")
 	}
 	outcome, text := runOnceHeadless(t, t.TempDir(), stream, "explain this")
-	if outcome.State != runFailed || outcome.exitCode() == 0 {
-		t.Fatalf("outcome = %s/%d, want FAILED/non-zero: %s", outcome.State, outcome.exitCode(), text)
+	if outcome.State != runFailedInfrastructure || outcome.exitCode() == 0 {
+		t.Fatalf("outcome = %s/%d, want FAILED_INFRASTRUCTURE/non-zero: %s", outcome.State, outcome.exitCode(), text)
 	}
 }
 

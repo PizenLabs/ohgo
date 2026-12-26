@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 	"github.com/PizenLabs/ohgo/internal/intelligence/ast"
 	"github.com/PizenLabs/ohgo/internal/intelligence/ignore"
 )
@@ -22,11 +23,12 @@ import (
 // injected rather than imported into intelligence/ast.
 type StructuralSource struct {
 	root     string
-	scope    *ignoreScope
 	cacheDir string
 
-	mu  sync.Mutex
-	idx *ast.Index
+	mu           sync.Mutex
+	transactions *agenttx.Session
+	idx          *ast.Index
+	idxRoot      string
 }
 
 // StructuralSourceOptions configures optional structural services.
@@ -49,9 +51,38 @@ func NewStructuralSourceWithOptions(root string, opts StructuralSourceOptions) *
 	}
 	return &StructuralSource{
 		root:     absRoot,
-		scope:    &ignoreScope{root: absRoot},
 		cacheDir: opts.AnalysisCacheDir,
 	}
+}
+
+// SetTransactions binds the optional active transaction session shared by the
+// execution tools. Structural queries then read the transaction shadow, using
+// a separate per-root index so host and staged snapshots never mix.
+func (s *StructuralSource) SetTransactions(session *agenttx.Session) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.transactions = session
+	s.mu.Unlock()
+}
+
+// EffectiveRoot returns the workspace root structural queries currently read:
+// the active transaction shadow when one is open, otherwise the host root.
+func (s *StructuralSource) EffectiveRoot() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	root := s.root
+	session := s.transactions
+	s.mu.Unlock()
+	if session != nil {
+		if active, ok := session.Active(); ok && active.ShadowRoot != "" {
+			return active.ShadowRoot
+		}
+	}
+	return root
 }
 
 // AnalysisCacheDir reports where adaptive analyses may be cached.
@@ -76,19 +107,25 @@ func (s *StructuralSource) Index() (*ast.Index, error) {
 	if s == nil {
 		return nil, fmt.Errorf("tools: structural source is nil")
 	}
+	root := s.EffectiveRoot()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.idx == nil {
-		idx, err := ast.NewIndexWithOptions(s.root, ast.IndexOptions{
-			Scope:    s.scope,
-			Adaptive: true,
-		})
-		if err != nil {
-			return nil, err
-		}
-		s.idx = idx
+	if s.idx != nil && s.idxRoot == root {
+		return s.idx, nil
 	}
-	return s.idx, nil
+	idx, err := ast.NewIndexWithOptions(root, ast.IndexOptions{
+		Scope:    &ignoreScope{root: root},
+		Adaptive: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Keep only the current candidate workspace's index. Switching roots discards
+	// the previous one so a long session with many transactions cannot retain an
+	// unbounded set of parsed snapshots.
+	s.idx = idx
+	s.idxRoot = root
+	return idx, nil
 }
 
 // addStructuralProvenance adds the snapshot header every structural result

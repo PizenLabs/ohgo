@@ -58,8 +58,12 @@ const (
 	settingsAutonomyLabel    = "Mode"
 	settingsAutonomyManual   = "Every approval asks; /permissions owns authority."
 	settingsAutonomyAdaptive = "Eligible local checks and bounded writes run unprompted; authority unchanged."
-	settingsExperienceLabel  = "Lessons"
-	settingsExperienceNote   = "Validated lessons apply automatically; raw observations stay internal."
+	// Agent-TX is one optional execution-boundary row. Its value is one of
+	// enabled, disabled, env override, or fallback; the note names why.
+	settingsAgentTxLabel    = "Agent-TX"
+	settingsAgentTxNote     = "Shell edits via agent-tx; writes agentTx.enabled."
+	settingsExperienceLabel = "Lessons"
+	settingsExperienceNote  = "Validated lessons apply automatically; raw observations stay internal."
 
 	// Cleanup rows and their values. Labels are words, never bare glyphs.
 	settingsAutoPruneLabel   = "Auto-Prune Sessions"
@@ -74,6 +78,7 @@ const (
 	settingsRowTaskRail = iota
 	settingsRowSuggestion
 	settingsRowAutonomy
+	settingsRowAgentTx
 	settingsRowExperience
 	settingsRowAutoPrune
 	settingsRowKeepRecent
@@ -97,6 +102,12 @@ type SettingsState struct {
 	// an in-place toggle. It is a projection of the gate's policy, never a
 	// second copy the settings screen may write on its own.
 	Autonomy string
+	// AgentTxStatus is the effective optional execution boundary:
+	// "enabled", "disabled", "env override", or "fallback". AgentTxLocked
+	// means an active transaction owns the workspace so the toggle is refused
+	// until it is committed or aborted.
+	AgentTxStatus string
+	AgentTxLocked bool
 	// SuggestionMode is the projected adaptive-suggestion policy. The host
 	// owns persistence; the surface only edits and displays it.
 	SuggestionMode string
@@ -184,6 +195,19 @@ func settingsContent(view SettingsState, taskRailEnabled bool, pal *Palette, int
 		autonomyNote = settingsAutonomyAdaptive
 	}
 	rows = append(rows, settingsDescription(autonomyNote, pal, interior)...)
+	agentTxStatus := normalizeAgentTxStatus(view.AgentTxStatus)
+	agentTxStyle := pal.Muted
+	switch agentTxStatus {
+	case agentTxStatusEnabled:
+		agentTxStyle = pal.ToolDone
+	case agentTxStatusEnvOverride, agentTxStatusFallback:
+		agentTxStyle = pal.Warning
+	}
+	rows = append(rows, settingsValueRow(view.Cursor == settingsRowAgentTx, settingsAgentTxLabel,
+		agentTxStatus, agentTxStyle, pal, interior))
+	if agentTxStatus != agentTxStatusDisabled || view.AgentTxLocked {
+		rows = append(rows, settingsDescription(settingsAgentTxStatusNote(view), pal, interior)...)
+	}
 
 	rows = append(rows, "")
 	rows = append(rows, statusSectionHeader(settingsSectionExperience, interior))
@@ -192,7 +216,6 @@ func settingsContent(view SettingsState, taskRailEnabled bool, pal *Palette, int
 		experienceValue, pal.ToolDone, pal, interior))
 	rows = append(rows, settingsDescription(settingsExperienceNote, pal, interior)...)
 
-	rows = append(rows, "")
 	rows = append(rows, statusSectionHeader(settingsSectionCleanup, interior))
 	rows = append(rows, settingsToggleRow(view.Cursor == settingsRowAutoPrune, settingsAutoPruneLabel, view.AutoPrune, pal, interior))
 	rows = append(rows, settingsValueRow(view.Cursor == settingsRowKeepRecent, settingsKeepRecentLabel,
@@ -216,6 +239,45 @@ func settingsSuggestionNote(mode string) string {
 		return settingsSuggestionAlways
 	default:
 		return settingsSuggestionAuto
+	}
+}
+
+// Agent-tx status vocabulary. The values are the words the settings screen
+// renders; the host resolves them from settings plus the optional capability.
+const (
+	agentTxStatusEnabled     = "enabled"
+	agentTxStatusDisabled    = "disabled"
+	agentTxStatusEnvOverride = "env override"
+	agentTxStatusFallback    = "fallback"
+)
+
+// normalizeAgentTxStatus clamps an unknown or empty status to disabled so the
+// settings row never renders an invented state.
+func normalizeAgentTxStatus(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case agentTxStatusEnabled:
+		return agentTxStatusEnabled
+	case agentTxStatusEnvOverride:
+		return agentTxStatusEnvOverride
+	case agentTxStatusFallback:
+		return agentTxStatusFallback
+	default:
+		return agentTxStatusDisabled
+	}
+}
+
+// settingsAgentTxStatusNote explains the one line under the Agent-TX row.
+func settingsAgentTxStatusNote(view SettingsState) string {
+	if view.AgentTxLocked {
+		return "Active transaction; commit or abort before toggling."
+	}
+	switch normalizeAgentTxStatus(view.AgentTxStatus) {
+	case agentTxStatusEnvOverride:
+		return "OHGO_AGENT_TX overrides settings."
+	case agentTxStatusFallback:
+		return "tx is unavailable; using native shell."
+	default:
+		return settingsAgentTxNote
 	}
 }
 
@@ -336,6 +398,11 @@ func (p *Program) refreshSettingsSnapshot() {
 	useful, review, _ := p.experienceCounts()
 	view.ExperienceUseful, view.ExperienceReview = useful, review
 	view.SuggestionMode = config.NormalizeSuggestionMode(p.state.SuggestionMode)
+	if p.agentTxState != nil {
+		status, locked := p.agentTxState()
+		view.AgentTxStatus, view.AgentTxLocked = status, locked
+		p.state.AgentTxStatus, p.state.AgentTxLocked = status, locked
+	}
 }
 
 // experienceCounts projects the optional experience layer to the two counts
@@ -389,6 +456,8 @@ func (p *Program) activateSettingsRow() {
 		p.cycleSuggestionMode()
 	case settingsRowAutonomy:
 		p.toggleAutonomy()
+	case settingsRowAgentTx:
+		p.toggleAgentTx()
 	case settingsRowExperience:
 		p.state.Apply(SettingsNoticed{Text: FormatExperienceReport(p.experienceList())})
 	case settingsRowAutoPrune:
@@ -405,6 +474,58 @@ func (p *Program) experienceList() []ExperienceView {
 		return nil
 	}
 	return p.experience.List()
+}
+
+// toggleAgentTx flips the durable agent-tx opt-in through the host seam.
+//
+// An active transaction owns the shadow workspace, so the toggle is refused
+// until it is committed or aborted. An environment override is authoritative
+// and cannot be changed from settings. The host returns the effective status
+// after applying the setting so the row never claims a state that did not land.
+func (p *Program) toggleAgentTx() {
+	view := p.state.SettingsModal
+	if view == nil {
+		return
+	}
+	if view.AgentTxLocked {
+		p.state.Apply(SettingsNoticed{Text: "active transaction in progress; commit or abort it before toggling agent-tx"})
+		return
+	}
+	status := normalizeAgentTxStatus(view.AgentTxStatus)
+	if status == agentTxStatusEnvOverride {
+		p.state.Apply(SettingsNoticed{Text: "OHGO_AGENT_TX overrides agentTx.enabled"})
+		return
+	}
+	if p.onAgentTxChanged == nil {
+		p.state.Apply(SettingsNoticed{Text: "agent-tx control is unavailable in this session"})
+		return
+	}
+	enabled := status == agentTxStatusDisabled
+	next, locked, err := p.onAgentTxChanged(enabled)
+	if err != nil {
+		p.state.Apply(SettingsNoticed{Text: "agent-tx: " + err.Error()})
+		return
+	}
+	p.state.Apply(AgentTxChanged{Status: next, Locked: locked})
+	view.Notice = ""
+}
+
+// SetAgentTxState publishes the effective agent-tx status without writing the
+// setting back. It is used at startup and after the host applies a toggle.
+func (p *Program) SetAgentTxState(status string, locked bool) {
+	p.state.Apply(AgentTxChanged{Status: status, Locked: locked})
+}
+
+// SetAgentTxStateProvider projects the current status whenever settings opens,
+// so an active transaction or binary availability is observed at open time.
+func (p *Program) SetAgentTxStateProvider(provider func() (status string, locked bool)) {
+	p.agentTxState = provider
+}
+
+// SetAgentTxChangedHandler installs the persistence and runtime-apply seam
+// behind the Agent-TX row. It returns the effective status after the attempt.
+func (p *Program) SetAgentTxChangedHandler(onChange func(enabled bool) (status string, locked bool, err error)) {
+	p.onAgentTxChanged = onChange
 }
 
 // toggleTaskRail flips the preference and persists it through the host seam.

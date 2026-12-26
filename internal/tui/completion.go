@@ -204,6 +204,13 @@ func projectTaskVerdict(classified agent.RunClassification, phase bool) taskOutc
 		out.Action = taskActionFail
 		out.Reason = agent.RunBlocked.String() + ": " + classified.Reason
 		return out
+	case agent.RunFailedInfrastructure:
+		// The provider environment prevented any model work. Pause the durable
+		// task instead of marking it FAILED: the checkpoint, evidence, and
+		// authority remain valid and a later turn can resume from them.
+		out.Action = taskActionPause
+		out.Reason = agent.RunFailedInfrastructure.String() + ": " + classified.Reason
+		return out
 	case agent.RunFailed:
 		out.Action = taskActionFail
 		out.Reason = classified.Reason

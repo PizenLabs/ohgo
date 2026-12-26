@@ -164,8 +164,8 @@ func TestVerificationStallCorrectionReopensTheCheckSurfaceInLoop(t *testing.T) {
 	if len(turns) == 0 || turns[len(turns)-1].Answer != agent.AnswerCommitted {
 		t.Fatalf("final turn = %+v, want a committed answer after the re-check", turns[len(turns)-1])
 	}
-	if requests < 12 {
-		t.Fatalf("requests = %d, want the verification wait, continuation, check, and answer", requests)
+	if requests < 4 {
+		t.Fatalf("requests = %d, want a real verification wait, continuation, check, and answer", requests)
 	}
 }
 

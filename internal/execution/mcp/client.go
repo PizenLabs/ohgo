@@ -818,7 +818,7 @@ type stdioProcess struct {
 // startStdio starts a configured MCP server.
 func startStdio(cfg ServerConfig) (serverProcess, error) {
 	cmd := exec.Command(cfg.Command, cfg.Args...)
-	cmd.Dir = cfg.Dir
+	cmd.Dir = cfg.currentDir()
 	cmd.Env = filteredEnv(cfg.Env)
 	cmd.Stderr = io.Discard
 	stdin, err := cmd.StdinPipe()

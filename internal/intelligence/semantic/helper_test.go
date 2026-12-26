@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -31,6 +32,18 @@ func serve(reader *bufio.Reader, writer io.Writer, mode string) {
 		var msg message
 		if err := json.Unmarshal(payload, &msg); err != nil {
 			return
+		}
+		if msg.Method == MethodInitialize {
+			if logPath := strings.TrimSpace(os.Getenv("OHGO_LSP_ROOT_LOG")); logPath != "" {
+				var params struct {
+					RootURI string `json:"rootUri"`
+				}
+				_ = json.Unmarshal(msg.Params, &params)
+				if file, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+					_, _ = fmt.Fprintln(file, params.RootURI)
+					_ = file.Close()
+				}
+			}
 		}
 		switch msg.Method {
 		case MethodInitialize:

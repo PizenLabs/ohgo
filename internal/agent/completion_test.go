@@ -131,6 +131,27 @@ func TestEvaluateCompletionRejectsUnexpectedMutation(t *testing.T) {
 	}
 }
 
+// A read-only shell observation after the check is not an opaque process that
+// reopens mutation debt. The completion must remain verified.
+func TestReadOnlyShellObservationAfterCheckKeepsVerification(t *testing.T) {
+	turns := []Turn{
+		{Results: []ToolOutcome{
+			{ToolName: "write", Result: Result{Mutates: true, AffectedPaths: []string{"README.md"}}},
+		}},
+		{Results: []ToolOutcome{
+			{ToolName: "check", Result: Result{Executes: true, Finished: true, Verifies: true,
+				Verification: &VerificationEvidence{Command: "go build ./...", Check: contract.CheckBuild}}},
+		}},
+		{Results: []ToolOutcome{
+			{ToolName: "bash", Result: Result{Executes: true, Finished: true, Observation: true}},
+		}},
+	}
+	mutated, verified := CompletionEvidence(turns, true)
+	if !mutated || !verified {
+		t.Fatalf("evidence = mutated:%v verified:%v, want mutation verified through the trailing observation", mutated, verified)
+	}
+}
+
 // "Run this project" is not proved by a command that finished. The probe is
 // real execution, but it is not the requested execution; only a runtime that
 // reached readiness and answered a check while alive can complete the

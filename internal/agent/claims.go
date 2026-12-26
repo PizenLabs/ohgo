@@ -193,7 +193,7 @@ var (
 	// sentence. It includes documentation and manifest suffixes because a
 	// line-count claim about README.md is valid when that file was read.
 	claimPathPattern = regexp.MustCompile(
-		`(?i)(?:[a-z0-9_.-]+/)*[a-z0-9_.-]+\.(?:go|tsx?|jsx?|mjs|cjs|html?|css|scss|sass|less|svg|xml|py|rs|java|kt|kts|rb|php|cs|md|markdown|rst|adoc|txt|json|ya?ml|toml|ini|conf|sql|sh|bash|proto|graphql|vue|svelte|c|cc|cpp|h|hpp|swift|scala)\b`)
+		`(?i)(?:[a-z0-9_.-]+/)*[a-z0-9_.-]+\.(?:go|tsx?|jsx?|mjs|cjs|html?|css|scss|sass|less|svg|xml|py|rs|java|kt|kts|rb|php|cs|md|markdown|rst|adoc|txt|json|ya?ml|toml|ini|conf|sql|log|sh|bash|proto|graphql|vue|svelte|c|cc|cpp|h|hpp|swift|scala)\b`)
 
 	// speculationPattern marks an inference about content the run has not
 	// read. The check only applies when the same sentence names the path, so
@@ -1236,6 +1236,7 @@ func claimIsBounded(sentence string) bool {
 		"not observed",
 		"no evidence", "would need", "worth verifying", "not evaluated",
 		"not inspected", "not checked", "not probed", "in the probes",
+		"not confirmed", "unconfirmed by observation", "not confirmed by observation",
 		"in this pass", "in this scan", "in this run", "does not show", "doesn't show",
 		"did not show", "didn't show", "does not establish",
 		"doesn't establish", "did not establish", "does not prove",

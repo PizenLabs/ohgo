@@ -24,6 +24,9 @@ func attachGRYEvidence(ctx context.Context, root, taskID, text string, loop *age
 		fmt.Fprintf(os.Stderr, "gry hook disabled: %v\n", err)
 		return nil
 	}
+	if session := toolSetTransactionSession(loop.Tools()); session != nil {
+		runner.SetRootProvider(workspaceRootProvider(session, root))
+	}
 	session := gryhook.NewSession(runner, taskID, text)
 	session.BeforePlan(ctx)
 	if blocks := session.PlanEvidence(); len(blocks) > 0 {

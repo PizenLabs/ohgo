@@ -255,6 +255,43 @@ func TestCheckToolZeroTestsIsNotRunNotPass(t *testing.T) {
 	}
 }
 
+// Without explicit kinds, a Go module with no test files falls back to the
+// build/static tier instead of returning NOT_RUN while a build check exists.
+func TestCheckToolDefaultRunFallsBackWhenNoTestFilesExist(t *testing.T) {
+	root := structureFixture(t, map[string]string{
+		"go.mod":  "module example.com/app\n\ngo 1.22\n",
+		"main.go": "package main\n\nfunc main() {}\n",
+	})
+	tool := NewCheckTool(NewStructuralSource(root))
+	var ran []checkKind
+	tool.run = func(_ context.Context, command checkCommand, _ time.Duration) checkExecution {
+		ran = append(ran, command.kind)
+		return checkExecution{exitCode: 0}
+	}
+	result := tool.Execute(testContext(), map[string]any{"mode": "run"})
+	if result.IsError {
+		t.Fatalf("run: %s", result.Text)
+	}
+	if !result.Verifies {
+		t.Fatalf("fallback check produced no verification evidence:\n%s", result.Text)
+	}
+	var sawBuild bool
+	for _, kind := range ran {
+		if kind == checkTest {
+			t.Fatalf("test tier ran despite no test files: %v", ran)
+		}
+		if kind == checkBuild {
+			sawBuild = true
+		}
+	}
+	if !sawBuild {
+		t.Fatalf("ran = %v, want build fallback", ran)
+	}
+	if !strings.Contains(result.Text, "no test files discovered") {
+		t.Fatalf("result did not disclose fallback:\n%s", result.Text)
+	}
+}
+
 // A runner discovered from dependencies must be planned in its non-watch
 // form; a bare vitest would start a watcher that never exits.
 func TestCheckToolPlansNonWatchRunnerFallback(t *testing.T) {

@@ -105,15 +105,15 @@ func TestClassifyRunKeepsTheFailureCause(t *testing.T) {
 	}
 }
 
-// A provider transport failure before any turn completed is a failed run. A
-// failure after real work is a review: earlier mutations and evidence must
-// remain resumable instead of being marked FAILED.
+// A provider transport failure before any turn completed is an infrastructure
+// failure. A failure after real work is a review: earlier mutations and
+// evidence must remain resumable instead of being marked FAILED.
 func TestClassifyRunProviderFailureIsRecoverableAfterWork(t *testing.T) {
 	for _, sentinel := range []error{ErrProviderRequest, ErrProviderStream} {
 		err := fmt.Errorf("%w: %w", sentinel, errors.New("connection reset"))
 		verdict, _, _ := ClassifyRun(err, mutationInput(nil), false)
-		if verdict != RunFailed {
-			t.Errorf("%v without work: verdict = %v, want RunFailed", sentinel, verdict)
+		if verdict != RunFailedInfrastructure {
+			t.Errorf("%v without work: verdict = %v, want RunFailedInfrastructure", sentinel, verdict)
 		}
 		verdict, reason, _ := ClassifyRun(err, mutationInput(verifiedMutationTurns()), false)
 		if verdict != RunNeedsReview {
@@ -125,17 +125,21 @@ func TestClassifyRunProviderFailureIsRecoverableAfterWork(t *testing.T) {
 	}
 }
 
-// A rate-limited provider is an environment blocker. Before any work exists,
-// the run reports NEEDS_REVIEW with the provider cause instead of a terminal
-// FAILED verdict, and never COMPLETED.
-func TestClassifyRunRateLimitedProviderIsNeedsReview(t *testing.T) {
+// A rate-limited provider before any work is an infrastructure failure with
+// its own class, never COMPLETED and never a task FAILED. After work exists it
+// stays a review so the checkpoint and evidence remain resumable.
+func TestClassifyRunRateLimitedProviderIsInfrastructureBeforeWork(t *testing.T) {
 	err := fmt.Errorf("%w: ai: provider returned HTTP 429: rate_limit_error", ErrProviderRequest)
 	verdict, reason, _ := ClassifyRun(err, mutationInput(nil), false)
-	if verdict != RunNeedsReview {
-		t.Fatalf("verdict = %v, want RunNeedsReview", verdict)
+	if verdict != RunFailedInfrastructure {
+		t.Fatalf("verdict = %v, want RunFailedInfrastructure", verdict)
 	}
 	if !strings.Contains(reason, "429") || !strings.Contains(reason, "rate_limit_error") {
 		t.Fatalf("reason = %q, want the provider cause preserved", reason)
+	}
+	verdict, _, _ = ClassifyRun(err, mutationInput(verifiedMutationTurns()), false)
+	if verdict != RunNeedsReview {
+		t.Fatalf("after work: verdict = %v, want RunNeedsReview", verdict)
 	}
 }
 

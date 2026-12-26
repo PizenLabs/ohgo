@@ -773,10 +773,20 @@ A role transition spans four existing owners and adds no package:
 | The actual authority move | `harness.SwitchWorkspace` (the existing seam) |
 
 `workspace.DecideTransition` classifies each request as `stay`, an automatic
-BUILD ↔ FUZZ handoff, or a human confirmation across ASK. It never changes
-authority by being computed; the TUI applies the automatic target or presents
-the confirmation. The plain REPL applies automatic BUILD ↔ FUZZ moves and asks
-for an explicit command before crossing ASK.
+BUILD ↔ FUZZ handoff, or a human confirmation for widening authority. Read
+requests stay under the current capable workspace with read-only grounding. It
+never changes authority by being computed; the TUI applies the automatic target
+or presents the confirmation. The plain REPL applies automatic BUILD ↔ FUZZ
+moves and asks for an explicit command before widening authority.
+
+All three entrypoints share the same durable `task.Controller`: the TUI host,
+the plain REPL, and `ohgo run` begin, observe, complete/review, and detach tasks
+through it. The headless host in `cmd/ohgo/taskcontinuity.go` keeps the task
+state project-local and feeds the controller context into compaction, so the
+UI is only a presentation layer rather than the owner of task lifecycle. A
+review that carries a runtime-authored terminal conclusion is recorded through
+the same `ReviewUnresolved` transition on both hosts, so the plain REPL and
+`ohgo run` cannot lose the reason a run stopped.
 
 ### 8.2 State model
 
@@ -1187,8 +1197,10 @@ so a stalled run ends with an outcome rather than only a footer.
 `NEEDS_REVIEW` is the lifecycle position (the task is resumable and no
 completion is claimed), while `UNRESOLVED` is the semantic conclusion for this
 run: the conclusion record carries a stable reason such as
-`verification_not_established`, `progress_stalled`, `change_not_applied`, or
-`capability_unavailable`. The two are orthogonal, not two names for the same
+`verification_not_established`, `progress_stalled`, `diagnosis_not_established`
+(a targetless defect repair whose bounded observation window spent without a
+reproduced hypothesis), `change_not_applied`, or `capability_unavailable`. The
+two are orthogonal, not two names for the same
 state: a reviewed task may have no terminal conclusion (a plain review clarified
 by the next turn) or carry one describing why this run could not establish its
 objective. An ambiguous request whose contract names no verifiable target or

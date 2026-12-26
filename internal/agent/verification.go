@@ -338,6 +338,11 @@ type VerificationEvidence struct {
 	// check observed, even if an arbitrary execution or build output changed
 	// in between.
 	SourceHash string `json:"sourceHash,omitempty"`
+	// TransactionID names the active transaction shadow the check observed,
+	// when one existed. Empty means the host workspace. A transaction-bound
+	// check proves the staged bytes and never silently stands in for a host
+	// mutation applied later.
+	TransactionID string `json:"transactionId,omitempty"`
 }
 
 // EffectiveClass returns Class, or VerificationStatic when the field is unset.

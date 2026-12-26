@@ -122,6 +122,7 @@ const (
 func BuildIntentContract(text string) IntentContract {
 	objective := strings.TrimSpace(text)
 	directCommand := IsShellCommand(objective)
+	actionDirective := contract.ImperativeActionRequested(objective)
 	noMutation := contract.NoMutationRequested(objective)
 	contract := IntentContract{Objective: objective, DirectCommand: directCommand}
 
@@ -155,6 +156,12 @@ func BuildIntentContract(text string) IntentContract {
 		// text contains no natural-language execution verb. The completion
 		// contract must require execution or the projection withholds the
 		// very surface the request needs.
+		contract.Kind = ObjectiveExecution
+	case actionDirective:
+		// An imperative directed at an operation ("call the tx commit
+		// subcommand") asks for the operation to happen, not merely for a
+		// report about it. A model-authored answer that admits the action was
+		// never observed must not certify this objective as complete.
 		contract.Kind = ObjectiveExecution
 	case intent == IntentRead:
 		contract.Kind = ObjectiveInformational

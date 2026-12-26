@@ -51,6 +51,29 @@ func observe(t *testing.T, provider *Provider, req investigate.Request) investig
 	return obs
 }
 
+func TestProviderRootProviderSwitchesQueryRoot(t *testing.T) {
+	host := t.TempDir()
+	shadow := t.TempDir()
+	current := host
+	var roots []string
+	provider := New(Config{
+		Root: host, Project: "proj", Timeout: time.Second,
+		MaxRows: 40, MaxNodes: 40, MaxDepth: 2, MaxTokens: 3200,
+	})
+	provider.run = func(_ context.Context, cfg Config, _ []string) ([]byte, []byte, error) {
+		roots = append(roots, cfg.Root)
+		return []byte(`{"languages":[{"language":"go","files":1,"lines":2}],"packages":[],"entry_points":[]}`), nil, nil
+	}
+	provider.SetRootProvider(func() string { return current })
+
+	observe(t, provider, investigate.Request{Intent: planner.IntentArchitecture})
+	current = shadow
+	observe(t, provider, investigate.Request{Intent: planner.IntentArchitecture})
+	if len(roots) < 2 || roots[0] != host || roots[1] != shadow {
+		t.Fatalf("query roots = %v, want %q then %q", roots, host, shadow)
+	}
+}
+
 func TestDisabledProviderRunsNothingAndClaimsNothing(t *testing.T) {
 	run := &recordedRun{reply: func([]string) ([]byte, []byte, error) {
 		t.Fatal("disabled provider started a process")

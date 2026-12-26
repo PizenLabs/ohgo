@@ -447,6 +447,18 @@ func (e *Engine) Run(ctx context.Context, req Request) (Result, error) {
 			}
 			outcome.State = state
 			outcome.Failed = observation.Outcome == OutcomeFailed
+			if outcome.Failed {
+				// A provider that returned a failure outcome adds nothing
+				// actionable. Disable it for the rest of this investigation so
+				// later planning steps cannot spend budget retrying it, and
+				// report the demotion explicitly.
+				available.set(step.Provider, false)
+				if len(observation.Issues) == 0 {
+					issue := fmt.Sprintf("%s failed without establishing a fact; provider skipped for the rest of this investigation", step.Provider)
+					observation.Issues = append(observation.Issues, issue)
+					outcome.Issues = append(outcome.Issues, issue)
+				}
+			}
 			outcome.Summary = capText(observation.Summary, maxSummaryChars)
 			// A provider that did not name its mechanism still gets the step's
 			// source, so every displayed structural fact carries attribution.

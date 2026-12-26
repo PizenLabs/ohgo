@@ -135,6 +135,38 @@ type securityGate struct {
 	// loop reads it to explain the refusal instead of reporting only the risk
 	// classification.
 	approvalFailures map[string]string
+	// previewRoot resolves the current effective workspace root for file
+	// mutation previews. When an optional transaction shadow is active, the
+	// preview must read and validate the same staged bytes the edit tool will
+	// write; nil keeps the host root.
+	previewRoot func() string
+}
+
+// SetPreviewRoot installs the provider that maps file-mutation previews to the
+// current effective workspace (a transaction shadow when one is active).
+func (g *securityGate) SetPreviewRoot(provider func() string) {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	g.previewRoot = provider
+	g.mu.Unlock()
+}
+
+func (g *securityGate) mutationPreviewRoot() string {
+	if g == nil {
+		return ""
+	}
+	g.mu.Lock()
+	provider := g.previewRoot
+	root := g.root
+	g.mu.Unlock()
+	if provider != nil {
+		if active := strings.TrimSpace(provider()); active != "" {
+			return active
+		}
+	}
+	return root
 }
 
 // humanDecisionPattern is the observed approve/deny history for one action
@@ -615,7 +647,7 @@ func executionCommand(req security.Request) string {
 // with a missing or ambiguous anchor cannot become a valid mutation by being
 // approved, so it is denied with the concrete anchor error before any prompt.
 func (g *securityGate) invalidMutationPlan(call ai.ToolCall) (string, bool) {
-	_, applicable, err := tools.MutationPreviewForTool(call.Name, g.root, call.Arguments)
+	_, applicable, err := tools.MutationPreviewForTool(call.Name, g.mutationPreviewRoot(), call.Arguments)
 	if !applicable || err == nil {
 		return "", false
 	}
@@ -658,7 +690,7 @@ func (g *securityGate) Approve(call ai.ToolCall, decision security.Decision) (se
 	// Generate the mutation preview from the trusted execution layer before
 	// any human interaction. A mutation that cannot be previewed fails closed
 	// rather than being approved on metadata alone.
-	preview, applicable, err := tools.MutationPreviewForTool(call.Name, g.root, call.Arguments)
+	preview, applicable, err := tools.MutationPreviewForTool(call.Name, g.mutationPreviewRoot(), call.Arguments)
 	if applicable && err != nil {
 		g.recordApprovalFailure(call.ID, fmt.Sprintf("the %s could not be previewed: %v", call.Name, err))
 		return security.Grant{}, false

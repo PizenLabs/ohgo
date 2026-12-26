@@ -8,6 +8,7 @@ import (
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
+	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 )
 
 // Preview limits shared by the read tool and its tests.
@@ -25,6 +26,9 @@ type ReadTool struct {
 	Base
 	// Root bounds every read.
 	Root string
+	// Transactions, when active, supplies the transaction shadow this read
+	// observes.
+	Transactions *agenttx.Session
 }
 
 // NewReadTool returns a read tool rooted at root.
@@ -74,11 +78,12 @@ func (t *ReadTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	if err != nil {
 		return argumentError("%v", err)
 	}
-	path, err := resolvePath(t.Root, raw)
+	root := workspaceRoot(t.Root, t.Transactions)
+	path, err := resolvePath(root, raw)
 	if err != nil {
 		return targetError("resolve path: %v", err)
 	}
-	if isProjectState(t.Root, path) {
+	if isProjectState(root, path) {
 		return targetError("%s is this run's own task state (objective, plan, progress), not project source; "+
 			"it is already part of your context. Read the project files the change needs instead.", raw)
 	}
@@ -204,7 +209,7 @@ func (t *ReadTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	return agent.Result{
 		Text: sb.String(),
 		Details: map[string]any{
-			"path":       repositoryPath(t.Root, path, raw),
+			"path":       repositoryPath(root, path, raw),
 			"offset":     offset,
 			"limit":      limit,
 			"totalLines": total,
@@ -244,6 +249,9 @@ type WriteTool struct {
 	Base
 	// Root bounds every write.
 	Root string
+	// Transactions, when active, routes writes into the transaction shadow
+	// and records them as staged rather than host mutations.
+	Transactions *agenttx.Session
 }
 
 // NewWriteTool returns a write tool rooted at root.
@@ -290,7 +298,9 @@ func (t *WriteTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 		return argumentError("missing required argument %q", "content")
 	}
 
-	path, err := resolvePath(t.Root, raw)
+	root := workspaceRoot(t.Root, t.Transactions)
+	active, inTx := activeTransaction(t.Transactions)
+	path, err := resolvePath(root, raw)
 	if err != nil {
 		return targetError("resolve path: %v", err)
 	}
@@ -311,30 +321,44 @@ func (t *WriteTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 		return targetError("write %q: %v", raw, err)
 	}
 
+	relPath := repositoryPath(root, path, raw)
+	mutates, staged, txID, txOutcome := stagedMutationResultFields(t.Transactions, active, inTx, root, relPath, op)
+	text := fmt.Sprintf("Wrote %d bytes to %s.", len(content), raw)
+	if inTx {
+		text += fmt.Sprintf(" Staged in transaction %s (not applied to host).", active.TxID)
+	}
 	binary := !isTextContent(oldContent) || !isTextContent(content)
 	p := makePreview(raw, op, oldContent, content, binary)
 	ev := evidenceFromPreview(p, "success")
+	details := map[string]any{
+		"path":              relPath,
+		"bytes":             len(content),
+		"lines":             strings.Count(content, "\n") + 1,
+		"operation":         string(op),
+		"mutation":          string(op),
+		"mutation_type":     string(op),
+		"type":              string(op),
+		"op":                string(op),
+		"diff":              p.Diff,
+		"delta":             p.Delta,
+		"content_delta":     p.Delta,
+		"binary":            p.Binary,
+		"unsupported":       p.Unsupported,
+		"result":            "success",
+		"status":            "success",
+		"mutation_evidence": ev,
+	}
+	if inTx {
+		details["transaction_id"] = active.TxID
+		details["staged"] = true
+	}
 	return agent.Result{
-		Text:    fmt.Sprintf("Wrote %d bytes to %s.", len(content), raw),
-		Mutates: true,
-		Details: map[string]any{
-			"path":              repositoryPath(t.Root, path, raw),
-			"bytes":             len(content),
-			"lines":             strings.Count(content, "\n") + 1,
-			"operation":         string(op),
-			"mutation":          string(op),
-			"mutation_type":     string(op),
-			"type":              string(op),
-			"op":                string(op),
-			"diff":              p.Diff,
-			"delta":             p.Delta,
-			"content_delta":     p.Delta,
-			"binary":            p.Binary,
-			"unsupported":       p.Unsupported,
-			"result":            "success",
-			"status":            "success",
-			"mutation_evidence": ev,
-		},
+		Text:               text,
+		Mutates:            mutates,
+		StagedChanges:      staged,
+		TransactionID:      txID,
+		TransactionOutcome: txOutcome,
+		Details:            details,
 	}
 }
 

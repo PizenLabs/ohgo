@@ -6,6 +6,7 @@ import (
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
+	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
 
 func largeReadTurn(callID, path string, size int) agent.Turn {
@@ -95,6 +96,39 @@ func TestRepeatedEvictedReadIsNotNovel(t *testing.T) {
 	}
 	if _, ok := state.Find("file:src/a.go"); !ok {
 		t.Fatal("the restored observation was not retained")
+	}
+}
+
+// A reused observation replay is a derived state, not fresh evidence to put
+// back into the request verbatim: the projection replaces the repeated payload
+// with its summary while the original observation stays in the ledger.
+func TestReusedObservationProjectsSummaryInsteadOfReplay(t *testing.T) {
+	state := NewEvidenceState()
+	state.ensureRequirements(TaskShape{})
+	payload := "package main\n" + strings.Repeat("x", 4000)
+	reused := agent.Turn{Results: []agent.ToolOutcome{{
+		CallID: "read-2", ToolName: "read", Args: map[string]any{"path": "main.go"},
+		Result: agent.Result{
+			Text:   "This observation is unchanged since your earlier call in this run. Its payload is replayed below; do not call the tool again for it.\n\n" + payload,
+			Reused: true, Useless: true, Observation: true,
+			Details: map[string]any{"reused": true, "path": "main.go"},
+		},
+	}}}
+	state.ObserveTurns(TaskShape{}, []agent.Turn{reused})
+	messages := []agent.Message{agent.ToolResultMessage{
+		ToolCallID: "read-2", ToolName: "read",
+		Content: ai.TextBlocks(reused.Results[0].Result.Text),
+	}}
+	out, report := projectMessages(messages, state, DefaultProjectorOptions())
+	if report.ElidedToolResults != 1 {
+		t.Fatalf("elided tool results = %d, want the reused replay summarized", report.ElidedToolResults)
+	}
+	text := out[0].(agent.ToolResultMessage).Text()
+	if strings.Contains(text, payload) {
+		t.Fatal("the reused replay payload was projected verbatim")
+	}
+	if !strings.Contains(text, "summarized from runtime evidence") || !strings.Contains(text, "main.go") {
+		t.Fatalf("projected reuse = %q, want the derived observation summary", text)
 	}
 }
 

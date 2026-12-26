@@ -24,8 +24,8 @@ import (
 // subcommand and a markup attribute, and the page-subject form is handled by
 // runtimePagePattern.
 var runtimeRenderingPattern = regexp.MustCompile(
-	`(?i)\b(?:renders?|rendered|rendering|serves?|served|responding|responds|` +
-		`loads?|loaded|displayed\s+as|displays\s+as)\b`)
+	`(?i)\b(?:renders|rendered|serves|served|responding|responds|` +
+		`loads|loaded|displayed\s+as|displays\s+as)\b`)
 
 // testPassClaimPattern names an asserted test outcome. It needs a test-class
 // verification after the last change; a static build is not a test run, and a
@@ -300,7 +300,7 @@ var seamClaimPattern = regexp.MustCompile(
 // running artifact. "The page shows the cards" is runtime behavior; "the card
 // shows a title" describes markup and stays an implementation claim.
 var runtimePagePattern = regexp.MustCompile(
-	`(?i)\b(?:the|this)\s+(?:page|site|section|app|application|server|service|project|runtime)\b` +
+	`(?i)\b(?:the|this)\s+(?:page|site|section|app|application|server|service)\b` +
 		`[^.\n]{0,100}\b(?:shows?|shown|displays?|displayed|loads?|loaded|running|runs?|works?|working)\b`)
 
 // runtimeStatePattern is the narrow claim a live runtime observation supports:
@@ -472,7 +472,12 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 		// claim. Without this, "`git show v0.1.4:internal/update/changelog.json`"
 		// is read as a rendered-page observation.
 		prose := stripInlineCode(sentence)
-		rendering := !caveat && patternAffirmed(prose, runtimeRenderingPattern)
+		// A README/documentation objective changes no runtime surface; its
+		// summary describes the source it documented. Static check claims are
+		// still audited below, but a source description's rendering/page word
+		// is not a browser-observation claim.
+		documentation := documentationMutation(intent)
+		rendering := !caveat && !documentation && patternAffirmed(prose, runtimeRenderingPattern)
 		plainMotion := !caveat && motionClaim(prose)
 		removalMotion := !caveat && motionRemovalPattern.MatchString(prose) &&
 			!codeLoopPattern.MatchString(prose) &&
@@ -490,7 +495,7 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 				performanceEvaluationPattern.MatchString(prose) ||
 				performanceAdjectivePattern.MatchString(prose) ||
 				smoothPerformancePattern.MatchString(prose))
-		page := !caveat && patternAffirmed(prose, runtimePagePattern)
+		page := !caveat && !documentation && patternAffirmed(prose, runtimePagePattern)
 		testPass := patternAffirmed(prose, testPassClaimPattern)
 		buildPass := patternAffirmed(prose, buildPassClaimPattern)
 		checkPass := patternAffirmed(prose, checkPassClaimPattern)
@@ -540,7 +545,7 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 				continue
 			}
 		case checkPass:
-			if evidence.lastVerification < evidence.lastPotentialMutation && !evidence.delegatedVerified() {
+			if (evidence.stagedUnverified > 0 || evidence.lastVerification < evidence.lastPotentialMutation) && !evidence.delegatedVerified() {
 				code = "unsupported_check_claim"
 				requirement = "a successful check"
 				action = "run the check, or state that it was not run"
@@ -645,6 +650,22 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 		assessment.Verdict = contract.GroundingReview
 	}
 	return assessment
+}
+
+// documentationMutation reports a mutation objective whose deliverable is
+// documentation rather than a runtime surface. A README summary describes
+// source; it does not claim a browser observation of the page.
+func documentationMutation(intent contract.IntentContract) bool {
+	if intent.Kind != contract.ObjectiveMutation {
+		return false
+	}
+	lower := strings.ToLower(intent.Objective)
+	for _, marker := range []string{"readme", "documentation", "docs/", "docs ", "license"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // delegatedVerified reports whether a completed delegated child returned

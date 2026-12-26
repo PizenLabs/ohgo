@@ -24,6 +24,10 @@ type SemanticProvider struct {
 	Start func(ctx context.Context) (*semantic.Manager, error)
 	// Root bounds paths resolved from file URIs.
 	Root string
+	// RootProvider optionally returns the current effective workspace root.
+	// When set it takes precedence over Root so a semantic observation reads
+	// the active transaction shadow instead of a stale host snapshot.
+	RootProvider func() string
 	// DefaultLanguage resolves the workspace's dominant language when the
 	// request names no path. It is called lazily, at most once per step.
 	DefaultLanguage func() string
@@ -32,6 +36,18 @@ type SemanticProvider struct {
 	SnapshotID func() string
 	// MaxSymbols bounds declarations and follow-up requests.
 	MaxSymbols int
+}
+
+func (p *SemanticProvider) root() string {
+	if p == nil {
+		return ""
+	}
+	if p.RootProvider != nil {
+		if root := strings.TrimSpace(p.RootProvider()); root != "" {
+			return root
+		}
+	}
+	return p.Root
 }
 
 // Name implements Provider.
@@ -45,6 +61,7 @@ func (p *SemanticProvider) Observe(ctx context.Context, req Request, _ planner.S
 	if err := meter.ChargeLSP(); err != nil {
 		return Observation{Outcome: OutcomeUnavailable, Issues: []string{err.Error()}}, nil
 	}
+	root := p.root()
 	manager, err := p.Start(ctx)
 	if err != nil {
 		return Observation{}, fmt.Errorf("start language server: %w", err)
@@ -100,7 +117,7 @@ func (p *SemanticProvider) Observe(ctx context.Context, req Request, _ planner.S
 			"semantic: the server returned no declaration for the query; this is not proof the symbol is absent")
 	}
 	for index, symbol := range symbols {
-		rel, ok := p.relative(symbol.URI)
+		rel, ok := p.relative(symbol.URI, root)
 		line := symbol.Range.Start.Line + 1
 		if !ok {
 			observation.Issues = append(observation.Issues,
@@ -112,7 +129,7 @@ func (p *SemanticProvider) Observe(ctx context.Context, req Request, _ planner.S
 			Source: evidence.SourceLSP, Subject: "symbol:" + symbol.Name,
 			Relation: "declared_at", Object: fmt.Sprintf("%s:%d", rel, line),
 			State: evidence.Observed, Confidence: 0.9, Freshness: evidence.FreshnessCurrent,
-			Scope:      evidence.Scope{Workspace: p.Root, Path: rel},
+			Scope:      evidence.Scope{Workspace: root, Path: rel},
 			Refs:       []evidence.Ref{{Path: rel, URI: symbol.URI, Line: line, Column: symbol.Range.Start.Character + 1}},
 			SnapshotID: snapshotID,
 			Note:       strings.TrimSpace(symbol.Container + " " + symbol.Detail),
@@ -120,7 +137,7 @@ func (p *SemanticProvider) Observe(ctx context.Context, req Request, _ planner.S
 		observation.Facts = append(observation.Facts, Fact{Provider: string(p.Name()),
 			Subject: symbol.Name, Detail: fmt.Sprintf("declared at %s:%d (%s)", rel, line, symbol.Container)})
 		if index < 2 {
-			p.enrich(ctx, client, &observation, symbol, rel, server, snapshotID, meter)
+			p.enrich(ctx, client, &observation, symbol, rel, root, server, snapshotID, meter)
 		}
 	}
 	return observation, nil
@@ -129,11 +146,11 @@ func (p *SemanticProvider) Observe(ctx context.Context, req Request, _ planner.S
 // enrich adds references and incoming calls for one resolved declaration.
 // A failure here is an explicit capability issue, never a zero count.
 func (p *SemanticProvider) enrich(ctx context.Context, client *semantic.Client, observation *Observation,
-	symbol semantic.Symbol, rel, server, snapshotID string, meter *Meter) {
+	symbol semantic.Symbol, rel, root, server, snapshotID string, meter *Meter) {
 	if symbol.URI == "" {
 		return
 	}
-	text, err := readBounded(filepath.Join(p.Root, filepath.FromSlash(rel)), 512*1024)
+	text, err := readBounded(filepath.Join(root, filepath.FromSlash(rel)), 512*1024)
 	if err != nil {
 		observation.Issues = append(observation.Issues, "semantic: cannot read declaration source: "+err.Error())
 		return
@@ -156,7 +173,7 @@ func (p *SemanticProvider) enrich(ctx context.Context, client *semantic.Client, 
 				Source: evidence.SourceLSP, Subject: "symbol:" + symbol.Name,
 				Relation: "references", Object: fmt.Sprintf("%d", len(references)),
 				State: evidence.Observed, Confidence: 0.9, Freshness: evidence.FreshnessCurrent,
-				Scope:      evidence.Scope{Workspace: p.Root, Path: rel},
+				Scope:      evidence.Scope{Workspace: root, Path: rel},
 				SnapshotID: snapshotID,
 				Note:       referenceNote(references),
 			})
@@ -174,7 +191,7 @@ func (p *SemanticProvider) enrich(ctx context.Context, client *semantic.Client, 
 					Source: evidence.SourceLSP, Subject: "symbol:" + symbol.Name,
 					Relation: "incoming_calls", Object: fmt.Sprintf("%d", len(calls)),
 					State: evidence.Observed, Confidence: 0.85, Freshness: evidence.FreshnessCurrent,
-					Scope:      evidence.Scope{Workspace: p.Root, Path: rel},
+					Scope:      evidence.Scope{Workspace: root, Path: rel},
 					SnapshotID: snapshotID,
 				})
 			} else if !errors.Is(callErr, semantic.ErrUnsupportedCapability) {
@@ -255,15 +272,15 @@ func semanticQuery(req Request) string {
 	return strings.TrimSpace(req.Question)
 }
 
-func (p *SemanticProvider) relative(uri string) (string, bool) {
-	if uri == "" || p.Root == "" {
+func (p *SemanticProvider) relative(uri, root string) (string, bool) {
+	if uri == "" || root == "" {
 		return "", false
 	}
 	parsed, err := url.Parse(uri)
 	if err != nil || parsed.Scheme != "file" {
 		return "", false
 	}
-	root, err := filepath.Abs(p.Root)
+	base, err := filepath.Abs(root)
 	if err != nil {
 		return "", false
 	}
@@ -271,7 +288,7 @@ func (p *SemanticProvider) relative(uri string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	rel, err := filepath.Rel(root, full)
+	rel, err := filepath.Rel(base, full)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", false
 	}

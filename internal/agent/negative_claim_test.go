@@ -298,3 +298,188 @@ func TestObservedNegativeReportIsNotARepositoryAbsence(t *testing.T) {
 		t.Fatal("repository-scoped absence was swallowed by the observation exemption")
 	}
 }
+
+// A complete recursive root inventory whose every file was read supports a
+// broad architecture absence. A partial read of the same inventory does not.
+func TestCompleteFileReviewSupportsConceptAbsence(t *testing.T) {
+	ls := ToolOutcome{
+		ToolName: "ls",
+		Args:     map[string]any{"path": ".", "depth": 2},
+		Result: Result{
+			Text: "index.html\nscript.js\ndocs/\ndocs/ARCHITECTURE.md\n",
+			Details: map[string]any{
+				"path": ".", "depth": 2, "truncated": false, "ignored": 0, "excluded": 0,
+				"paths": []string{"index.html", "script.js", "docs/", "docs/ARCHITECTURE.md"},
+			},
+		},
+	}
+	turns := []Turn{{Results: []ToolOutcome{
+		ls,
+		claimRead("index.html", "<main></main>", 3),
+		claimRead("script.js", "const notes = [];", 1),
+		claimRead("docs/ARCHITECTURE.md", "# Architecture\nBrowser-only.", 2),
+	}}}
+	answer := "There is no server or backend in this repository."
+	if verdict := claimVerdict(turns, answer); !verdict.Complete() {
+		t.Fatalf("complete source review did not support concept absence: %s", verdict.Reason)
+	}
+	partial := []Turn{{Results: []ToolOutcome{ls, claimRead("index.html", "<main></main>", 3)}}}
+	if verdict := claimVerdict(partial, answer); verdict.Complete() {
+		t.Fatal("partial source review supported concept absence")
+	}
+}
+
+// A complete recursive glob is the same complete inventory as a recursive
+// root listing when every returned file was read.
+func TestCompleteFileReviewAcceptsRecursiveGlobInventory(t *testing.T) {
+	glob := ToolOutcome{
+		ToolName: "glob",
+		Args:     map[string]any{"pattern": "**/*"},
+		Result: Result{
+			Text: "index.html\nstyle.css\nscript.js\n",
+			Details: map[string]any{
+				"pattern": "**/*", "ignored": 0, "excluded": 0, "truncated": false,
+				"paths": []string{"index.html", "style.css", "script.js"},
+			},
+		},
+	}
+	turns := []Turn{{Results: []ToolOutcome{
+		glob,
+		claimRead("index.html", "<main></main>", 3),
+		claimRead("style.css", "body{}", 1),
+		claimRead("script.js", "const notes = [];", 1),
+	}}}
+	if verdict := claimVerdict(turns, "There are no test files in the workspace."); !verdict.Complete() {
+		t.Fatalf("recursive glob complete review did not support test absence: %s", verdict.Reason)
+	}
+}
+
+// A presentation asset absent from the read set does not make the source
+// inventory incomplete for architecture/test absence.
+func TestCompleteFileReviewIgnoresUnreadPresentationAsset(t *testing.T) {
+	ls := ToolOutcome{
+		ToolName: "ls",
+		Args:     map[string]any{"path": ".", "depth": 2},
+		Result: Result{
+			Text: "index.html\nstyle.css\nscript.js\nlogs/huge.log\n",
+			Details: map[string]any{
+				"path": ".", "depth": 2, "truncated": false, "ignored": 0, "excluded": 0,
+				"paths": []string{"index.html", "style.css", "script.js", "logs/huge.log"},
+			},
+		},
+	}
+	turns := []Turn{{Results: []ToolOutcome{
+		ls,
+		claimRead("index.html", "<main></main>", 3),
+		claimRead("script.js", "const notes = [];", 1),
+	}}}
+	if verdict := claimVerdict(turns, "There is no backend and no tests in this repository."); !verdict.Complete() {
+		t.Fatalf("unread presentation/log asset blocked complete source review: %s", verdict.Reason)
+	}
+}
+
+// The structured files view is a complete inventory when its provenance says
+// so. It supports file/test-file absence even before every file is read.
+func TestStructureFilesViewIsCompleteInventory(t *testing.T) {
+	files := ToolOutcome{
+		ToolName: "structure",
+		Args:     map[string]any{"view": "files", "limit": 100},
+		Result: Result{
+			Details: map[string]any{
+				"view": "files", "total": 2, "returned": 2, "truncated": false,
+				"scope_complete": true, "inventory_complete": true,
+				"excluded_roots": []any{}, "excluded_source_files": 0,
+				"files": []any{
+					map[string]any{"path": "index.html"},
+					map[string]any{"path": "script.js"},
+				},
+			},
+		},
+	}
+	turns := []Turn{{Results: []ToolOutcome{files}}}
+	if verdict := claimVerdict(turns, "There are no test files in the workspace."); !verdict.Complete() {
+		t.Fatalf("structure files inventory did not support test-file absence: %s", verdict.Reason)
+	}
+}
+
+// Sentence boundaries and relative "other" scopes are not repository absence
+// claims. "no reason. Per the docs" must not become "no docs".
+func TestNegativePatternDoesNotCrossSentenceOrRelativeScope(t *testing.T) {
+	for _, answer := range []string{
+		"Formats Tool, or just Tool when there's no reason. Per the docs it is used by tooling.",
+		"The repository has docs/ARCHITECTURE.md. No other docs, no .gitignore.",
+	} {
+		if claims := negativeClaims(answer); len(claims) != 0 {
+			t.Fatalf("%q produced negative claims: %+v", answer, claims)
+		}
+	}
+}
+
+// A test-file absence is supported by a complete source review that found no
+// test path, and refuted when the inventory contains one.
+func TestCompleteFileReviewSupportsTestAbsenceOnlyWithoutTests(t *testing.T) {
+	ls := ToolOutcome{
+		ToolName: "ls",
+		Args:     map[string]any{"path": ".", "depth": 2},
+		Result: Result{
+			Text: "main.go\n",
+			Details: map[string]any{
+				"path": ".", "depth": 2, "truncated": false, "ignored": 0, "excluded": 0,
+				"paths": []string{"main.go"},
+			},
+		},
+	}
+	turns := []Turn{{Results: []ToolOutcome{ls, claimRead("main.go", "package main", 1)}}}
+	if verdict := claimVerdict(turns, "No tests exist in this repository."); !verdict.Complete() {
+		t.Fatalf("complete review without test files rejected test absence: %s", verdict.Reason)
+	}
+	withTest := ToolOutcome{
+		ToolName: "ls",
+		Args:     map[string]any{"path": ".", "depth": 2},
+		Result: Result{
+			Text: "main.go\nmain_test.go\n",
+			Details: map[string]any{
+				"path": ".", "depth": 2, "truncated": false, "ignored": 0, "excluded": 0,
+				"paths": []string{"main.go", "main_test.go"},
+			},
+		},
+	}
+	turns = []Turn{{Results: []ToolOutcome{withTest,
+		claimRead("main.go", "package main", 1),
+		claimRead("main_test.go", "package main", 1),
+	}}}
+	if verdict := claimVerdict(turns, "No tests exist in this repository."); verdict.Complete() {
+		t.Fatal("complete review containing a test file accepted test absence")
+	}
+}
+
+// A mutation answer is judged by target and verification evidence; a side
+// sentence about the project's overall tests must not reopen completion.
+func TestMutationAnswerSkipsInformationalNegativeAudit(t *testing.T) {
+	intent := contract.IntentContract{
+		Objective: "write README.md",
+		Kind:      contract.ObjectiveMutation,
+		Grounding: &contract.IntentGrounding{
+			Objective:      "write README.md",
+			MutationIntent: true,
+			Action:         contract.GroundingMutate,
+			Actions:        []contract.GroundingAction{contract.GroundingMutate},
+		},
+	}
+	assessment := AssessGrounding(intent, nil, "Wrote README.md. No tests exist in this repository.")
+	if !assessment.Pass() {
+		t.Fatalf("mutation answer was reviewed by informational negative audit: %s", assessment.Reason())
+	}
+}
+
+// A log file has a concrete line count and must keep its path binding.
+func TestObservedLogLineCountStaysBound(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{
+		claimRead("logs/huge.log", "heartbeat\n", 6000),
+		claimRead("index.html", "<main></main>", 23),
+	}}}
+	answer := "- `logs/huge.log` (~400 KB, ~6000 lines): repetitive synthetic heartbeats."
+	if issue := lineCountClaimIssue(answer, turns); issue != nil {
+		t.Fatalf("observed log line count was rejected: %+v", issue)
+	}
+}

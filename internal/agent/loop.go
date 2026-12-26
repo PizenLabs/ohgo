@@ -279,6 +279,10 @@ type Config struct {
 	// requests and confines the volatile bytes to the tail. Set it with
 	// SetRuntimeContext before Run.
 	RuntimeContext []string
+	// NoProgressRequest is the directive carried once when consecutive tool
+	// turns produced only reused or empty evidence. It asks for a changed
+	// strategy or the final answer instead of repeating the same observation.
+	NoProgressRequest string
 	// AnswerRequest is the directive carried on the next request when an
 	// answer-only request returned no visible text.
 	//
@@ -858,7 +862,8 @@ func (l *Loop) noteEvidence(result Result) {
 	l.evidenceMu.Lock()
 	defer l.evidenceMu.Unlock()
 	l.evidenceSeq++
-	if result.Mutates && !result.IsError {
+	if !result.IsError && (result.Mutates || len(result.StagedChanges) > 0 ||
+		result.TransactionOutcome == TransactionApplied || result.TransactionOutcome == TransactionDiscarded) {
 		l.lastChangeSeq = l.evidenceSeq
 	}
 	if result.Verifies && !result.IsError {
@@ -917,7 +922,7 @@ func (l *Loop) markVerification(ctx context.Context, edit *runEdit, outcomes []T
 		return
 	}
 	for _, outcome := range outcomes[lastCheck+1:] {
-		if outcome.Result.Executes && !outcome.ReadOnly() {
+		if outcome.Result.Executes && !outcome.ReadOnly() && !outcome.Result.Observation {
 			// A process ran after the check in the same batch. The capture
 			// cannot tell what it changed, so it cannot stand for the verified
 			// state.
@@ -1022,12 +1027,26 @@ func observationTool(name string) bool {
 	}
 }
 
+// observationCall reports whether one invocation is a pure read-only
+// observation. The dedicated readers are known by name; a general capability
+// may classify the invocation itself through ObservationReporter.
+func observationCall(tool Tool, call ai.ToolCall) bool {
+	if observationTool(call.Name) {
+		return true
+	}
+	if tool == nil {
+		return false
+	}
+	reporter, ok := tool.(ObservationReporter)
+	return ok && reporter.ObservationCall(call.Arguments)
+}
+
 // priorObservation returns the short result already observed for an identical
 // read-only invocation. It is a context-efficiency guard, not authority: the
 // tool is not run again, and the model is told to use the evidence it already
 // has or to change the coordinate.
-func (l *Loop) priorObservation(call ai.ToolCall, turnIndex int) (Result, bool) {
-	if l == nil || !observationTool(call.Name) {
+func (l *Loop) priorObservation(tool Tool, call ai.ToolCall, turnIndex int) (Result, bool) {
+	if l == nil || !observationCall(tool, call) {
 		return Result{}, false
 	}
 	signature := CallSignature(call.Name, call.Arguments)
@@ -1054,16 +1073,18 @@ func (l *Loop) priorObservation(call ai.ToolCall, turnIndex int) (Result, bool) 
 			Text:            replay.String(),
 			IsError:         true,
 			ObservedAbsence: true,
+			Observation:     true,
 			Useless:         true,
 			Reused:          true,
 			Details:         details,
 		}, true
 	}
 	return Result{
-		Text:    replay.String(),
-		Useless: true,
-		Reused:  true,
-		Details: details,
+		Text:        replay.String(),
+		Observation: true,
+		Useless:     true,
+		Reused:      true,
+		Details:     details,
 	}, true
 }
 
@@ -1077,23 +1098,25 @@ func (l *Loop) priorObservation(call ai.ToolCall, turnIndex int) (Result, bool) 
 // A completed absence probe is an observation too: an identical read of a path
 // that does not exist in the same snapshot is answered from the recorded
 // absence instead of spending another call and another context window.
-func (l *Loop) noteObservation(call ai.ToolCall, result Result, turnIndex int) {
+func (l *Loop) noteObservation(tool Tool, call ai.ToolCall, result Result, turnIndex int) {
 	if l == nil || result.Reused {
 		return
 	}
 	l.observationMu.Lock()
 	defer l.observationMu.Unlock()
-	if result.Mutates || result.MutationAttempt {
+	if result.Mutates || result.MutationAttempt || len(result.StagedChanges) > 0 ||
+		result.TransactionOutcome == TransactionApplied || result.TransactionOutcome == TransactionDiscarded {
 		l.observations = map[string]observationRecord{}
 		return
 	}
 	if result.Refused {
 		return
 	}
-	if result.IsError && (!result.ObservedAbsence || !observationTool(call.Name)) {
+	observes := observationCall(tool, call)
+	if result.IsError && (!result.ObservedAbsence || !observes) {
 		return
 	}
-	if !observationTool(call.Name) {
+	if !observes {
 		return
 	}
 	if l.observations == nil {
@@ -1447,6 +1470,11 @@ func (l *Loop) SystemBlocks() []ai.SystemPromptBlock {
 // attempted even after cancellation: the mutation already happened, so its
 // recovery point must not be dropped merely because the turn stopped early.
 func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runErr error) {
+	for _, tool := range l.cfg.Tools {
+		if resetter, ok := tool.(RunStateResetter); ok {
+			resetter.ResetRunState()
+		}
+	}
 	l.mutationMu.Lock()
 	l.runSeq++
 	runID := fmt.Sprintf("run-%d", l.runSeq)
@@ -1519,6 +1547,15 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// while still offering others, and the refusal must still influence the
 	// continuation decision.
 	const maxUnproductiveTurns = 2
+	// maxNoProgressTurns is the loop-level safety net for turns whose every
+	// executed result only restated an observation already current or returned
+	// no new information. It is semantic no-progress (the evidence frontier did
+	// not move), not a per-tool call count: a productive action in any turn
+	// resets it. It sits above the projector's dedicated 8-turn verification
+	// window and 4-turn generic window so the control plane's specific semantic
+	// stop owns those cases first; this net catches a surface that keeps replaying
+	// without ever reaching a projector stop.
+	const maxNoProgressTurns = 12
 	// A schema-invalid conclude invocation is correction feedback, not a
 	// failed verdict. Give the model bounded corrected attempts instead of
 	// closing the conclusion window on the first invalid_argument.
@@ -1538,6 +1575,8 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	}
 
 	unproductiveTurns := 0
+	noProgressTurns := 0
+	noProgressStop := false
 	// forceAnswer closes the action surface for one request after the model
 	// has twice responded only with refused proposals. The run then ends with
 	// the model's answer instead of a hard block; completion still decides
@@ -3313,10 +3352,11 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		l.markVerification(ctx, edit, outcomes)
 		for _, outcome := range outcomes {
 			live = append(live, ToolResultMessage{
-				ToolCallID: outcome.CallID,
-				ToolName:   outcome.ToolName,
-				Content:    ai.TextBlocks(outcome.Result.Text),
-				IsError:    outcome.Result.IsError,
+				ToolCallID:  outcome.CallID,
+				ToolName:    outcome.ToolName,
+				Content:     ai.TextBlocks(outcome.Result.Text),
+				IsError:     outcome.Result.IsError,
+				Observation: outcome.Result.Observation,
 			})
 			origins = append(origins, ai.ProvenanceToolResult)
 		}
@@ -3432,6 +3472,35 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			unproductiveTurns = 0
 			conclusionInvalidAttempts = 0
 			conclusionNoValidAttempts = 0
+			// A turn whose every executed result restated an observation already
+			// current (or returned nothing new) did not move the evidence frontier.
+			// Bound that semantic no-progress state instead of asking the model
+			// to produce the same call again; the recovery closes the action
+			// surface so the final answer or a concrete blocker is the only
+			// remaining output.
+			if turnAddedNoEvidence(outcomes) {
+				noProgressTurns++
+			} else {
+				noProgressTurns = 0
+			}
+			if noProgressTurns >= maxNoProgressTurns {
+				if !forceAnswer && !closed {
+					noProgressStop = true
+					forceAnswer = true
+					directive := strings.TrimSpace(l.cfg.NoProgressRequest)
+					if directive == "" {
+						directive = strings.TrimSpace(l.cfg.AnswerRequest)
+					}
+					if directive != "" {
+						nudges = append(nudges, directive)
+					}
+					reportTurn()
+					continue
+				}
+				reason := fmt.Sprintf("the last %d tool turns added no new evidence or workspace state", noProgressTurns)
+				reportTurn()
+				return turns, fmt.Errorf("%w: %s", ErrTaskBlocked, reason)
+			}
 			reportTurn()
 			continue
 		}
@@ -3531,6 +3600,8 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		reason := strings.TrimSpace(stopReason)
 		if reason == "" {
 			switch {
+			case noProgressStop:
+				reason = fmt.Sprintf("the last %d tool turns added no new evidence or workspace state", noProgressTurns)
 			case rejected > 0 && offeredRefusals == 0:
 				reason = "the runtime rejected every proposed invocation and the model did not submit a corrected action"
 			case closed:
@@ -3598,6 +3669,25 @@ func lastOutcomeError(outcomes []ToolOutcome) string {
 		}
 	}
 	return ""
+}
+
+// turnAddedNoEvidence reports whether a turn's executed outcomes all only
+// restated evidence already current or returned no information. It is derived
+// from the runtime's Reused/Useless result flags, not from tool names or a
+// repetition threshold; any new observation or action makes the turn progress.
+func turnAddedNoEvidence(outcomes []ToolOutcome) bool {
+	sawNoEvidence := false
+	for _, outcome := range outcomes {
+		if outcome.Refused() {
+			continue
+		}
+		if outcome.Result.Reused || outcome.Result.Useless {
+			sawNoEvidence = true
+			continue
+		}
+		return false
+	}
+	return sawNoEvidence
 }
 
 // allFailureRejected reports whether every outcome in the batch was refused
@@ -4218,7 +4308,7 @@ func (l *Loop) dispatch(
 		outcome.Result = sealToolResult(outcome.Result, outcome.ToolName, outcome.Args, l.cfg.SecretPolicy)
 		l.noteEvidence(outcome.Result)
 		l.noteVerificationPlan(byName[call.Name], outcome.Args, outcome.Result)
-		l.noteObservation(call, outcome.Result, turnIndex)
+		l.noteObservation(byName[call.Name], call, outcome.Result, turnIndex)
 		// Execution used the original invocation. The evidence/transcript
 		// copy must not persist a literal credential the model supplied.
 		outcome.Args, _, _, _ = sealToolArguments(outcome.Args, l.cfg.SecretPolicy, outcome.ToolName)
@@ -4567,7 +4657,7 @@ func (l *Loop) noEvidenceInBatch(active map[string]Tool, redundant map[string]bo
 			continue
 		}
 		if _, offered := active[call.Name]; offered {
-			if _, reused := l.priorObservation(call, turnIndex); !reused {
+			if _, reused := l.priorObservation(tool, call, turnIndex); !reused {
 				return false
 			}
 		}
@@ -4799,7 +4889,7 @@ func (l *Loop) execute(
 	// change the coordinate or re-inspect after a change. A same-batch
 	// duplicate is not reused: concurrency semantics and each call's own
 	// result remain intact.
-	if replay, reused := l.priorObservation(call, turnIndex); reused {
+	if replay, reused := l.priorObservation(tool, call, turnIndex); reused {
 		return ToolOutcome{
 			CallID:   call.ID,
 			ToolName: call.Name,
@@ -5110,6 +5200,16 @@ func (l *Loop) execute(
 		if override.Details != nil {
 			result.Details = override.Details
 		}
+	}
+
+	// A pure read-only inspection that actually ran is an observation, not an
+	// action attempt. The flag survives into progress accounting so a polling
+	// sequence of git status/diff commands is bounded as observation instead of
+	// being credited as workspace work because a process finished.
+	if observationCall(tool, call) && !result.IsError && !result.Refused &&
+		result.Exhausted == nil && !result.Mutates && !result.MutationAttempt &&
+		len(result.StagedChanges) == 0 {
+		result.Observation = true
 	}
 
 	return ToolOutcome{

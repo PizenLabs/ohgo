@@ -389,7 +389,8 @@ question text.
 | external unresolved | `UNRESOLVED` | native consulted; "not established", never "absent" |
 | external not indexed | `NOT_INDEXED` | native answers; the optional provider's absence does not qualify the native result — unless the request explicitly preferred external, in which case the native answer carries the issue `requested external structural provider reported NOT_INDEXED` |
 | external unavailable/timeout | `UNAVAILABLE` | native answers; no fact is inferred from the failure and the native result is not downgraded; an explicit external preference adds the disclosure issue instead |
-| external failed/invalid output | `FAILED` | native answers; the failure is an explicit issue |
+| external failed/invalid output | `FAILED` | native answers; the failure is an explicit issue and that provider is demoted for the rest of the investigation |
+| any provider outcome `FAILED` without an issue | `FAILED` | the engine records a demotion issue and does not plan that provider again in the same run |
 | external absent or disabled | native | native answers; no gry process is started |
 
 The native engine remains the fallback, so an external failure never turns into

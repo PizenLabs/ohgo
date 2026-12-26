@@ -79,6 +79,37 @@ func TestBehavioralClaimRemainsUnverifiedWithStaticEvidence(t *testing.T) {
 	}
 }
 
+// A README mutation answer describes the source's structure ("how
+// persistence/rendering works"); the noun "rendering" is not a claim that a
+// browser observed the page rendering.
+func TestDocumentationSummaryIsNotABehavioralClaim(t *testing.T) {
+	turns := []Turn{
+		mutationTurn(),
+		classedVerification(VerificationStatic, contract.CheckAny),
+	}
+	answer := "Wrote README.md. Documented how to run it (open index.html or serve statically), the project structure, and how load/save/render work."
+	finalized := FinalizeAnswer(behavioralMutationContract(), turns, answer, EvidenceProvenance{}, "")
+	if !finalized.Audit.Approved() {
+		t.Fatalf("documentation summary was rejected as a behavioral claim: %+v", finalized.Audit)
+	}
+}
+
+// A README objective describes source behavior in its summary; the noun
+// "rendered" is not a browser observation claim for this mutation.
+func TestReadmeSummaryIsNotABehavioralClaim(t *testing.T) {
+	intent := contract.IntentContract{
+		Objective:    "Check this project and write README.md.",
+		Kind:         contract.ObjectiveMutation,
+		Verification: []contract.VerificationRequirement{{Kind: contract.VerifyAny}},
+	}
+	turns := []Turn{mutationTurn(), classedVerification(VerificationStatic, contract.CheckAny)}
+	answer := "Wrote README.md. Web app: notes are rendered newest-first with timestamps; loads style.css and script.js."
+	finalized := FinalizeAnswer(intent, turns, answer, EvidenceProvenance{}, "")
+	if !finalized.Audit.Approved() {
+		t.Fatalf("README summary was rejected as a behavioral claim: %+v", finalized.Audit)
+	}
+}
+
 // A behavioral check after the change is the evidence that makes the same
 // claim supportable. The completion and the publication gate must agree.
 func TestBehavioralVerificationSupportsBehavioralClaim(t *testing.T) {

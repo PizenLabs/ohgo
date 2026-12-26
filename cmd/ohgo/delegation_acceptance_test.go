@@ -157,15 +157,15 @@ func TestProjectRunWrappedDelegationProviderFailureIsNeedsReview(t *testing.T) {
 	}
 }
 
-// A parent provider rate limit before any delegation is an environment
-// blocker: NEEDS_REVIEW with the provider cause, not COMPLETED and not FAILED.
+// A parent provider rate limit before any delegation is an infrastructure
+// failure: FAILED_INFRASTRUCTURE with the provider cause, never COMPLETED.
 func TestConductorParentProviderRateLimitBeforeDelegation(t *testing.T) {
 	stream := func(context.Context, ai.Request) (*ai.Stream, error) {
 		return nil, fmt.Errorf("%w: ai: provider returned HTTP 429: rate_limit_error", agent.ErrProviderRequest)
 	}
 	outcome, text := runOnceHeadless(t, t.TempDir(), stream, conductorAcceptancePrompt)
-	if outcome.State != runNeedsReview {
-		t.Fatalf("outcome = %s, want NEEDS_REVIEW: %s", outcome.State, text)
+	if outcome.State != runFailedInfrastructure {
+		t.Fatalf("outcome = %s, want FAILED_INFRASTRUCTURE: %s", outcome.State, text)
 	}
 	if !strings.Contains(outcome.Reason, "429") {
 		t.Fatalf("reason = %q, want the HTTP 429 cause preserved", outcome.Reason)

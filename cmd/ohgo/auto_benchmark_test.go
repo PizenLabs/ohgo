@@ -62,8 +62,10 @@ func autoRoutingMatrix() []routingCase {
 	for _, prompt := range readStrong {
 		cases = append(cases,
 			routingCase{prompt: prompt, active: workspace.Ask, want: "stay"},
-			routingCase{prompt: prompt, active: workspace.Build, want: "confirm:ASK"},
-			routingCase{prompt: prompt, active: workspace.Fuzz, want: "confirm:ASK"},
+			// BUILD and FUZZ can perform the read capability under read-only
+			// grounding; a strong explanation request does not force a switch.
+			routingCase{prompt: prompt, active: workspace.Build, want: "stay"},
+			routingCase{prompt: prompt, active: workspace.Fuzz, want: "stay"},
 		)
 	}
 	for _, prompt := range readAmbiguous {

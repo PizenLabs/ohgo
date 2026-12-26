@@ -67,6 +67,88 @@ func CommandMutatesInRoot(command, root string) bool {
 	return commandWritesInRoot(command, root)
 }
 
+// sortWritesFile reports whether sort would write to a named output file
+// (`-o FILE` / `--output=FILE`) rather than standard output.
+func sortWritesFile(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+		if arg == "--output" || strings.HasPrefix(arg, "--output=") {
+			return true
+		}
+		if len(arg) < 2 || arg[0] != '-' || arg[1] == '-' {
+			continue
+		}
+		for i := 1; i < len(arg); i++ {
+			if arg[i] == 'o' {
+				return true
+			}
+			if strings.ContainsRune("kStT", rune(arg[i])) {
+				// The rest of this word is an option value, not more flags.
+				break
+			}
+		}
+	}
+	return false
+}
+
+// CommandObservesInRoot reports whether a shell command is a pure read-only
+// inspection whose exact result may be replayed as an observation.
+//
+// It is deliberately narrower than "does not mutate": a build, test runner, or
+// arbitrary interpreter can have effects outside the workspace and must still
+// execute every time. Only shell-level inspection of repository state (and
+// the directory changes that select it) qualifies. Reuse is guarded by the
+// loop's observation cache, which a definite workspace change invalidates.
+func CommandObservesInRoot(command, root string) bool {
+	command = strings.TrimSpace(command)
+	if command == "" || commandWritesInRoot(command, root) {
+		return false
+	}
+	// Command substitution, backticks, and heredocs can run or inject arbitrary
+	// programs; they are never a plain inspection.
+	if strings.Contains(command, "`") || strings.Contains(command, "$(") ||
+		strings.Contains(command, "<<") {
+		return false
+	}
+	for _, segment := range shellSegments(command) {
+		words := shellWords(segment)
+		program, args := programAndArgs(words)
+		if program == "" {
+			continue
+		}
+		if !observesOnlyProgram(path.Base(program), args) {
+			return false
+		}
+	}
+	return true
+}
+
+// observesOnlyProgram reports whether one program in a compound command only
+// reads state the runtime can observe.
+func observesOnlyProgram(program string, args []string) bool {
+	switch program {
+	case "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg",
+		"file", "stat", "pwd", "echo", "printf", "true", "test", "which",
+		"type", "du", "df", "uniq", "cut", "tr", "jq", "yq", "column", "diff",
+		"comm", "nl", "basename", "dirname", "realpath", "readlink", "uname",
+		"id", "whoami", "tree", "cd", "pushd", "popd":
+		return true
+	case "sed":
+		return !hasInPlaceFlag("sed", args)
+	case "sort":
+		return !sortWritesFile(args)
+	case "git":
+		switch firstNonFlag(args) {
+		case "status", "diff", "log", "show", "blame", "grep", "rev-parse",
+			"ls-files", "describe", "shortlog":
+			return true
+		}
+	}
+	return false
+}
+
 // CommandMayRewriteWorkspace reports whether a command is shaped like a
 // workspace rewrite even when its write targets are opaque to the static
 // classifier.
@@ -991,8 +1073,18 @@ func localProgram(program string, args []string) bool {
 		"file", "stat", "pwd", "echo", "printf", "true", "test",
 		"which", "type", "du", "df", "uniq", "cut", "tr",
 		"jq", "yq", "column", "diff", "comm", "nl", "basename", "dirname",
-		"realpath", "readlink", "date", "uname", "id", "whoami", "tree":
+		"realpath", "readlink", "date", "uname", "id", "whoami", "tree",
+		"cd", "pushd", "popd":
+		// cd/pushd/popd are shell builtins: they move the process working
+		// directory and have no network or external side effect. The workspace
+		// boundary still checks the path they name before execution.
 		return true
+	case "sed":
+		// A read-only sed pipeline is local work; -i/--in-place turns it into
+		// a workspace write and stays out of the local observation envelope.
+		return !hasInPlaceFlag("sed", args)
+	case "sort":
+		return !sortWritesFile(args)
 	// Build, test, format, and lint toolchains. Their local subcommands are
 	// handled below where a program can also fetch.
 	case "gofmt", "goimports", "golint", "staticcheck", "gotestsum",
@@ -1199,6 +1291,21 @@ func mutatingProgramInRoot(program string, args []string, root string) bool {
 		return hasMutatingSubcommand(program, args)
 	case "git":
 		return gitMutates(args)
+	case "tx", "agent-tx":
+		// Transaction control verbs can apply shadow bytes to the host. The
+		// optional backend is still a writable capability, so FUZZ/ASK must
+		// refuse commit, abort, run, exec, and rollback like any other shell
+		// mutation; status/diff/receipt and inspection flags are read-only.
+		if hasFlag(args, "--help") || hasFlag(args, "-h") {
+			return false
+		}
+		switch firstNonFlag(args) {
+		case "commit":
+			return !hasFlag(args, "--dry-run")
+		case "abort", "run", "exec", "begin", "checkpoint", "rollback":
+			return true
+		}
+		return false
 	case "find":
 		return findMutates(args)
 	}

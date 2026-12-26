@@ -16,12 +16,12 @@ func TestTurnTransitionPredictsWithoutMovingAuthority(t *testing.T) {
 	gate := newAuthorityGate(workspace.Build)
 	h := routedHarness(gate, nil, "BUILD")
 
-	proposal, ok := turnTransition(h, workspace.ContractFor(workspace.Build), "why does this function return nil here?")
+	proposal, ok := turnTransition(h, workspace.ContractFor(workspace.Build), "reproduce the failure")
 	if !ok {
-		t.Fatal("a strong informational request in BUILD produced no proposal")
+		t.Fatal("a strong investigation request in BUILD produced no proposal")
 	}
-	if proposal.Proposed != "ASK" {
-		t.Errorf("Proposed = %q, want ASK", proposal.Proposed)
+	if proposal.Proposed != "FUZZ" {
+		t.Errorf("Proposed = %q, want FUZZ", proposal.Proposed)
 	}
 	if proposal.Strength != "strong" {
 		t.Errorf("Strength = %q, want the evidence level strong", proposal.Strength)
@@ -49,10 +49,10 @@ func TestTurnTransitionMatrixMatchesThePolicy(t *testing.T) {
 		// Widening is a handoff: it proposes the target but changes nothing
 		// until the human approves.
 		{"ASK", "fix the bug", "BUILD", true},
-		{"BUILD", "why does this work?", "ASK", true},
+		{"BUILD", "why does this work?", "", false},
 		{"BUILD", "reproduce the failure", "FUZZ", true},
 		{"BUILD", "implement the fix", "", false},
-		{"FUZZ", "explain this", "ASK", true},
+		{"FUZZ", "explain this", "", false},
 		{"FUZZ", "try to break this", "", false},
 		{"FUZZ", "fix the bug", "BUILD", true},
 	}
@@ -120,7 +120,7 @@ func TestAcceptedTransitionUsesTheAuthoritativeSwitch(t *testing.T) {
 	gate := newAuthorityGate(workspace.Build)
 	h := routedHarness(gate, nil, "BUILD")
 
-	proposal, ok := turnTransition(h, workspace.ContractFor(workspace.Build), "why does this work?")
+	proposal, ok := turnTransition(h, workspace.ContractFor(workspace.Build), "reproduce the failure")
 	if !ok {
 		t.Fatal("no proposal")
 	}
@@ -128,14 +128,14 @@ func TestAcceptedTransitionUsesTheAuthoritativeSwitch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SwitchWorkspace: %v", err)
 	}
-	if ws != workspace.Ask {
-		t.Errorf("switched to %s, want ASK", ws)
+	if ws != workspace.Fuzz {
+		t.Errorf("switched to %s, want FUZZ", ws)
 	}
-	if got := gate.Workspace(); got != workspace.Ask {
-		t.Errorf("live gate = %s, want ASK", got)
+	if got := gate.Workspace(); got != workspace.Fuzz {
+		t.Errorf("live gate = %s, want FUZZ", got)
 	}
-	if h.activeWorkspace() != workspace.Ask {
-		t.Errorf("persistent workspace = %s, want ASK", h.activeWorkspace())
+	if h.activeWorkspace() != workspace.Fuzz {
+		t.Errorf("persistent workspace = %s, want FUZZ", h.activeWorkspace())
 	}
 }
 
@@ -167,7 +167,7 @@ func TestRejectedTransitionLeavesAuthorityUntouched(t *testing.T) {
 	gate := newAuthorityGate(workspace.Build)
 	h := routedHarness(gate, nil, "BUILD")
 
-	if _, ok := turnTransition(h, workspace.ContractFor(workspace.Build), "why does this work?"); !ok {
+	if _, ok := turnTransition(h, workspace.ContractFor(workspace.Build), "reproduce the failure"); !ok {
 		t.Fatal("expected a proposal")
 	}
 	// The user rejects: nothing calls SwitchWorkspace.
@@ -182,9 +182,9 @@ func TestRejectedTransitionLeavesAuthorityUntouched(t *testing.T) {
 // TestTurnTransitionCarriesNoProbability guards the truthfulness contract
 // (I12): the projection exposes an evidence level, never a score.
 func TestTurnTransitionCarriesNoProbability(t *testing.T) {
-	gate := newAuthorityGate(workspace.Build)
-	h := routedHarness(gate, nil, "BUILD")
-	proposal, ok := turnTransition(h, workspace.ContractFor(workspace.Build), "why does this work?")
+	gate := newAuthorityGate(workspace.Fuzz)
+	h := routedHarness(gate, nil, "FUZZ")
+	proposal, ok := turnTransition(h, workspace.ContractFor(workspace.Fuzz), "fix the bug")
 	if !ok {
 		t.Fatal("expected a proposal")
 	}

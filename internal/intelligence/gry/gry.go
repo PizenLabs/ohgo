@@ -54,13 +54,16 @@ type runner func(ctx context.Context, cfg Config, args []string) (stdout, stderr
 // state is the resolved project identity (gry's decision, cached briefly) and
 // the resolved executable path.
 type Provider struct {
-	cfg Config
-	run runner
+	cfg          Config
+	rootProvider func() string
+	run          runner
 
-	mu        sync.Mutex
-	binary    string
-	project   string
-	projectAt time.Time
+	mu          sync.Mutex
+	binary      string
+	binaryRoot  string
+	project     string
+	projectRoot string
+	projectAt   time.Time
 }
 
 var _ investigate.Provider = (*Provider)(nil)
@@ -69,6 +72,41 @@ var _ investigate.Provider = (*Provider)(nil)
 // every Ohgo startup, including a machine without gry.
 func New(cfg Config) *Provider {
 	return &Provider{cfg: cfg.normalized(), run: execCommand}
+}
+
+// SetRootProvider makes the provider follow an effective workspace root that
+// can change between requests (for example an active transaction shadow).
+// Project identity, executable resolution, command working directory, and
+// evidence scope all use this root, so host observations are never reused for
+// staged bytes.
+func (p *Provider) SetRootProvider(provider func() string) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.rootProvider = provider
+	p.mu.Unlock()
+}
+
+func (p *Provider) root() string {
+	if p == nil {
+		return ""
+	}
+	p.mu.Lock()
+	provider := p.rootProvider
+	p.mu.Unlock()
+	if provider != nil {
+		if root := strings.TrimSpace(provider()); root != "" {
+			return root
+		}
+	}
+	return p.cfg.Root
+}
+
+func (p *Provider) cfgNow() Config {
+	cfg := p.cfg
+	cfg.Root = p.root()
+	return cfg
 }
 
 // newWithRunner is the test seam for deterministic command results.
@@ -90,7 +128,7 @@ func (p *Provider) Name() planner.Provider { return planner.ProviderStructural }
 // index: a missing index is an explicit NOT_INDEXED outcome when a query is
 // requested, not a startup failure. It starts no process.
 func (p *Provider) Available(context.Context) bool {
-	if p == nil || p.cfg.Disabled || p.cfg.Root == "" {
+	if p == nil || p.cfg.Disabled || p.root() == "" {
 		return false
 	}
 	_, err := p.binaryPath()
@@ -104,7 +142,7 @@ func (p *Provider) Available(context.Context) bool {
 // an Observation with an explicit Outcome; the error return is reserved for a
 // future transport bug, never for "gry said no".
 func (p *Provider) Observe(ctx context.Context, req investigate.Request, _ planner.Step, _ *investigate.Meter) (investigate.Observation, error) {
-	if p == nil || p.cfg.Disabled || p.cfg.Root == "" {
+	if p == nil || p.cfg.Disabled || p.root() == "" {
 		return failureObservation(&failure{
 			outcome: investigate.OutcomeUnavailable,
 			code:    "disabled",
@@ -246,25 +284,26 @@ func (p *Provider) resolveProject(ctx context.Context) (string, *failure) {
 	if p.cfg.Project != "" {
 		return p.cfg.Project, nil
 	}
+	cfg := p.cfgNow()
+	root, err := canonicalPath(cfg.Root)
+	if err != nil {
+		return "", &failure{investigate.OutcomeUnavailable, "unavailable", "workspace root cannot be resolved"}
+	}
 	p.mu.Lock()
-	if p.project != "" && time.Since(p.projectAt) < projectCacheTTL {
+	if p.project != "" && p.projectRoot == root && time.Since(p.projectAt) < projectCacheTTL {
 		project := p.project
 		p.mu.Unlock()
 		return project, nil
 	}
 	p.mu.Unlock()
 
-	stdout, stderr, err := p.run(ctx, p.cfg, []string{"projects", "--json"})
+	stdout, stderr, err := p.run(ctx, cfg, []string{"projects", "--json"})
 	if err != nil {
 		return "", failureFromCommand("projects", err, stderr)
 	}
 	var payload projectsResponse
 	if err := json.Unmarshal(stdout, &payload); err != nil {
 		return "", &failure{investigate.OutcomeFailed, "invalid_output", "projects returned invalid JSON"}
-	}
-	root, err := canonicalPath(p.cfg.Root)
-	if err != nil {
-		return "", &failure{investigate.OutcomeUnavailable, "unavailable", "workspace root cannot be resolved"}
 	}
 	var matches []string
 	for _, project := range payload.Projects {
@@ -285,7 +324,7 @@ func (p *Provider) resolveProject(ctx context.Context) (string, *failure) {
 		}
 	case 1:
 		p.mu.Lock()
-		p.project, p.projectAt = matches[0], time.Now()
+		p.project, p.projectRoot, p.projectAt = matches[0], root, time.Now()
 		p.mu.Unlock()
 		return matches[0], nil
 	default:
@@ -312,18 +351,20 @@ func canonicalPath(path string) (string, error) {
 }
 
 func (p *Provider) binaryPath() (string, error) {
+	root := p.root()
 	p.mu.Lock()
 	cached := p.binary
+	cachedRoot := p.binaryRoot
 	p.mu.Unlock()
-	if cached != "" {
+	if cached != "" && cachedRoot == root {
 		return cached, nil
 	}
-	binary, err := resolveBinary(p.cfg)
+	binary, err := resolveBinary(p.cfgNow())
 	if err != nil {
 		return "", err
 	}
 	p.mu.Lock()
-	p.binary = binary
+	p.binary, p.binaryRoot = binary, root
 	p.mu.Unlock()
 	return binary, nil
 }

@@ -450,6 +450,10 @@ type IntentContract struct {
 	// a behavior that already existed. It is set from the request's own
 	// additive wording and never grants authority.
 	BaselineRequired bool `json:"baselineRequired,omitempty"`
+	// Deferred reports that this informational contract is the readable phase
+	// of an objective whose active authority cannot perform the full effect.
+	// It is context for a phase review, not a standalone action directive.
+	Deferred bool `json:"deferred,omitempty"`
 	// DirectCommand reports that the objective is a shell command line, not
 	// prose. Its completion evidence is the command's observed result; URL
 	// arguments are endpoints, not external knowledge, and file-shaped
@@ -551,6 +555,7 @@ func (f Facet) Label() string {
 func (c IntentContract) InformationalPhase() IntentContract {
 	phase := c
 	phase.Kind = ObjectiveInformational
+	phase.Deferred = true
 	phase.ExecutionMode = ExecutionCommand
 	phase.Verification = nil
 	phase.BehavioralObjective = false

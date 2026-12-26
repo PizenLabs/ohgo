@@ -127,26 +127,31 @@ Controller.Begin  (refuses a role the contract never authorized)
   before this rule existed) is repaired on load to the granted authority and
   reported as `RECONSTRUCTED`. The repair never widens the contract.
 
-### 2.2 Hosts without a durable task
+### 2.2 Headless hosts
 
-`ohgo run` and the plain line REPL have no durable task record, but they still
-have one session authority. Each captures an in-memory `ExecutionContract` from
-the role the session started under, before any automatic phase change. Every
-later turn and tool-boundary decision reads that contract, so a BUILD session
-that hands off to FUZZ for investigation does not lose the mutation grant it
-started with: the subsequent write hands back to BUILD automatically. A human
-switch (`/fuzz`, `/build`, `/ask`) widens the contract through the same
-`Authorize` rule; an automatic move never does, because the policy only permits
-a BUILD ↔ FUZZ move the contract already covers.
+`ohgo run` and the plain line REPL attach the same durable task controller as
+the full-screen UI (`newHeadlessTaskHost` in `cmd/ohgo/taskcontinuity.go`). A
+turn begins a task, folds observations into its evidence, records the terminal
+lifecycle, and persists the contract and proof in `progress.json`; a different
+objective detaches the previous task as resumable at the controller boundary.
+The plain REPL reports the current task through `/task` and detaches it on
+`/new`. The bare `runHeadlessTurn` helper remains stateless for embedders and
+tests.
 
-This is the persistent-task invariant without persistence, not a second
-authority path:
+Each host also keeps one session authority. In the stateless embedder helper,
+the in-memory `ExecutionContract` is captured from the role the session started
+under before any automatic phase change, so a BUILD session that hands off to
+FUZZ for investigation does not lose the mutation grant it started with: the
+subsequent write hands back to BUILD automatically. A human switch (`/fuzz`,
+`/build`, `/ask`) widens the contract through the same `Authorize` rule; an
+automatic move never does, because the policy only permits a BUILD ↔ FUZZ move
+the contract already covers. The persisted task is the durable version of the
+same invariant, never a second authority path:
 
 - the live gate still admits every call;
 - the contract only widens through a human decision;
-- a new process starts a new session contract, because the stateless host has
-  nowhere to restore the old one. Durable resume belongs to the full-screen
-  task controller, which persists the contract in `progress.json`.
+- durable hosts restore the contract from the task checkpoint; the stateless
+  helper starts a new session contract because it has nowhere to restore one.
 
 ---
 
@@ -294,14 +299,12 @@ ASK      greeting / continuation         any                 stay ASK
 ASK      EXECUTE / MUTATE                any                 confirm BUILD
 ASK      INVESTIGATE                     any                 confirm FUZZ
 
-BUILD    READ (ambiguous/moderate)       any                 stay BUILD
-BUILD    READ (strong question)          any                 confirm ASK
+BUILD    READ (any)                      any                 stay BUILD
 BUILD    EXECUTE / MUTATE                any                 stay BUILD
 BUILD    INVESTIGATE (strong/staged)     any                 automatic FUZZ
 BUILD    INVESTIGATE (weak/moderate)     any                 stay BUILD
 
-FUZZ     READ (ambiguous/moderate)       any                 stay FUZZ
-FUZZ     READ (strong question)          any                 confirm ASK
+FUZZ     READ (any)                      any                 stay FUZZ
 FUZZ     EXECUTE (non-mutating)          any                 stay FUZZ
 FUZZ     INVESTIGATE                     any                 stay FUZZ
 FUZZ     MUTATE                          mutate authorized   automatic BUILD
@@ -310,8 +313,10 @@ FUZZ     MUTATE                          no mutation grant   confirm BUILD
 
 The thresholds are deliberate:
 
-- crossing **into ASK** requires strong READ evidence, so a vague "check this"
-  does not interrupt a BUILD/FUZZ session;
+- READ needs only the read capability, which BUILD and FUZZ already hold. A
+  read or explanation stays under the current execution workspace with
+  read-only grounding instead of forcing a transition into ASK; ASK is entered
+  only by an explicit `/ask` (or the initial session choice);
 - crossing **out of ASK** always requires a human decision, even when the task's
   contract was widened earlier: the ASK boundary is protected, not bypassed by
   a grant;
@@ -443,9 +448,9 @@ under BUILD and keeps the write surface, but it does not impersonate the open
 objective. A request that states a read or investigation capability, or an
 explicit whole-repository no-mutation limit, remains a new turn and is routed
 by the ordinary policy. A whole-change prohibition followed by a request to
-understand is a strong READ signal: it can narrow BUILD to the ASK
-confirmation boundary, and it never continues the mutation. The task still owns
-its evidence and completion requirements; the delta does not create a new
+understand is a strong READ signal: it stays under the capable BUILD workspace
+with read-only grounding, and it never continues the mutation. The task still
+owns its evidence and completion requirements; the delta does not create a new
 proof or relax a verification requirement.
 
 > **Continuation authority preservation.** A continuation that refines an
@@ -638,7 +643,12 @@ invocation through `OperationForTool` and applies the ordinary
 
 A tool's declared action class is a capability, not a property of the current
 call. A shell can mutate, but `ls` does not; the per-invocation classification
-is what keeps an inspection in FUZZ instead of escalating it to BUILD.
+is what keeps an inspection in FUZZ instead of escalating it to BUILD. The
+shell classifier also treats `cd`/`pushd`/`popd` and read-only `sed`/`sort`
+invocations as local inspection, so read-only status checks do not inflate the
+sensitive/high-risk approval rate; `sed -i`, `sort -o`, interpreters, and
+build/test runners keep their existing classifications and the OS boundary
+still decides what may write.
 
 The loop consults the host hook after semantic grounding, so an action the
 user's request did not authorize cannot use a handoff to reach a stronger
@@ -820,25 +830,26 @@ it reports the authority it needs and the command that grants it (`this request
 needs BUILD authority; switch with /build and resend it`). The refusal happens
 before the model is called, so no artificial turn is simulated.
 
-The plain REPL applies automatic BUILD ↔ FUZZ decisions and prints the move. It
-has no confirmation surface, so crossing ASK prints the required target and
-waits for an explicit command.
+The plain REPL applies automatic BUILD ↔ FUZZ decisions and prints the move.
+Read requests stay under the current capable workspace; widening authority
+prints the required target and waits for an explicit `/ask`, `/fuzz`, or
+`/build`, because the plain REPL has no confirmation surface.
 
 ### Canonical lifecycle
 
 ```text
 idle
-  ↓  user: "What is Go?"          (activeWorkspace = BUILD)
-request analysed: READ, strong
-decision: confirm ASK
+  ↓  user: "fix the bug"          (activeWorkspace = ASK)
+request analysed: MUTATE, strong
+decision: confirm BUILD
   ↓
 human accepts
   ↓
-SwitchWorkspace -> ASK          (same session, same task if one is open)
+SwitchWorkspace -> BUILD        (same session, same task if one is open)
   ↓
-turn runs under ASK             (read-only)
+turn runs under BUILD
   ↓
-idle: ASK
+idle: BUILD
 ```
 
 ```text
@@ -941,37 +952,38 @@ consumes that record and continues the same task identity. An unrelated new
 objective does not inherit the old contract merely because the switch was
 automatic; the ordinary new-intent boundary detaches the old task.
 
-### Confirm: the ASK boundary
+### Confirm: an authority boundary
 
 A confirmation uses the existing typed transition dialog:
 
 ```text
-Switch to ASK?
+Switch to BUILD?
 
-This request asks for a human-facing explanation; ASK keeps the session read-only.
+This request needs a repository change; BUILD is the only mutation authority.
 
-[ Keep BUILD ]   [ ASK ]
-Enter to confirm · Esc keeps BUILD
+[ Keep ASK ]   [ BUILD ]
+Enter to confirm · Esc keeps ASK
 ```
 
 The highlight opens on **keep current**, and left/right move it without wrapping,
 so a stray Enter never changes authority. **Enter** confirms; **Esc** declines.
-Declining a narrowing decision (BUILD/FUZZ → ASK) keeps the capable current
-workspace and runs the turn there. Declining a widening decision (ASK → BUILD or
-FUZZ) restores the request without running it, because the current authority
-cannot perform it. **Ctrl+C** abandons the pending turn and keeps the typed
-prompt. Each choice carries its workspace's own semantic accent; no percentage
-is ever shown.
+Declining a widening confirmation from ASK keeps ASK and runs the turn under
+read-only authority, so the model can answer or propose diffs without mutation.
+Declining a widening confirmation from a standalone FUZZ task restores the
+request without running it, because the current authority cannot perform it.
+**Ctrl+C** abandons the pending turn and keeps the typed prompt. Each choice
+carries its workspace's own semantic accent; no percentage is ever shown.
 
 While the dialog is open the composer is hidden and key handling is captured, so
 no turn — and therefore no provider request, tool, or mutation — can start. The
 decision is cleared on accept, reject, cancel, turn completion, cancellation,
 history replacement, an explicit workspace change, or a clear.
 
-The plain REPL has no confirmation surface. BUILD ↔ FUZZ moves automatically;
-crossing ASK prints the required target and asks for an explicit `/ask`,
-`/fuzz`, or `/build`, then the user resends the request. It never runs a
-human-boundary request under the wrong authority.
+The plain REPL has no confirmation surface. BUILD ↔ FUZZ moves automatically,
+and read requests stay under the current capable workspace. Widening authority
+prints the required target and asks for an explicit `/ask`, `/fuzz`, or `/build`;
+the user resends the request. It never runs a human-boundary request under the
+wrong authority.
 
 ### What an approval approves
 

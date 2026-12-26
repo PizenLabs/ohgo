@@ -116,7 +116,8 @@ const (
 	// lifecycle; version 13 adds the bounded observed-digest index so a
 	// re-read after trim does not count as new evidence again. Older records
 	// stay readable because every new field is optional and additive.
-	EvidenceVersion = 13
+	// Version 14 adds Source.TransactionID for staged transaction evidence.
+	EvidenceVersion = 14
 )
 
 // Source records where one observation came from.
@@ -186,6 +187,10 @@ type Source struct {
 	// UnsupportedSources counts files whose language has no adapter. They are
 	// inventoried but their content is not observed structurally.
 	UnsupportedSources int `json:"unsupportedSources,omitempty"`
+	// TransactionID names the optional transaction shadow a staged mutation
+	// or transaction-bound verification belongs to. Empty means the host
+	// workspace.
+	TransactionID string `json:"transactionId,omitempty"`
 }
 
 // EvidenceItem is one durable fact.
@@ -1481,7 +1486,12 @@ func (s *EvidenceState) ObserveTurns(shape TaskShape, turns []agent.Turn) (obser
 			fact, changed := s.observe(outcome)
 			if index == last && fact {
 				observed++
-				if changed {
+				// A Useless result established no new information (a skipped or
+				// failed investigation, an empty query, a NOT_RUN check). It is
+				// still recorded for audit and absence claims, but it must not
+				// move the progress frontier or a sequence of failed probes can
+				// defeat the stagnation gate for an entire observation budget.
+				if changed && !outcome.Result.Useless {
 					novel++
 				}
 			}
@@ -1590,8 +1600,11 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 			}
 			s.Seq++
 			s.settlePendingTargets(outcome, path, s.Seq)
-			s.trim()
 		}
+		// Record that this call was answered from the current snapshot so the
+		// projection can replace the repeated payload with its derived summary.
+		s.addReused(outcome)
+		s.trim()
 		return false, false
 	}
 	defer s.trim()
@@ -1689,15 +1702,49 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 	case "graph", "refs", "structure":
 		fact, changed = true, s.addStructural(outcome, details, seq)
 	case "investigate":
-		fact, changed = true, s.addInvestigation(outcome, details, seq)
+		changed = s.addInvestigation(outcome, details, seq)
+		// A failed/skipped/partial investigation that produced no fact is a
+		// diagnostic control observation, not repository evidence.
+		fact = !outcome.Result.Useless
 	case "conclude":
 		fact, changed = true, s.addConclusion(outcome, details, seq)
 	case "write", "edit", "delete":
-		fact, changed = true, s.addMutation(outcome, path, details, seq)
+		fact = true
+		if outcome.Result.Mutates {
+			changed = s.addMutation(outcome, path, details, seq)
+		}
+		if len(outcome.Result.StagedChanges) > 0 {
+			if s.addStagedMutations(outcome, seq) {
+				changed = true
+			}
+		}
 	case "bash", "check", "verify":
 		fact, changed = true, s.addBash(outcome, details, seq)
 		if detailBool(details, "external_observation") && s.addExternal(outcome, details, seq) {
 			changed = true
+		}
+		switch outcome.Result.TransactionOutcome {
+		case agent.TransactionApplied:
+			// The commit retires the staged record before the host mutation
+			// replaces it; otherwise a path not in the commit's attribution
+			// would remain as a phantom pending change. A shadow verification
+			// receipt never becomes host proof: the post-commit host check is
+			// the only evidence that covers the applied workspace.
+			if s.retireStagedTransaction(outcome.Result.TransactionID) {
+				changed = true
+			}
+		case agent.TransactionDiscarded:
+			if s.retireStagedTransaction(outcome.Result.TransactionID) {
+				changed = true
+			}
+		case agent.TransactionConflict:
+			// Host drift invalidated the shadow verification receipt. Keep the
+			// staged change (the transaction remains active) but drop the
+			// receipt so compaction or resume cannot present it as current
+			// proof of the conflicted host state.
+			if s.retireStaleTransactionReceipts(outcome.Result.TransactionID) {
+				changed = true
+			}
 		}
 		// A command that changed the workspace is a mutation even though its
 		// text named no path. The loop attributes an opaque interpreter's
@@ -1740,6 +1787,18 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 	// The limitation described that evidence state, not the repository, so it
 	// must not survive the observation that resolves it.
 	s.clearResolvedFacetLimitations()
+	if txID := outcomeShadowTxID(outcome); txID != "" {
+		// Every observation made against a transaction shadow belongs to that
+		// shadow, not to the host. Tagging the outcome's items lets abort,
+		// commit, and conflict retire the whole observation set instead of
+		// leaving a shadow read or verification to be replayed after
+		// compaction as if it described the host.
+		for i := range s.Items {
+			if s.Items[i].Seq == seq && s.Items[i].Source.TransactionID == "" {
+				s.Items[i].Source.TransactionID = txID
+			}
+		}
+	}
 	if delegationChanged {
 		changed = true
 	}
@@ -2871,19 +2930,68 @@ func (s *EvidenceState) addInvestigation(outcome agent.ToolOutcome, details map[
 		summary += " — " + stop
 	}
 	value := bound(outcome.Result.Text, MaxEvidenceValueBytes)
-	return s.upsert(EvidenceItem{
+	retention := RetentionStructural
+	provenance := ProvenanceObservation
+	complete := status == "sufficient"
+	// A provider-local status of failed/cancelled/partial with no facts is a
+	// diagnostic, not a repository observation. It stays visible for audit and
+	// failure visibility but must not look like new evidence.
+	if outcome.Result.Useless {
+		retention = RetentionDiagnostic
+		provenance = ProvenanceDiagnostic
+		complete = false
+	}
+	changed := s.upsert(EvidenceItem{
 		ID:         id,
 		Status:     StatusDerived,
-		Retention:  RetentionStructural,
-		Provenance: ProvenanceObservation,
+		Retention:  retention,
+		Provenance: provenance,
 		Summary:    bound(summary, MaxEvidenceSummaryBytes),
 		Value:      value,
 		Digest:     digest(value),
-		Complete:   status == "sufficient",
+		Complete:   complete,
 		View:       "investigate",
 		Facets:     investigationFacets(details),
 		Source:     Source{Tool: "investigate", CallID: outcome.CallID},
 		Seq:        seq,
+	})
+	if outcome.Result.Useless {
+		return false
+	}
+	return changed
+}
+
+// addReused records a call answered from an observation already current in the
+// run as a derived item. The projection can then summarize the replay instead
+// of carrying the same payload again; the original observation remains in the
+// evidence ledger and the transcript.
+func (s *EvidenceState) addReused(outcome agent.ToolOutcome) {
+	if s == nil || outcome.CallID == "" {
+		return
+	}
+	target := argString(outcome.Args, "path")
+	if target == "" {
+		target = argString(outcome.Args, "question")
+	}
+	if target == "" {
+		target = argString(outcome.Args, "command")
+	}
+	if target == "" {
+		target = argString(outcome.Args, "pattern")
+	}
+	summary := "reused " + outcome.ToolName + " observation"
+	if target != "" {
+		summary += ": " + bound(target, 160)
+	}
+	s.upsert(EvidenceItem{
+		ID:         "reused:" + outcome.CallID,
+		Status:     StatusDerived,
+		Retention:  RetentionTransient,
+		Provenance: ProvenanceObservation,
+		Summary:    bound(summary, MaxEvidenceSummaryBytes),
+		Digest:     digest(outcome.Result.Text),
+		Source:     Source{Tool: outcome.ToolName, CallID: outcome.CallID},
+		Seq:        s.Seq,
 	})
 }
 
@@ -3146,6 +3254,80 @@ func structuralCoordinateID(kind, path string, line int, symbol string) string {
 	return prefix + ":" + path + ":" + itoa(line) + ":" + symbol
 }
 
+// retireStagedTransaction drops the staged mutation items and shadow
+// verification receipts belonging to a transaction that was applied or
+// discarded. An applied transaction's host mutation is recorded separately; a
+// discarded transaction leaves no change. Keeping the staged item would let an
+// aborted candidate satisfy a later completion as if it were still pending or
+// applied, and keeping a shadow verification would let an aborted or applied
+// transaction's receipt satisfy the host verification requirement after
+// compaction.
+func (s *EvidenceState) retireStagedTransaction(txID string) bool {
+	txID = strings.TrimSpace(txID)
+	if s == nil || txID == "" {
+		return false
+	}
+	changed := s.retireStaleTransactionReceipts(txID)
+	kept := s.Items[:0]
+	for _, item := range s.Items {
+		if strings.HasPrefix(item.ID, "mutation:") && item.Source.TransactionID == txID {
+			if path := cleanPath(item.Source.Path); path != "" {
+				if s.LastMutationSeq[path] == item.Seq {
+					delete(s.LastMutationSeq, path)
+				}
+			}
+			changed = true
+			continue
+		}
+		kept = append(kept, item)
+	}
+	s.Items = kept
+	return changed
+}
+
+// retireStaleTransactionReceipts drops every non-staged observation made
+// inside one transaction shadow: verification receipts, commands, and reads.
+// None of them describe the host workspace. A commit requires a post-commit
+// host check, an abort leaves nothing to verify, and a conflict makes the
+// receipt stale relative to the changed host state. Staged mutation evidence is
+// left for the commit/abort path to retire.
+func (s *EvidenceState) retireStaleTransactionReceipts(txID string) bool {
+	txID = strings.TrimSpace(txID)
+	if s == nil || txID == "" {
+		return false
+	}
+	kept := s.Items[:0]
+	changed := false
+	for _, item := range s.Items {
+		if item.Source.TransactionID == txID && !strings.HasPrefix(item.ID, "mutation:") {
+			delete(s.ObservedDigests, item.ID)
+			changed = true
+			continue
+		}
+		kept = append(kept, item)
+	}
+	s.Items = kept
+	return changed
+}
+
+// outcomeShadowTxID returns the active transaction shadow an outcome observed,
+// or "" when the outcome ran on the host (including commit/abort/conflict
+// control verbs).
+func outcomeShadowTxID(outcome agent.ToolOutcome) string {
+	id := strings.TrimSpace(outcome.Result.TransactionID)
+	if id == "" && outcome.Result.Verification != nil {
+		id = strings.TrimSpace(outcome.Result.Verification.TransactionID)
+	}
+	if id == "" {
+		return ""
+	}
+	switch outcome.Result.TransactionOutcome {
+	case agent.TransactionApplied, agent.TransactionDiscarded, agent.TransactionConflict:
+		return ""
+	}
+	return id
+}
+
 // addStagedMutations records changes held in an unapplied transaction shadow.
 //
 // The record uses the same mutation:<path> identity as a host change so target
@@ -3171,8 +3353,9 @@ func (s *EvidenceState) addStagedMutations(outcome agent.ToolOutcome, seq int) b
 			Summary:    bound(summary, MaxEvidenceSummaryBytes),
 			Value:      value,
 			Digest:     digest(value),
-			Source:     Source{Tool: outcome.ToolName, CallID: outcome.CallID, Path: path},
-			Seq:        seq,
+			Source: Source{Tool: outcome.ToolName, CallID: outcome.CallID, Path: path,
+				TransactionID: strings.TrimSpace(change.TransactionID)},
+			Seq: seq,
 		}) {
 			changed = true
 		}
@@ -3525,12 +3708,14 @@ func (s *EvidenceState) addBash(outcome agent.ToolOutcome, details map[string]an
 		target := ""
 		candidate := ""
 		reference := ""
+		txID := ""
 		if outcome.Result.Verification != nil {
 			check = string(outcome.Result.Verification.EffectiveCheck())
 			class = string(outcome.Result.Verification.Class.EffectiveClass())
 			target = outcome.Result.Verification.Target.Key()
 			candidate = outcome.Result.Verification.CandidateID
 			reference = outcome.Result.Verification.Reference
+			txID = outcome.Result.Verification.TransactionID
 			for _, s := range outcome.Result.Verification.Scopes {
 				if s.All {
 					scope = "*"
@@ -3540,6 +3725,9 @@ func (s *EvidenceState) addBash(outcome agent.ToolOutcome, details map[string]an
 					scope = s.Path
 				}
 			}
+		}
+		if txID == "" {
+			txID = outcome.Result.TransactionID
 		}
 		id := "verification:" + digest(idKey)
 		if s.upsert(EvidenceItem{
@@ -3551,7 +3739,8 @@ func (s *EvidenceState) addBash(outcome agent.ToolOutcome, details map[string]an
 			Value:      text,
 			Digest:     digest(text),
 			Source: Source{Tool: outcome.ToolName, CallID: outcome.CallID, Check: check,
-				Class: class, Scope: scope, Target: target, CandidateID: candidate, Reference: reference},
+				Class: class, Scope: scope, Target: target, CandidateID: candidate, Reference: reference,
+				TransactionID: txID},
 			Seq:      seq,
 			Executed: true,
 			Runtime:  runtime,

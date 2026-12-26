@@ -19,6 +19,7 @@ import (
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
+	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 	"github.com/PizenLabs/ohgo/internal/jsonschema"
 )
 
@@ -358,6 +359,27 @@ func repositoryPath(root, resolved, fallback string) string {
 		return rel
 	}
 	return fallback
+}
+
+// workspaceRoot returns the active transaction shadow when one is open,
+// otherwise the host root. Tools that resolve workspace paths through this
+// helper observe one candidate workspace instead of splitting between host
+// and staged bytes.
+func workspaceRoot(root string, session *agenttx.Session) string {
+	if session != nil {
+		if active, ok := session.Active(); ok && active.ShadowRoot != "" {
+			return active.ShadowRoot
+		}
+	}
+	return root
+}
+
+// activeTransaction reports the open transaction session state, when any.
+func activeTransaction(session *agenttx.Session) (agenttx.ActiveTransaction, bool) {
+	if session == nil {
+		return agenttx.ActiveTransaction{}, false
+	}
+	return session.Active()
 }
 
 func resolvePath(root, path string) (string, error) {

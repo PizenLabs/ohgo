@@ -2,6 +2,8 @@ package workspace
 
 import (
 	"testing"
+
+	"github.com/PizenLabs/ohgo/internal/control/contract"
 )
 
 // An imperative "use <inventory>" instrument is not the execution objective;
@@ -84,6 +86,32 @@ func TestLeadingUsingCommandClauseKeepsExecutionAuthority(t *testing.T) {
 		if got := AnalyzeRequest(request).Capability; got == CapabilityRead {
 			t.Errorf("%q capability = read, want an execution or investigation capability", request)
 		}
+	}
+}
+
+// An execution instrument ("use bash", "use the edit tool") frames how the
+// request is performed; a mutation infinitive inside it remains the objective.
+// The same rule must not turn a read or test execution into mutation.
+func TestInstrumentalMutationCarriesMutationIntent(t *testing.T) {
+	request := "Use one bash command to modify main.go so Answer() returns 42 and immediately run `go test ./...` in the active agent-tx transaction. Do not use edit/write, do not call tx commit yet, and do not call tx abort. Report the transaction id."
+	intent := BuildIntentContract(request)
+	if intent.Kind != contract.ObjectiveMutation {
+		t.Fatalf("BuildIntentContract kind = %s, want mutation", intent.Kind)
+	}
+	if intent.Grounding == nil || !intent.Grounding.MutationIntent ||
+		!intent.Grounding.HasAction(contract.GroundingMutate) {
+		t.Fatalf("grounding = %+v, want grounded mutation intent", intent.Grounding)
+	}
+	if got := AnalyzeRequest(request).Capability; got != CapabilityMutate {
+		t.Fatalf("AnalyzeRequest capability = %s, want mutate", got)
+	}
+
+	execution := "Use one bash command to run go test ./... and report the result."
+	if got := BuildIntentContract(execution); got.Kind == contract.ObjectiveMutation {
+		t.Fatalf("pure execution classified as mutation: %+v", got)
+	}
+	if got := AnalyzeRequest(execution).Capability; got == CapabilityMutate {
+		t.Fatalf("pure execution capability = %s, want non-mutating", got)
 	}
 }
 

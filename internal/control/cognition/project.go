@@ -277,13 +277,29 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 			// Executes means the process ran; Finished means it reached a
 			// terminal state. A failure still ran, and its output is a fact the
 			// next turn can use, so the flag is set before the error skip.
+			checkObservation := (outcome.Result.Verifies || outcome.Result.Diagnosis != nil) &&
+				!outcomeMayHaveMutated(outcome)
+			pureObservation := shape.Kind == contract.ObjectiveMutation &&
+				(outcome.Result.Observation || checkObservation)
 			if outcome.Result.Executes && outcome.Result.Finished {
 				activity.executed = true
+				if !pureObservation {
+					// A pure read-only inspection in a mutation objective is an
+					// observation, not an action attempt. Any other finished
+					// process is the requested action or may have changed state
+					// the static classifier cannot attribute.
+					activity.actionAttempt = true
+					if !outcome.Result.Observation || outcomeMayHaveMutated(outcome) {
+						activity.mayMutate = true
+					}
+				}
 			}
-			if outcome.Result.Executes && outcome.Result.Finished &&
+			if outcome.Result.Executes && outcome.Result.Finished && !pureObservation &&
 				(executionProgress || (shape.Kind == contract.ObjectiveInformational && shape.Investigation)) {
 				// A read-only/probe investigation advances on executed probes,
-				// not only on BUILD-style repository mutations.
+				// not only on BUILD-style repository mutations. A pure
+				// inspection in a mutation objective advances only through the
+				// evidence frontier, never from its process exit.
 				advanced = true
 			}
 			if mutationAction(outcome) {
@@ -457,6 +473,15 @@ func isInvocationCorrectionTurn(turn agent.Turn) bool {
 	return true
 }
 
+// outcomeMayHaveMutated reports whether a finished outcome could have changed
+// the workspace: a definite mutation, a classified write attempt, or an
+// authorization that permitted mutation. A pure read-only observation carries
+// none of these and is therefore an observation, not workspace work.
+func outcomeMayHaveMutated(outcome agent.ToolOutcome) bool {
+	return outcome.Result.Mutates || outcome.Result.MutationAttempt ||
+		(outcome.Authorization != nil && outcome.Authorization.Mutates)
+}
+
 // mutationAction reports whether one outcome attempted to change the
 // workspace. The attempt flag is load-bearing for a failed inline shell
 // rewrite: the command's own syntax does not name a file, so without it a
@@ -479,9 +504,16 @@ type turnActivity struct {
 	// mutated reports a change the runtime admitted and observed.
 	mutated bool
 	// executed reports that at least one completed turn started a process and
-	// observed it finish. The process may have changed the workspace without
-	// naming a target, so the turn is an action attempt, not an observation.
+	// observed it finish.
 	executed bool
+	// actionAttempt reports a finished process that is the requested action or
+	// may have changed state the classifier cannot attribute. Only an action
+	// attempt is exempt from the pre-action observation window.
+	actionAttempt bool
+	// mayMutate reports an action attempt the runtime cannot prove read-only.
+	// It is what makes the pre-action closure say the change was "not observed"
+	// instead of "not performed".
+	mayMutate bool
 	// onlyProtocolFailure reports that every completed turn in the batch was a
 	// provider tool-syntax failure the loop is recovering from. It is a
 	// protocol defect, not a failed action, so it must not consume a semantic
@@ -616,6 +648,11 @@ func terminalRunConclusion(shape TaskShape, suff *Sufficiency, execution Executi
 		reason = agent.ConclusionVerificationNotEstablished
 		blocked = "the requested verification was not established within the bounded verification window."
 		next = "Run the required check on the changed target; if the endpoint is already serving, call verify without a service block."
+	case shape.Kind == contract.ObjectiveMutation && shape.DiagnosisRequired &&
+		(containsString(suff.Missing, "hypothesis") || hasRequirementPrefix(suff.Missing, "diagnosis:")):
+		reason = agent.ConclusionDiagnosisNotEstablished
+		blocked = "no reproduced defect or confirmed hypothesis was established on a concrete target before changing the repository."
+		next = "Reproduce the defect with a failing check on a specific file or symbol (or name the target and failing behavior), then resume."
 	case missingBaseline(suff.Missing) && !execution.Mutated:
 		reason = agent.ConclusionBaselineNotEstablished
 		blocked = "the requested additive behavior was not observed absent on a static target before the change, so the addition cannot be attributed."
@@ -651,8 +688,10 @@ func observedRunProgressSummary(shape TaskShape, suff *Sufficiency, execution Ex
 		return "A repository change was observed and a successful check followed it."
 	case execution.Mutated:
 		return "A repository change was observed, but no successful check followed it."
-	case execution.Executed:
+	case execution.ActionExecuted:
 		return "A command completed, but no repository change was attributed to it."
+	case execution.Executed:
+		return "Read-only inspection commands completed; no repository change was observed."
 	default:
 		return "No repository change was observed."
 	}
@@ -673,6 +712,17 @@ func preActionObservation(shape TaskShape, suff Sufficiency) bool {
 		return false
 	}
 	return suff.Stage == StageExplore || suff.Stage == StageAct
+}
+
+// hasRequirementPrefix reports whether any missing requirement starts with
+// prefix (for example "diagnosis:" for a class-specific diagnosis key).
+func hasRequirementPrefix(missing []string, prefix string) bool {
+	for _, item := range missing {
+		if strings.HasPrefix(item, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // preActionDeliverable names the action the observation window is waiting for.
@@ -931,15 +981,25 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// when an execution did happen the closure says the change was not
 	// observed rather than claiming it was never applied.
 	if preActionObservation(shape, suff) {
-		if activity.executed {
+		if activity.mayMutate {
 			p.preActionExecuted = true
 		}
 		// A provider protocol failure is not an observation attempt, so it
 		// leaves the window unchanged instead of charging the model for a turn
-		// it never saw.
-		if !activity.onlyProtocolFailure && !activity.executed {
+		// it never saw. A pure read-only inspection is an observation and does
+		// count; only an execution that is the requested action or may change
+		// the workspace is exempt.
+		if !activity.onlyProtocolFailure && !activity.actionAttempt {
 			p.preActionTurns++
-			if p.preActionTurns > PreActionObservationAllowance(shape) {
+			// Read the allowance from the grant snapshot that created this
+			// projector, not from the locally folded shape. The local shape
+			// adds this request's turns to Budget.TurnsUsed; recomputing a
+			// shrinking remaining grant while preActionTurns grows makes the
+			// threshold move with the run and closes a tight grant early,
+			// before the model can apply the requested change. The window is a
+			// fixed share of the original grant; the model-turn budget owns
+			// any later resource stop.
+			if p.preActionTurns > PreActionObservationAllowance(p.Shape) {
 				suff.State = Blocked
 				suff.Stage = StageBlocked
 				suff.Kind = BlockProgressStalled
