@@ -16,6 +16,10 @@ type ControlCommand struct {
 	TxID string
 	// DryRun reports --dry-run: a commit inspects conflict state only.
 	DryRun bool
+	// Force reports --force: the caller asked to overwrite concurrent host
+	// changes. The model-facing shell refuses this human override so host
+	// drift cannot be silently discarded.
+	Force bool
 	// Help reports --help/-h: the command is documentation, not an apply.
 	Help bool
 }
@@ -50,6 +54,8 @@ func ParseControlCommand(command string) (ControlCommand, bool) {
 					control.Help = true
 				case "--dry-run":
 					control.DryRun = true
+				case "--force":
+					control.Force = true
 				}
 			}
 			if control.Subcommand == "commit" || control.Subcommand == "abort" {

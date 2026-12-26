@@ -345,8 +345,10 @@ existing `IntentContract`. An execution instrument that frames a mutation
 instrument with a read or test infinitive remains non-mutating. An execution
 directive that names a mutating transaction control action (`Call bash with
 tx commit` or `tx abort`) keeps the execution completion contract but carries
-mutation grounding so its writable tool call is admitted. The validation
-rules and evidence facets are canonical in
+mutation grounding so its writable tool call is admitted. The model-facing
+control path refuses `tx commit --force`, so concurrent host drift cannot be
+overwritten by a model override; conflict resolution remains a human action.
+The validation rules and evidence facets are canonical in
 [`INTENT_GROUNDING.md`](INTENT_GROUNDING.md); `$sup` is not invoked
 automatically on the common path.
 

@@ -11,6 +11,34 @@ import (
 // failure was a turn that called only prepare_answer, admitted the commit was
 // never observed, and was still certified COMPLETED because the request had
 // been classified informational.
+// An execution directive whose grounding names a mutating control action
+// (tx commit) may observe a host change without being rejected as an invented
+// mutation; its execution obligation and post-change verification still apply.
+func TestGroundedExecutionMutationIsNotUnexpectedChange(t *testing.T) {
+	intent := contract.IntentContract{
+		Objective: "Call bash with `tx commit tx-1` and run go test ./... on the host.",
+		Kind:      contract.ObjectiveExecution,
+		Grounding: &contract.IntentGrounding{
+			MutationIntent: true,
+			Action:         contract.GroundingMutate,
+			Actions:        []contract.GroundingAction{contract.GroundingExecute, contract.GroundingMutate},
+		},
+	}
+	turns := []Turn{
+		txTurn(commitOutcome("tx-1", "main.go")),
+		txTurn(hostCheckOutcome()),
+		txAnswerTurn("Committed tx-1 and ran the host verification."),
+	}
+	verdict := EvaluateTaskCompletion(CompletionInput{
+		Turns:    turns,
+		Contract: intent,
+		Root:     t.TempDir(),
+	})
+	if !verdict.Complete() {
+		t.Fatalf("grounded execution mutation verdict = %s: %s", verdict.State, verdict.Reason)
+	}
+}
+
 func TestImperativeActionCompletionRequiresObservedExecution(t *testing.T) {
 	objective := "Call the tx commit subcommand for the staged README transaction tx-1 and report the exact result. Do not retry and do not abort."
 	plan := Turn{Results: []ToolOutcome{{ToolName: AnswerPlanToolName, Result: Result{

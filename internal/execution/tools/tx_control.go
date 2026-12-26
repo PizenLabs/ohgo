@@ -47,6 +47,16 @@ func (t *BashTool) executeTxControl(
 		txID = activeBefore.TxID
 	}
 	writes := control.Subcommand == "commit" || control.Subcommand == "abort"
+	if control.Force {
+		return agent.Result{
+			Text: fmt.Sprintf("command refused: transaction %s --force would overwrite concurrent host changes; resolve the conflict or abort the transaction",
+				control.Subcommand),
+			IsError: true, Refused: true,
+			MutationAttempt: mutationAttempt, AffectedPaths: affectedPaths,
+			FailureClass:  agent.ToolFailureAuthorization,
+			TransactionID: txID,
+		}
+	}
 	if ctx.ReadOnly && writes && !control.DryRun && !control.Help {
 		return agent.Result{
 			Text: fmt.Sprintf("command refused: transaction %s requires writable authority; nothing ran",
@@ -153,11 +163,11 @@ func (t *BashTool) executeTxControl(
 	switch control.Subcommand {
 	case "commit":
 		applied := false
-		if !control.DryRun && !control.Help {
+		if !control.DryRun && !control.Help && exitCode == 0 {
 			if statusAfter != "" {
 				applied = statusAfter == "committed"
 			} else if txID == "" {
-				applied = exitCode == 0
+				applied = true
 			}
 		}
 		switch {

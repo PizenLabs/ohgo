@@ -1346,7 +1346,10 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 		// that the source files are still the checked state.
 		return needsReview("a write-capable execution ran after the last successful check and the workspace is not the checked state; run the check again")
 	}
-	if effective.Kind != contract.ObjectiveMutation && evidence.mutated && !delegated {
+	groundedExecutionMutation := effective.Kind != contract.ObjectiveMutation &&
+		effective.Grounding != nil && effective.Grounding.MutationIntent
+	if effective.Kind != contract.ObjectiveMutation && !groundedExecutionMutation &&
+		evidence.mutated && !delegated {
 		// The phase contract must not hide a change the request did not ask
 		// for. A conditional contract still names the mutation, so this only
 		// fires for a genuinely informational/execution objective.
@@ -1423,7 +1426,7 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 			}
 		}
 	}
-	if len(structural.Unexpected) > 0 {
+	if len(structural.Unexpected) > 0 && !groundedExecutionMutation {
 		reasons = append(reasons, "observed change outside the requested scope: "+
 			strings.Join(structural.Unexpected, ", "))
 	}
@@ -2340,7 +2343,8 @@ func AssessAlignment(intent contract.IntentContract, structural StructuralEviden
 		return assessment
 
 	case contract.ObjectiveExecution:
-		if len(structural.Unexpected) > 0 {
+		if len(structural.Unexpected) > 0 &&
+			(intent.Grounding == nil || !intent.Grounding.MutationIntent) {
 			assessment.Alignment = AlignmentMisaligned
 			assessment.Rationale = "the request asked for execution only but the run changed the repository"
 			add("unexpected change: " + strings.Join(structural.Unexpected, ", "))

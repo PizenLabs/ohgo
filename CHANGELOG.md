@@ -53,7 +53,9 @@ immutable.
   non-mutating. Execution directives that call mutating transaction controls
   (`tx commit`, `tx abort`) keep their execution completion contract but carry
   mutation grounding, so the writable shell call is admitted instead of being
-  refused as ungrounded.
+  refused as ungrounded. Their observed host change is no longer rejected as an
+  invented mutation, and `tx commit --force` is refused on the model-facing
+  transaction control path so concurrent host drift cannot be overwritten.
 - Plain REPL `/compact` now receives the same validated durable task
   projection as the full-screen host through `cognition.TaskCompactionProjection`,
   so manual compaction reconstructs from checkpoint state instead of degrading
