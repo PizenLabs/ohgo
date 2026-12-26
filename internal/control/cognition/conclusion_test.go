@@ -146,6 +146,39 @@ func TestBoundedUnresolvedSettlementRequiresAnObservation(t *testing.T) {
 	}
 }
 
+// TestControlEchoCannotSettleConclusionTarget guards the control plane
+// version of the same rule: a control tool echo is not an observation, so it
+// must not settle a conclusion's unresolved target or satisfy the conclusion.
+func TestControlEchoCannotSettleConclusionTarget(t *testing.T) {
+	shape := conclusionShape("Investigate the order flow and conclude SAFE, BUG, or UNRESOLVED.")
+	for _, name := range []string{agent.AnswerPlanToolName, "todo", "artifact", "task"} {
+		t.Run(name, func(t *testing.T) {
+			evidence := NewEvidenceState()
+			evidence.ObserveTurns(shape, []agent.Turn{
+				readTurn("read-1", "backend/checkout/app/checkout.go",
+					"package app\n\ntype StockReserver interface {\n\tReserve(quantities map[string]int) error\n}\n"),
+				conclusionTurn("conclude-1", "UNRESOLVED",
+					"checkout Place calls Reserve before Save",
+					"the implementation of StockReserver.Reserve is unknown"),
+			})
+			evidence.ObserveTurns(shape, []agent.Turn{{Results: []agent.ToolOutcome{{
+				CallID: name + "-1", ToolName: name,
+				Args: map[string]any{"claims": []string{"StockReserver.Reserve is implemented"}},
+				Result: agent.Result{
+					Text: "StockReserver.Reserve is implemented in the postgres adapter.",
+				},
+			}}}})
+			if evidence.Satisfied("investigation_conclusion", ExecutionState{}) {
+				t.Fatalf("%s echo satisfied the conclusion without a real observation", name)
+			}
+			suff := EvaluateSufficiency(shape, evidence, ExecutionState{}, false)
+			if !strings.Contains(strings.Join(suff.Missing, "\x00"), "investigation_target:StockReserver.Reserve") {
+				t.Fatalf("%s echo settled the unresolved target; missing=%v", name, suff.Missing)
+			}
+		})
+	}
+}
+
 // A dotted code reference in a settled observation sentence is already
 // accounted for by the source read; only a sentence that states a gap may
 // create a symbol obligation. The reported failure named cmd.Process from an

@@ -980,6 +980,9 @@ func (s *EvidenceState) hasVCSObservation() bool {
 // hasAnyExact reports whether any exact observation exists.
 func (s *EvidenceState) hasAnyExact() bool {
 	for _, item := range s.Items {
+		if modelEchoObservation(item) {
+			continue
+		}
 		if item.Retention == RetentionExact && item.Status != StatusRequired && item.Status != StatusUnknown {
 			return true
 		}
@@ -1776,8 +1779,9 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 	}
 	// A conclusion's own payload never settles the gaps it declares; every
 	// other successful observation is matched against the pending targets
-	// while its full, untruncated text is still available.
-	if tool != "conclude" {
+	// while its full, untruncated text is still available. A control tool
+	// echoing the model's plan or payload is not an observation either.
+	if !modelEchoTool(tool) {
 		s.settlePendingTargets(outcome, path, seq)
 	}
 	s.noteVerificationGap(outcome)
@@ -1870,6 +1874,9 @@ func coordinateLookupAvailable(tools []agent.Tool, facts RepositoryFacts) bool {
 
 // noteRequirementMisses spends the acquisition budget of a heuristic target.
 func (s *EvidenceState) noteRequirementMisses(outcome agent.ToolOutcome) {
+	if modelEchoTool(outcome.ToolName) {
+		return
+	}
 	if outcome.Refused() || outcome.Result.IsError || len(s.Requirements) == 0 {
 		return
 	}
@@ -2736,12 +2743,32 @@ func isConclusionObservation(id string) bool {
 		strings.HasPrefix(id, "conclusion-invalid:")
 }
 
+// modelEchoTool reports a control tool whose result echoes model-authored
+// content rather than observing the repository. Its output is feedback to the
+// model, never evidence: it cannot settle a named target, satisfy an evidence
+// requirement, or count as an observation attempt.
+func modelEchoTool(name string) bool {
+	switch name {
+	case agent.AnswerPlanToolName, "conclude", "todo", "artifact", "task":
+		return true
+	default:
+		return false
+	}
+}
+
+// modelEchoObservation reports a persisted generic evidence item whose only
+// source was a control echo. Older checkpoints could still carry one; it must
+// be ignored exactly as a new echo outcome is.
+func modelEchoObservation(item EvidenceItem) bool {
+	return strings.HasPrefix(item.ID, "tool:") && modelEchoTool(item.Source.Tool)
+}
+
 // hasObservationAfter reports whether the state recorded a non-conclusion
 // observation after seq. It is the attempt evidence for a hard UNRESOLVED
 // settlement: repeating a conclusion without doing anything is not an attempt.
 func (s *EvidenceState) hasObservationAfter(seq int) bool {
 	for _, item := range s.Items {
-		if item.Seq <= seq || isConclusionObservation(item.ID) {
+		if item.Seq <= seq || isConclusionObservation(item.ID) || modelEchoObservation(item) {
 			continue
 		}
 		if item.Status == StatusRequired || item.Status == StatusUnknown {
@@ -2760,7 +2787,7 @@ func (s *EvidenceState) targetsObservedAfter(seq int, targets []string) bool {
 	}
 	observed := make(map[string]bool, len(targets))
 	for _, item := range s.Items {
-		if item.Seq <= seq || isConclusionObservation(item.ID) {
+		if item.Seq <= seq || isConclusionObservation(item.ID) || modelEchoObservation(item) {
 			continue
 		}
 		if item.Status == StatusRequired || item.Status == StatusUnknown {
@@ -3958,6 +3985,9 @@ func (s *EvidenceState) addBrowser(outcome agent.ToolOutcome, details map[string
 
 // addGeneric records an unrecognised tool result conservatively.
 func (s *EvidenceState) addGeneric(outcome agent.ToolOutcome, seq int) {
+	if modelEchoTool(outcome.ToolName) {
+		return
+	}
 	text := bound(outcome.Result.Text, MaxEvidenceValueBytes)
 	retention := RetentionTransient
 	if len(text) > 0 && !outcome.Result.Useless {

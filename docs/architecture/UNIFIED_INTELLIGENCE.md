@@ -606,9 +606,13 @@ documented claim cannot be strengthened into an unattributed world claim after
 the plan passes. The refusal window is bounded and counts only refusals: after
 it is spent, the ordinary publication review still decides. A refusal is an explicit blocker, not a
 stalled survey, so the generic no-progress breaker must not close the run
-before the bounded attempts and the publication review have run. The plan is a
-control observation, never evidence, so its own claims cannot corroborate the
-answer. A request outside that boundary — a conversation with
+before the bounded attempts and the publication review have run. A control
+result (`prepare_answer`, `conclude`, `todo`, `artifact`, `task`) is never
+evidence: its echoed model-authored text is excluded from every claim audit,
+from the evidence ledger, from conclusion-target settlement, and from
+structural lookup misses, so a plan or payload echo cannot corroborate its own
+citation, deployment claim, mechanism, speculation, or named target. A request
+outside that boundary — a conversation with
 no required evidence — has no claims to preflight and its prose is published
 directly.
 

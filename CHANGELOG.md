@@ -7,6 +7,14 @@ immutable.
 
 ### Added
 
+- The session opens with a compact Project Card orientation — project name,
+  one-sentence purpose, primary languages, observed manifests/frameworks,
+  existing entry points, top-level areas, and declared build/test signals —
+  derived from bounded root metadata, tagged with per-field provenance
+  (observed/metadata/inferred), and explicitly marked as orientation rather
+  than proof. The card is cached under `<project>/.ohgo/cache/` with
+  fingerprint invalidation, never creates `.ohgo/`, and its absence never
+  blocks a task.
 - `/settings` exposes an Agent-TX row that writes only `agentTx.enabled` in
   `~/.ohgo/settings.json` and shows `enabled`, `disabled`, `env override`, or
   `fallback`. It refuses to toggle while an active transaction is open and
@@ -46,6 +54,21 @@ immutable.
 
 ### Fixed
 
+- Source-location claims now require an observed source read. Wording such as
+  "defined in `gin.go`", "declared in `tokio/src/task/spawn.rs`", or "the loop
+  is in `src/matcher.go`" is audited as a content citation, and
+  `prepare_answer`, `conclude`, `todo`, `artifact`, and delegated `task`
+  result echoes are excluded from the repository observation corpus. An
+  answer that names an unopened source file or code identifier, or explicitly
+  says it cannot confirm the requested source location, therefore stays in
+  `NEEDS_REVIEW` rather than reporting `COMPLETED`.
+- Every remaining claim audit and the control-plane evidence ledger now apply
+  the same control-echo rule: an echoed `prepare_answer`, `conclude`, `todo`,
+  `artifact`, or `task` result cannot satisfy a `path:line` citation, a
+  deployment marker, an auto-apply mechanism, a speculation about an unopened
+  path, a `status: not_found` structural miss, a conclusion's unresolved
+  target, or any evidence requirement. Model-authored text no longer proves
+  itself through the tool that echoed it.
 - Compound shell checks linked with `&&` (including trailing benign `echo`,
   `test`, `grep`, `wc`, `ls`, or `git status` observations) now retain
   verification evidence; redirections such as `2>&1` are parsed correctly,

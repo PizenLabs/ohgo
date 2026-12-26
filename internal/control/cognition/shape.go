@@ -11,7 +11,6 @@
 package cognition
 
 import (
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -20,6 +19,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/budget"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
+	"github.com/PizenLabs/ohgo/internal/project"
 )
 
 // ShapeVersion is the schema version of a TaskShape.
@@ -333,178 +333,58 @@ func (f RepositoryFacts) HasSourceCode() bool {
 		f.Java || f.CSharp || f.Kotlin || f.Ruby || f.Cpp
 }
 
+// maxProbeSourceFiles bounds the hint the probe carries. The list is ordered
+// root-first so truncation keeps the files a project entry point is most
+// likely to live beside.
+const maxProbeSourceFiles = project.DefaultMaxSourceFiles
+
 // ProbeFacts reads a few marker files at the workspace root.
 //
-// The probe is deliberately bounded and silent: a missing or unreadable marker
-// is simply absent. It is a projection hint, not evidence, and no completion
+// The bounded detection lives in the project package so the Project Card and
+// the runtime shape share one definition of which languages and manifests a
+// workspace contains. It is a projection hint, not evidence, and no completion
 // decision may depend on it.
 func ProbeFacts(root string) RepositoryFacts {
 	var facts RepositoryFacts
 	if strings.TrimSpace(root) == "" {
 		return facts
 	}
-	markers := []struct {
-		name     string
-		language string
-	}{
-		{"go.mod", "go"},
-		{"go.work", "go"},
-		{"package.json", "typescript"},
-		{"tsconfig.json", "typescript"},
-		{"pyproject.toml", "python"},
-		{"requirements.txt", "python"},
-		{"Cargo.toml", "rust"},
-		{"pom.xml", "java"},
-		{"build.gradle", "java"},
-		{"build.gradle.kts", "kotlin"},
-		{"settings.gradle", "java"},
-		{"Gemfile", "ruby"},
-		{"CMakeLists.txt", "cpp"},
-		{"Directory.Build.props", "csharp"},
-		{"Makefile", "make"},
-	}
-	for _, marker := range markers {
-		if info, err := os.Stat(filepath.Join(root, marker.name)); err == nil && !info.IsDir() {
-			facts.Markers = append(facts.Markers, marker.name)
-			switch marker.language {
-			case "go":
-				facts.Go = true
-			case "javascript":
-				facts.JavaScript = true
-			case "typescript":
-				facts.TypeScript = true
-				facts.JavaScript = true
-			case "python":
-				facts.Python = true
-			case "rust":
-				facts.Rust = true
-			case "java":
-				facts.Java = true
-			case "csharp":
-				facts.CSharp = true
-			case "kotlin":
-				facts.Kotlin = true
-			case "ruby":
-				facts.Ruby = true
-			case "cpp":
-				facts.Cpp = true
-			case "make":
-				facts.Make = true
-			}
+	signals := project.Probe(root, project.ProbeOptions{
+		TextFile:       agent.IsTextFilePath,
+		MaxSourceFiles: maxProbeSourceFiles,
+	})
+	facts.Markers = signals.Markers
+	facts.RootFiles = signals.RootFiles
+	facts.RootError = signals.RootError
+	facts.SourceFiles = signals.SourceFiles
+	for _, language := range signals.Languages {
+		switch language {
+		case project.LanguageGo:
+			facts.Go = true
+		case project.LanguageJavaScript:
+			facts.JavaScript = true
+		case project.LanguageTypeScript:
+			facts.TypeScript = true
+			facts.JavaScript = true
+		case project.LanguagePython:
+			facts.Python = true
+		case project.LanguageRust:
+			facts.Rust = true
+		case project.LanguageJava:
+			facts.Java = true
+		case project.LanguageCSharp:
+			facts.CSharp = true
+		case project.LanguageKotlin:
+			facts.Kotlin = true
+		case project.LanguageRuby:
+			facts.Ruby = true
+		case project.LanguageCPP:
+			facts.Cpp = true
+		case project.LanguageMake:
+			facts.Make = true
 		}
-	}
-	// A repository often has sources without a root manifest (a fixture, a
-	// monorepo, or a GOPATH-style tree). A depth- and count-bounded probe keeps
-	// the structural tool surface honest without indexing the tree.
-	entries, err := os.ReadDir(root)
-	if err == nil {
-		facts.RootFiles = len(entries)
-		probeSourceEntries(root, "", 0, &facts, map[string]bool{})
-	} else {
-		// Markers are still real: stat needs no enumeration, so a root that
-		// cannot be listed can still prove which manifests exist. Only the
-		// listing itself is unavailable, and the facts must say which.
-		facts.RootError = bound(err.Error(), 200)
-	}
-	sort.Strings(facts.Markers)
-	if len(facts.SourceFiles) > 0 {
-		sort.SliceStable(facts.SourceFiles, func(i, j int) bool {
-			left, right := strings.Count(facts.SourceFiles[i], "/"), strings.Count(facts.SourceFiles[j], "/")
-			if left != right {
-				return left < right
-			}
-			return facts.SourceFiles[i] < facts.SourceFiles[j]
-		})
 	}
 	return facts
-}
-
-// probeSourceEntries is metadata-only: it never parses and never walks into
-// generated or vendor trees. Depth 2 covers frontend/backend and
-// services/<module> layouts while keeping the probe O(bounded).
-func probeSourceEntries(root, rel string, depth int, facts *RepositoryFacts, seen map[string]bool) {
-	if depth > 2 || len(seen) > 512 {
-		return
-	}
-	dir := filepath.Join(root, filepath.FromSlash(rel))
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-	for _, entry := range entries {
-		if len(seen) > 512 {
-			return
-		}
-		name := entry.Name()
-		childRel := name
-		if rel != "" {
-			childRel = rel + "/" + name
-		}
-		if entry.IsDir() {
-			switch strings.ToLower(name) {
-			case ".git", "node_modules", "vendor", "testdata", "dist", "build", "target", ".next":
-				continue
-			}
-			if strings.HasPrefix(name, ".") && name != ".github" {
-				continue
-			}
-			probeSourceEntries(root, childRel, depth+1, facts, seen)
-			continue
-		}
-		seen[childRel] = true
-		probeFileName(name, facts)
-		if len(facts.SourceFiles) < maxProbeSourceFiles && agent.IsTextFilePath(name) {
-			facts.SourceFiles = append(facts.SourceFiles, childRel)
-		}
-	}
-}
-
-// maxProbeSourceFiles bounds the hint the probe carries. The list is ordered
-// root-first by the walk, so the truncation keeps the files a project entry
-// point is most likely to live beside.
-const maxProbeSourceFiles = 24
-
-func probeFileName(name string, facts *RepositoryFacts) {
-	lower := strings.ToLower(name)
-	switch lower {
-	case "go.mod", "go.work":
-		facts.Go = true
-	case "package.json", "tsconfig.json":
-		facts.TypeScript, facts.JavaScript = true, true
-	case "pom.xml", "build.gradle", "settings.gradle":
-		facts.Java = true
-	case "build.gradle.kts":
-		facts.Kotlin = true
-	case "cargo.toml":
-		facts.Rust = true
-	case "gemfile":
-		facts.Ruby = true
-	case "cmakelists.txt":
-		facts.Cpp = true
-	}
-	switch {
-	case strings.HasSuffix(lower, ".go"):
-		facts.Go = true
-	case strings.HasSuffix(lower, ".ts"), strings.HasSuffix(lower, ".tsx"):
-		facts.TypeScript, facts.JavaScript = true, true
-	case strings.HasSuffix(lower, ".js"), strings.HasSuffix(lower, ".jsx"),
-		strings.HasSuffix(lower, ".mjs"), strings.HasSuffix(lower, ".cjs"):
-		facts.JavaScript = true
-	case strings.HasSuffix(lower, ".java"):
-		facts.Java = true
-	case strings.HasSuffix(lower, ".cs"):
-		facts.CSharp = true
-	case strings.HasSuffix(lower, ".kt"), strings.HasSuffix(lower, ".kts"):
-		facts.Kotlin = true
-	case strings.HasSuffix(lower, ".rs"):
-		facts.Rust = true
-	case strings.HasSuffix(lower, ".rb"):
-		facts.Ruby = true
-	case strings.HasSuffix(lower, ".c"), strings.HasSuffix(lower, ".h"),
-		strings.HasSuffix(lower, ".cc"), strings.HasSuffix(lower, ".cpp"),
-		strings.HasSuffix(lower, ".hpp"), strings.HasSuffix(lower, ".cxx"):
-		facts.Cpp = true
-	}
 }
 
 // ShapeParams carries the non-contract facts BuildShape needs.

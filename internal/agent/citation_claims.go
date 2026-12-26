@@ -34,7 +34,8 @@ var (
 		`(?i)\b(?:uses?|used|using|implements?|implemented|calls?|invokes?|wires?|wired|` +
 			`configures?|configured|stores?|stored|persists?|validates?|publishes?|renders?|` +
 			`serves?|serving|runs?|running|connects?|parses?|converts?|handles?|exposes?|` +
-			`supports?|integrates?|generates?|defines?|drives?|owns?|routes?|mounts?|` +
+			`supports?|integrates?|generates?|defin(?:e|es|ed|ing)|declar(?:e|es|ed|ing)|` +
+			`(?:is|are|was|were)\s+(?:in|inside|within)|found|drives?|owns?|routes?|mounts?|` +
 			`schedules?|triggers?|wraps?|loads?|reads?|writes?|executes?|launches?|` +
 			`installs?|builds?|build|tests?|lives?|resides?|located|sits?)\b`)
 	// citationContentNoun matches a role noun that turns a bare path into a
@@ -44,6 +45,7 @@ var (
 		`(?i)\b(?:wrappers?|layers?|clients?|servers?|modules?|components?|adapters?|` +
 			`services?|engines?|apps?|applications?|utilit(?:y|ies)|helpers?|managers?|` +
 			`handlers?|controllers?|interfaces?|structs?|functions?|classes?|methods?|` +
+			`types?|constructors?|declarations?|` +
 			`entry\s*points?|endpoints?|commands?|jobs?|workers?|consumers?|producers?|` +
 			`middlewares?|plugins?|drivers?|implementations?|pipelines?|schedulers?|caches?)\b`)
 	shellReadCommand   = regexp.MustCompile(`(?i)^(?:cat|sed|head|tail|nl|less|more|bat)$`)
@@ -540,7 +542,7 @@ func coordinateObserved(turns []Turn, path string, windowStart, windowEnd int) b
 	}
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
-			if outcome.Result.IsError || outcome.Refused() || outcome.Result.Rejected() {
+			if !repositoryObservation(outcome) {
 				continue
 			}
 			if bindsPathLine(outcome.Result.Text, needle, windowStart, windowEnd) {

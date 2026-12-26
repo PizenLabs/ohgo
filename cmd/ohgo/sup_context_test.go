@@ -70,7 +70,7 @@ func TestSupRequestCarriesNoRepositoryOrToolContext(t *testing.T) {
 	}
 
 	// The repository, its files, and its instructions are absent.
-	for _, sentinel := range []string{"SUP_REPO_SENTINEL_9F3A", "SUP_FILE_SENTINEL_7B2C", "Project instructions"} {
+	for _, sentinel := range []string{"SUP_REPO_SENTINEL_9F3A", "SUP_FILE_SENTINEL_7B2C", "Project instructions", "# Project Card"} {
 		if strings.Contains(body, sentinel) {
 			t.Errorf("$sup request leaked repository context %q:\n%s", sentinel, body)
 		}

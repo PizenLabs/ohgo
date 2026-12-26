@@ -1682,7 +1682,7 @@ func unresolvedTargets(input CompletionInput, intent contract.IntentContract) ma
 // native tools, in the details payload; accepting both keeps an MCP-provided
 // symbols capability on the same rule without keying on a vendor tool name.
 func structuralLookupMiss(outcome ToolOutcome) bool {
-	if outcome.Result.IsError || outcome.Refused() {
+	if !repositoryObservation(outcome) {
 		return false
 	}
 	details, _ := outcome.Result.Details.(map[string]any)

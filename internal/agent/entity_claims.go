@@ -498,7 +498,7 @@ func successfulObservationOutcomes(turns []Turn) []ToolOutcome {
 	var outcomes []ToolOutcome
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
-			if outcome.Result.IsError || outcome.Refused() || outcome.Result.Rejected() {
+			if !repositoryObservation(outcome) {
 				continue
 			}
 			if strings.TrimSpace(outcome.Result.Text) == "" {
@@ -508,6 +508,38 @@ func successfulObservationOutcomes(turns []Turn) []ToolOutcome {
 		}
 	}
 	return outcomes
+}
+
+// repositoryObservation reports whether an outcome is a successful observation
+// of the repository: not an error, refusal, or control tool whose result
+// echoes model-authored content.
+//
+// Every claim audit that asks "did the run observe this?" shares this
+// predicate. Checking only IsError let a plan or verdict result corroborate a
+// citation, deployment claim, mechanism, or speculation the model itself
+// authored.
+func repositoryObservation(outcome ToolOutcome) bool {
+	if outcome.Result.IsError || outcome.Refused() || outcome.Result.Rejected() {
+		return false
+	}
+	return !controlObservationOutcome(outcome)
+}
+
+// controlObservationOutcome reports a control tool whose result echoes
+// model-authored content rather than an observation of the repository.
+//
+// prepare_answer returns the accepted claim ledger, conclude returns the
+// model's verdict, todo returns its plan, and artifact reports its payload.
+// None of them observed the repository. Counting their text as observations
+// let a plan that named `gin.go` corroborate the final answer's citation of
+// the unopened file, so a run claimed COMPLETED without reading the source.
+func controlObservationOutcome(outcome ToolOutcome) bool {
+	switch outcome.ToolName {
+	case AnswerPlanToolName, "conclude", "todo", "artifact", "task":
+		return true
+	default:
+		return false
+	}
 }
 
 func successfulSourceObservations(turns []Turn) []sourceObservation {
