@@ -361,10 +361,10 @@ func TestCompleteFileReviewIgnoresUnreadPresentationAsset(t *testing.T) {
 		ToolName: "ls",
 		Args:     map[string]any{"path": ".", "depth": 2},
 		Result: Result{
-			Text: "index.html\nstyle.css\nscript.js\n",
+			Text: "index.html\nstyle.css\nscript.js\nlogs/huge.log\n",
 			Details: map[string]any{
 				"path": ".", "depth": 2, "truncated": false, "ignored": 0, "excluded": 0,
-				"paths": []string{"index.html", "style.css", "script.js"},
+				"paths": []string{"index.html", "style.css", "script.js", "logs/huge.log"},
 			},
 		},
 	}
@@ -374,7 +374,31 @@ func TestCompleteFileReviewIgnoresUnreadPresentationAsset(t *testing.T) {
 		claimRead("script.js", "const notes = [];", 1),
 	}}}
 	if verdict := claimVerdict(turns, "There is no backend and no tests in this repository."); !verdict.Complete() {
-		t.Fatalf("unread presentation asset blocked complete source review: %s", verdict.Reason)
+		t.Fatalf("unread presentation/log asset blocked complete source review: %s", verdict.Reason)
+	}
+}
+
+// The structured files view is a complete inventory when its provenance says
+// so. It supports file/test-file absence even before every file is read.
+func TestStructureFilesViewIsCompleteInventory(t *testing.T) {
+	files := ToolOutcome{
+		ToolName: "structure",
+		Args:     map[string]any{"view": "files", "limit": 100},
+		Result: Result{
+			Details: map[string]any{
+				"view": "files", "total": 2, "returned": 2, "truncated": false,
+				"scope_complete": true, "inventory_complete": true,
+				"excluded_roots": []any{}, "excluded_source_files": 0,
+				"files": []any{
+					map[string]any{"path": "index.html"},
+					map[string]any{"path": "script.js"},
+				},
+			},
+		},
+	}
+	turns := []Turn{{Results: []ToolOutcome{files}}}
+	if verdict := claimVerdict(turns, "There are no test files in the workspace."); !verdict.Complete() {
+		t.Fatalf("structure files inventory did not support test-file absence: %s", verdict.Reason)
 	}
 }
 

@@ -1939,6 +1939,15 @@ func (c groundingCoverage) supports(claim negativeClaim, sentence string) bool {
 			return true
 		}
 	}
+	if c.recursiveListing {
+		subject := strings.ToLower(claim.Subject)
+		if isFileClaim(subject) && c.contradicts(subject) == "" {
+			return true
+		}
+		if strings.Contains(subject, "test file") && c.observedTestFileCount() == 0 {
+			return true
+		}
+	}
 	if strings.Contains(claim.Subject, "test") && c.supportsTestlessPackage(sentence) {
 		return true
 	}
@@ -2289,8 +2298,27 @@ func collectGroundingCoverage(turns []Turn) groundingCoverage {
 				}
 			case "structure":
 				structureDetails, _ := outcome.Result.Details.(map[string]any)
-				if detailValueString(structureDetails, "view") == "tests" {
+				view := detailValueString(structureDetails, "view")
+				if view == "tests" {
 					coverage.testInventoryObserved = true
+				}
+				if view == "files" {
+					for _, file := range claimFileRows(structureDetails["files"]) {
+						if p := detailValueString(file, "path"); p != "" && !IsBuildArtifactPath(p) {
+							coverage.observedPaths = append(coverage.observedPaths, p)
+						}
+					}
+					truncated := detailValueBool(structureDetails, "truncated")
+					total := detailValueInt(structureDetails, "total")
+					returned := detailValueInt(structureDetails, "returned")
+					completeInventory := !truncated && total > 0 && returned == total &&
+						detailValueBool(structureDetails, "scope_complete") &&
+						detailValueBool(structureDetails, "inventory_complete") &&
+						len(claimFileRows(structureDetails["excluded_roots"])) == 0 &&
+						detailValueInt(structureDetails, "excluded_source_files") == 0
+					if completeInventory && proposalArgString(outcome.Args, "path") == "" {
+						coverage.recursiveListing = true
+					}
 				}
 				if count := detailValueInt(structureDetails, "test_files"); count > coverage.testFiles {
 					coverage.testFiles = count
@@ -2347,7 +2375,7 @@ func nonCodeReviewAsset(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".css", ".scss", ".sass", ".less", ".svg", ".png", ".jpg", ".jpeg",
 		".gif", ".webp", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".eot",
-		".mp4", ".webm", ".mp3", ".wav", ".pdf":
+		".mp4", ".webm", ".mp3", ".wav", ".pdf", ".log":
 		return true
 	}
 	return false

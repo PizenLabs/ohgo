@@ -472,7 +472,12 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 		// claim. Without this, "`git show v0.1.4:internal/update/changelog.json`"
 		// is read as a rendered-page observation.
 		prose := stripInlineCode(sentence)
-		rendering := !caveat && patternAffirmed(prose, runtimeRenderingPattern)
+		// A README/documentation objective changes no runtime surface; its
+		// summary describes the source it documented. Static check claims are
+		// still audited below, but a source description's rendering/page word
+		// is not a browser-observation claim.
+		documentation := documentationMutation(intent)
+		rendering := !caveat && !documentation && patternAffirmed(prose, runtimeRenderingPattern)
 		plainMotion := !caveat && motionClaim(prose)
 		removalMotion := !caveat && motionRemovalPattern.MatchString(prose) &&
 			!codeLoopPattern.MatchString(prose) &&
@@ -490,7 +495,7 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 				performanceEvaluationPattern.MatchString(prose) ||
 				performanceAdjectivePattern.MatchString(prose) ||
 				smoothPerformancePattern.MatchString(prose))
-		page := !caveat && patternAffirmed(prose, runtimePagePattern)
+		page := !caveat && !documentation && patternAffirmed(prose, runtimePagePattern)
 		testPass := patternAffirmed(prose, testPassClaimPattern)
 		buildPass := patternAffirmed(prose, buildPassClaimPattern)
 		checkPass := patternAffirmed(prose, checkPassClaimPattern)
@@ -645,6 +650,22 @@ func AssessVerificationClaims(intent contract.IntentContract, turns []Turn, answ
 		assessment.Verdict = contract.GroundingReview
 	}
 	return assessment
+}
+
+// documentationMutation reports a mutation objective whose deliverable is
+// documentation rather than a runtime surface. A README summary describes
+// source; it does not claim a browser observation of the page.
+func documentationMutation(intent contract.IntentContract) bool {
+	if intent.Kind != contract.ObjectiveMutation {
+		return false
+	}
+	lower := strings.ToLower(intent.Objective)
+	for _, marker := range []string{"readme", "documentation", "docs/", "docs ", "license"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // delegatedVerified reports whether a completed delegated child returned
