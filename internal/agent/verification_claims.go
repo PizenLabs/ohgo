@@ -24,8 +24,8 @@ import (
 // subcommand and a markup attribute, and the page-subject form is handled by
 // runtimePagePattern.
 var runtimeRenderingPattern = regexp.MustCompile(
-	`(?i)\b(?:renders?|rendered|serves?|served|responding|responds|` +
-		`loads?|loaded|displayed\s+as|displays\s+as)\b`)
+	`(?i)\b(?:renders|rendered|serves|served|responding|responds|` +
+		`loads|loaded|displayed\s+as|displays\s+as)\b`)
 
 // testPassClaimPattern names an asserted test outcome. It needs a test-class
 // verification after the last change; a static build is not a test run, and a
@@ -300,7 +300,7 @@ var seamClaimPattern = regexp.MustCompile(
 // running artifact. "The page shows the cards" is runtime behavior; "the card
 // shows a title" describes markup and stays an implementation claim.
 var runtimePagePattern = regexp.MustCompile(
-	`(?i)\b(?:the|this)\s+(?:page|site|section|app|application|server|service|project|runtime)\b` +
+	`(?i)\b(?:the|this)\s+(?:page|site|section|app|application|server|service)\b` +
 		`[^.\n]{0,100}\b(?:shows?|shown|displays?|displayed|loads?|loaded|running|runs?|works?|working)\b`)
 
 // runtimeStatePattern is the narrow claim a live runtime observation supports:

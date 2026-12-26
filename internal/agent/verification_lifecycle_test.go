@@ -87,7 +87,7 @@ func TestDocumentationSummaryIsNotABehavioralClaim(t *testing.T) {
 		mutationTurn(),
 		classedVerification(VerificationStatic, contract.CheckAny),
 	}
-	answer := "Wrote README.md. Documented structure and how persistence/rendering works."
+	answer := "Wrote README.md. Documented how to run it (open index.html or serve statically), the project structure, and how load/save/render work."
 	finalized := FinalizeAnswer(behavioralMutationContract(), turns, answer, EvidenceProvenance{}, "")
 	if !finalized.Audit.Approved() {
 		t.Fatalf("documentation summary was rejected as a behavioral claim: %+v", finalized.Audit)

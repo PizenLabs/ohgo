@@ -2282,6 +2282,10 @@ func collectGroundingCoverage(turns []Turn) groundingCoverage {
 						pattern: pattern,
 						text:    outcome.Result.Text,
 					})
+					cleanPattern := strings.TrimSpace(strings.ToLower(pattern))
+					if cleanPattern == "**" || cleanPattern == "**/*" || cleanPattern == "**/**" {
+						coverage.recursiveListing = true
+					}
 				}
 			case "structure":
 				structureDetails, _ := outcome.Result.Details.(map[string]any)
@@ -2305,7 +2309,7 @@ func collectGroundingCoverage(turns []Turn) groundingCoverage {
 // contains only files this run read. It requires at least one file and no
 // unread visible file.
 func completeFileReview(coverage groundingCoverage) bool {
-	if !coverage.recursiveListing || !coverage.rootListing || len(coverage.observedPaths) == 0 {
+	if !coverage.recursiveListing || len(coverage.observedPaths) == 0 {
 		return false
 	}
 	readPaths := make(map[string]bool, len(coverage.observedSources))

@@ -329,6 +329,31 @@ func TestCompleteFileReviewSupportsConceptAbsence(t *testing.T) {
 	}
 }
 
+// A complete recursive glob is the same complete inventory as a recursive
+// root listing when every returned file was read.
+func TestCompleteFileReviewAcceptsRecursiveGlobInventory(t *testing.T) {
+	glob := ToolOutcome{
+		ToolName: "glob",
+		Args:     map[string]any{"pattern": "**/*"},
+		Result: Result{
+			Text: "index.html\nstyle.css\nscript.js\n",
+			Details: map[string]any{
+				"pattern": "**/*", "ignored": 0, "excluded": 0, "truncated": false,
+				"paths": []string{"index.html", "style.css", "script.js"},
+			},
+		},
+	}
+	turns := []Turn{{Results: []ToolOutcome{
+		glob,
+		claimRead("index.html", "<main></main>", 3),
+		claimRead("style.css", "body{}", 1),
+		claimRead("script.js", "const notes = [];", 1),
+	}}}
+	if verdict := claimVerdict(turns, "There are no test files in the workspace."); !verdict.Complete() {
+		t.Fatalf("recursive glob complete review did not support test absence: %s", verdict.Reason)
+	}
+}
+
 // A presentation asset absent from the read set does not make the source
 // inventory incomplete for architecture/test absence.
 func TestCompleteFileReviewIgnoresUnreadPresentationAsset(t *testing.T) {
