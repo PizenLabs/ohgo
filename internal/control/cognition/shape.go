@@ -84,6 +84,11 @@ type TaskShape struct {
 	// still need the execution tools its authority permits; it is not the same
 	// as an ordinary question that only needs an answer.
 	Phase bool `json:"phase,omitempty"`
+	// ConditionalMutation reports that the request stages an investigation
+	// before an optional change. The staged workflow supplies its own
+	// investigation phase, so the targetless Hypothesis Gate does not apply
+	// to it as a second hard boundary.
+	ConditionalMutation bool `json:"conditionalMutation,omitempty"`
 	// Investigation reports that the request asks to probe, reproduce, or
 	// diagnose rather than merely to read. The completion is still an answer,
 	// but an investigation remains open while its execution surface is
@@ -534,17 +539,18 @@ func BuildShape(intent contract.IntentContract, params ShapeParams) TaskShape {
 		authority = "build"
 	}
 	shape := TaskShape{
-		Version:           ShapeVersion,
-		Objective:         strings.TrimSpace(intent.Objective),
-		Kind:              intent.Kind,
-		ContractAmbiguous: intent.Ambiguous,
-		ContractIssues:    append([]string(nil), intent.Issues...),
-		ExecutionMode:     intent.ExecutionMode,
-		DiagnosisRequired: intent.DiagnosisRequired,
-		BaselineRequired:  intent.BaselineRequired,
-		Intent:            strings.ToLower(strings.TrimSpace(params.Intent)),
-		Phase:             params.Phase,
-		RepositoryFacts:   params.Facts,
+		Version:             ShapeVersion,
+		Objective:           strings.TrimSpace(intent.Objective),
+		Kind:                intent.Kind,
+		ContractAmbiguous:   intent.Ambiguous,
+		ContractIssues:      append([]string(nil), intent.Issues...),
+		ExecutionMode:       intent.ExecutionMode,
+		DiagnosisRequired:   intent.DiagnosisRequired,
+		BaselineRequired:    intent.BaselineRequired,
+		Intent:              strings.ToLower(strings.TrimSpace(params.Intent)),
+		Phase:               params.Phase,
+		ConditionalMutation: intent.ConditionalMutation,
+		RepositoryFacts:     params.Facts,
 		Authority: Authority{
 			Workspace:        authority,
 			ExecutionAllowed: authority == "build" || authority == "fuzz",

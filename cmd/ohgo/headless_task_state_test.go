@@ -100,6 +100,33 @@ func TestHeadlessTurnUsesCanonicalTaskState(t *testing.T) {
 	})
 }
 
+// A headless review that carries a runtime-authored conclusion must persist
+// it through the same ReviewUnresolved transition the TUI uses, so the plain
+// REPL and TUI tasks cannot disagree about why a run stopped.
+func TestHeadlessFinishRecordsRuntimeConclusion(t *testing.T) {
+	root := t.TempDir()
+	host := newHeadlessTaskHost(root, nil, func() workspace.Workspace { return workspace.Build })
+	if !host.begin(workspace.BuildIntentContract("Fix the text matching bug."), nil) {
+		t.Fatal("begin did not create a durable task")
+	}
+	conclusion := agent.RunConclusion{
+		Status:  agent.ConclusionUnresolved,
+		Reason:  agent.ConclusionDiagnosisNotEstablished,
+		Summary: "No reproduced defect was established on a concrete target.",
+	}
+	host.finish(runOutcome{State: runNeedsReview, Reason: "blocked at hypothesis gate", Conclusion: &conclusion}, nil, agent.MutationProvenance{})
+	snap, err := task.NewStore(root).Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !snap.Found || snap.Task.Status != task.StatusNeedsReview {
+		t.Fatalf("task = %+v, want durable NEEDS_REVIEW", snap.Task)
+	}
+	if snap.Task.Conclusion == nil || snap.Task.Conclusion.Reason != agent.ConclusionDiagnosisNotEstablished {
+		t.Fatalf("task conclusion = %+v, want %s", snap.Task.Conclusion, agent.ConclusionDiagnosisNotEstablished)
+	}
+}
+
 // The reported false completion: a request to call tx commit was answered with
 // prose that admitted the commit was not observed. The headless path must
 // record NEEDS_REVIEW, not COMPLETED, and leave the durable task reviewable.

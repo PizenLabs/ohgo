@@ -1027,12 +1027,26 @@ func observationTool(name string) bool {
 	}
 }
 
+// observationCall reports whether one invocation is a pure read-only
+// observation. The dedicated readers are known by name; a general capability
+// may classify the invocation itself through ObservationReporter.
+func observationCall(tool Tool, call ai.ToolCall) bool {
+	if observationTool(call.Name) {
+		return true
+	}
+	if tool == nil {
+		return false
+	}
+	reporter, ok := tool.(ObservationReporter)
+	return ok && reporter.ObservationCall(call.Arguments)
+}
+
 // priorObservation returns the short result already observed for an identical
 // read-only invocation. It is a context-efficiency guard, not authority: the
 // tool is not run again, and the model is told to use the evidence it already
 // has or to change the coordinate.
-func (l *Loop) priorObservation(call ai.ToolCall, turnIndex int) (Result, bool) {
-	if l == nil || !observationTool(call.Name) {
+func (l *Loop) priorObservation(tool Tool, call ai.ToolCall, turnIndex int) (Result, bool) {
+	if l == nil || !observationCall(tool, call) {
 		return Result{}, false
 	}
 	signature := CallSignature(call.Name, call.Arguments)
@@ -1059,16 +1073,18 @@ func (l *Loop) priorObservation(call ai.ToolCall, turnIndex int) (Result, bool) 
 			Text:            replay.String(),
 			IsError:         true,
 			ObservedAbsence: true,
+			Observation:     true,
 			Useless:         true,
 			Reused:          true,
 			Details:         details,
 		}, true
 	}
 	return Result{
-		Text:    replay.String(),
-		Useless: true,
-		Reused:  true,
-		Details: details,
+		Text:        replay.String(),
+		Observation: true,
+		Useless:     true,
+		Reused:      true,
+		Details:     details,
 	}, true
 }
 
@@ -1082,7 +1098,7 @@ func (l *Loop) priorObservation(call ai.ToolCall, turnIndex int) (Result, bool) 
 // A completed absence probe is an observation too: an identical read of a path
 // that does not exist in the same snapshot is answered from the recorded
 // absence instead of spending another call and another context window.
-func (l *Loop) noteObservation(call ai.ToolCall, result Result, turnIndex int) {
+func (l *Loop) noteObservation(tool Tool, call ai.ToolCall, result Result, turnIndex int) {
 	if l == nil || result.Reused {
 		return
 	}
@@ -1096,10 +1112,11 @@ func (l *Loop) noteObservation(call ai.ToolCall, result Result, turnIndex int) {
 	if result.Refused {
 		return
 	}
-	if result.IsError && (!result.ObservedAbsence || !observationTool(call.Name)) {
+	observes := observationCall(tool, call)
+	if result.IsError && (!result.ObservedAbsence || !observes) {
 		return
 	}
-	if !observationTool(call.Name) {
+	if !observes {
 		return
 	}
 	if l.observations == nil {
@@ -3335,10 +3352,11 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		l.markVerification(ctx, edit, outcomes)
 		for _, outcome := range outcomes {
 			live = append(live, ToolResultMessage{
-				ToolCallID: outcome.CallID,
-				ToolName:   outcome.ToolName,
-				Content:    ai.TextBlocks(outcome.Result.Text),
-				IsError:    outcome.Result.IsError,
+				ToolCallID:  outcome.CallID,
+				ToolName:    outcome.ToolName,
+				Content:     ai.TextBlocks(outcome.Result.Text),
+				IsError:     outcome.Result.IsError,
+				Observation: outcome.Result.Observation,
 			})
 			origins = append(origins, ai.ProvenanceToolResult)
 		}
@@ -4290,7 +4308,7 @@ func (l *Loop) dispatch(
 		outcome.Result = sealToolResult(outcome.Result, outcome.ToolName, outcome.Args, l.cfg.SecretPolicy)
 		l.noteEvidence(outcome.Result)
 		l.noteVerificationPlan(byName[call.Name], outcome.Args, outcome.Result)
-		l.noteObservation(call, outcome.Result, turnIndex)
+		l.noteObservation(byName[call.Name], call, outcome.Result, turnIndex)
 		// Execution used the original invocation. The evidence/transcript
 		// copy must not persist a literal credential the model supplied.
 		outcome.Args, _, _, _ = sealToolArguments(outcome.Args, l.cfg.SecretPolicy, outcome.ToolName)
@@ -4639,7 +4657,7 @@ func (l *Loop) noEvidenceInBatch(active map[string]Tool, redundant map[string]bo
 			continue
 		}
 		if _, offered := active[call.Name]; offered {
-			if _, reused := l.priorObservation(call, turnIndex); !reused {
+			if _, reused := l.priorObservation(tool, call, turnIndex); !reused {
 				return false
 			}
 		}
@@ -4871,7 +4889,7 @@ func (l *Loop) execute(
 	// change the coordinate or re-inspect after a change. A same-batch
 	// duplicate is not reused: concurrency semantics and each call's own
 	// result remain intact.
-	if replay, reused := l.priorObservation(call, turnIndex); reused {
+	if replay, reused := l.priorObservation(tool, call, turnIndex); reused {
 		return ToolOutcome{
 			CallID:   call.ID,
 			ToolName: call.Name,
@@ -5182,6 +5200,16 @@ func (l *Loop) execute(
 		if override.Details != nil {
 			result.Details = override.Details
 		}
+	}
+
+	// A pure read-only inspection that actually ran is an observation, not an
+	// action attempt. The flag survives into progress accounting so a polling
+	// sequence of git status/diff commands is bounded as observation instead of
+	// being credited as workspace work because a process finished.
+	if observationCall(tool, call) && !result.IsError && !result.Refused &&
+		result.Exhausted == nil && !result.Mutates && !result.MutationAttempt &&
+		len(result.StagedChanges) == 0 {
+		result.Observation = true
 	}
 
 	return ToolOutcome{

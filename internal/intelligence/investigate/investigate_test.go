@@ -196,6 +196,44 @@ func TestProviderFailureIsExplicit(t *testing.T) {
 	}
 }
 
+// A provider that returns a failed outcome without an error is demoted for
+// the rest of the investigation and the demotion is reported, so a mechanism
+// that keeps returning nothing actionable cannot drive another retry.
+func TestFailedProviderOutcomeIsReportedAndDemoted(t *testing.T) {
+	failing := &fakeProvider{
+		name: planner.ProviderRetrieval, available: true,
+		obs: Observation{Outcome: OutcomeFailed},
+	}
+	structuralProvider := &fakeProvider{
+		name: planner.ProviderStructural, available: true,
+		obs: Observation{State: evidence.Observed, Confidence: 0.7, Coverage: 0.5,
+			Records: []evidence.Record{record(evidence.ProviderStructural, "repository", "architecture", "layered")}},
+	}
+	engine := New(failing, structuralProvider)
+	result, err := engine.Run(context.Background(), Request{
+		Question: "locate auth", Intent: planner.IntentLocate, Budget: Budget{MaxSteps: 3},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := false
+	for _, step := range result.Steps {
+		if step.Provider == planner.ProviderRetrieval {
+			failed = step.Failed && step.State == evidence.Unknown
+		}
+	}
+	if !failed {
+		t.Fatalf("retrieval failure was not explicit: %+v", result.Steps)
+	}
+	joined := strings.Join(result.Issues, "\n")
+	if !strings.Contains(joined, "provider skipped for the rest of this investigation") {
+		t.Fatalf("issues do not report the provider demotion: %s", joined)
+	}
+	if len(structuralProvider.calls) != 1 {
+		t.Fatalf("structural did not run after the failed outcome: %d calls", len(structuralProvider.calls))
+	}
+}
+
 // Once every available provider has run below its confidence target, the
 // result is a partial investigation, not "no provider is available". The
 // provider-exhaustion path must not report an availability error as a routing

@@ -766,7 +766,11 @@ func (h *headlessTaskHost) finish(outcome runOutcome, turns []agent.Turn, mutati
 			VerificationLimitation: strings.TrimSpace(outcome.Reason),
 		})
 	case runNeedsReview:
-		_, err = h.controller.NeedsReview(outcome.Reason)
+		if outcome.Conclusion != nil {
+			_, err = h.controller.ReviewUnresolved(outcome.Reason, *outcome.Conclusion)
+		} else {
+			_, err = h.controller.NeedsReview(outcome.Reason)
+		}
 	case runPaused, runCancelled, runFailedInfrastructure:
 		// Cancellation and infrastructure failure are interruptions, not
 		// failed work. Pause preserves the checkpoint and authority for resume.

@@ -222,6 +222,9 @@ func runOnce(cmd *cobra.Command, text string) error {
 		reasoningFlag: opts.reasoningFlag, effortFlag: opts.effortFlag,
 		workspace: opts.authority().Label(),
 	}
+	if len(history) > 0 {
+		history, _ = loop.CompactHistoryToolResults(history)
+	}
 	reasoningIntent := workspace.BuildIntentContract(text)
 	reasoningRequirement := workspace.AnalyzeRequest(text)
 	reasoningRequest := append(append([]agent.Message(nil), history...), agent.UserMessage{Text: text})

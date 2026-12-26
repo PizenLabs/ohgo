@@ -172,6 +172,12 @@ type Result struct {
 	// the exit sets it; the spawn does not. Completion requires a finished,
 	// successful execution, never merely a started one.
 	Finished bool
+	// Observation marks a successful result from a capability invocation that
+	// was classified as a pure read-only repository inspection (for example a
+	// shell git status or grep). The execution ran, but it cannot change the
+	// workspace, so progress accounting treats it as an observation rather than
+	// an action attempt.
+	Observation bool
 	// Verifies reports that the execution successfully checked the workspace
 	// (tests, build, vet). It is evidence for completion, not authority: a
 	// verification cannot grant a capability or stand in for a mutation.
@@ -366,6 +372,19 @@ type VerificationPlanReporter interface {
 	// VerificationSignature returns a stable identity for one verification
 	// invocation, or false when the arguments cannot be canonicalised.
 	VerificationSignature(args map[string]any) (string, bool)
+}
+
+// ObservationReporter lets a capability declare that one invocation is a pure
+// read-only observation whose exact result may be reused within a run.
+//
+// The dedicated repository readers are known by tool name; a general purpose
+// capability such as the shell can classify one invocation from its arguments.
+// Reuse never grants authority: the loop answers from a result it already
+// admitted, and a workspace change invalidates the recorded snapshot.
+type ObservationReporter interface {
+	// ObservationCall reports whether this invocation only observes the
+	// repository state and can be replayed instead of re-executed.
+	ObservationCall(args map[string]any) bool
 }
 
 // CapabilityReporter lets a tool refine the capability a specific invocation

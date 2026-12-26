@@ -63,6 +63,10 @@ type runOutcome struct {
 	State runState
 	// Reason explains a non-success verdict in evidence terms.
 	Reason string
+	// Conclusion is the runtime-authored terminal semantic outcome when the
+	// projection produced one. The durable headless task records it through
+	// the same ReviewUnresolved transition the TUI uses.
+	Conclusion *agent.RunConclusion
 }
 
 // newOutcome builds a verdict with its fixed exit status.
@@ -408,6 +412,10 @@ func runHeadlessTurnWithTask(ctx context.Context, loop *agent.Loop, root string,
 		projector.Evidence.ObserveJournal(mutations, position)
 	}
 	outcome := projectRun(err, turns, intent, snapshot, resolver, deadlineExpired, review, provenance, mutations, unresolved, unresolvedFacets, verificationLimited)
+	if haveReport && lastReport.Conclusion != nil {
+		conclusion := *lastReport.Conclusion
+		outcome.Conclusion = &conclusion
+	}
 	if taskActive {
 		tasks.finish(outcome, turns, mutations)
 	}

@@ -59,6 +59,10 @@ type ToolResultMessage struct {
 	Content    []ai.ContentBlock
 	// IsError marks a non-throwing failure the model should see as a failure.
 	IsError bool
+	// Observation marks a pure read-only inspection result. Compaction may
+	// deduplicate an identical invocation without erasing mutation or
+	// verification history.
+	Observation bool
 }
 
 // Text joins every text block in the result with newlines.

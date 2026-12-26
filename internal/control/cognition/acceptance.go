@@ -132,6 +132,24 @@ func mutationAcceptance(shape TaskShape, execution ExecutionState) []ProofCriter
 		}
 	}
 	out = append(out, change)
+	if targetlessDefect(shape) {
+		criterion := ProofCriterion{
+			Key:         "hypothesis",
+			Requirement: "a concrete target and reproduced defect are established before the change",
+			Status:      ProofPending,
+		}
+		if execution.Diagnosed {
+			criterion.Status = ProofSatisfied
+			targets := targetLabels(execution.DiagnosisTargets)
+			criterion.Evidence = "defect reproduced with a failing observation"
+			if len(targets) > 0 {
+				criterion.Evidence += " on " + strings.Join(targets, ", ")
+			}
+		} else {
+			criterion.Next = "name a specific file or symbol and reproduce the defect with a failing test or check before editing"
+		}
+		out = append(out, criterion)
+	}
 	for _, path := range shape.Mutation.Paths {
 		criterion := ProofCriterion{
 			Key:         "target_state:" + path,

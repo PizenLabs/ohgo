@@ -374,6 +374,15 @@ because re-appending to a pre-compaction list would resurrect summarised
 context. `Loop.Context()` returns the host-projected conversation (including a
 compaction rewrite) and drops narration, reasoning-only attempts, and withheld
 drafts, so host history and the model context cannot diverge at the boundary.
+Before building the next multi-turn request, the plain REPL, one-shot resume,
+and TUI call `Loop.CompactHistoryToolResults`: oversized tool results from
+earlier turns are replaced with bounded derived summaries (coordinate, size,
+verdict, and a short preview), small results stay exact, and the original
+payload is archived through the recall store when available. This is a
+deliberate compaction rewind, not a per-request projection: the host owns the
+transition, the persisted transcript remains the exact record, and the loop
+does not restore the earlier bytes as a suppressed rewrite. It bounds
+multi-prompt context growth without shrinking the current run's evidence.
 Compaction itself is injected, never constructed in the loop. `agent.CompactWith`
 prefers deterministic trimming and a state-first rebuild from
 `agent.ContextProjection`; the semantic summarizer is the fallback, and `New`
@@ -1115,8 +1124,13 @@ the model said. Two properties keep the loop honest and small:
   not progress toward a change: a search that keeps finding new files still has
   not changed the repository. Pre-action observation — `StageExplore` and
   `StageAct` for a mutation or execution — shares one window,
-  `PreActionObservationAllowance`, derived from the remaining turn grant: at
-  most half of it, never below `PreActionObservationFloor`. `StageVerify` has its
+  `PreActionObservationAllowance`, derived from the turn grant snapshot: at
+  most half of it, never below `PreActionObservationFloor`. The projector
+  evaluates that allowance against the shape snapshot that created it, not
+  against the running remainder it folds for each request; otherwise the
+  shrinking remainder makes the threshold move while observations accrue and
+  closes a tight grant before the model can apply the change. The model-turn
+  budget still owns the final resource stop. `StageVerify` has its
   own constant window (`MaxVerifyObservationTurns`), which restarts whenever a
   new change is observed: it bounds waiting for the check, not iterating on it,
   and it is the sole bound at that boundary. The generic no-progress counter
@@ -1240,6 +1254,24 @@ the model said. Two properties keep the loop honest and small:
   a reused observation, never fresh verification evidence, and the completion
   evaluator still reads the pass at its original position. Any later change
   retires the record, so the check must run again.
+- **A pure read-only shell inspection is an observation, not an action.** The
+  shell classifies a deterministic inspection invocation (repository
+  `git status`/`git diff`/`git log`, `sed` without `-i`, `grep`/`cat`/`ls`, and
+  the `cd`/`pushd`/`popd` directory changes that select them) through the same
+  `ObservationReporter` seam the dedicated readers use. An identical invocation
+  in the same workspace snapshot is answered from the loop's observation cache,
+  a workspace change invalidates it, and the reused replay is recorded as a
+  derived evidence item so the projection summarizes it instead of repeating
+  the payload. A general execution that cannot be proven read-only stays exact
+  in compaction and keeps the conservative verification-debt rule.
+- **A targetless defect repair starts with a Hypothesis Gate.** A mutation
+  objective that states a defect without naming a concrete path, symbol, or
+  package must establish a reproduced failing observation on a specific target
+  before mutation tools are offered; the acceptance ledger names the criterion
+  and the runtime block states the reproduction step. When the bounded
+  observation window is spent without that confirmation, the terminal outcome
+  is `UNRESOLVED · diagnosis_not_established` (with the completed progress and
+  next step) rather than generic `progress_stalled`.
 - **Prose before a mutation is a plan, not a result.** Under a mutation intent,
   a tool-free turn that produced prose while no change was observed and a
   workspace-change capability is still offered is withheld as narration. One
@@ -1452,16 +1484,27 @@ the model said. Two properties keep the loop honest and small:
 - **Observation before an action is proportional to the grant.** A change or an
   execution whose deliverable is an action may spend at most
   `cognition.PreActionObservationAllowance(shape)` projections observing: half
-  the model turns still available, never below
-  `cognition.PreActionObservationFloor`. The explore and act stages share that
+  the model turns available at the shape snapshot, never below
+  `cognition.PreActionObservationFloor`. The projector uses that snapshot
+  allowance rather than recomputing from the running remainder, because the
+  latter shrinks as observations accrue and closes a tight grant at roughly
+  half its turns before the action turn. The explore and act stages share that
   one window because they name different evidence states, not different
   budgets; a per-stage window let one phase silently double the other. The
   window is not a fixed small constant because how much reading a change needs
   is a property of the project — a page, its script and a 38 KB stylesheet are
   several reads before the first edit — and a constant small enough to be
-  aggressive closes a legitimate first pass before the change is applied. The
-  window is still finite: a model that only ever observes reaches
-  `BlockProgressStalled` with the observation budget named as the reason.
+  aggressive closes a legitimate first pass before the change is applied. A
+  pure read-only shell inspection counts as an observation even though it ran a
+  process, and a recognized check result (`verify`/`check`) is an observation of
+  test state rather than a workspace action; only an execution that is the
+  requested action or may have changed the workspace is exempt (an opaque
+  interpreter or build keeps the exemption, and its closure says the change was
+  "not observed" rather than "not performed"). The window is still finite: a model that only ever observes
+  reaches `BlockProgressStalled` with the observation budget named as the
+  reason. Repeated failed/skipped investigation results are diagnostics, not
+  novel evidence, so they cannot reset the semantic stagnation counters; the
+  investigation budget and the mutation/repair budget are separate.
 
 Budgets remain safety bounds, never the reason a run concludes. A weaker model
 may therefore spend more turns reaching the same evidence; the stop follows the

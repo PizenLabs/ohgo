@@ -121,6 +121,45 @@ func TestTrimMessagesDeduplicatesIdenticalObservations(t *testing.T) {
 	}
 }
 
+// A repeated pure-inspection shell invocation is deduplicated like a repeated
+// read so a git status polling loop cannot keep every payload in the compacted
+// context. A non-observation shell command stays exact: the older result is
+// evidence of an earlier state, not a duplicate observation.
+func TestTrimMessagesDeduplicatesOnlyObservationShellInvocations(t *testing.T) {
+	build := func(observation bool) []Message {
+		var messages []Message
+		for i := range 4 {
+			id := fmt.Sprintf("bash-%d", i)
+			messages = append(messages,
+				AssistantMessage{Message: ai.AssistantMessage{Content: []ai.ContentBlock{
+					ai.ToolCall{ID: id, Name: "bash", Arguments: map[string]any{"command": "cd repo && git status --short"}},
+				}}},
+				ToolResultMessage{
+					ToolCallID: id, ToolName: "bash",
+					Content:     ai.TextBlocks("clean working tree\n" + strings.Repeat("x", 400)),
+					Observation: observation,
+				},
+			)
+		}
+		return messages
+	}
+	c := Compaction{Enabled: true, Strategy: StrategySummarize, KeepRecent: 8, KeepRecentToolResults: 2}
+	observed, report := TrimMessages(build(true), c, NewRecallStore())
+	if report.ToolResultsTrimmed != 2 {
+		t.Fatalf("observation shell trimmed = %d, want 2 older duplicates", report.ToolResultsTrimmed)
+	}
+	if strings.Contains(observed[len(observed)-1].(ToolResultMessage).Text(), "trimmed") {
+		t.Fatal("the newest observation shell result was trimmed")
+	}
+	plain, plainReport := TrimMessages(build(false), c, NewRecallStore())
+	if plainReport.ToolResultsTrimmed != 0 {
+		t.Fatalf("non-observation shell trimmed = %d, want 0", plainReport.ToolResultsTrimmed)
+	}
+	if strings.Contains(plain[1].(ToolResultMessage).Text(), "trimmed") {
+		t.Fatal("a non-observation shell result was replaced by a dedup reference")
+	}
+}
+
 // TestBoundToolResultsPreservesHeadAndArchives proves size-based trimming is
 // truthful: the model keeps the head, the omission is stated, and the full
 // payload remains addressable.

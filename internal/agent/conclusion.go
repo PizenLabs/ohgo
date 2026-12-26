@@ -42,6 +42,11 @@ const (
 	// ConclusionProgressStalled means consecutive turns did not change the
 	// workspace, establish a check, or name a new blocker.
 	ConclusionProgressStalled = "progress_stalled"
+	// ConclusionDiagnosisNotEstablished means a defect-repair objective could
+	// not confirm a reproduced defect on a concrete target before the bounded
+	// observation budget was spent. It is the honest terminal outcome of a
+	// failed hypothesis gate, distinct from generic stagnation.
+	ConclusionDiagnosisNotEstablished = "diagnosis_not_established"
 	// ConclusionChangeNotApplied means the run kept attempting a workspace
 	// change but every attempt was refused or failed, so no change exists for a
 	// check to verify. It is distinct from a missing verification: reporting

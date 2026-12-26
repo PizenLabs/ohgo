@@ -1486,7 +1486,12 @@ func (s *EvidenceState) ObserveTurns(shape TaskShape, turns []agent.Turn) (obser
 			fact, changed := s.observe(outcome)
 			if index == last && fact {
 				observed++
-				if changed {
+				// A Useless result established no new information (a skipped or
+				// failed investigation, an empty query, a NOT_RUN check). It is
+				// still recorded for audit and absence claims, but it must not
+				// move the progress frontier or a sequence of failed probes can
+				// defeat the stagnation gate for an entire observation budget.
+				if changed && !outcome.Result.Useless {
 					novel++
 				}
 			}
@@ -1595,8 +1600,11 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 			}
 			s.Seq++
 			s.settlePendingTargets(outcome, path, s.Seq)
-			s.trim()
 		}
+		// Record that this call was answered from the current snapshot so the
+		// projection can replace the repeated payload with its derived summary.
+		s.addReused(outcome)
+		s.trim()
 		return false, false
 	}
 	defer s.trim()
@@ -1694,7 +1702,10 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 	case "graph", "refs", "structure":
 		fact, changed = true, s.addStructural(outcome, details, seq)
 	case "investigate":
-		fact, changed = true, s.addInvestigation(outcome, details, seq)
+		changed = s.addInvestigation(outcome, details, seq)
+		// A failed/skipped/partial investigation that produced no fact is a
+		// diagnostic control observation, not repository evidence.
+		fact = !outcome.Result.Useless
 	case "conclude":
 		fact, changed = true, s.addConclusion(outcome, details, seq)
 	case "write", "edit", "delete":
@@ -2919,19 +2930,68 @@ func (s *EvidenceState) addInvestigation(outcome agent.ToolOutcome, details map[
 		summary += " — " + stop
 	}
 	value := bound(outcome.Result.Text, MaxEvidenceValueBytes)
-	return s.upsert(EvidenceItem{
+	retention := RetentionStructural
+	provenance := ProvenanceObservation
+	complete := status == "sufficient"
+	// A provider-local status of failed/cancelled/partial with no facts is a
+	// diagnostic, not a repository observation. It stays visible for audit and
+	// failure visibility but must not look like new evidence.
+	if outcome.Result.Useless {
+		retention = RetentionDiagnostic
+		provenance = ProvenanceDiagnostic
+		complete = false
+	}
+	changed := s.upsert(EvidenceItem{
 		ID:         id,
 		Status:     StatusDerived,
-		Retention:  RetentionStructural,
-		Provenance: ProvenanceObservation,
+		Retention:  retention,
+		Provenance: provenance,
 		Summary:    bound(summary, MaxEvidenceSummaryBytes),
 		Value:      value,
 		Digest:     digest(value),
-		Complete:   status == "sufficient",
+		Complete:   complete,
 		View:       "investigate",
 		Facets:     investigationFacets(details),
 		Source:     Source{Tool: "investigate", CallID: outcome.CallID},
 		Seq:        seq,
+	})
+	if outcome.Result.Useless {
+		return false
+	}
+	return changed
+}
+
+// addReused records a call answered from an observation already current in the
+// run as a derived item. The projection can then summarize the replay instead
+// of carrying the same payload again; the original observation remains in the
+// evidence ledger and the transcript.
+func (s *EvidenceState) addReused(outcome agent.ToolOutcome) {
+	if s == nil || outcome.CallID == "" {
+		return
+	}
+	target := argString(outcome.Args, "path")
+	if target == "" {
+		target = argString(outcome.Args, "question")
+	}
+	if target == "" {
+		target = argString(outcome.Args, "command")
+	}
+	if target == "" {
+		target = argString(outcome.Args, "pattern")
+	}
+	summary := "reused " + outcome.ToolName + " observation"
+	if target != "" {
+		summary += ": " + bound(target, 160)
+	}
+	s.upsert(EvidenceItem{
+		ID:         "reused:" + outcome.CallID,
+		Status:     StatusDerived,
+		Retention:  RetentionTransient,
+		Provenance: ProvenanceObservation,
+		Summary:    bound(summary, MaxEvidenceSummaryBytes),
+		Digest:     digest(outcome.Result.Text),
+		Source:     Source{Tool: outcome.ToolName, CallID: outcome.CallID},
+		Seq:        s.Seq,
 	})
 }
 

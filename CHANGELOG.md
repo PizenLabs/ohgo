@@ -46,6 +46,37 @@ immutable.
 
 ### Fixed
 
+- The pre-action observation window is fixed from the task shape's grant
+  snapshot instead of being recomputed from the shrinking remaining turns on
+  every projection. A tight grant no longer closes at roughly half its turns
+  while the model is still observing, before it can apply the requested change;
+  the model-turn budget still owns the resource stop.
+- Multi-prompt REPL and TUI sessions no longer replay every earlier raw tool
+  payload. Large historical tool results are replaced at the prompt boundary
+  with a bounded derived summary (coordinate, size, verdict, short preview and
+  recall reference), small results stay exact, and the persisted transcript is
+  unchanged. The loop records the deliberate prefix rewind instead of treating
+  it as a suppressed projection rewrite.
+- A pure read-only shell inspection (`git status`/`git diff`, `sed -n`, `grep`,
+  `cat`, and the directory changes that select them) is classified as an
+  observation: an identical invocation is replayed from the runtime, its reused
+  payload projects as a derived summary instead of being repeated verbatim, and
+  it counts toward the pre-action observation window rather than being credited
+  as an action attempt. A mutation run that polls repository status can no
+  longer spend most of its turn grant with zero edits.
+- The shell autonomy classifier recognizes `cd`/`pushd`/`popd`, read-only
+  `sed`, and non-`-o` `sort` as local commands, so read-only status checks and
+  inspection pipelines no longer inflate the sensitive/high-risk prompt rate.
+- A failed or skipped investigation outcome is recorded as a diagnostic rather
+  than novel repository evidence, and a provider that returns `FAILED` is
+  demoted for the rest of that investigation. Repeated dead investigations now
+  reach the semantic stagnation bound instead of consuming the observation
+  allowance.
+- A defect-repair objective that names no concrete file, symbol, or package
+  must reproduce a failing observation on a specific target before mutation
+  tools are offered (the Hypothesis Gate). When the hypothesis window is spent
+  without a reproduced defect, the terminal outcome is
+  `UNRESOLVED · diagnosis_not_established`, not generic `progress_stalled`.
 - A model that repeats a reused or empty tool observation transitions from
   progress to a bounded no-progress recovery instead of looping until the turn
   cap.

@@ -220,9 +220,13 @@ func (t *livenessTracker) outcomeProgress(shape TaskShape, outcome agent.ToolOut
 		return true
 	}
 	if outcome.Result.Executes && outcome.Result.Finished && stage != StageVerify {
-		return true
-	}
-	if shape.Kind == contract.ObjectiveExecution && outcome.Result.Executes && outcome.Result.Finished {
+		// A pure read-only inspection in a mutation objective is an
+		// observation: novelty decides progress, never the process exit. Any
+		// other finished execution stays conservative progress because the
+		// runtime cannot prove an opaque process left the workspace unchanged.
+		if shape.Kind == contract.ObjectiveMutation && outcome.Result.Observation {
+			return false
+		}
 		return true
 	}
 	return false
@@ -1044,6 +1048,11 @@ func livenessCanOwnStop(suff Sufficiency, execution ExecutionState) bool {
 	if onlyInvestigationConclusionMissing(suff.Missing) {
 		// The conclusion window forces conclude while keeping it available;
 		// liveness must not close the surface first and trap an open verdict.
+		return false
+	}
+	if containsString(suff.Missing, "hypothesis") {
+		// A defect repair blocked at the hypothesis gate owns its terminal
+		// reason (diagnosis_not_established), not a generic liveness loop.
 		return false
 	}
 	switch suff.Kind {

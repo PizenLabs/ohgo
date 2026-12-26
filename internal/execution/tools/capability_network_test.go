@@ -87,10 +87,61 @@ func TestCommandLocalDistinguishesChecksFromOpaquePrograms(t *testing.T) {
 		"find . -exec rm {} ;":              false,
 		"sort -o out.txt in.txt":            false,
 		"git branch -D feature":             false,
+		"cd repo && git status --short":     true,
+		"sed -n '1,20p' internal/a.go":      true,
+		"sed -i 's/a/b/' internal/a.go":     false,
+		"sort in.txt":                       true,
 	}
 	for command, want := range cases {
 		if got := CommandLocal(command); got != want {
 			t.Errorf("CommandLocal(%q) = %v, want %v", command, got, want)
+		}
+	}
+}
+
+// A pure read-only shell inspection is a reusable observation; a build, test,
+// interpreter, write redirect, or command substitution is not.
+func TestCommandObservesInRootClassifiesPureInspection(t *testing.T) {
+	root := t.TempDir()
+	cases := map[string]bool{
+		"git status --short && git diff --stat":            true,
+		"cd src/algo && grep -n '^func Test' algo_test.go": true,
+		"sed -n '1,120p' src/algo/algo.go":                 true,
+		"cat src/algo/algo.go && ls src":                   true,
+		"git log --oneline -15":                            true,
+		"sort src/files.txt":                               true,
+		"go test ./...":                                    false,
+		"python3 - <<'PY'\nprint(1)\nPY":                   false,
+		"echo hi > inside.txt":                             false,
+		"sed -i 's/a/b/' inside.txt":                       false,
+		"grep foo $(pwd)":                                  false,
+		"git push origin main":                             false,
+		"cat src/algo/algo.go | tee out.txt":               false,
+		"sort -o out.txt src/files.txt":                    false,
+	}
+	for command, want := range cases {
+		if got := CommandObservesInRoot(command, root); got != want {
+			t.Errorf("CommandObservesInRoot(%q) = %v, want %v", command, got, want)
+		}
+	}
+}
+
+// The shell's per-call observation reporter matches the classifier and rejects
+// background jobs, which can outlive the call and change state.
+func TestBashObservationCallMatchesReadOnlyInspection(t *testing.T) {
+	tool := NewBashTool(t.TempDir())
+	cases := []struct {
+		args map[string]any
+		want bool
+	}{
+		{map[string]any{"command": "cd src && git status --short && git diff --stat"}, true},
+		{map[string]any{"command": "go test ./..."}, false},
+		{map[string]any{"command": "git status", "background": true}, false},
+		{map[string]any{"command": "python3 -c 'print(1)'"}, false},
+	}
+	for _, tc := range cases {
+		if got := tool.ObservationCall(tc.args); got != tc.want {
+			t.Errorf("ObservationCall(%v) = %v, want %v", tc.args, got, tc.want)
 		}
 	}
 }

@@ -643,7 +643,12 @@ invocation through `OperationForTool` and applies the ordinary
 
 A tool's declared action class is a capability, not a property of the current
 call. A shell can mutate, but `ls` does not; the per-invocation classification
-is what keeps an inspection in FUZZ instead of escalating it to BUILD.
+is what keeps an inspection in FUZZ instead of escalating it to BUILD. The
+shell classifier also treats `cd`/`pushd`/`popd` and read-only `sed`/`sort`
+invocations as local inspection, so read-only status checks do not inflate the
+sensitive/high-risk approval rate; `sed -i`, `sort -o`, interpreters, and
+build/test runners keep their existing classifications and the OS boundary
+still decides what may write.
 
 The loop consults the host hook after semantic grounding, so an action the
 user's request did not authorize cannot use a handoff to reach a stronger

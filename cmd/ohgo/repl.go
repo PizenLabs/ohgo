@@ -504,6 +504,13 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 			}
 		}
 
+		// Prior tool payloads are historical: summarize large observations
+		// before building the next request so multi-prompt sessions do not
+		// replay every earlier read/bash body. Small results stay exact, and
+		// the loop records the rewrite as an expected compaction rewind.
+		if h.loop != nil {
+			history, _ = h.loop.CompactHistoryToolResults(history)
+		}
 		request := append(append([]agent.Message(nil), history...), user)
 
 		if h.newBudget != nil {

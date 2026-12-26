@@ -226,6 +226,26 @@ func (t *BashTool) Capability(args map[string]any) agent.Tier {
 	return commandCapabilityInRoot(command, t.Root)
 }
 
+// ObservationCall implements agent.ObservationReporter.
+//
+// A pure read-only inspection command is an observation: an identical
+// invocation in the same workspace snapshot is replayed from the runtime
+// instead of re-executing. A background job is never an observation because
+// it can outlive the call and change state.
+func (t *BashTool) ObservationCall(args map[string]any) bool {
+	if t == nil {
+		return false
+	}
+	command, err := strArg(args, "command", "")
+	if err != nil || strings.TrimSpace(command) == "" {
+		return false
+	}
+	if background, err := boolArg(args, "background", false); err != nil || background {
+		return false
+	}
+	return CommandObservesInRoot(command, t.Root)
+}
+
 // mergeEnv overrides existing environment keys instead of appending duplicate
 // entries. POSIX lookups such as shell PATH resolution read the first matching
 // entry; appending a new PATH/PYTHONPATH leaves the inherited value active.

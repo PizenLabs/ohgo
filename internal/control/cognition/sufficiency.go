@@ -128,12 +128,16 @@ const PreActionObservationFloor = 24
 // PreActionObservationAllowance returns how many projections may be spent
 // observing before the requested change or execution is applied.
 //
-// The window is derived from the enclosing grant: at most half of the model
-// turns still available may be spent at a boundary whose deliverable is an
-// action. That keeps the bound finite and proportional, so a long first pass
-// over a real project is not cut short by a constant unrelated to its size,
-// while the observation phase can never consume the whole grant. A grant too
-// tight to hold the floor is its own bound.
+// The window is derived from the enclosing grant snapshot: at most half of the
+// model turns available when the shape was built may be spent at a boundary
+// whose deliverable is an action. That keeps the bound finite and proportional,
+// so a long first pass over a real project is not cut short by a constant
+// unrelated to its size, while the observation phase can never consume the
+// whole grant. A grant too tight to hold the floor is its own bound. Callers
+// evaluate it against the shape's grant snapshot, not against a locally folded
+// running remainder: recomputing from the shrinking remainder while
+// observations accrue makes the threshold move with the run and closes a tight
+// grant before the action turn.
 //
 // Only a turn that did nothing but observe spends the window. A turn that ran a
 // command is an action attempt: the runtime cannot tell whether an opaque
@@ -298,6 +302,10 @@ type ExecutionState struct {
 	VerifiedAfterExecution bool
 	// Executed reports a successful terminal process.
 	Executed bool
+	// ActionExecuted reports a finished process that was not a pure read-only
+	// observation, so the summary describes a possibly mutating command rather
+	// than repository inspection.
+	ActionExecuted bool
 	// RuntimeObserved reports a live project runtime: a service reached
 	// readiness, at least one check passed against it while it was alive, and
 	// it did not exit. It is the observation a runtime execution objective
@@ -453,8 +461,12 @@ func SummarizeExecution(turns []agent.Turn) ExecutionState {
 			if outcome.Result.Executes && outcome.Result.Finished {
 				state.Executed = true
 				state.LastExecution = position
-				if state.FirstMutation < 0 && !outcome.ReadOnly() {
-					state.FirstMutation = position
+				check := outcome.Result.Verifies || outcome.Result.Diagnosis != nil
+				if !outcome.Result.Observation && !check {
+					state.ActionExecuted = true
+					if state.FirstMutation < 0 && !outcome.ReadOnly() {
+						state.FirstMutation = position
+					}
 				}
 			}
 			if outcome.Result.Runtime != nil {
@@ -604,11 +616,15 @@ func ExecutionFromEvidence(state *EvidenceState) ExecutionState {
 		}
 		if item.Executed {
 			out.Executed = true
+			// The durable schema does not distinguish a read-only inspection
+			// from an opaque command; keep the conservative action summary.
+			out.ActionExecuted = true
 			out.LastExecution = maxInt(out.LastExecution, item.Seq)
 		}
 		if item.Runtime {
 			out.RuntimeObserved = true
 			out.Executed = true
+			out.ActionExecuted = true
 			out.LastExecution = maxInt(out.LastExecution, item.Seq)
 		}
 		if strings.HasPrefix(item.ID, "background:") {
@@ -681,6 +697,17 @@ func requiresPerformance(shape TaskShape) bool {
 		}
 	}
 	return false
+}
+
+// targetlessDefect reports an investigate-then-repair mutation objective that
+// names no concrete path or target to change. Such a request must establish a
+// hypothesis (a reproduced failure on a specific file or symbol) before
+// editing. A direct repair that names its target, or a browser defect bounded
+// by reference/candidate arbitration, keeps its existing evidence gate.
+func targetlessDefect(shape TaskShape) bool {
+	return shape.Kind == contract.ObjectiveMutation && shape.DiagnosisRequired &&
+		shape.Investigation && !shape.ConditionalMutation && !shape.Phase &&
+		len(shape.Mutation.Paths) == 0 && len(shape.Mutation.Targets) == 0
 }
 
 func requiredObservation(shape TaskShape) contract.Observation {
@@ -1264,6 +1291,21 @@ func evaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 			}
 			result.Stage = StageComplete
 			result.Reasons = append(result.Reasons, "the requested change and its verification are observed")
+			return result
+		}
+		if targetlessDefect(shape) && !execution.Diagnosed {
+			// The Hypothesis Gate: a defect repair that names no concrete
+			// file, symbol, or package has no target to change. Entering the
+			// repair loop from a survey alone lets a model edit a guess; an
+			// observed failing check on a specific target is the minimum
+			// reproduced basis. The bounded observation window still decides
+			// when the search cannot establish one.
+			result.State = Insufficient
+			result.Stage = StageExplore
+			result.Missing = append(result.Missing, "hypothesis")
+			result.Next = append(result.Next, "reproduce the stated defect on a specific file or symbol with a failing test or check before editing")
+			result.Reasons = append(result.Reasons,
+				"the request states a defect without naming a concrete target; a confirmed hypothesis and failing observation are required before changing the repository")
 			return result
 		}
 		if reference := contract.ReferenceImage(shape.Objective); reference != "" &&

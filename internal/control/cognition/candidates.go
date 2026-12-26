@@ -295,6 +295,17 @@ func candidateExclusion(shape TaskShape, execution ExecutionState, tool agent.To
 				" behavior; choose a static target that currently lacks it (the target list names elements that already move), observe it with a failing check, then change the repository", true
 		}
 	}
+	if targetlessDefect(shape) && containsString(suff.Missing, "hypothesis") &&
+		(agent.HasActionClass(tool, agent.ActionDelegate) ||
+			(agent.HasActionClass(tool, agent.ActionMutate) &&
+				!agent.HasActionClass(tool, agent.ActionExecute) &&
+				!agent.HasActionClass(tool, agent.ActionObserve))) {
+		// A pure mutation capability is withheld until the hypothesis is
+		// reproduced. The shell stays available because a failing test or
+		// probe is executed through it; the runtime still authorizes every
+		// mutating invocation.
+		return "the request states a defect without a confirmed target; reproduce the defect on a specific file or symbol before editing", true
+	}
 	if suff.Stage == StageBlocked && (suff.Kind == BlockCandidateAmbiguity || suff.Kind == BlockNoDefectReproduced) {
 		return "candidate evidence is terminal; report the ambiguity or the absent defect and require review", true
 	}

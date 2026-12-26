@@ -6932,6 +6932,9 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	defer p.loop.SetEvidenceGap(nil)
 	defer p.loop.SetAnswerFinalizer(nil)
 
+	if len(history) > 0 {
+		history, _ = p.loop.CompactHistoryToolResults(history)
+	}
 	request := append(append([]agent.Message(nil), history...), user)
 
 	// Reasoning is selected from the work, not the role. The policy is
