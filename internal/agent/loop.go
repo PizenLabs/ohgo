@@ -922,7 +922,7 @@ func (l *Loop) markVerification(ctx context.Context, edit *runEdit, outcomes []T
 		return
 	}
 	for _, outcome := range outcomes[lastCheck+1:] {
-		if outcome.Result.Executes && !outcome.ReadOnly() {
+		if outcome.Result.Executes && !outcome.ReadOnly() && !outcome.Result.Observation {
 			// A process ran after the check in the same batch. The capture
 			// cannot tell what it changed, so it cannot stand for the verified
 			// state.

@@ -329,6 +329,43 @@ func TestCompleteFileReviewSupportsConceptAbsence(t *testing.T) {
 	}
 }
 
+// A presentation asset absent from the read set does not make the source
+// inventory incomplete for architecture/test absence.
+func TestCompleteFileReviewIgnoresUnreadPresentationAsset(t *testing.T) {
+	ls := ToolOutcome{
+		ToolName: "ls",
+		Args:     map[string]any{"path": ".", "depth": 2},
+		Result: Result{
+			Text: "index.html\nstyle.css\nscript.js\n",
+			Details: map[string]any{
+				"path": ".", "depth": 2, "truncated": false, "ignored": 0, "excluded": 0,
+				"paths": []string{"index.html", "style.css", "script.js"},
+			},
+		},
+	}
+	turns := []Turn{{Results: []ToolOutcome{
+		ls,
+		claimRead("index.html", "<main></main>", 3),
+		claimRead("script.js", "const notes = [];", 1),
+	}}}
+	if verdict := claimVerdict(turns, "There is no backend and no tests in this repository."); !verdict.Complete() {
+		t.Fatalf("unread presentation asset blocked complete source review: %s", verdict.Reason)
+	}
+}
+
+// Sentence boundaries and relative "other" scopes are not repository absence
+// claims. "no reason. Per the docs" must not become "no docs".
+func TestNegativePatternDoesNotCrossSentenceOrRelativeScope(t *testing.T) {
+	for _, answer := range []string{
+		"Formats Tool, or just Tool when there's no reason. Per the docs it is used by tooling.",
+		"The repository has docs/ARCHITECTURE.md. No other docs, no .gitignore.",
+	} {
+		if claims := negativeClaims(answer); len(claims) != 0 {
+			t.Fatalf("%q produced negative claims: %+v", answer, claims)
+		}
+	}
+}
+
 // A test-file absence is supported by a complete source review that found no
 // test path, and refuted when the inventory contains one.
 func TestCompleteFileReviewSupportsTestAbsenceOnlyWithoutTests(t *testing.T) {

@@ -29,7 +29,7 @@ var (
 	negativeThereIsPattern = regexp.MustCompile(
 		`(?i)\bthere\s+(?:is|are)\s+no\s+([a-z0-9][a-z0-9 _./-]{0,40})`)
 	negativeNoPattern = regexp.MustCompile(
-		`(?i)\bno\s+((?:[a-z0-9_.+#-]+\s+){0,3}?(?:README(?:\.md)?|documentation|docs|tests?|config(?:uration)?|source\s+files?|files?))\b`)
+		`(?i)\bno\s+((?:[a-z0-9_+#-]+\s+){0,3}?(?:README(?:\.md)?|documentation|docs|tests?|config(?:uration)?|source\s+files?|files?))\b`)
 	negativeExistPattern = regexp.MustCompile(
 		`(?i)\b([a-z0-9][a-z0-9_./-]{1,60})\s+(?:does\s+not|doesn't|do\s+not|don't)\s+(?:exist|contain|include)\b`)
 	negativeAbsentPattern = regexp.MustCompile(
@@ -659,8 +659,11 @@ func negativeClaims(answer string) []negativeClaim {
 	var out []negativeClaim
 	add := func(value string, global bool, start, end int) {
 		value = cleanClaimSubject(value)
+		lower := strings.ToLower(value)
 		if value == "" || claimSubjectIsEvidenceGap(value) || claimSubjectIsAdjectival(value) ||
-			claimSubjectIsAnaphoric(value) {
+			claimSubjectIsAnaphoric(value) ||
+			strings.HasPrefix(lower, "other ") || strings.HasPrefix(lower, "additional ") ||
+			strings.HasPrefix(lower, "further ") {
 			return
 		}
 		for _, existing := range out {
@@ -1420,6 +1423,9 @@ func claimSubjectKey(value string) string {
 // cleanClaimSubject trims a captured negative subject to the thing named,
 // without swallowing a qualifier into the claim.
 func cleanClaimSubject(value string) string {
+	if cut := strings.Index(value, ". "); cut > 0 {
+		value = value[:cut]
+	}
 	value = strings.TrimSpace(strings.ToLower(value))
 	value = strings.TrimPrefix(value, "known ")
 	value = strings.Trim(value, " .,;:!?")
@@ -2311,7 +2317,8 @@ func completeFileReview(coverage groundingCoverage) bool {
 	files := 0
 	for _, path := range coverage.observedPaths {
 		cleaned := normalizeSourcePath(path)
-		if cleaned == "" || strings.HasSuffix(strings.TrimSpace(path), "/") || IsBuildArtifactPath(cleaned) {
+		if cleaned == "" || strings.HasSuffix(strings.TrimSpace(path), "/") ||
+			IsBuildArtifactPath(cleaned) || nonCodeReviewAsset(cleaned) {
 			continue
 		}
 		files++
@@ -2327,6 +2334,19 @@ func completeFileReview(coverage groundingCoverage) bool {
 		}
 	}
 	return files > 0
+}
+
+// nonCodeReviewAsset reports a presentation or media asset whose content
+// cannot carry a server/backend/test implementation. Missing such a read does
+// not make the source inventory incomplete for concept absence.
+func nonCodeReviewAsset(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".css", ".scss", ".sass", ".less", ".svg", ".png", ".jpg", ".jpeg",
+		".gif", ".webp", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".eot",
+		".mp4", ".webm", ".mp3", ".wav", ".pdf":
+		return true
+	}
+	return false
 }
 
 // structureProvesNoTestFiles reports a complete, unscoped structure tests

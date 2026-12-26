@@ -24,7 +24,7 @@ import (
 // subcommand and a markup attribute, and the page-subject form is handled by
 // runtimePagePattern.
 var runtimeRenderingPattern = regexp.MustCompile(
-	`(?i)\b(?:renders?|rendered|rendering|serves?|served|responding|responds|` +
+	`(?i)\b(?:renders?|rendered|serves?|served|responding|responds|` +
 		`loads?|loaded|displayed\s+as|displays\s+as)\b`)
 
 // testPassClaimPattern names an asserted test outcome. It needs a test-class

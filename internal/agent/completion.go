@@ -517,7 +517,8 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 					evidence.firstMutation = position
 				}
 			} else if mutationIntent && outcome.Result.Executes && !outcome.ReadOnly() &&
-				!outcome.Result.Verifies && txOutcome == "" && len(outcome.Result.StagedChanges) == 0 {
+				!outcome.Result.Observation && !outcome.Result.Verifies &&
+				txOutcome == "" && len(outcome.Result.StagedChanges) == 0 {
 				// Without a captured journal the runtime cannot prove this
 				// process did not change the repository, so a mutation
 				// objective must verify after it. A read-only authorization is

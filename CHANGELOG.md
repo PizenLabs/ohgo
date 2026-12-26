@@ -56,9 +56,14 @@ immutable.
   `NOT_RUN` while a build check is available.
 - Intent grounding no longer treats entity mentions in contrasts/examples or
   unused-declaration reports as invented code, and a complete recursive root
-  inventory whose every file was read can support broad concept/test absence.
+  inventory whose source files were read can support broad concept/test absence.
   Mutation answers are judged by target and verification evidence instead of
   the informational negative-claim audit.
+- Verification-claim review no longer reads the noun "rendering" in a
+  documentation summary as a browser observation claim. Read-only shell
+  observations after a successful check no longer reopen mutation debt, and
+  negative-claim extraction no longer crosses a sentence boundary or treats
+  relative "other"/"additional" scopes as repository-wide absences.
 - The live benchmark harness exposes the same structured `check`, `verify`,
   `structure`, `conclude`, and `prepare_answer` capabilities as the CLI, so a
   model following the runtime prompt is not asked to call an absent tool.
