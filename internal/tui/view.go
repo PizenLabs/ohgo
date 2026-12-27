@@ -73,6 +73,10 @@ type Palette struct {
 	// Mention renders a valid "@path" reference in the composer, so a file
 	// the prompt will actually attach stands out from surrounding prose.
 	Mention lipgloss.Style
+	// URL renders http(s) links in the composer and submitted user prompts.
+	// It is display-only: the input buffer, history, and model payload keep
+	// the raw URL text untouched.
+	URL lipgloss.Style
 	// Ghost renders the inline history completion after the cursor. It is
 	// deliberately dimmer than muted text: a suggestion is never content and
 	// must recede the moment the user keeps typing.
@@ -171,6 +175,7 @@ func DarkPalette() *Palette {
 			Queued:       fg(t.TextMuted).Italic(true),
 			Chip:         fg(t.Active).Bold(true),
 			Mention:      fg(t.Brand).Bold(true),
+			URL:          fg(t.URL),
 			Ghost:        fg(t.BrandMute),
 			ShellPrompt:  fg(t.Brand).Bold(true),
 			ShellCommand: fg(t.TextPrimary),
@@ -235,6 +240,7 @@ func LightPalette() *Palette {
 			Queued:       fg(t.TextMuted).Italic(true),
 			Chip:         fg(t.Active).Bold(true),
 			Mention:      fg(t.Brand).Bold(true),
+			URL:          fg(t.URL),
 			Ghost:        fg(t.BrandMute),
 			ShellPrompt:  fg(t.Brand).Bold(true),
 			ShellCommand: fg(t.TextPrimary),
@@ -1854,6 +1860,9 @@ func renderComposer(state State, pal *Palette, layout Layout) string {
 	shown, start := composerWindow(rows, cursorRow, state.ComposerScroll, maxComposerRows)
 	ghost := state.suggestionTail()
 	width := composerTextWidthFor(state, layout)
+	// URL highlighting spans the full row list so a link wrapped above the
+	// visible window continues to be styled on its visible rows.
+	rowURLs := urlSpansForRows(rows, width)
 
 	var sb strings.Builder
 	sb.WriteString(rule)
@@ -1870,10 +1879,15 @@ func renderComposer(state State, pal *Palette, layout Layout) string {
 		if isCursorRow {
 			rowCursor = cursorRune
 		}
-		// "@" references are highlighted first, on the plain row, so the
-		// scanner never has to step over another style's escapes; collapsed
-		// paste pills are then styled in place. Each styling step remaps the
-		// cursor for the escape runes it adds.
+		// URLs, "@" references, and collapsed paste pills are highlighted in
+		// that order on the plain row so the scanners never have to step over
+		// another style's escapes. Each styling step remaps the cursor for the
+		// escape runes it adds.
+		var spans []urlSpan
+		if idx := start + i; idx >= 0 && idx < len(rowURLs) {
+			spans = rowURLs[idx]
+		}
+		text, rowCursor = highlightURLRow(pal.URL, nil, text, rowCursor, spans)
 		text, rowCursor = highlightMentions(pal.Mention, text, rowCursor)
 		text, rowCursor = renderPasteChips(state.Pastes, pal.Chip, text, rowCursor)
 		if isCursorRow {
@@ -3630,8 +3644,10 @@ func userPromptLines(text, user string, pal *Palette, layout Layout) []string {
 
 	lines := wrapPlainWidth(text, bodyWidth)
 	out := make([]string, 0, len(lines))
+	scanner := urlRowScanner{}
 	for i, line := range lines {
-		styled := pal.Assistant.Render(line)
+		spans := scanner.scan(line, bodyWidth)
+		styled, _ := highlightURLRow(pal.URL, &pal.Assistant, line, -1, spans)
 		switch {
 		case i == 0 && prefixWidth > 0:
 			out = append(out, prefixStyled+styled)

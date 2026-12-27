@@ -1097,6 +1097,7 @@ func liveComposerLines(s State, pal *Palette, layout Layout) []string {
 	shown, start := composerWindow(rows, cursorRow, s.ComposerScroll, maxComposerRows)
 	ghost := s.suggestionTail()
 	width := liveComposerWidth(s, layout)
+	rowURLs := urlSpansForRows(rows, width)
 
 	var out []string
 	// The telemetry row appears only while a turn runs. Idle frames add no
@@ -1117,6 +1118,11 @@ func liveComposerLines(s State, pal *Palette, layout Layout) []string {
 		if isCursorRow {
 			rowCursor = cursorRune
 		}
+		var spans []urlSpan
+		if idx := start + i; idx >= 0 && idx < len(rowURLs) {
+			spans = rowURLs[idx]
+		}
+		text, rowCursor = highlightURLRow(pal.URL, nil, text, rowCursor, spans)
 		text, rowCursor = highlightMentions(pal.Mention, text, rowCursor)
 		text, rowCursor = renderPasteChips(s.Pastes, pal.Chip, text, rowCursor)
 		if isCursorRow {
