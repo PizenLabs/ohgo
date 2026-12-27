@@ -11,6 +11,7 @@
 package cognition
 
 import (
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -1042,7 +1043,7 @@ func externalRequirement(objective string, intent contract.IntentContract) Exter
 		// the command is execution evidence, not a web-research gap.
 		return ExternalRequirement{Required: false, Reason: "the request is a command line; URLs and paths are arguments"}
 	}
-	if hasURL(objective) && !inputArtifactURLs(objective) {
+	if hasExternalURL(objective) && !inputArtifactURLs(objective) {
 		return ExternalRequirement{Required: true, Reason: "the request names a URL"}
 	}
 	normalized := " " + normalizeWords(objective) + " "
@@ -1756,8 +1757,27 @@ func appendOperation(values []contract.ChangeOp, value contract.ChangeOp) []cont
 	return append(values, value)
 }
 
-// hasURL reports whether text contains an http or https URL.
-func hasURL(text string) bool {
-	lower := strings.ToLower(text)
-	return strings.Contains(lower, "http://") || strings.Contains(lower, "https://")
+// httpURLPattern finds URL tokens in an objective for host classification.
+var httpURLPattern = regexp.MustCompile(`(?i)https?://[^\s<>"'` + "`" + `)]+`)
+
+// hasExternalURL reports whether text contains an http or https URL whose
+// host is not loopback. A local address (127.0.0.1, localhost, [::1], 0.0.0.0)
+// names a runtime the workspace owns, so it is execution evidence, not
+// knowledge from outside the workspace. Treating it as external withdrew the
+// local tools and forced a web fetch before a page could even be built.
+func hasExternalURL(text string) bool {
+	for _, raw := range httpURLPattern.FindAllString(text, -1) {
+		raw = strings.TrimRight(raw, ".,;:!?")
+		parsed, err := url.Parse(raw)
+		if err != nil {
+			return true
+		}
+		host := strings.ToLower(parsed.Hostname())
+		switch host {
+		case "localhost", "127.0.0.1", "::1", "0.0.0.0":
+			continue
+		}
+		return true
+	}
+	return false
 }

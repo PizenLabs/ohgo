@@ -163,6 +163,11 @@ func TestGateDeniesInvalidEditBeforeApproval(t *testing.T) {
 	if !strings.Contains(decision.Reason, "appears 2 times") {
 		t.Fatalf("reason = %q, want the ambiguous-anchor detail", decision.Reason)
 	}
+	for _, want := range []string{"1\t.contact__actions {", "4\t.contact__actions {"} {
+		if !strings.Contains(decision.Reason, want) {
+			t.Fatalf("reason = %q, want numbered occurrence %q", decision.Reason, want)
+		}
+	}
 	if asked != 0 {
 		t.Fatalf("an invalid edit reached the approval prompt %d time(s)", asked)
 	}

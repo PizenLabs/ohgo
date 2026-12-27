@@ -72,6 +72,114 @@ func TestBrowserInteractionProgressClassifiesOutcomes(t *testing.T) {
 	}
 }
 
+// Stateful source mutation adds a projection requirement that only an
+// interaction-modality assertion can satisfy. A browser open (page modality)
+// satisfies generic verification but must not close the action surface before
+// the click/assert transition is observed.
+func TestStatefulUISourceKeepsProjectionOpenForInteraction(t *testing.T) {
+	shape := bareFileShape()
+	state := NewEvidenceState()
+	mutation := agent.Turn{Results: []agent.ToolOutcome{{
+		CallID: "write-1", ToolName: "write",
+		Args: map[string]any{"path": "changelog.json"},
+		Result: agent.Result{
+			Text: "wrote", Mutates: true, AffectedPaths: []string{"changelog.json"},
+			Details: map[string]any{
+				"path": "changelog.json",
+				"diff": "@@ -0,0 +1,1 @@\n+button.addEventListener('click', () => { document.body.classList.toggle('active'); });\n",
+			},
+		},
+	}}}
+	state.ObserveTurns(shape, []agent.Turn{
+		readTurn("read-1", "changelog.json", "{}"),
+		mutation,
+	})
+	execution := ExecutionFromEvidence(state)
+	if !missingRequirement(state, execution, "interaction_verification") {
+		t.Fatal("a mutation adding a click handler did not require an interaction assertion")
+	}
+
+	pageOpen := agent.Turn{Results: []agent.ToolOutcome{{
+		CallID: "open-1", ToolName: "browser_live",
+		Args: map[string]any{"operation": "open", "url": "http://127.0.0.1:8080/"},
+		Result: agent.Result{
+			Text:     "title: Portfolio",
+			Verifies: true,
+			Details:  map[string]any{"operation": "open", "url": "http://127.0.0.1:8080/"},
+			Verification: &agent.VerificationEvidence{
+				Command: "browser_live open", Check: contract.CheckAny, Class: agent.VerificationBehavioral,
+				Target: agent.TargetIdentity{Kind: "browser", Primary: "http://127.0.0.1:8080/", Modality: "page"},
+			},
+		},
+	}}}
+	state.ObserveTurns(shape, []agent.Turn{pageOpen})
+	execution = ExecutionFromEvidence(state)
+	if !missingRequirement(state, execution, "interaction_verification") {
+		t.Fatal("a page-open observation closed the interaction requirement")
+	}
+
+	interactionAssert := agent.Turn{Results: []agent.ToolOutcome{{
+		CallID: "assert-1", ToolName: "browser_live",
+		Args: map[string]any{"operation": "assert", "selector": "#filter-all", "kind": "attr_equals", "expected": "all"},
+		Result: agent.Result{
+			Text:     "ASSERT PASS attr_equals #filter-all: observed \"all\" matches expectation \"all\"",
+			Verifies: true,
+			Details:  map[string]any{"operation": "assert", "selector": "#filter-all", "kind": "attr_equals", "expected": "all", "verdict": "PASS"},
+			Verification: &agent.VerificationEvidence{
+				Command: "browser_live assert", Check: contract.CheckAny, Class: agent.VerificationBehavioral,
+				Target: agent.TargetIdentity{Kind: "browser", Primary: "#filter-all", Modality: "interaction"},
+			},
+		},
+	}}}
+	state.ObserveTurns(shape, []agent.Turn{interactionAssert})
+	execution = ExecutionFromEvidence(state)
+	if missingRequirement(state, execution, "interaction_verification") {
+		t.Fatalf("an interaction assertion did not satisfy the interaction requirement: %+v", execution.Verifications)
+	}
+}
+
+// A passed browser assertion is a check after the change, exactly like a
+// verify plan. The sufficiency evaluator credits it from the raw turns, but
+// the projector reads ExecutionFromEvidence, which only sees verification
+// items persisted in EvidenceState. Without recording the item, a run that
+// proved the state transition still stalled at "missing: verification".
+func TestBrowserAssertionIsPersistedAsVerificationEvidence(t *testing.T) {
+	shape := bareFileShape()
+	state := NewEvidenceState()
+	state.ObserveTurns(shape, []agent.Turn{
+		readTurn("read-1", "changelog.json", "{}"),
+		mutationTurn("edit-1", "changelog.json"),
+		{Results: []agent.ToolOutcome{{
+			CallID:   "assert-1",
+			ToolName: "browser_live",
+			Args:     map[string]any{"operation": "assert", "selector": "#projects", "kind": "attr_equals", "expected": "all"},
+			Result: agent.Result{
+				Text:     "ASSERT PASS attr_equals #projects: observed \"all\" matches expectation \"all\"",
+				Verifies: true,
+				Details: map[string]any{
+					"operation": "assert", "selector": "#projects", "kind": "attr_equals",
+					"expected": "all", "verdict": "PASS",
+				},
+				Verification: &agent.VerificationEvidence{
+					Command: "browser_live assert",
+					Check:   contract.CheckAny,
+					Class:   agent.VerificationBehavioral,
+					Target: agent.TargetIdentity{
+						Kind: "browser", Primary: "#projects", Modality: "interaction",
+					},
+				},
+			},
+		}}},
+	})
+	execution := ExecutionFromEvidence(state)
+	if len(execution.Verifications) == 0 || !execution.VerifiedAfterMutation {
+		t.Fatalf("browser assertion was not recorded as verification after the change: %+v", execution)
+	}
+	if missingRequirement(state, execution, "verification") {
+		t.Fatalf("the verification requirement stayed missing after a browser assertion: %+v", execution)
+	}
+}
+
 // A geometry check after the change is not an interaction observation. The
 // sufficiency frontier must keep asking for the state transition instead of
 // closing the verification stage on layout evidence.

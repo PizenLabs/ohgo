@@ -287,3 +287,19 @@ func TestReferenceOnlyURLStillRequiresExternalKnowledge(t *testing.T) {
 		t.Fatalf("external = %+v, want a reference-only URL to remain an external requirement", shape.External)
 	}
 }
+
+// A loopback URL names a server the workspace itself owns. Requiring external
+// knowledge for it withdrew local tools and forced mcp/web discovery before a
+// page could be built or its local interaction asserted.
+func TestLoopbackURLIsLocalExecutionNotExternalKnowledge(t *testing.T) {
+	for _, text := range []string{
+		"create index.html and verify http://127.0.0.1:8225/index.html with browser_live",
+		"build the page and open http://localhost:3000/index.html",
+		"serve the site at http://[::1]:8080/ and verify it",
+	} {
+		shape := BuildShape(workspace.BuildIntentContract(text), ShapeParams{Authority: "build"})
+		if shape.External.Required {
+			t.Errorf("BuildShape(%q).External = %+v, want local loopback URL not external", text, shape.External)
+		}
+	}
+}

@@ -246,16 +246,15 @@ func (t *VerifyTool) ReadOnlyExecution(args map[string]any) bool {
 	return len(verifyCheckCommands(args)) == 0
 }
 
-// VerificationSignature identifies one plan by its canonical arguments. Two
-// calls with byte-identical plans observe the same targets and assertions, so
-// repaying the lifecycle after a pass at the same workspace state adds no
-// evidence. The runtime owns the state guard; this identity only says the
-// invocation is the same.
+// VerificationSignature identifies one plan's semantic arguments. Two calls
+// that assert the same propositions with a different check label or a
+// restarted service port are the same plan; the loop binds this identity to a
+// content hash so an unchanged workspace replays the recorded pass.
 func (t *VerifyTool) VerificationSignature(args map[string]any) (string, bool) {
 	if t == nil {
 		return "", false
 	}
-	signature := agent.CallSignature(t.Name(), args)
+	signature := agent.CallSignature(t.Name(), normalizeVerifyReplayArgs(args))
 	if _, txID := t.workspace(); txID != "" {
 		signature += "|tx:" + txID
 	}

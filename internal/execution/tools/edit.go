@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -105,7 +106,7 @@ func (t *EditTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		// The preview and the execution must give the same correction. A
 		// generic "not found" hid whether the anchor was missing or ambiguous,
 		// which is exactly the feedback a model needs to fix it.
-		return agent.ErrorResult("%v", editMatchError(raw, found))
+		return agent.ErrorResult("%v", editMatchError(raw, original, found))
 	}
 
 	match := found.Matched
@@ -173,20 +174,108 @@ func (t *EditTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 // editMatchError explains why an edit's old_string did not locate one span.
 // The ambiguity case is deliberately distinct from absence: a model that sees
 // "appears N times" can add context, while "not found" plus the closest line
-// tells it the anchor is stale.
-func editMatchError(raw string, found edit.Outcome) error {
+// tells it the anchor is stale. Both carry a line-numbered snippet of the
+// actual target, because the line number alone forces another whole-file read
+// before the model can re-anchor.
+func editMatchError(raw, original string, found edit.Outcome) error {
 	switch {
 	case found.Occurrences > 1:
-		return fmt.Errorf("old_string appears %d times in %q; include more context to make it unique",
+		message := fmt.Sprintf("old_string appears %d times in %q; include more context to make it unique",
 			found.Occurrences, raw)
+		if snippet := occurrenceSnippet(original, found.OccurrenceLines); snippet != "" {
+			message += "\n" + snippet
+		}
+		return errors.New(message)
 	case found.Closest != nil:
-		return fmt.Errorf(
-			"old_string not found in %q; closest match was line %d (confidence %.2f): %q",
-			raw, found.Closest.StartLine, found.Closest.Confidence,
-			firstLine(found.Closest.ActualText))
+		line := found.Closest.StartLine
+		span := strings.Count(found.Closest.ActualText, "\n") + 1
+		message := fmt.Sprintf(
+			"old_string not found in %q; closest match was line %d (confidence %.2f)",
+			raw, line, found.Closest.Confidence)
+		if snippet := editLineSnippet(original, line-2, line+span+1); snippet != "" {
+			message += ":\n" + snippet
+		} else {
+			message += fmt.Sprintf(": %q", firstLine(found.Closest.ActualText))
+		}
+		return errors.New(message)
 	default:
 		return fmt.Errorf("old_string not found in %q", raw)
 	}
+}
+
+// editSnippetLines caps how much of a long file one error render includes.
+const (
+	editSnippetMaxLines = 7
+	editSnippetMaxWidth = 200
+)
+
+// editLineSnippet renders a bounded line-numbered range of content. It scans
+// only until the requested range ends, so a miss near the top of a large file
+// does not split the whole file into strings.
+func editLineSnippet(content string, firstLine, lastLine int) string {
+	if firstLine < 1 {
+		firstLine = 1
+	}
+	if lastLine < firstLine {
+		lastLine = firstLine
+	}
+	if lastLine-firstLine >= editSnippetMaxLines {
+		lastLine = firstLine + editSnippetMaxLines - 1
+	}
+	var sb strings.Builder
+	lineNo := 1
+	pos := 0
+	for pos <= len(content) {
+		end := strings.IndexByte(content[pos:], '\n')
+		line := content[pos:]
+		next := len(content) + 1
+		if end >= 0 {
+			line = content[pos : pos+end]
+			next = pos + end + 1
+		}
+		if lineNo >= firstLine && lineNo <= lastLine {
+			if sb.Len() > 0 {
+				sb.WriteByte('\n')
+			}
+			fmt.Fprintf(&sb, "%d\t%s", lineNo, truncateSnippetLine(line))
+		}
+		if end < 0 || lineNo >= lastLine {
+			break
+		}
+		pos = next
+		lineNo++
+	}
+	return sb.String()
+}
+
+// occurrenceSnippet shows the first few ambiguous occurrences with their
+// actual line numbers so the model can pick the context it needs.
+func occurrenceSnippet(content string, lines []int) string {
+	if len(lines) == 0 {
+		return ""
+	}
+	const maxShown = 4
+	var parts []string
+	for _, line := range lines {
+		if len(parts) >= maxShown {
+			break
+		}
+		if snippet := editLineSnippet(content, line, line); snippet != "" {
+			parts = append(parts, snippet)
+		}
+	}
+	if len(lines) > len(parts) {
+		parts = append(parts, fmt.Sprintf("… %d more occurrence(s)", len(lines)-len(parts)))
+	}
+	return strings.Join(parts, "\n")
+}
+
+func truncateSnippetLine(line string) string {
+	runes := []rune(line)
+	if len(runes) <= editSnippetMaxWidth {
+		return line
+	}
+	return string(runes[:editSnippetMaxWidth]) + "…"
 }
 
 // firstLine returns the first line of a text, for a one-line error message.

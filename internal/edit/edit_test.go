@@ -190,6 +190,23 @@ func TestFindReportsClosestBelowThreshold(t *testing.T) {
 	_ = out.Closest.Confidence
 }
 
+// The closest candidate carries the line it actually starts on. A zero line
+// made the edit error point at "line 0" and forced the model to re-read the
+// file to find the stale anchor.
+func TestFindClosestReportsItsActualLine(t *testing.T) {
+	content := "alpha\nbeta\ngamma\n"
+	out := Find(content, "betx", Options{AllowFuzzy: true})
+	if out.Matched != nil {
+		t.Fatalf("a weak target was accepted: %+v", out.Matched)
+	}
+	if out.Closest == nil {
+		t.Fatal("no closest candidate was reported")
+	}
+	if out.Closest.StartLine != 2 {
+		t.Fatalf("closest line = %d, want 2", out.Closest.StartLine)
+	}
+}
+
 func TestFindFuzzyRefusesAnAmbiguousNearMatch(t *testing.T) {
 	// Two equally good candidates must not be resolved, even when each clears
 	// the threshold: there is no way to tell which the model meant.

@@ -131,6 +131,39 @@ func TestLiveFactsCarryBehavioralEvidence(t *testing.T) {
 	}
 }
 
+// A stateful control can sit below the fold on a page with smooth scrolling.
+// scrollIntoView must jump synchronously before measuring the click point;
+// otherwise the click is dispatched at pre-scroll coordinates and misses.
+func TestLiveBrowserClickScrollsOffscreenControlWithSmoothCSS(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprint(w, `<!doctype html><html><head><title>Long page</title>
+			<style>html{scroll-behavior:smooth} .spacer{height:2600px}</style></head><body>
+			<h1>Portfolio</h1><div class="spacer"></div>
+			<section id="projects" data-filter="none">
+			  <button id="filter-all" type="button">Show all work</button>
+			</section>
+			<script>document.getElementById('filter-all').addEventListener('click', function(){
+			  document.getElementById('projects').dataset.filter = 'all';
+			});</script></body></html>`)
+	}))
+	defer server.Close()
+	tool := liveTestTool(t, LiveBrowserConfig{})
+	if res := liveCall(tool, map[string]any{"operation": "open", "url": server.URL + "/"}); res.IsError {
+		t.Fatalf("open failed: %s", res.Text)
+	}
+	if res := liveCall(tool, map[string]any{"operation": "act", "action": "click", "selector": "#filter-all"}); res.IsError {
+		t.Fatalf("act failed: %s", res.Text)
+	}
+	result := liveCall(tool, map[string]any{
+		"operation": "assert", "selector": "#projects", "kind": "attr_equals",
+		"attr": "data-filter", "expected": "all",
+	})
+	if result.IsError {
+		t.Fatalf("click on the offscreen control missed its target: %s", result.Text)
+	}
+}
+
 // The core truthfulness contract: observe HP=40, click Attack, and only an
 // assert against the new state earns the PASS.
 func TestLiveBrowserVerifiesStateTransition(t *testing.T) {

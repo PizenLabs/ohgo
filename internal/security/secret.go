@@ -2,6 +2,7 @@ package security
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -227,6 +228,22 @@ const MaxSecretScanBytes = 8 * 1024 * 1024
 // correlate two mentions in the same view.
 func SecretMarker(index int) string {
 	return fmt.Sprintf("$$SECRET%d$$", index)
+}
+
+// secretMarkerPattern matches the non-reversible marker SecretMarker emits.
+// It is the only form the boundary produces, so a content audit and the
+// renderers share one definition instead of re-declaring "$$SECRET...$$".
+var secretMarkerPattern = regexp.MustCompile(`\$\$SECRET\d+\$\$`)
+
+// ContainsSecretMarker reports whether data contains a secret-boundary
+// redaction marker such as "$$SECRET1$$".
+//
+// A marker belongs in a model-visible tool result, never in source the model
+// writes back to the workspace: writing one would persist a placeholder where
+// a real value must be. The check is over bytes so a bounded file scanner can
+// reuse it without decoding the whole file.
+func ContainsSecretMarker(data []byte) bool {
+	return secretMarkerPattern.Match(data)
 }
 
 // ScanSecrets is the single Secret Boundary entry point.

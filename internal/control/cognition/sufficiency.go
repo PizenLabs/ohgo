@@ -583,7 +583,7 @@ func ExecutionFromEvidence(state *EvidenceState) ExecutionState {
 			}
 			out.Diagnoses = append(out.Diagnoses, VerificationRecord{
 				Position: item.Seq, Class: agent.VerificationClass(item.Source.Class).EffectiveClass(),
-				Target:      agent.TargetIdentity{Kind: "persisted", Primary: item.Source.Target},
+				Target:      persistedTargetIdentity(item.Source.Target),
 				CandidateID: item.Source.CandidateID, Reference: item.Source.Reference,
 			})
 		case isVerificationEvidenceItem(item):
@@ -605,7 +605,7 @@ func ExecutionFromEvidence(state *EvidenceState) ExecutionState {
 			scope := item.Source.Scope
 			record := VerificationRecord{
 				Position: item.Seq, Check: check, Class: class.EffectiveClass(),
-				Target:      agent.TargetIdentity{Kind: "persisted", Primary: item.Source.Target},
+				Target:      persistedTargetIdentity(item.Source.Target),
 				CandidateID: item.Source.CandidateID, Reference: item.Source.Reference,
 			}
 			if scope != "" {
@@ -665,6 +665,24 @@ func ExecutionFromEvidence(state *EvidenceState) ExecutionState {
 		out.VerifiedAfterExecution = false
 	}
 	return out
+}
+
+// persistedTargetIdentity reconstructs a TargetIdentity from the durable
+// Source.Target key. The key keeps kind, modality, primary, and viewport; the
+// modality is load-bearing because an interaction assertion and a page-open
+// observation must not satisfy the same requirement. Legacy targets that are
+// not in key form stay opaque under the "persisted" family.
+func persistedTargetIdentity(raw string) agent.TargetIdentity {
+	parts := strings.Split(raw, "\x00")
+	if len(parts) == 4 && strings.TrimSpace(parts[0]) != "" {
+		return agent.TargetIdentity{
+			Kind:     parts[0],
+			Modality: parts[1],
+			Primary:  parts[2],
+			Viewport: parts[3],
+		}
+	}
+	return agent.TargetIdentity{Kind: "persisted", Primary: raw}
 }
 
 func isMutationEvidence(item EvidenceItem) bool {
