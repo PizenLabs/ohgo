@@ -418,6 +418,7 @@ func structuralFacets(details map[string]any) []EvidenceFacet {
 	edgeKinds := structuralEdgeKinds(edges)
 	focus := detailsMap(details["focus_report"])
 	focusCalls := coordinateMaps(focus["calls"])
+	focusTargets := coordinateMaps(focus["target_locations"])
 	importerPaths := stringValues(focus["importer_paths"])
 	coverage := detailsMap(details["coverage"])
 	boundaries := coordinateMaps(details["boundaries"])
@@ -433,7 +434,7 @@ func structuralFacets(details map[string]any) []EvidenceFacet {
 		}
 		out = append(out, facet)
 	}
-	target := detailBool(details, "found") || len(targets) > 0 ||
+	target := detailBool(details, "found") || len(targets) > 0 || len(focusTargets) > 0 ||
 		len(nodes) > 0 || detailInt(details, "node_total") > 0
 	if target {
 		add(FacetTarget)
@@ -542,9 +543,12 @@ func coordinateFacets(kind, symbol string) []EvidenceFacet {
 	switch kind {
 	case "target", "impact_target", "package", "entrypoint", "symbol":
 		add(FacetTarget)
-	case "call", "caller":
+	case "call", "caller", "callee":
 		add(FacetRelationship)
 		add(FacetFlow)
+	case "importer":
+		add(FacetTarget)
+		add(FacetRelationship)
 	case "reference", "ref":
 		add(FacetRelationship)
 		add(FacetFlow)

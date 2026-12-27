@@ -3452,8 +3452,10 @@ func structuralCoordinateID(kind, path string, line int, symbol string) string {
 		prefix = "entrypoint"
 	case "test", "test_association":
 		prefix = "test"
-	case "call", "caller":
+	case "call", "caller", "callee":
 		prefix = "call"
+	case "importer":
+		prefix = "package"
 	case "reference", "ref":
 		prefix = "ref"
 	case "file":
