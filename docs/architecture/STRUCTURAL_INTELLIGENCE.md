@@ -295,10 +295,24 @@ a directory graph and a module graph from the same edges.
   `not-established`. Fewer than three modules is always `not-established`.
   Incomplete graph evidence caps confidence at 0.5 and demotes the state to
   `PARTIALLY_OBSERVED`.
-- **Focus neighborhood**: the bounded focus report names the target and keeps
-  up to 12 call edges (`direction`, `symbol`, call-site `path`/`line`) plus up
-  to 8 importer directories. Counts alone do not trace a flow; the edges are
-  the evidence a consumer can follow, and a bounded set is marked truncated.
+- **Focus neighborhood**: the bounded focus report names the target declaration
+  coordinates (up to 4 `target_locations`: symbol, path, line, end line, kind;
+  exported declarations lead a path focus), keeps up to 12 call edges
+  (`direction`, `symbol`, call-site `path`/`line`) interleaved across callers
+  and callees so one direction cannot consume the bound alone, and keeps up to
+  8 importer directories. The caller's explicit path or symbol selector is
+  carried as `FocusKind`; a top-level directory such as `internal` is a path
+  even when it has no slash or file extension. Callers that provide only one
+  string keep the legacy `looksLikePath` fallback. Counts alone do not
+  trace a flow; the target, edges, and importer paths are the actionable
+  evidence. `structure` view=analysis renders them in model-facing text and
+  projects the target, call sites, and importer directories into the shared
+  `coordinates` evidence shape so a pending declaration or relationship can be
+  settled without a second lookup. A bounded set is marked truncated.
+- **Target status**: `structure` view=relations reports a found target with
+  zero edges as `ok` while still naming its target coordinate; `not_found`
+  means the selector matched no indexed declaration. A found declaration is
+  never reported as a lookup miss.
 
 ### Resolution ownership: AST, semantic/LSP, Gry
 
@@ -445,6 +459,12 @@ The model never receives the node list or the raw graph.
 - The tool renders a bounded plan, at most 20 hierarchy rows, 8 boundaries, 4
   communities, 6 samples, and 8 issues; details are typed for evidence
   consumers.
+- `overview` displays the same bounded slice for files, packages, entrypoints,
+  and configs (at most 10 each); `view=configs` remains the full config
+  inventory. A monorepo's package-manifest list cannot crowd out the overview.
+- `view=analysis` renders the focus target coordinate, the bounded call
+  neighbourhood, and importer directories in model-facing text; the same facts
+  are retained in `focus_report` and `coordinates` for evidence consumers.
 - Expansion is explicit: `view=expand` returns only the direct children of one
   node.
 - Measured on the synthetic medium repository (384 files): the full node JSON is
@@ -530,6 +550,12 @@ above `MaxFiles` (4,000) the model clamps to directory resolution instead.
 
 ## 14. Migration notes
 
+- `structure` `analysis` now renders the focus target locations, bounded
+  caller/callee edges, and importer directories in text and adds them to
+  `focus_report.target_locations` and `coordinates`; the analyzer version is
+  bumped so persisted analyses are recomputed with target locations. `overview`
+  bounds the config list to its displayed slice, and `relations` reports a
+  found target with zero edges as `ok`.
 - `structure` gained two views (`analysis`, `expand`) and three arguments
   (`intent`, `level`, `node`). Existing views, arguments, and details are
   unchanged; the claim-grounding keys (`graph_state`, `scope_complete`,

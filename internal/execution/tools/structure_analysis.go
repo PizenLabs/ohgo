@@ -21,7 +21,7 @@ func (t *StructureTool) analysisView(
 	ctx agent.Context,
 	idx *ast.Index,
 	intent structural.Intent,
-	focus string,
+	focus, focusKind string,
 	level structural.Level,
 	limit int,
 ) agent.Result {
@@ -30,10 +30,11 @@ func (t *StructureTool) analysisView(
 		cache = structural.NewFileCache(dir)
 	}
 	analysis, err := structural.NewAnalyzer(idx, cache).Analyze(ctx.Ctx, structural.Request{
-		Intent:   intent,
-		Focus:    focus,
-		Level:    level,
-		MaxFiles: structural.DefaultMaxFiles,
+		Intent:    intent,
+		Focus:     focus,
+		FocusKind: focusKind,
+		Level:     level,
+		MaxFiles:  structural.DefaultMaxFiles,
 	})
 	if err != nil {
 		return agent.ErrorResult("structural analysis: %v", err)
@@ -117,7 +118,13 @@ func (t *StructureTool) analysisView(
 	if analysis.Survey != nil {
 		details["survey_complete"] = len(analysis.Survey.Unexplored) == 0 && !analysis.Survey.Truncated
 	}
-	details["coordinates"] = nodeCoordinates(modules)
+	coords := nodeCoordinates(modules)
+	if analysis.Focus != nil {
+		// Focus coordinates lead so the evidence ledger's bounded coordinate
+		// cap keeps the declaration and call sites the model was just given.
+		coords = append(focusCoordinates(analysis.Focus), coords...)
+	}
+	details["coordinates"] = coords
 	return agent.Result{Text: strings.TrimRight(text.String(), "\n"), Details: details}
 }
 
@@ -324,6 +331,41 @@ func writeFocusText(text *strings.Builder, focus *structural.FocusReport) {
 		fmt.Fprintf(text, " (%s)", focus.Evidence.Reason)
 	}
 	text.WriteString("\n")
+	for _, target := range focus.TargetLocations {
+		fmt.Fprintf(text, "  target: %s at %s", target.Symbol, target.Path)
+		if target.Line > 0 {
+			fmt.Fprintf(text, ":%d", target.Line)
+			if target.EndLine > target.Line {
+				fmt.Fprintf(text, "-%d", target.EndLine)
+			}
+		}
+		if target.Kind != "" {
+			fmt.Fprintf(text, " (%s)", target.Kind)
+		}
+		text.WriteString("\n")
+	}
+	if focus.Targets > len(focus.TargetLocations) {
+		more := focus.Targets - len(focus.TargetLocations)
+		if more > 0 {
+			fmt.Fprintf(text, "  ... %d more target coordinates not shown\n", more)
+		}
+	}
+	if len(focus.Calls) > 0 {
+		text.WriteString("  calls:\n")
+		for _, call := range focus.Calls {
+			fmt.Fprintf(text, "    - %s: %s at %s", call.Direction, call.Symbol, call.Path)
+			if call.Line > 0 {
+				fmt.Fprintf(text, ":%d", call.Line)
+			}
+			if call.Test {
+				text.WriteString(" (test)")
+			}
+			text.WriteString("\n")
+		}
+	}
+	if len(focus.ImporterPaths) > 0 {
+		fmt.Fprintf(text, "  importers: %s\n", strings.Join(focus.ImporterPaths, ", "))
+	}
 	if len(focus.Candidates) > 0 {
 		fmt.Fprintf(text, "  candidates: %s\n", strings.Join(focus.Candidates, ", "))
 	}
@@ -732,26 +774,75 @@ func focusDetail(focus structural.FocusReport) map[string]any {
 			"path": call.Path, "line": call.Line, "test": call.Test,
 		})
 	}
-	return map[string]any{
-		"selector":       focus.Selector,
-		"selector_kind":  focus.SelectorKind,
-		"found":          focus.Found,
-		"ambiguous":      focus.Ambiguous,
-		"candidates":     append([]string(nil), focus.Candidates...),
-		"targets":        focus.Targets,
-		"references":     focus.References,
-		"callers":        focus.Callers,
-		"callees":        focus.Callees,
-		"calls":          calls,
-		"importers":      focus.Importers,
-		"importer_paths": append([]string(nil), focus.ImporterPaths...),
-		"tests":          focus.Tests,
-		"nodes":          focus.Nodes,
-		"edges":          focus.Edges,
-		"truncated":      focus.Truncated,
-		"reason":         focus.Reason,
-		"evidence":       evidenceDetail(focus.Evidence),
+	targets := make([]map[string]any, 0, len(focus.TargetLocations))
+	for _, target := range focus.TargetLocations {
+		targets = append(targets, map[string]any{
+			"symbol": target.Symbol, "path": target.Path, "line": target.Line,
+			"end_line": target.EndLine, "package": target.Package, "kind": target.Kind,
+		})
 	}
+	return map[string]any{
+		"selector":         focus.Selector,
+		"selector_kind":    focus.SelectorKind,
+		"found":            focus.Found,
+		"ambiguous":        focus.Ambiguous,
+		"candidates":       append([]string(nil), focus.Candidates...),
+		"targets":          focus.Targets,
+		"target_locations": targets,
+		"references":       focus.References,
+		"callers":          focus.Callers,
+		"callees":          focus.Callees,
+		"calls":            calls,
+		"importers":        focus.Importers,
+		"importer_paths":   append([]string(nil), focus.ImporterPaths...),
+		"tests":            focus.Tests,
+		"nodes":            focus.Nodes,
+		"edges":            focus.Edges,
+		"truncated":        focus.Truncated,
+		"reason":           focus.Reason,
+		"evidence":         evidenceDetail(focus.Evidence),
+	}
+}
+
+// focusCoordinates projects the bounded focus neighbourhood into the shared
+// evidence coordinate shape. The target and its call sites are the coordinates
+// that let the evidence ledger settle a pending declaration or relationship
+// without a second lookup.
+func focusCoordinates(focus *structural.FocusReport) []map[string]any {
+	if focus == nil {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(focus.TargetLocations)+len(focus.Calls)+len(focus.ImporterPaths))
+	for _, target := range focus.TargetLocations {
+		if target.Path == "" {
+			continue
+		}
+		out = append(out, map[string]any{
+			"path": target.Path, "line": target.Line, "end_line": target.EndLine,
+			"symbol": target.Symbol, "kind": "impact_target",
+		})
+	}
+	for _, call := range focus.Calls {
+		if call.Path == "" {
+			continue
+		}
+		kind := "call"
+		if call.Direction == "caller" {
+			kind = "caller"
+		}
+		out = append(out, map[string]any{
+			"path": call.Path, "line": call.Line, "symbol": call.Symbol, "kind": kind,
+		})
+	}
+	for _, importer := range focus.ImporterPaths {
+		if importer == "" {
+			continue
+		}
+		out = append(out, map[string]any{
+			"path": importer, "line": 1, "symbol": importer, "kind": "importer",
+		})
+	}
+	return out
 }
 
 func surveyDetail(survey structural.SurveyReport) map[string]any {

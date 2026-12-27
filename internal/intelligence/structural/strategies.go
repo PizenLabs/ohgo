@@ -472,9 +472,12 @@ func runSampling(s *analysisState) error {
 // consumes that projection; it does not re-resolve relationships itself.
 func runSymbolNeighborhood(s *analysisState) error {
 	selector := strings.TrimSpace(s.request.Focus)
-	kind := "symbol"
-	if looksLikePath(selector) {
-		kind = "path"
+	kind := strings.TrimSpace(s.request.FocusKind)
+	if kind != "path" && kind != "symbol" {
+		kind = "symbol"
+		if looksLikePath(selector) {
+			kind = "path"
+		}
 	}
 	report := &FocusReport{
 		Selector: selector, SelectorKind: kind,
@@ -499,6 +502,35 @@ func runSymbolNeighborhood(s *analysisState) error {
 	report.Found = result.Found
 	report.Ambiguous = result.Ambiguous
 	report.Targets = len(result.Targets)
+	const maxFocusTargets = 4
+	// A path focus can carry dozens of declarations from one file. Exported
+	// declarations are the public/entrypoint coordinates a reader needs first,
+	// so they lead the bounded list; unexported helpers keep the adapter's
+	// file order after them.
+	targets := append([]ast.RefTarget(nil), result.Targets...)
+	sort.SliceStable(targets, func(i, j int) bool {
+		return targets[i].Exported && !targets[j].Exported
+	})
+	for _, target := range targets {
+		if len(report.TargetLocations) >= maxFocusTargets {
+			break
+		}
+		symbol := target.QualifiedName
+		if symbol == "" {
+			symbol = target.Symbol
+		}
+		if symbol == "" {
+			symbol = target.Path
+		}
+		report.TargetLocations = append(report.TargetLocations, FocusTarget{
+			Symbol:  symbol,
+			Path:    target.Path,
+			Line:    target.Line,
+			EndLine: target.EndLine,
+			Package: target.Package,
+			Kind:    string(target.Kind),
+		})
+	}
 	// References is the reference list only. Impact.Total also contains
 	// callers, callees, importers, and tests; reporting that total here made a
 	// query with one reference and one caller claim two references.
@@ -513,31 +545,37 @@ func runSymbolNeighborhood(s *analysisState) error {
 	report.Reason = result.Reason
 	report.Unknown = result.Unknown
 	const maxFocusCalls = 12
-	for _, edge := range result.Callees {
-		if len(report.Calls) >= maxFocusCalls {
-			report.Truncated = true
-			if report.Reason == "" {
-				report.Reason = "focus_call_limit"
+	// Interleave callers and callees so a symbol with many outgoing calls
+	// cannot consume the whole bound and hide every inbound caller. A focus
+	// report that lists no caller for a "who calls this" question is
+	// technically truncated but practically useless.
+	callers, callees := result.Callers, result.Callees
+	for len(report.Calls) < maxFocusCalls && (len(callers) > 0 || len(callees) > 0) {
+		if len(callees) > 0 {
+			edge := callees[0]
+			callees = callees[1:]
+			report.Calls = append(report.Calls, FocusCall{
+				Direction: "callee", Symbol: focusCallSymbol(edge.Callee),
+				Path: edge.CallPath, Line: edge.CallLine, Test: edge.Test,
+			})
+			if len(report.Calls) >= maxFocusCalls {
+				break
 			}
-			break
 		}
-		report.Calls = append(report.Calls, FocusCall{
-			Direction: "callee", Symbol: focusCallSymbol(edge.Callee),
-			Path: edge.CallPath, Line: edge.CallLine, Test: edge.Test,
-		})
+		if len(callers) > 0 {
+			edge := callers[0]
+			callers = callers[1:]
+			report.Calls = append(report.Calls, FocusCall{
+				Direction: "caller", Symbol: focusCallSymbol(edge.Caller),
+				Path: edge.CallPath, Line: edge.CallLine, Test: edge.Test,
+			})
+		}
 	}
-	for _, edge := range result.Callers {
-		if len(report.Calls) >= maxFocusCalls {
-			report.Truncated = true
-			if report.Reason == "" {
-				report.Reason = "focus_call_limit"
-			}
-			break
+	if len(callers) > 0 || len(callees) > 0 {
+		report.Truncated = true
+		if report.Reason == "" {
+			report.Reason = "focus_call_limit"
 		}
-		report.Calls = append(report.Calls, FocusCall{
-			Direction: "caller", Symbol: focusCallSymbol(edge.Caller),
-			Path: edge.CallPath, Line: edge.CallLine, Test: edge.Test,
-		})
 	}
 	for _, dir := range result.Importers {
 		if len(report.ImporterPaths) >= 8 {

@@ -35,8 +35,14 @@ Guidelines:
   text or path search through a shell.
 - For whole-repository survey, architecture, documentation drift, or impact
   questions, start with the structure inventory when it is offered instead of
-  reconstructing the project from shell listings. Its views name their own
-  completeness and coverage limits; keep zero counts scoped to what it proved.
+  reconstructing the project from shell listings. Choose the view that matches
+  the question: overview is metadata orientation only; analysis with intent
+  project, architecture, or drift answers repository-level layout, boundaries,
+  and documentation drift; analysis, relations, or impact with a symbol or path
+  returns declaration coordinates and bounded call or reference edges; files,
+  packages, tests, entrypoints, and configs inventory one scope. Its views name
+  their own completeness and coverage limits; keep zero counts scoped to what
+  it proved.
 - For relational questions — call chains, callers or callees, dependency and
   impact analysis, test impact, interface implementations, and architecture
   flow — start with the offered relational investigation capability. It
@@ -525,8 +531,9 @@ func InvestigationHint(text string) string {
 		return ""
 	}
 	return "Runtime information routing: this is a structural relationship question. " +
-		"Prefer one bounded investigate call before a chain of grep/symbol/read calls; " +
-		"then read the exact coordinate it identifies. An investigation is evidence, not proof."
+		"Prefer one bounded investigate call or, when offered, a targeted structure " +
+		"relations or impact view before a chain of grep/symbol/read calls; then read " +
+		"the exact coordinate it identifies. An investigation is evidence, not proof."
 }
 
 // ProposalDecision renders a recorded human proposal decision as

@@ -610,3 +610,70 @@ func TestRelationsNamesTheScopeOfDynamicCalls(t *testing.T) {
 		t.Errorf("unknown.dynamic_calls_scope = %v, want repository", unknown["dynamic_calls_scope"])
 	}
 }
+
+// The overview is a bounded orientation, not the full config inventory. A
+// monorepo with more manifests than the page size must disclose the config cut
+// instead of dumping every config path into the overview.
+func TestStructureOverviewBoundsConfigList(t *testing.T) {
+	files := map[string]string{"go.mod": "module example.com/app\n\ngo 1.21\n"}
+	for i := 0; i < 12; i++ {
+		files[fmt.Sprintf("pkg%02d/package.json", i)] = `{"name":"pkg"}`
+	}
+	tool := NewStructureTool(NewStructuralSource(structureFixture(t, files)))
+	result := tool.Execute(testContext(), map[string]any{"view": "overview"})
+	if result.IsError {
+		t.Fatalf("overview: %s", result.Text)
+	}
+	if !strings.Contains(result.Text, "configs 10 of 13") {
+		t.Fatalf("overview did not disclose the config slice:\n%s", result.Text)
+	}
+	if !strings.Contains(result.Text, "pkg08/package.json") {
+		t.Fatalf("overview omitted a displayed config:\n%s", result.Text)
+	}
+	if strings.Contains(result.Text, "pkg11/package.json") {
+		t.Fatalf("overview dumped an unshown config:\n%s", result.Text)
+	}
+	details := structureDetails(t, result)
+	bounds, ok := details["bounds"].([]map[string]any)
+	if !ok {
+		t.Fatalf("bounds = %T", details["bounds"])
+	}
+	found := false
+	for _, bound := range bounds {
+		if bound["slice"] == "configs" && bound["shown"] == 10 && bound["total"] == 13 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("bounds = %+v, want configs 10 of 13", bounds)
+	}
+}
+
+// A found declaration with no outgoing or incoming edges is an answer about
+// relationships, not a missing symbol. Reporting not_found contradicted the
+// target coordinate in the same result and made evidence accounting count a
+// real lookup as a miss.
+func TestStructureRelationsFoundTargetWithoutEdgesIsNotNotFound(t *testing.T) {
+	tool := NewStructureTool(NewStructuralSource(structureFixture(t, map[string]string{
+		"p/isolated.go": "package p\n\nfunc Isolated() {}\n",
+	})))
+	result := tool.Execute(testContext(), map[string]any{"view": "relations", "symbol": "Isolated"})
+	if result.IsError {
+		t.Fatalf("relations: %s", result.Text)
+	}
+	details := structureDetails(t, result)
+	if details["status"] != "ok" {
+		t.Fatalf("status = %v, want ok for a found target with zero edges", details["status"])
+	}
+	if details["found"] != true {
+		t.Fatalf("found = %v, want true", details["found"])
+	}
+	if !strings.Contains(result.Text, "targets: 1") || strings.Contains(result.Text, "status: not_found") {
+		t.Fatalf("relations text = %s", result.Text)
+	}
+	// A genuinely absent selector still reports not_found.
+	missing := tool.Execute(testContext(), map[string]any{"view": "relations", "symbol": "NoSuchSymbol"})
+	if missingDetails := structureDetails(t, missing); missingDetails["status"] != "not_found" {
+		t.Fatalf("missing symbol status = %v, want not_found", missingDetails["status"])
+	}
+}
