@@ -79,7 +79,7 @@ func (t *ReadTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		return argumentError("%v", err)
 	}
 	root := workspaceRoot(t.Root, t.Transactions)
-	path, err := resolvePath(root, raw)
+	path, err := resolveWorkspacePath(t.Root, root, raw)
 	if err != nil {
 		return targetError("resolve path: %v", err)
 	}
@@ -300,7 +300,7 @@ func (t *WriteTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 
 	root := workspaceRoot(t.Root, t.Transactions)
 	active, inTx := activeTransaction(t.Transactions)
-	path, err := resolvePath(root, raw)
+	path, err := resolveWorkspacePath(t.Root, root, raw)
 	if err != nil {
 		return targetError("resolve path: %v", err)
 	}

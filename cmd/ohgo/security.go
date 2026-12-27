@@ -647,7 +647,7 @@ func executionCommand(req security.Request) string {
 // with a missing or ambiguous anchor cannot become a valid mutation by being
 // approved, so it is denied with the concrete anchor error before any prompt.
 func (g *securityGate) invalidMutationPlan(call ai.ToolCall) (string, bool) {
-	_, applicable, err := tools.MutationPreviewForTool(call.Name, g.mutationPreviewRoot(), call.Arguments)
+	_, applicable, err := tools.MutationPreviewForTool(call.Name, g.root, g.mutationPreviewRoot(), call.Arguments)
 	if !applicable || err == nil {
 		return "", false
 	}
@@ -690,7 +690,7 @@ func (g *securityGate) Approve(call ai.ToolCall, decision security.Decision) (se
 	// Generate the mutation preview from the trusted execution layer before
 	// any human interaction. A mutation that cannot be previewed fails closed
 	// rather than being approved on metadata alone.
-	preview, applicable, err := tools.MutationPreviewForTool(call.Name, g.mutationPreviewRoot(), call.Arguments)
+	preview, applicable, err := tools.MutationPreviewForTool(call.Name, g.root, g.mutationPreviewRoot(), call.Arguments)
 	if applicable && err != nil {
 		g.recordApprovalFailure(call.ID, fmt.Sprintf("the %s could not be previewed: %v", call.Name, err))
 		return security.Grant{}, false

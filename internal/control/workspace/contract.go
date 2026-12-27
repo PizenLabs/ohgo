@@ -485,24 +485,34 @@ func inferredAcceptance(text string) []contract.AcceptanceRequirement {
 // A longer token is not an artifact a bounded source scan should carry.
 const maxAcceptanceLinkBytes = 2048
 
-// acceptanceLabel names the artifact the request asks to add before the link
-// ("discord" in "add discord with link: …"). It returns "" when no meaningful
-// word precedes the link; the requirement value still identifies it.
+// acceptanceLabel names the artifact the request asks to add ("discord" in
+// "add discord with link: …", "avatar" in "use this link … for avatar"). It
+// looks before the link first and after it when the request only places the
+// link into a named artifact. It returns "" when no meaningful word names the
+// artifact; the requirement value still identifies it.
 func acceptanceLabel(text, value string) string {
 	index := strings.Index(text, value)
-	if index <= 0 {
+	if index < 0 {
 		return ""
 	}
-	prefix := text[:index]
-	tokens := strings.FieldsFunc(prefix, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_'
-	})
+	tokenize := func(part string) []string {
+		return strings.FieldsFunc(part, func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_'
+		})
+	}
+	tokens := tokenize(text[:index])
 	for len(tokens) > 0 {
 		last := strings.ToLower(tokens[len(tokens)-1])
 		if !acceptanceLabelStopWords[last] {
 			return last
 		}
 		tokens = tokens[:len(tokens)-1]
+	}
+	for _, token := range tokenize(text[index+len(value):]) {
+		lower := strings.ToLower(token)
+		if !acceptanceLabelStopWords[lower] {
+			return lower
+		}
 	}
 	return ""
 }
@@ -517,6 +527,10 @@ var acceptanceLabelStopWords = map[string]bool{
 	"linking": true, "href": true, "url": true, "anchor": true, "button": true,
 	"please": true, "opens": true, "opening": true, "points": true,
 	"pointing": true, "goes": true, "going": true, "has": true, "having": true,
+	"use": true, "using": true, "set": true, "place": true, "embed": true,
+	"show": true, "display": true, "render": true, "this": true,
+	"these": true, "those": true, "it": true, "for": true, "as": true, "of": true,
+	"from": true, "into": true, "by": true,
 }
 
 // visualVerificationRequested delegates to the contract vocabulary without

@@ -270,6 +270,9 @@ func ClassifyPrediction(text string) Prediction {
 		// clauses ("make the cards have a subtle, soft-edged appearance").
 		executeClause = true
 	}
+	if artifactLinkPlacement(text) {
+		executeClause = true
+	}
 	requestedText := strings.Join(requested, " ")
 	investigate := phraseEvidence(investigateHead, containsPhrase(requestedText, investigatePhrases) || investigateVerb)
 	execute := phraseEvidence(executeHead, containsPhrase(requestedText, executePhrases) || executeClause)
@@ -1429,6 +1432,13 @@ func RequestsMutation(text string) bool {
 			return true
 		}
 	}
+	if artifactLinkPlacement(text) {
+		// "use this link for the avatar" supplies the link as content to
+		// embed. The leading "use" is an execution head, so without this the
+		// contract reads as EXECUTE with mutation forbidden and write/edit are
+		// withheld from the change the user explicitly asked for.
+		return true
+	}
 	// A visual change can put its verb and its surface noun in different
 	// clauses: "make the cards have a subtle, soft-edged appearance". The
 	// clause model must not lose the change because the comma split the
@@ -1436,6 +1446,49 @@ func RequestsMutation(text string) bool {
 	// ("position", "row") are also ordinary read objects, so the whole-request
 	// fallback would turn "describe the position…" into a mutation.
 	return visualMutationRequest(request)
+}
+
+// artifactPlacementVerbPattern names verbs that place a supplied artifact link
+// into a rendered artifact rather than inspecting the link's content.
+var artifactPlacementVerbPattern = regexp.MustCompile(`\b(?:us(?:e|es|ed|ing)|put|puts|putting|place|places|placed|placing|set|sets|setting|embed|embeds|embedded|embedding|insert|inserts|inserted|inserting|apply|applies|applied|applying|attach|attaches|attached|attaching|swap|swaps|swapped|swapping|point|points|pointed|pointing|replace|replaces|replaced|replacing|change|changes|changed|changing|add|adds|added|adding|show|shows|showed|showing|display|displays|displayed|displaying|render|renders|rendered|rendering)\b`)
+
+// artifactPlacementTargetPattern names rendered artifacts a supplied link can
+// fill. Link and URL nouns are deliberately excluded: "use this link URL to
+// inspect the site" must stay an observation, not a placement.
+var artifactPlacementTargetPattern = regexp.MustCompile(`\b(?:avatars?|images?|photos?|pictures?|logos?|favicons?|icons?|thumbnails?|banners?|portraits?|headshots?|illustrations?|graphics?|badges?|buttons?|anchors?|backgrounds?|covers?)\b`)
+
+// artifactLinkPlacement reports whether the request places a link the user
+// supplied as content into a named rendered artifact ("use this link for the
+// avatar"). Question, prohibition, and read-head rules are the same as for
+// every other mutation signal.
+func artifactLinkPlacement(text string) bool {
+	links := contract.InputArtifactLinks(text)
+	if len(links) == 0 {
+		return false
+	}
+	// Mask the links before looking for the placement target: a URL path such
+	// as /avatar.png is not a request to place the link into an avatar.
+	masked := text
+	for _, link := range links {
+		masked = strings.ReplaceAll(masked, link, " ")
+	}
+	request := stripPoliteness(normalizeRequest(masked))
+	if request == "" {
+		return false
+	}
+	for _, entry := range requestClauses(request) {
+		if entry.asked || negatedClause(entry.text) {
+			continue
+		}
+		if headMatches(readHeads, clauseHead(entry.text)) {
+			continue
+		}
+		if artifactPlacementVerbPattern.MatchString(entry.text) &&
+			artifactPlacementTargetPattern.MatchString(entry.text) {
+			return true
+		}
+	}
+	return false
 }
 
 // instrumentalMutationClause reports whether a "use/using <tool or command>

@@ -829,23 +829,16 @@ func serviceAdvertisesEndpoint(output, endpoint string) bool {
 }
 
 func (t *VerifyTool) resolveDir(raw string) (string, error) {
-	root, txID := t.workspace()
+	root, _ := t.workspace()
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return root, nil
 	}
-	if txID != "" && filepath.IsAbs(raw) {
-		if rel, err := filepath.Rel(t.Root, raw); err == nil &&
-			rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			raw = rel
-		}
-	}
 	// A model may name the workspace by its absolute path. The boundary is
-	// containment, not spelling: resolvePath accepts any spelling that stays
-	// inside the root and rejects anything that escapes it. Refusing the
-	// absolute form before resolution cost a turn and taught the model nothing
-	// about the project.
-	path, err := resolvePath(root, raw)
+	// containment, not spelling: resolveWorkspacePath rebases an absolute host
+	// path into the active transaction shadow and rejects anything that
+	// escapes the workspace.
+	path, err := resolveWorkspacePath(t.Root, root, raw)
 	if err != nil {
 		return "", err
 	}
@@ -1546,7 +1539,7 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 			if !strings.Contains(pageText, normalizeBrowserCheckText(want)) {
 				result.Status = "FAIL"
 				result.FailureClass = agent.ToolFailureVerification
-				result.Detail = fmt.Sprintf("rendered page text does not contain %q", want)
+				result.Detail = fmt.Sprintf("rendered page text does not contain %q; browser contains matches visible text only (markup and <head> attributes are excluded) — use an http check for source content", want)
 				return result
 			}
 		}

@@ -1043,7 +1043,7 @@ func externalRequirement(objective string, intent contract.IntentContract) Exter
 		// the command is execution evidence, not a web-research gap.
 		return ExternalRequirement{Required: false, Reason: "the request is a command line; URLs and paths are arguments"}
 	}
-	if hasExternalURL(objective) && !inputArtifactURLs(objective) {
+	if hasExternalURL(objective) && len(contract.InputArtifactLinks(objective)) == 0 {
 		return ExternalRequirement{Required: true, Reason: "the request names a URL"}
 	}
 	normalized := " " + normalizeWords(objective) + " "
@@ -1059,37 +1059,6 @@ func externalRequirement(objective string, intent contract.IntentContract) Exter
 		}
 	}
 	return ExternalRequirement{Required: false, Reason: "no external knowledge was requested"}
-}
-
-// observationCuePattern names verbs that ask the runtime to inspect a URL
-// rather than embed it. It is applied only to the text before the first link,
-// so "add the link and check the build" stays an input artifact.
-var observationCuePattern = regexp.MustCompile(
-	`(?i)\b(?:visit|fetch|read|browse|search|look\s+up|look\s+at|inspect|review|check|open|summari[sz]e|scrape|download|access|according\s+to)\b`)
-
-// inputArtifactURLs reports whether the objective supplies its link values as
-// artifacts to embed and no observation cue asks the runtime to inspect them.
-// It applies even when the request also names a file target, which is exactly
-// when inferred acceptance does not run.
-func inputArtifactURLs(objective string) bool {
-	values := contract.ArtifactLinks(objective)
-	if len(values) == 0 {
-		return false
-	}
-	for _, value := range values {
-		index := strings.Index(objective, value)
-		if index < 0 {
-			continue
-		}
-		prefix := objective[:index]
-		if boundary := strings.LastIndexAny(prefix, ".!?;\n"); boundary >= 0 {
-			prefix = prefix[boundary+1:]
-		}
-		if observationCuePattern.MatchString(prefix) {
-			return false
-		}
-	}
-	return true
 }
 
 // constraintVocabulary extracts explicit limits stated by the request.

@@ -151,7 +151,7 @@ func (t *GlobTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			return agent.ErrorResult("%v", err)
 		}
 		if strings.TrimSpace(path) != "" {
-			resolved, err := resolvePath(t.workspaceRoot(), path)
+			resolved, err := resolveWorkspacePath(t.Root, t.workspaceRoot(), path)
 			if err != nil {
 				return agent.ErrorResult("resolve path: %v", err)
 			}
