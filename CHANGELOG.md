@@ -54,6 +54,38 @@ immutable.
 
 ### Fixed
 
+- A pending conclusion coordinate can no longer be settled by model-authored
+  query text: aggregate `symbols`/`structure`/`graph`/`refs` IDs, investigation
+  question IDs, search scope paths, shell `$ command` headers, and useless
+  results are excluded from target matching. Only observed file/listing
+  payloads, matched search lines, structural coordinates, investigation facts,
+  or an explicit settled target can satisfy it.
+- An informational answer made only of Markdown markers and a short label
+  (`- Project`, `# Summary`, `**Status**`) is rejected as containing no
+  project finding instead of being published as `COMPLETED`; answer salvage
+  also refuses to return a label-only remainder after removing every rejected
+  claim.
+- Repeated identical repository-snapshot `investigate` requests now replay the
+  observed facts instead of re-running providers; an investigation with no
+  facts or a live runtime provider remains retryable and is never cached.
+- Conclusion attempts and target settlement now require a repository
+  observation. A conclusion record no longer counts as evidence gain; errors,
+  cache replays, external pages, mutation diffs, delegated summaries, generic
+  unknown-tool payloads, and shell `echo`/`printf` output cannot settle a
+  pending coordinate or allow a hard UNRESOLVED settlement. Shell print-only
+  commands are excluded from the evidence ledger and structural lookup misses
+  require a real structural capability, so a command or file mentioning
+  `status: not_found` no longer proves a target absent.
+- Repeated lexical retrieval (`retrieve`) now uses the loop's observation
+  replay, and repeating an identical pure `bash` check (`go test ./...`,
+  including benign tails, but never a mixed/setup/mutating command) replays the
+  previously passed result instead of paying a second process lifecycle. When
+  the runtime only lacks source content, `structure`, `retrieve`, and
+  `investigate` are now reported as unable to close the gap alongside `ls` and
+  `glob`, so the model is steered to read the named components; a structural
+  snapshot that reports `UNSUPPORTED` for the repository's source likewise
+  marks structural queries redundant instead of inviting repeated zero-parser
+  calls.
 - Source-location claims now require an observed source read. Wording such as
   "defined in `gin.go`", "declared in `tokio/src/task/spawn.rs`", or "the loop
   is in `src/matcher.go`" is audited as a content citation, and

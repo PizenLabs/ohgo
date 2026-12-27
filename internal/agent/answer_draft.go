@@ -570,7 +570,7 @@ func salvageDraft(draft AnswerDraft) (string, AnswerDraft, bool) {
 		b.WriteString(unit.Sep)
 	}
 	text := strings.TrimSpace(b.String())
-	if text == "" || removed == 0 {
+	if text == "" || removed == 0 || answerIsLabelOnly(text) {
 		return "", draft, false
 	}
 	salvaged := draft

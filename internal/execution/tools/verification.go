@@ -170,6 +170,42 @@ func verificationFor(root, command string) *agent.VerificationEvidence {
 	return evidence
 }
 
+// PureVerificationPlan reports whether a shell command consists only of
+// recognized checks, directory changes, and read-only benign tails. A
+// recognized check behind an arbitrary program or mutation is not safely
+// reusable: replaying it would skip the side effect or the setup program.
+func PureVerificationPlan(root, command string) bool {
+	if strings.TrimSpace(command) == "" {
+		return false
+	}
+	sawCheck := false
+	for _, segment := range verificationSegments(command) {
+		words := shellWords(segment.text)
+		program, args := programAndArgs(words)
+		if program == "" {
+			continue
+		}
+		base := path.Base(program)
+		switch base {
+		case "cd", "pushd", "popd":
+			continue
+		}
+		if verificationProgram(base, args) {
+			sawCheck = true
+			continue
+		}
+		if verificationBenignTail(segment.text) {
+			continue
+		}
+		return false
+	}
+	if !sawCheck {
+		return false
+	}
+	// The scope calculation also rejects a check run outside the workspace.
+	return VerificationForIn(root, command) != nil
+}
+
 // verificationSegments splits a shell command into segments and preserves the
 // separator before each one. Unlike shellSegments, redirection ampersands
 // (`2>&1`) are part of the segment rather than an operator.

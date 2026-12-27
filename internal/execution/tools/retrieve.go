@@ -125,6 +125,15 @@ func (t *RetrieveTool) Source() *StructuralSource {
 	return t.source
 }
 
+// ObservationCall implements agent.ObservationReporter. Lexical retrieval is
+// a pure repository observation: an identical query on the same snapshot
+// returns the same ranked candidates, so the loop can replay it instead of
+// re-ranking and spending another context window. A definite workspace change
+// invalidates the loop's observation cache.
+func (t *RetrieveTool) ObservationCall(args map[string]any) bool {
+	return t != nil && t.source != nil && t.workspace != nil
+}
+
 // Workspace returns the shared live index, so the investigation orchestrator
 // can rank against the same corpus instead of building a second one.
 func (t *RetrieveTool) Workspace() *retrieval.Workspace {

@@ -94,6 +94,21 @@ func NewInvestigateTool(root string, engine *investigate.Engine, budget investig
 	return tool
 }
 
+// ObservationCall implements agent.ObservationReporter. A repository-snapshot
+// investigation is a pure observation; one without a runtime provider can be
+// replayed for an identical request at the same snapshot.
+func (t *InvestigateTool) ObservationCall(args map[string]any) bool {
+	return t != nil && t.Engine != nil && t.Engine.ObservesRepositorySnapshot()
+}
+
+// CacheObservation implements agent.ObservationCacheReporter. An investigation
+// that produced no fact may be retried after provider recovery, so it is not
+// stored as an answer; one with observed facts is reusable within the
+// snapshot.
+func (t *InvestigateTool) CacheObservation(result agent.Result) bool {
+	return !result.IsError && !result.Useless
+}
+
 // Execute implements agent.Tool.
 func (t *InvestigateTool) Execute(ctx agent.Context, args map[string]any) agent.Result {
 	if err := checkCancelled(ctx.Ctx); err != nil {

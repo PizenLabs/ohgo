@@ -123,6 +123,52 @@ func ShellSourceReads(command string) []ShellSourceRead {
 	return reads
 }
 
+// ShellEchoOnly reports whether a shell command can only print model-supplied
+// text and can therefore never observe the repository. It is deliberately
+// conservative: any pipeline, redirection, substitution, or non-printing
+// program makes the answer false, so a command that reads or changes state is
+// never classified as a model echo.
+func ShellEchoOnly(command string) bool {
+	command = strings.TrimSpace(command)
+	if command == "" || strings.ContainsAny(command, "`<>") ||
+		strings.Contains(command, "$(") || strings.Contains(command, "<<") {
+		return false
+	}
+	// A single pipe is a pipeline; a double pipe is an operator that splits
+	// segments below. Reject pipelines because a downstream program can read
+	// state the echoed text did not describe.
+	if strings.Contains(strings.ReplaceAll(command, "||", ""), "|") {
+		return false
+	}
+	for _, segment := range shellReadSeparator.Split(command, -1) {
+		segment = strings.TrimSpace(segment)
+		if segment == "" {
+			continue
+		}
+		fields := strings.Fields(segment)
+		index := 0
+		for index < len(fields) {
+			token := strings.Trim(fields[index], `"'`)
+			if token == "sudo" || token == "command" || token == "env" ||
+				strings.Contains(token, "=") {
+				index++
+				continue
+			}
+			break
+		}
+		if index >= len(fields) {
+			continue
+		}
+		program := strings.ToLower(filepath.Base(strings.Trim(fields[index], `"'`)))
+		switch program {
+		case "echo", "printf", "true", ":":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // shellReadPaths extracts candidate file arguments. sed's script is not a
 // path, and a reader flag is not a path. A redirection makes the output a
 // partial capture, so it is never a whole-file measurement.

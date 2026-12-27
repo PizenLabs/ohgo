@@ -387,6 +387,14 @@ type ObservationReporter interface {
 	ObservationCall(args map[string]any) bool
 }
 
+// ObservationCacheReporter lets an observation capability veto caching one
+// result. An empty, failed, or partial investigation may be retryable once a
+// provider recovers, while a factual answer at the same snapshot is reusable.
+type ObservationCacheReporter interface {
+	// CacheObservation reports whether this observed result may be replayed.
+	CacheObservation(result Result) bool
+}
+
 // CapabilityReporter lets a tool refine the capability a specific invocation
 // exercises, when its declared Approval tier is only the default.
 //

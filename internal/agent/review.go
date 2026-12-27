@@ -31,7 +31,7 @@ func ReviewInformationalAnswerWithLimits(intent contract.IntentContract, turns [
 	if intent.Kind != contract.ObjectiveInformational {
 		return ""
 	}
-	if strings.TrimSpace(answer) == "" {
+	if strings.TrimSpace(answer) == "" || answerIsLabelOnly(answer) {
 		return "the answer contains no project finding"
 	}
 	if answerIsDeferredPlan(answer) {

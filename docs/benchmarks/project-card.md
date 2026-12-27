@@ -193,6 +193,47 @@ recorded matrix.
   Explicitly unconfirmed source-location answers also stay in review rather
   than completing. The recorded matrix above remains the pre-fix run.
 
+### Post-hardening behavioral A/B (2026-12-27)
+
+After the provenance, acquisition, and convergence hardening, the same live
+harness was rerun with two materially different models and two real
+repositories (`fzf@d93e5f5`, `gin@27797b1`), one repeat per cell. Results are
+recorded in [`results/project-card-live-post-hardening.json`](results/project-card-live-post-hardening.json); all 8 runs evaluated, all 8 completed.
+
+| Arm | Eval | Task success | Correct | Grounded | False completion | Mean uncached tokens | Mean turns | Mean calls | Mean files read |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| control | 4 | 3 | 3 | 4 | 1 | 28,389 | 5.75 | 6.50 | 2.75 |
+| card | 4 | 3 | 3 | 4 | 1 | 24,233 | 4.75 | 5.00 | 1.50 |
+
+The Card changed the actual path rather than only the prompt size:
+
+| Model / repo | Arm | Turns | Calls | Uncached tokens | Success |
+|---|---|---:|---:|---:|---:|
+| `gemini-3.5-flash-lite` / fzf | control | 6 | 5 | 33,668 | yes |
+| `gemini-3.5-flash-lite` / fzf | card | 5 | 4 | 27,042 | yes |
+| `gemini-3.5-flash-lite` / gin | control | 8 | 6 | 34,832 | yes |
+| `gemini-3.5-flash-lite` / gin | card | 5 | 4 | 22,793 | no |
+| `deepseek-v4.1-flash` / fzf | control | 4 | 8 | 23,549 | no |
+| `deepseek-v4.1-flash` / fzf | card | 3 | 6 | 24,901 | yes |
+| `deepseek-v4.1-flash` / gin | control | 5 | 7 | 21,508 | yes |
+| `deepseek-v4.1-flash` / gin | card | 6 | 6 | 22,195 | yes |
+
+- The Card lowered turns in 3 of 4 paired cells, tool calls in 3 of 4, and
+  uncached tokens in 2 of 4; one pair improved task success (`deepseek/fzf`)
+  and one regressed it (`gemini/gin`, where the model stopped after reading
+  `go.mod`/`README.md`/`main.go` and honestly reported the matcher loop not
+  identified). The Card did not make the runtime model-specific: both models
+  used the same production loop, authority gate, and tool surface, and no
+  model-id branch was introduced.
+- The regression is an under-investigation/answer-quality outcome, not a card
+  evidence claim: in the `gemini/gin` card arm the model published an answer
+  grounded in the files it did read but stopped before locating the requested
+  `Engine`, while the control arm read more files and succeeded. The recorded
+  answer was a label-only fragment (`- Project`); the answer review now rejects
+  that shape instead of reporting `COMPLETED`. The Card remains orientation
+  metadata, never evidence, and this 8-run sample is too small to claim uniform
+  task-success improvement.
+
 ### Limits of this live run
 
 This is a single-repeat matrix (`n=1` per model/repo/arm; 24 recorded runs,
@@ -200,3 +241,5 @@ This is a single-repeat matrix (`n=1` per model/repo/arm; 24 recorded runs,
 fixed read-only tool surface. It is observational evidence for these tasks,
 not a statistical claim about all models, repositories, or tool surfaces, and
 not proof of task correctness beyond the recorded answer/evidence checks.
+The post-hardening run above is a separate 8-run sample with the same limits;
+its recorded task success is not a claim of uniform improvement.

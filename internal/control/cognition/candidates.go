@@ -146,6 +146,8 @@ func Candidates(shape TaskShape, evidence *EvidenceState, execution ExecutionSta
 	// then propose tools the action surface had withdrawn. The only useful
 	// action is the external capability the request named.
 	externalOnly := onlyExternalRemains(shape, suff)
+	sourceRedundant := sourceOnlyRemains(shape, evidence, suff)
+	structureUnavailable := structuralAdapterUnavailable(facts, evidence)
 	for _, tool := range tools {
 		if externalOnly && !agent.HasActionClass(tool, agent.ActionExternal) {
 			exclude(tool, "the remaining evidence requires the external capability the request named")
@@ -159,10 +161,16 @@ func Candidates(shape TaskShape, evidence *EvidenceState, execution ExecutionSta
 			exclude(tool, "the investigation conclusion is already recorded; task bookkeeping cannot change the outcome; write the final answer")
 			continue
 		}
-		if sourceOnlyRemains(shape, evidence, suff) && inventoryOnlyTool(tool) {
+		inventoryRedundant := sourceRedundant && inventoryOnlyTool(tool)
+		structureRedundant := structureUnavailable && structuralQueryTool(tool)
+		if inventoryRedundant || structureRedundant {
 			// Reported, not withdrawn: "Withheld" must stay true to its word.
+			reason := redundantStructureReason
+			if inventoryRedundant {
+				reason = redundantInventoryReason
+			}
 			set.Redundant = append(set.Redundant, agent.CandidateExclusion{
-				Tool: tool.Name(), Reason: redundantInventoryReason,
+				Tool: tool.Name(), Reason: reason,
 			})
 		}
 		if reason, excluded := candidateExclusion(shape, execution, tool, facts, suff); excluded {
@@ -185,6 +193,33 @@ func Candidates(shape TaskShape, evidence *EvidenceState, execution ExecutionSta
 
 // redundantInventoryReason explains why a listing cannot close a source gap.
 const redundantInventoryReason = "the remaining evidence requires source content; another inventory cannot satisfy it"
+
+// redundantStructureReason explains why structural queries cannot add useful
+// parsed evidence once the snapshot reported that no adapter supports the
+// repository's source.
+const redundantStructureReason = "the structural snapshot established that no parser is available for this repository's source; another structural query cannot close the gap"
+
+// structuralQueryTool reports a capability that reads the parsed structural
+// snapshot. Once the snapshot is UNSUPPORTED, another query cannot produce
+// declarations or relationships.
+func structuralQueryTool(tool agent.Tool) bool {
+	switch tool.Name() {
+	case "structure", "symbols", "graph", "refs":
+		return true
+	default:
+		return false
+	}
+}
+
+// structuralAdapterUnavailable reports a structural observation established
+// that the repository's source languages have no adapter in this runtime.
+func structuralAdapterUnavailable(facts RepositoryFacts, evidence *EvidenceState) bool {
+	if evidence == nil || !facts.HasSourceCode() {
+		return false
+	}
+	summary := evidence.ClaimSummary()
+	return summary.StructuralCompleteness == "UNSUPPORTED" && summary.UnsupportedSources > 0
+}
 
 // sourceOnlyRemains reports a broad repository account whose inventory is
 // already known but whose implementation content is missing. A glob or
@@ -215,10 +250,12 @@ func sourceOnlyRemains(shape TaskShape, evidence *EvidenceState, suff Sufficienc
 	return false
 }
 
-// inventoryOnlyTool reports a capability that can only add paths or listings.
+// inventoryOnlyTool reports a capability that can only add paths, listings,
+// or structural/lexical navigation. None of them can produce the source
+// content the missing repository survey requires.
 func inventoryOnlyTool(tool agent.Tool) bool {
 	switch tool.Name() {
-	case "glob", "ls":
+	case "glob", "ls", "structure", "retrieve", "investigate":
 		return true
 	default:
 		return false

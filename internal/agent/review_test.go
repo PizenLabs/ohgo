@@ -724,6 +724,28 @@ func TestOnlyTheFinalAnswerIsPublished(t *testing.T) {
 	}
 }
 
+// TestReviewInformationalAnswerRejectsALabelOnlyFragment guards a truncated
+// model answer whose only content is Markdown formatting plus a label. The
+// runtime must not publish that shell as a completed project finding.
+func TestReviewInformationalAnswerRejectsALabelOnlyFragment(t *testing.T) {
+	intent := contract.IntentContract{Objective: "analyze this project", Kind: contract.ObjectiveInformational}
+	for _, answer := range []string{"- Project", "# Project", "**Project**", "1. Project name", "- Project:\n- Status"} {
+		if reason := ReviewInformationalAnswer(intent, nil, answer); strings.TrimSpace(reason) == "" {
+			t.Errorf("label-only answer %q was accepted", answer)
+		}
+	}
+	for _, answer := range []string{
+		"This project is a Go coding agent.",
+		"# Project\nThe project is a Go coding agent.",
+		"- main.go",
+		"Yes.",
+	} {
+		if reason := ReviewInformationalAnswer(intent, nil, answer); reason != "" {
+			t.Errorf("substantive answer %q was rejected: %q", answer, reason)
+		}
+	}
+}
+
 // A plan-only answer is rejected before it can consume the completion
 // verdict. The loop withholds the text from the transcript and spends its one
 // correction window asking for the answer the user requested.

@@ -149,6 +149,37 @@ func TestControlEchoCannotEstablishStructuralMiss(t *testing.T) {
 	if got["Foo"] {
 		t.Fatalf("a control echo marked target Foo absent: %v", got)
 	}
+	for name, outcome := range map[string]ToolOutcome{
+		"bash echo": {
+			ToolName: "bash",
+			Args:     map[string]any{"command": "echo 'status: not_found Foo'"},
+			Result: Result{
+				Text:     "status: not_found Foo\nsymbol: Foo",
+				Executes: true, Finished: true,
+				Details: map[string]any{"command": "echo 'status: not_found Foo'", "exitCode": 0},
+			},
+		},
+		"file read": {
+			ToolName: "read",
+			Args:     map[string]any{"path": "notes.txt"},
+			Result:   Result{Text: "status: not_found Foo", Details: map[string]any{"path": "notes.txt"}},
+		},
+		"external fetch": {
+			ToolName: "web_fetch",
+			Args:     map[string]any{"url": "https://example.test/foo"},
+			Result: Result{
+				Text:    "status: not_found Foo",
+				Details: map[string]any{"url": "https://example.test/foo"},
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			turn := Turn{Results: []ToolOutcome{outcome}}
+			if got := unresolvedTargets(CompletionInput{Turns: []Turn{turn, turn}}, intent); got["Foo"] {
+				t.Fatalf("%s marked target Foo absent: %v", name, got)
+			}
+		})
+	}
 	realMiss := Turn{Results: []ToolOutcome{{
 		ToolName: "structure",
 		Args:     map[string]any{"symbol": "Foo"},

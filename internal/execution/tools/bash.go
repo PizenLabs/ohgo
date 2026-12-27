@@ -246,6 +246,40 @@ func (t *BashTool) ObservationCall(args map[string]any) bool {
 	return CommandObservesInRoot(command, t.Root)
 }
 
+// VerificationSignature identifies one pure verification command so an
+// identical passing check on the same workspace state is replayed instead of
+// paying a second execution. Shell commands are arbitrary unless the whole
+// command is a recognized check plan, so a mixed command returns false and
+// keeps its execution.
+func (t *BashTool) VerificationSignature(args map[string]any) (string, bool) {
+	if t == nil {
+		return "", false
+	}
+	command, err := strArg(args, "command", "")
+	if err != nil || strings.TrimSpace(command) == "" {
+		return "", false
+	}
+	if background, err := boolArg(args, "background", false); err != nil || background {
+		return "", false
+	}
+	root := t.Root
+	txID := ""
+	if t.Transactions != nil {
+		if active, ok := t.Transactions.Active(); ok && active.ShadowRoot != "" {
+			root = active.ShadowRoot
+			txID = active.TxID
+		}
+	}
+	if CommandMutatesInRoot(command, root) || !PureVerificationPlan(root, command) {
+		return "", false
+	}
+	signature := agent.CallSignature(t.Name(), args)
+	if txID != "" {
+		signature += "|tx:" + txID
+	}
+	return signature, true
+}
+
 // mergeEnv overrides existing environment keys instead of appending duplicate
 // entries. POSIX lookups such as shell PATH resolution read the first matching
 // entry; appending a new PATH/PYTHONPATH leaves the inherited value active.

@@ -606,13 +606,25 @@ documented claim cannot be strengthened into an unattributed world claim after
 the plan passes. The refusal window is bounded and counts only refusals: after
 it is spent, the ordinary publication review still decides. A refusal is an explicit blocker, not a
 stalled survey, so the generic no-progress breaker must not close the run
-before the bounded attempts and the publication review have run. A control
+before the bounded attempts and the publication review have run. A request that names a coordinate is not an observation of it: trailing
+selectors in aggregate structural IDs, investigation questions, search scope
+paths, shell invocation headers, and `status: not_found` query headers cannot
+settle a pending target. Only the observed payload — file content or path,
+listing, matched search lines, structural coordinates, or investigation facts
+— may satisfy a named target, and a useless result settles nothing. A control
 result (`prepare_answer`, `conclude`, `todo`, `artifact`, `task`) is never
 evidence: its echoed model-authored text is excluded from every claim audit,
 from the evidence ledger, from conclusion-target settlement, and from
 structural lookup misses, so a plan or payload echo cannot corroborate its own
-citation, deployment claim, mechanism, speculation, or named target. A request
-outside that boundary — a conversation with
+citation, deployment claim, mechanism, speculation, or named target. The same
+rule covers every non-acquisition fact: a conclusion record does not advance
+evidence gain, and a failure diagnostic, cache replay, external page, mutation
+diff, generic unknown-tool payload, or shell command whose only program prints
+text (`echo`/`printf`/`true`) cannot settle a pending coordinate or count as an
+attempt to resolve a hard UNRESOLVED conclusion. Only a repository coordinate
+observation (file, directory, search, symbol, structure, graph, refs,
+investigation, or an explicitly settled target) can satisfy a named target.
+A request outside that boundary — a conversation with
 no required evidence — has no claims to preflight and its prose is published
 directly.
 

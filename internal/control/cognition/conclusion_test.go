@@ -146,6 +146,252 @@ func TestBoundedUnresolvedSettlementRequiresAnObservation(t *testing.T) {
 	}
 }
 
+// TestNonObservationOutcomesCannotSettleConclusionTarget proves a pending
+// conclusion coordinate is only settled by an acquisition observation. A
+// generic tool echo, mutation diff, shell print, external fetch, or failure
+// diagnostic cannot make a model's own declaration look substantiated.
+func TestNonObservationOutcomesCannotSettleConclusionTarget(t *testing.T) {
+	shape := conclusionShape("Investigate the order flow and conclude SAFE, BUG, or UNRESOLVED.")
+	for name, outcome := range map[string]agent.ToolOutcome{
+		"recall": {
+			ToolName: "recall",
+			Args:     map[string]any{"id": "E1"},
+			Result:   agent.Result{Text: "StockReserver.Reserve is implemented in the adapter"},
+		},
+		"write": {
+			ToolName: "write",
+			Args:     map[string]any{"path": "notes.txt"},
+			Result: agent.Result{
+				Text:    "changed notes.txt: StockReserver.Reserve is implemented",
+				Mutates: true,
+				Details: map[string]any{"path": "notes.txt", "diff": "StockReserver.Reserve is implemented"},
+			},
+		},
+		"bash echo": {
+			ToolName: "bash",
+			Args:     map[string]any{"command": "echo 'StockReserver.Reserve is implemented'"},
+			Result: agent.Result{
+				Text: "StockReserver.Reserve is implemented", Executes: true, Finished: true,
+				Observation: true,
+				Details:     map[string]any{"command": "echo 'StockReserver.Reserve is implemented'", "exitCode": 0},
+			},
+		},
+		"web fetch": {
+			ToolName: "web_fetch",
+			Args:     map[string]any{"url": "https://example.test/reserve"},
+			Result: agent.Result{
+				Text:    "StockReserver.Reserve is implemented",
+				Details: map[string]any{"url": "https://example.test/reserve"},
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			evidence := NewEvidenceState()
+			evidence.ObserveTurns(shape, []agent.Turn{
+				readTurn("read-1", "checkout.go", "package checkout\n"),
+				conclusionTurn("conclude-1", "UNRESOLVED", "checkout.Place", "StockReserver.Reserve remains unknown"),
+			})
+			evidence.ObserveTurns(shape, []agent.Turn{{Results: []agent.ToolOutcome{outcome}}})
+			if evidence.Satisfied("investigation_target:StockReserver.Reserve", ExecutionState{}) {
+				t.Fatalf("%s settled the pending conclusion target", name)
+			}
+			if !strings.Contains(strings.Join(evidence.PendingConclusionTargets(), "\x00"), "StockReserver.Reserve") {
+				t.Fatalf("%s cleared the pending target: %v", name, evidence.PendingConclusionTargets())
+			}
+		})
+	}
+}
+
+// TestModelQueryArgumentsCannotSettlePendingTarget proves a request that names
+// the pending coordinate has not observed it: symbol/structure queries,
+// investigation questions, and search scopes may echo the model's own selector
+// but cannot settle the target until the result carries real coordinates.
+func TestModelQueryArgumentsCannotSettlePendingTarget(t *testing.T) {
+	shape := conclusionShape("Investigate the order flow and conclude SAFE, BUG, or UNRESOLVED.")
+	const target = "StockReserver.Reserve"
+	for name, outcome := range map[string]agent.ToolOutcome{
+		"symbols query": {
+			ToolName: "symbols",
+			Args:     map[string]any{"symbol": target},
+			Result: agent.Result{
+				Text:    "status: not_found",
+				Useless: true,
+				Details: map[string]any{"status": "not_found", "results": 0},
+			},
+		},
+		"structure query": {
+			ToolName: "structure",
+			Args:     map[string]any{"view": "relations", "symbol": target},
+			Result: agent.Result{
+				Text:    "query: symbol " + target + "\nstatus: not_found",
+				Useless: true,
+				Details: map[string]any{
+					"status": "not_found", "view": "relations", "graph_state": "CURRENT",
+					"completeness": "COMPLETE", "coordinates": []map[string]any{},
+				},
+			},
+		},
+		"investigation question": {
+			ToolName: "investigate",
+			Args:     map[string]any{"question": "Where is " + target + " implemented?"},
+			Result: agent.Result{
+				Text: "investigation: provider_sufficient · retrieval\n- [retrieval] unrelated — authentication notes",
+				Details: map[string]any{
+					"status": "sufficient", "stop_reason": "confidence target reached",
+					"facts": []map[string]any{{"provider": "retrieval", "subject": "auth", "detail": "unrelated"}},
+				},
+			},
+		},
+		"search scope": {
+			ToolName: "grep",
+			Args:     map[string]any{"pattern": "other", "path": target},
+			Result: agent.Result{
+				Text:    "No matches found.",
+				Useless: true,
+				Details: map[string]any{"pattern": "other", "path": target, "files": 0, "matches": 0},
+			},
+		},
+		"shell command": {
+			ToolName: "bash",
+			Args:     map[string]any{"command": "grep " + target + " notes.txt || true"},
+			Result: agent.Result{
+				Text:     "$ grep " + target + " notes.txt || true\n\n",
+				Executes: true, Finished: true,
+				Details: map[string]any{
+					"command": "grep " + target + " notes.txt || true", "exitCode": 0,
+				},
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			evidence := NewEvidenceState()
+			evidence.ObserveTurns(shape, []agent.Turn{
+				readTurn("read-1", "checkout.go", "package checkout\n"),
+				conclusionTurn("conclude-1", "UNRESOLVED", "checkout.Place", target+" remains unknown"),
+			})
+			evidence.ObserveTurns(shape, []agent.Turn{{Results: []agent.ToolOutcome{outcome}}})
+			if evidence.Satisfied("investigation_target:"+target, ExecutionState{}) {
+				t.Fatalf("%s settled the pending target from model-authored query text", name)
+			}
+			if !strings.Contains(strings.Join(evidence.PendingConclusionTargets(), "\x00"), target) {
+				t.Fatalf("%s cleared the pending target: %v", name, evidence.PendingConclusionTargets())
+			}
+		})
+	}
+}
+
+// A real structured coordinate still settles the pending target even when the
+// aggregate query text does not repeat the symbol; the coordinate item comes
+// from the runtime result details, not from the model's selector.
+func TestStructuredCoordinateObservesPendingTarget(t *testing.T) {
+	shape := conclusionShape("Investigate the order flow and conclude SAFE, BUG, or UNRESOLVED.")
+	evidence := NewEvidenceState()
+	evidence.ObserveTurns(shape, []agent.Turn{
+		readTurn("read-1", "checkout.go", "package checkout\n"),
+		conclusionTurn("conclude-1", "UNRESOLVED", "checkout.Place", "StockReserver.Reserve remains unknown"),
+	})
+	evidence.ObserveTurns(shape, []agent.Turn{{Results: []agent.ToolOutcome{{
+		CallID: "structure-1", ToolName: "structure",
+		Args: map[string]any{"view": "relations", "symbol": "StockReserver"},
+		Result: agent.Result{
+			Text: "status: ok\ntargets: 1",
+			Details: map[string]any{
+				"status": "ok", "view": "relations", "graph_state": "CURRENT",
+				"completeness": "COMPLETE",
+				"coordinates": []map[string]any{{
+					"kind": "target", "path": "adapter.go", "line": 12,
+					"symbol": "StockReserver.Reserve",
+				}},
+			},
+		},
+	}}}})
+	if !evidence.Satisfied("investigation_target:StockReserver.Reserve", ExecutionState{}) {
+		t.Fatalf("structured coordinate did not settle its pending target: %v", evidence.PendingConclusionTargets())
+	}
+}
+
+// TestNonObservationsCannotEnableHardUnresolvedSettlement proves a failed or
+// generic turn between conclusions is not an attempt to resolve a named gap.
+func TestNonObservationsCannotEnableHardUnresolvedSettlement(t *testing.T) {
+	shape := conclusionShape("Investigate the order flow and conclude SAFE, BUG, or UNRESOLVED.")
+	for name, outcome := range map[string]agent.ToolOutcome{
+		"generic tool": {
+			ToolName: "recall",
+			Args:     map[string]any{"id": "E1"},
+			Result:   agent.Result{Text: "old observation"},
+		},
+		"error": {
+			ToolName: "read",
+			Args:     map[string]any{"path": "locked.go"},
+			Result: agent.Result{
+				Text: "open locked.go: permission denied", IsError: true,
+				Details: map[string]any{"path": "locked.go"},
+			},
+		},
+		"external": {
+			ToolName: "web_fetch",
+			Args:     map[string]any{"url": "https://example.test/"},
+			Result: agent.Result{
+				Text: "unrelated external note", Details: map[string]any{"url": "https://example.test/"},
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			evidence := NewEvidenceState()
+			evidence.ObserveTurns(shape, []agent.Turn{
+				readTurn("read-1", "checkout.go", "package checkout\n"),
+				conclusionTurn("conclude-1", "UNRESOLVED", "checkout.Place", "StockReserver.Reserve remains unknown"),
+			})
+			for i := range MaxConclusionAttempts - 1 {
+				evidence.ObserveTurns(shape, []agent.Turn{
+					{Results: []agent.ToolOutcome{outcome}},
+					conclusionTurn("conclude-repeat-"+itoa(i), "UNRESOLVED", "checkout.Place", "StockReserver.Reserve remains unknown"),
+				})
+			}
+			if evidence.Satisfied("investigation_conclusion", ExecutionState{}) {
+				t.Fatalf("%s enabled a hard UNRESOLVED settlement without an observation", name)
+			}
+		})
+	}
+}
+
+// TestConclusionAndEchoBashAreNotEvidenceGain proves neither a control verdict
+// nor a shell print advances repository evidence gain.
+func TestConclusionAndEchoBashAreNotEvidenceGain(t *testing.T) {
+	shape := conclusionShape("Investigate the order flow and conclude SAFE, BUG, or UNRESOLVED.")
+	evidence := NewEvidenceState()
+	observed, novel := evidence.ObserveTurns(shape, []agent.Turn{
+		conclusionTurn("conclude-1", "UNRESOLVED", "checkout.Place", "StockReserver.Reserve remains unknown"),
+	})
+	if observed != 0 || novel != 0 {
+		t.Fatalf("conclusion counted as evidence gain: observed=%d novel=%d", observed, novel)
+	}
+	echo := agent.Turn{Results: []agent.ToolOutcome{{
+		CallID: "bash-1", ToolName: "bash",
+		Args: map[string]any{"command": "echo 'StockReserver.Reserve is implemented'"},
+		Result: agent.Result{
+			Text: "StockReserver.Reserve is implemented", Executes: true, Finished: true,
+			Details: map[string]any{"command": "echo 'StockReserver.Reserve is implemented'", "exitCode": 0},
+		},
+	}}}
+	observed, novel = evidence.ObserveTurns(shape, []agent.Turn{echo})
+	if observed != 0 || novel != 0 {
+		t.Fatalf("shell echo counted as evidence gain: observed=%d novel=%d", observed, novel)
+	}
+	// The deterministic process result remains execution evidence, but the
+	// item is diagnostic and cannot satisfy a conclusion attempt.
+	item, ok := evidence.Find("command:" + digest("echo 'StockReserver.Reserve is implemented'"))
+	if !ok || !item.Executed || item.Provenance != ProvenanceDiagnostic {
+		t.Fatalf("echo execution record = %+v found=%t, want executed diagnostic", item, ok)
+	}
+	if evidence.hasObservationAfter(0) {
+		t.Fatal("an echo-only command counted as an observation attempt")
+	}
+	if !ExecutionFromEvidence(evidence).Executed {
+		t.Fatal("echo execution result was lost for an execution objective")
+	}
+}
+
 // TestControlEchoCannotSettleConclusionTarget guards the control plane
 // version of the same rule: a control tool echo is not an observation, so it
 // must not settle a conclusion's unresolved target or satisfy the conclusion.

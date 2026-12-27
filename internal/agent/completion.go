@@ -66,6 +66,85 @@ var resultCuePattern = regexp.MustCompile(
 // under-splitting can only make the check less likely to reject.
 var answerSentenceBoundary = regexp.MustCompile(`[.!?]+[ \t]+|\n+`)
 
+// answerIsLabelOnly reports an answer whose only content is Markdown
+// formatting and a short label: "- Project", "## Summary", or "**Status**".
+// Such a message has no finding to review, and a model that truncates its
+// response or a salvage pass that removes every substantive claim must not
+// publish that shell as a completed answer.
+func answerIsLabelOnly(answer string) bool {
+	lines := strings.Split(strings.TrimSpace(answer), "\n")
+	seen := false
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		seen = true
+		if !answerLineIsLabelOnly(line) {
+			return false
+		}
+	}
+	return seen
+}
+
+// answerLineIsLabelOnly classifies one line of a label-only Markdown answer.
+func answerLineIsLabelOnly(line string) bool {
+	line = strings.TrimSpace(line)
+	marked := false
+	if strings.HasPrefix(line, "#") {
+		line = strings.TrimSpace(strings.TrimLeft(line, "#"))
+		marked = true
+	}
+	for _, marker := range []string{"- ", "* ", "+ "} {
+		if strings.HasPrefix(line, marker) {
+			line = strings.TrimSpace(strings.TrimPrefix(line, marker))
+			marked = true
+			break
+		}
+	}
+	if cut := numberedListMarker(line); cut > 0 {
+		line = strings.TrimSpace(line[cut:])
+		marked = true
+	}
+	if len(line) >= 4 &&
+		((strings.HasPrefix(line, "**") && strings.HasSuffix(line, "**")) ||
+			(strings.HasPrefix(line, "__") && strings.HasSuffix(line, "__"))) {
+		line = strings.TrimSpace(line[2 : len(line)-2])
+		marked = true
+	}
+	if cut := strings.IndexByte(line, ':'); cut >= 0 {
+		if strings.TrimSpace(line[cut+1:]) != "" {
+			return false
+		}
+		line = strings.TrimSpace(line[:cut])
+	}
+	if !marked || line == "" {
+		return marked && line == ""
+	}
+	// Paths, identifiers with punctuation, and code are content even in a
+	// one-item list; a bare word or two is a label without a finding.
+	if strings.ContainsAny(line, "./\\`|()[]{}<>") {
+		return false
+	}
+	return len(strings.Fields(line)) <= 2
+}
+
+// numberedListMarker returns the end of an ordered-list prefix such as "12. "
+// or "3) ", or zero when line does not begin with one.
+func numberedListMarker(line string) int {
+	index := 0
+	for index < len(line) && line[index] >= '0' && line[index] <= '9' {
+		index++
+	}
+	if index == 0 || index >= len(line) {
+		return 0
+	}
+	if (line[index] != '.' && line[index] != ')') || index+1 >= len(line) || line[index+1] != ' ' {
+		return 0
+	}
+	return index + 2
+}
+
 // answerIsDeferredPlan reports whether the whole message only announces
 // actions it has not performed. A clause that carries content after a colon is
 // not a bare plan ("let me summarise: the project is a Go service"), and a
@@ -1677,10 +1756,12 @@ func unresolvedTargets(input CompletionInput, intent contract.IntentContract) ma
 	return out
 }
 
-// structuralLookupMiss reports a completed lookup that found nothing. The
-// structural capabilities render their status in the result text and, for the
-// native tools, in the details payload; accepting both keeps an MCP-provided
-// symbols capability on the same rule without keying on a vendor tool name.
+// structuralLookupMiss reports a completed structural lookup that found
+// nothing. The structured status field is authoritative. The text fallback
+// keeps an MCP-provided symbols capability on the same rule without keying on
+// a vendor tool name, but a shell command, file read, external fetch, or
+// generic replay can print "status: not_found" as model-authored text and is
+// never a structural lookup.
 func structuralLookupMiss(outcome ToolOutcome) bool {
 	if !repositoryObservation(outcome) {
 		return false
@@ -1689,6 +1770,16 @@ func structuralLookupMiss(outcome ToolOutcome) bool {
 	status, _ := details["status"].(string)
 	if strings.EqualFold(strings.TrimSpace(status), "not_found") {
 		return true
+	}
+	if outcome.Result.Executes || outcome.Result.Mutates || outcome.Result.Reused {
+		return false
+	}
+	switch outcome.ToolName {
+	case "bash", "check", "verify", "read", "ls", "glob", "grep",
+		"web_fetch", "search", "browser", "browser_live", "mcp_call",
+		"mcp_read", "mcp_list", "recall", "retrieve", "targets",
+		"render_chart", "wait", "write", "edit", "delete":
+		return false
 	}
 	return strings.Contains(strings.ToLower(outcome.Result.Text), "status: not_found")
 }
