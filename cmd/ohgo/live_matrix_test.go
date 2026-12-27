@@ -51,9 +51,14 @@ func liveMatrixEnv(key, fallback string) string {
 func liveMatrixModel(t *testing.T) ai.Model {
 	t.Helper()
 	ref := liveMatrixEnv("OHGO_LIVE_MATRIX_MODEL", "opencode-go/muse-ember-1.1")
-	parts := strings.SplitN(ref, "/", 2)
+	return liveMatrixModelForRef(t, ref)
+}
+
+func liveMatrixModelForRef(t *testing.T, ref string) ai.Model {
+	t.Helper()
+	parts := strings.SplitN(strings.TrimSpace(ref), "/", 2)
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		t.Fatalf("OHGO_LIVE_MATRIX_MODEL = %q, want provider/id", ref)
+		t.Fatalf("model reference = %q, want provider/id", ref)
 	}
 	provider, id := parts[0], parts[1]
 	baseURL := ""

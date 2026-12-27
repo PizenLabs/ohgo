@@ -62,7 +62,13 @@ func NewStructureTool(source *StructuralSource) *StructureTool {
 	tool.Base = NewBase("structure",
 		"Inventory the shared repository snapshot: languages, files, packages, "+
 			"tests, configs, entrypoints, explicit relations, and bounded static "+
-			"impact. overview (the default) takes no selector; files and packages "+
+			"impact. Choose the view from the question: overview for metadata "+
+			"orientation; analysis with intent project, architecture, or drift for "+
+			"repository layout, boundaries, architecture, and documentation drift; "+
+			"analysis, relations, or impact with a symbol or path for declaration "+
+			"coordinates and bounded call or reference edges; files, packages, "+
+			"tests, entrypoints, or configs for one scoped inventory. overview "+
+			"(the default) takes no selector; files and packages "+
 			"take path or package, tests take symbol, path, or package, and "+
 			"relations/impact/analysis take path or symbol. overview is "+
 			"metadata-first; targeted and impact views parse supported files on "+
@@ -490,11 +496,14 @@ func (t *StructureTool) execute(ctx agent.Context, args map[string]any) agent.Re
 	case "impact":
 		return t.impact(ctx, idx, symbolArg, pathArg, depth, limit)
 	case "analysis":
-		focus := symbolArg
+		focus, focusKind := symbolArg, "symbol"
 		if focus == "" {
-			focus = pathArg
+			focus, focusKind = pathArg, "path"
 		}
-		return t.analysisView(ctx, idx, analysisIntent, focus, analysisLevel, limit)
+		if focus == "" {
+			focusKind = ""
+		}
+		return t.analysisView(ctx, idx, analysisIntent, focus, focusKind, analysisLevel, limit)
 	case "expand":
 		return t.expandView(ctx, idx, nodeArg, pathArg, limit)
 	default:
@@ -563,11 +572,18 @@ func (t *StructureTool) relationsView(ctx agent.Context, idx *ast.Index, symbolA
 	if err != nil {
 		return agent.ErrorResult("relations: %v", err)
 	}
-	status := structureStatus(len(result.Edges) == 0, result.Truncated)
-	if result.Ambiguous {
+	// A found target with zero edges is a complete answer that reports no
+	// relationships, not a miss. `impact` already makes this distinction;
+	// `relations` reporting not_found here contradicted its own targets list
+	// and made the evidence layer count a real declaration as a failed lookup.
+	status := "ok"
+	switch {
+	case result.Ambiguous:
 		status = "ambiguous"
-	} else if !result.Found {
+	case !result.Found:
 		status = "not_found"
+	case result.Truncated:
+		status = "truncated"
 	}
 	var text strings.Builder
 	writeStructureHeader(&text, status, "relations", result.Snapshot, result.Truncated, result.Reason)
@@ -664,8 +680,20 @@ func (t *StructureTool) overview(ctx agent.Context, idx *ast.Index, limit int) a
 	}
 	info := result.Snapshot
 
+	// The overview is a bounded orientation, not the full config inventory.
+	// A monorepo with dozens of package.json manifests otherwise spent the
+	// whole view budget on config paths the `configs` view already owns.
+	configs := result.Configs
+	if len(configs) > slice {
+		configs = configs[:slice]
+	}
+	truncated := result.Truncated || len(configs) < len(result.Configs)
+	reason := result.Reason
+	if truncated && reason == "" {
+		reason = "config_limit"
+	}
 	status := "ok"
-	if result.Truncated {
+	if truncated {
 		status = "truncated"
 	}
 	repeated := t.markOverview(info.SnapshotID, slice)
@@ -675,9 +703,10 @@ func (t *StructureTool) overview(ctx agent.Context, idx *ast.Index, limit int) a
 		{Label: "files", Shown: len(result.Files), Total: info.Files},
 		{Label: "packages", Shown: len(result.Packages), Total: info.Packages},
 		{Label: "entrypoints", Shown: len(result.Entrypoints), Total: result.EntrypointsTotal},
+		{Label: "configs", Shown: len(configs), Total: len(result.Configs)},
 	}
 	var text strings.Builder
-	writeStructureHeader(&text, status, "overview", info, result.Truncated, result.Reason, shown...)
+	writeStructureHeader(&text, status, "overview", info, truncated, reason, shown...)
 	if repeated {
 		text.WriteString("repeated: true (the same snapshot was already reported)\n")
 	}
@@ -753,9 +782,9 @@ func (t *StructureTool) overview(ctx agent.Context, idx *ast.Index, limit int) a
 			fmt.Fprintf(&text, "  - %s %s:%d%s\n", entry.QualifiedName, entry.Path, entry.Line, source)
 		}
 	}
-	if len(result.Configs) > 0 {
+	if len(configs) > 0 {
 		text.WriteString("\nconfigs:\n")
-		for _, config := range result.Configs {
+		for _, config := range configs {
 			fmt.Fprintf(&text, "  - %s (%s)\n", config.Path, config.Kind)
 		}
 	}
@@ -767,20 +796,20 @@ func (t *StructureTool) overview(ctx agent.Context, idx *ast.Index, limit int) a
 		"packages":            packageMaps(result.Packages),
 		"files":               fileMaps(result.Files),
 		"entrypoints":         entrypointMaps(result.Entrypoints),
-		"configs":             configMaps(result.Configs),
+		"configs":             configMaps(configs),
 		"top_level":           topLevelMaps(result.TopLevel),
 		"languages":           languageMaps(result.Languages),
 		"unsupported":         unsupportedMaps(result.Unsupported),
 		"frameworks":          append([]string(nil), result.Frameworks...),
-		"truncated":           result.Truncated,
+		"truncated":           truncated,
 		"top_level_truncated": result.TopLevelTruncated,
-		"reason":              result.Reason,
+		"reason":              reason,
 		"repeated":            repeated,
 		// bounds mirrors the header's slice counts: which list was cut, how
 		// much this result displayed, and the snapshot total it refers to.
 		"bounds": sliceCountMaps(shown),
 	}
-	addStructuralProvenance(details, idx, !result.Truncated)
+	addStructuralProvenance(details, idx, !truncated)
 	details["coordinates"] = overviewCoordinates(result.Packages, result.Entrypoints)
 	return agent.Result{Text: strings.TrimRight(text.String(), "\n"), Details: details}
 }

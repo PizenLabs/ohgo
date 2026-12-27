@@ -80,6 +80,20 @@ func TestSalvageDraftRemovesOnlyTheRejectedClaim(t *testing.T) {
 	}
 }
 
+// Salvage must not publish a shell heading when it removed every substantive
+// claim: the remaining label is not a finding.
+func TestSalvageRejectsLabelOnlyRemainder(t *testing.T) {
+	const answer = "# Project\nHTMX is used."
+	draft := newAnswerDraft(1, 0, answer, []contract.GroundingIssue{{
+		Code: "unsupported_documentation_claim", Claim: "HTMX", Location: "HTMX is used.",
+		Category: "attribution", Requirement: "source or attribution",
+		Detail: "HTMX is not observed", Action: "remove or support the claim",
+	}})
+	if _, _, ok := salvageDraft(draft); ok {
+		t.Fatal("salvage returned a label-only remainder as an answer")
+	}
+}
+
 // Removing a clause after a semicolon must remove the connector too. The
 // observed investigation answer ended "…`.gitignore`; no tests or package
 // configuration were found." Review rejected the second clause; salvage left

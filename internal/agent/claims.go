@@ -1926,7 +1926,7 @@ func claimCountAllowZero(raw string) (int, bool) {
 func deploymentObserved(turns []Turn) bool {
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
-			if outcome.Result.IsError || outcome.Refused() || isDocumentationOutcome(outcome) {
+			if !repositoryObservation(outcome) || isDocumentationOutcome(outcome) {
 				continue
 			}
 			path := strings.ToLower(filepath.ToSlash(outcomePath(outcome)))
@@ -1954,7 +1954,7 @@ func deploymentObserved(turns []Turn) bool {
 func observedMechanismContains(turns []Turn, markers ...string) bool {
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
-			if outcome.Result.IsError || outcome.Refused() || isDocumentationOutcome(outcome) {
+			if !repositoryObservation(outcome) || isDocumentationOutcome(outcome) {
 				continue
 			}
 			text := strings.ToLower(outcome.Result.Text)
@@ -1978,7 +1978,7 @@ func speculationSupported(turns []Turn, ref, noun string) bool {
 	reference := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(ref)), "/")
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
-			if outcome.Result.IsError || outcome.Refused() || isDocumentationOutcome(outcome) {
+			if !repositoryObservation(outcome) || isDocumentationOutcome(outcome) {
 				continue
 			}
 			path := strings.TrimSuffix(strings.ToLower(filepath.ToSlash(outcomePath(outcome))), "/")

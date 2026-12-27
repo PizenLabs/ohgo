@@ -1119,6 +1119,9 @@ func (l *Loop) noteObservation(tool Tool, call ai.ToolCall, result Result, turnI
 	if !observes {
 		return
 	}
+	if policy, ok := tool.(ObservationCacheReporter); ok && !policy.CacheObservation(result) {
+		return
+	}
 	if l.observations == nil {
 		l.observations = map[string]observationRecord{}
 	}

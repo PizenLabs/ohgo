@@ -324,6 +324,22 @@ var (
 	ErrUnknownIntent = errors.New("investigate: unknown intent")
 )
 
+// ObservesRepositorySnapshot reports whether every configured provider reads
+// the repository snapshot rather than an external runtime session. A live
+// runtime observation is session-bound and is never replayed as a cached
+// repository answer.
+func (e *Engine) ObservesRepositorySnapshot() bool {
+	if e == nil || len(e.providers) == 0 {
+		return false
+	}
+	for _, provider := range e.providers {
+		if provider != nil && provider.Name() == planner.ProviderRuntime {
+			return false
+		}
+	}
+	return true
+}
+
 // Run executes the adaptive loop and returns a bounded result.
 //
 // The loop is PLAN -> EXECUTE ONE STEP -> OBSERVE -> CORRELATE -> REASSESS.

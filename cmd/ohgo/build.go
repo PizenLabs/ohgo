@@ -23,6 +23,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/intelligence/investigate"
 	"github.com/PizenLabs/ohgo/internal/intelligence/semantic"
 	"github.com/PizenLabs/ohgo/internal/intelligence/structural"
+	"github.com/PizenLabs/ohgo/internal/project"
 	"github.com/PizenLabs/ohgo/internal/prompt"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 	"github.com/PizenLabs/ohgo/internal/provider/catalog"
@@ -649,9 +650,14 @@ func buildLoop(opts options, registry *ai.Registry, out io.Writer, store *sessio
 	// The workspace contract is composed into the prompt on every request
 	// rather than at construction, so a workspace switch is reflected
 	// immediately. It explains the mode; it is not the enforcement boundary.
-	// The project context is read once because it changes on disk, not on a
-	// request.
+	// The project context and card are read once because they are session-start
+	// orientation, not per-request state; the card carries its own freshness and
+	// is never evidence of behavior.
 	projectContext := prompt.ProjectContext(opts.root)
+	projectCard := ""
+	if !opts.benchmarkNoProjectCard {
+		projectCard = prompt.ProjectCardContext(project.LoadCard(opts.root))
+	}
 	systemPrompt := func() []ai.SystemPromptBlock {
 		if len(opts.benchmarkSystem) > 0 {
 			return opts.benchmarkSystem
@@ -662,6 +668,9 @@ func buildLoop(opts options, registry *ai.Registry, out io.Writer, store *sessio
 		}
 		if contract := prompt.WorkspaceContract(opts.authority().String()); contract != "" {
 			parts = append(parts, contract)
+		}
+		if projectCard != "" {
+			parts = append(parts, projectCard)
 		}
 		if projectContext != "" {
 			parts = append(parts, projectContext)

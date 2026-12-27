@@ -34,7 +34,8 @@ var (
 		`(?i)\b(?:uses?|used|using|implements?|implemented|calls?|invokes?|wires?|wired|` +
 			`configures?|configured|stores?|stored|persists?|validates?|publishes?|renders?|` +
 			`serves?|serving|runs?|running|connects?|parses?|converts?|handles?|exposes?|` +
-			`supports?|integrates?|generates?|defines?|drives?|owns?|routes?|mounts?|` +
+			`supports?|integrates?|generates?|defin(?:e|es|ed|ing)|declar(?:e|es|ed|ing)|` +
+			`(?:is|are|was|were)\s+(?:in|inside|within)|found|drives?|owns?|routes?|mounts?|` +
 			`schedules?|triggers?|wraps?|loads?|reads?|writes?|executes?|launches?|` +
 			`installs?|builds?|build|tests?|lives?|resides?|located|sits?)\b`)
 	// citationContentNoun matches a role noun that turns a bare path into a
@@ -44,6 +45,7 @@ var (
 		`(?i)\b(?:wrappers?|layers?|clients?|servers?|modules?|components?|adapters?|` +
 			`services?|engines?|apps?|applications?|utilit(?:y|ies)|helpers?|managers?|` +
 			`handlers?|controllers?|interfaces?|structs?|functions?|classes?|methods?|` +
+			`types?|constructors?|declarations?|` +
 			`entry\s*points?|endpoints?|commands?|jobs?|workers?|consumers?|producers?|` +
 			`middlewares?|plugins?|drivers?|implementations?|pipelines?|schedulers?|caches?)\b`)
 	shellReadCommand   = regexp.MustCompile(`(?i)^(?:cat|sed|head|tail|nl|less|more|bat)$`)
@@ -119,6 +121,52 @@ func ShellSourceReads(command string) []ShellSourceRead {
 		}
 	}
 	return reads
+}
+
+// ShellEchoOnly reports whether a shell command can only print model-supplied
+// text and can therefore never observe the repository. It is deliberately
+// conservative: any pipeline, redirection, substitution, or non-printing
+// program makes the answer false, so a command that reads or changes state is
+// never classified as a model echo.
+func ShellEchoOnly(command string) bool {
+	command = strings.TrimSpace(command)
+	if command == "" || strings.ContainsAny(command, "`<>") ||
+		strings.Contains(command, "$(") || strings.Contains(command, "<<") {
+		return false
+	}
+	// A single pipe is a pipeline; a double pipe is an operator that splits
+	// segments below. Reject pipelines because a downstream program can read
+	// state the echoed text did not describe.
+	if strings.Contains(strings.ReplaceAll(command, "||", ""), "|") {
+		return false
+	}
+	for _, segment := range shellReadSeparator.Split(command, -1) {
+		segment = strings.TrimSpace(segment)
+		if segment == "" {
+			continue
+		}
+		fields := strings.Fields(segment)
+		index := 0
+		for index < len(fields) {
+			token := strings.Trim(fields[index], `"'`)
+			if token == "sudo" || token == "command" || token == "env" ||
+				strings.Contains(token, "=") {
+				index++
+				continue
+			}
+			break
+		}
+		if index >= len(fields) {
+			continue
+		}
+		program := strings.ToLower(filepath.Base(strings.Trim(fields[index], `"'`)))
+		switch program {
+		case "echo", "printf", "true", ":":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // shellReadPaths extracts candidate file arguments. sed's script is not a
@@ -540,7 +588,7 @@ func coordinateObserved(turns []Turn, path string, windowStart, windowEnd int) b
 	}
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
-			if outcome.Result.IsError || outcome.Refused() || outcome.Result.Rejected() {
+			if !repositoryObservation(outcome) {
 				continue
 			}
 			if bindsPathLine(outcome.Result.Text, needle, windowStart, windowEnd) {

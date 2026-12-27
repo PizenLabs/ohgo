@@ -130,7 +130,7 @@ var (
 	staticFindingQualificationPattern = regexp.MustCompile(
 		`(?i)\b(?:candidate\s+finding|candidate\s+findings|static[,/ ]+(?:and\s+)?unverified|unverified\s+candidate|not\s+reproduced|static\s+(?:source\s+)?review\s+only|source\s+review\s+only)\b`)
 	insufficientSearchPattern = regexp.MustCompile(
-		`(?i)\b(?:i\s+)?(?:could\s+not|couldn't|cannot|can't|was\s+unable\s+to|unable\s+to)\s+(?:be\s+)?(?:find|found|locate|located|read|access|accessed|see|seen)\b`)
+		`(?i)\b(?:i\s+)?(?:could\s+not|couldn't|cannot|can't|was\s+unable\s+to|unable\s+to)\s+(?:be\s+)?(?:find|found|locate|located|read|access|accessed|see|seen|confirm|confirmed)\b`)
 	// externalObservationLimitPattern names an observation that lives outside
 	// the repository and every runtime capability: the user's terminal, screen,
 	// clipboard, or the output of a command the user ran. A run cannot acquire

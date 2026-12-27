@@ -426,7 +426,7 @@ Every outbound request therefore has exactly three regions, in this order:
 
 ```text
 stable prefix        system blocks (identity, environment, authority contract,
-                     project instructions, settings) + tool definitions
+                     project card, project instructions, settings) + tool definitions
 append-only history  user, assistant, and tool-result messages
 runtime suffix       ONE ai.RuntimeStateMessage: the per-turn briefing
 ```
@@ -465,8 +465,10 @@ runtime suffix       ONE ai.RuntimeStateMessage: the per-turn briefing
   never replayed into later history.
 - **The tool block changes only for a capability or authority verdict.** The
   surface is part of the stable prefix, so removing one tool invalidates every
-  cached token behind it. An *effectiveness* verdict — an inventory listing
-  cannot close a source-content gap, for example — therefore stays in the
+  cached token behind it. An *effectiveness* verdict — an inventory listing,
+  a structure or retrieve ranking, or another investigate call cannot close a
+  source-content gap, or a structural snapshot reports UNSUPPORTED for the
+  repository's source languages — therefore stays in the
   request: `CandidateSet.Redundant` reports it, the runtime briefing states it
   next to the actions that can close the gap, and a call to one after an answer
   is continuation rather than evidence (`Loop.noEvidenceInBatch`). Withdrawing
@@ -1267,12 +1269,27 @@ the model said. Two properties keep the loop honest and small:
   The continuation is installed by the host (`VerificationContinuationRequest`);
   an absent directive leaves completion's existing boundary in force.
 - **A passing verification plan is not replayed against the same tree.** The
-  verify capability reports a stable plan identity. When an identical plan
-  already passed and no definite change followed, the runtime answers from the
-  recorded result instead of paying the service lifecycle again; the replay is
-  a reused observation, never fresh verification evidence, and the completion
-  evaluator still reads the pass at its original position. Any later change
-  retires the record, so the check must run again.
+  verify, check, and bash capabilities report a stable plan identity. When an
+  identical plan already passed and no definite change followed, the runtime
+  answers from the recorded result instead of paying the service lifecycle
+  again; the replay is a reused observation, never fresh verification evidence,
+  and the completion evaluator still reads the pass at its original position.
+  Any later change retires the record, so the check must run again. A shell
+  plan qualifies only when every segment is a recognized check, a directory
+  change, or a read-only benign tail: a mutation or arbitrary setup program
+  before or after the check keeps the command executable every time. The same
+  observation replay applies to lexical retrieval and a repository-snapshot
+  `investigate` request; an investigation with no observed fact or backed by a
+  live runtime provider is never cached as an answer. An informational answer
+  consisting only of Markdown markers and a short label (`- Project`,
+  `# Summary`) contains no finding: it is withheld for correction, and answer
+  salvage returns no result when only such a shell remains.
+- **A shell command that only prints is not a repository observation.** An
+  `echo`/`printf`/`true` command (with no pipeline, redirect, substitution, or
+  state-reading program) is model-authored output. It adds no evidence gain,
+  cannot settle a conclusion coordinate, and does not count as an attempt to
+  resolve a hard UNRESOLVED conclusion; execution objectives still use the
+  deterministic process result, never that text as repository proof.
 - **A pure read-only shell inspection is an observation, not an action.** The
   shell classifies a deterministic inspection invocation (repository
   `git status`/`git diff`/`git log`, `sed` without `-i`, `grep`/`cat`/`ls`, and

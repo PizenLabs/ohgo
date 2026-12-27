@@ -380,35 +380,82 @@ func TestSourceAcquisitionMarksInventoryToolsRedundant(t *testing.T) {
 			testTool{name: "read", tier: agent.TierRead},
 			testTool{name: "glob", tier: agent.TierRead},
 			testTool{name: "ls", tier: agent.TierRead},
+			testTool{name: "structure", tier: agent.TierRead},
+			testTool{name: "retrieve", tier: agent.TierRead},
+			testTool{name: "investigate", tier: agent.TierRead},
 		},
 	})
 	names := map[string]bool{}
 	for _, tool := range result.Tools {
 		names[tool.Name()] = true
 	}
-	if !names["read"] {
-		t.Fatalf("offered tools = %+v, want read", names)
-	}
-	if !names["glob"] || !names["ls"] {
-		t.Fatalf("offered tools = %+v, want the inventory tools still offered", names)
+	for _, want := range []string{"read", "glob", "ls", "structure", "retrieve", "investigate"} {
+		if !names[want] {
+			t.Fatalf("offered tools = %+v, want %s still offered", names, want)
+		}
 	}
 	for _, exclusion := range result.Report.Excluded {
-		if exclusion.Tool == "glob" || exclusion.Tool == "ls" {
+		switch exclusion.Tool {
+		case "glob", "ls", "structure", "retrieve", "investigate":
 			t.Fatalf("withheld %q: an effectiveness verdict must not change the tool block", exclusion.Tool)
 		}
 	}
-	var reason string
+	redundantReasons := map[string]string{}
 	for _, redundant := range result.Report.Redundant {
-		if redundant.Tool == "glob" {
-			reason = redundant.Reason
-		}
+		redundantReasons[redundant.Tool] = redundant.Reason
 	}
-	if !strings.Contains(reason, "source content") {
-		t.Fatalf("glob redundancy reason = %q, want the source-content requirement", reason)
+	for _, want := range []string{"glob", "ls", "structure", "retrieve", "investigate"} {
+		if !strings.Contains(redundantReasons[want], "source content") {
+			t.Fatalf("%s redundancy reason = %q, want the source-content requirement", want, redundantReasons[want])
+		}
 	}
 	briefing := strings.Join(result.Runtime, "\n")
 	if !strings.Contains(briefing, "cannot close the gap") {
 		t.Fatalf("runtime briefing does not state the redundancy:\n%s", briefing)
+	}
+}
+
+// Once a structure result establishes that no adapter can parse the
+// repository's source, further structure/symbol/graph queries cannot close the
+// evidence gap. The runtime reports the redundancy without withdrawing tools
+// and breaking the cached prefix.
+func TestUnsupportedStructuralSnapshotMarksStructuralToolsRedundant(t *testing.T) {
+	shape := broadShape(RepositoryFacts{Rust: true})
+	state := claimState(t, shape, structureTestOutcome("structure-1", "overview", map[string]any{
+		"status": "ok", "view": "overview", "completeness": "UNSUPPORTED",
+		"graph_state": "CURRENT", "complete": false, "structural_complete": false,
+		"scope_complete": true, "inventory_complete": true,
+		"unsupported_languages": []map[string]any{{"language": "rust", "files": 3}},
+	}))
+	if summary := state.ClaimSummary(); summary.StructuralCompleteness != "UNSUPPORTED" || summary.UnsupportedSources != 3 {
+		t.Fatalf("structural summary = %+v, want UNSUPPORTED with 3 unsupported sources", summary)
+	}
+	result := NewProjector(shape, state, shape.RepositoryFacts).Project(agent.ProjectionRequest{
+		Messages: []agent.Message{agent.UserMessage{Text: shape.Objective}},
+		Turns:    []agent.Turn{{Results: []agent.ToolOutcome{}}},
+		Tools: []agent.Tool{
+			testTool{name: "read", tier: agent.TierRead},
+			testTool{name: "structure", tier: agent.TierRead},
+			testTool{name: "symbols", tier: agent.TierRead},
+		},
+	})
+	names := map[string]bool{}
+	for _, tool := range result.Tools {
+		names[tool.Name()] = true
+	}
+	for _, want := range []string{"read", "structure", "symbols"} {
+		if !names[want] {
+			t.Fatalf("offered tools = %v, want %s still offered", names, want)
+		}
+	}
+	reasons := map[string]string{}
+	for _, redundant := range result.Report.Redundant {
+		reasons[redundant.Tool] = redundant.Reason
+	}
+	for _, tool := range []string{"structure", "symbols"} {
+		if !strings.Contains(reasons[tool], "parser") {
+			t.Fatalf("%s redundancy reason = %q, want the missing-parser explanation", tool, reasons[tool])
+		}
 	}
 }
 

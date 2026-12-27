@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -256,5 +257,158 @@ func TestStructureAnalysisNamesAmbiguousCandidateCoordinates(t *testing.T) {
 	}
 	if candidates, ok := focus["candidates"].([]string); !ok || len(candidates) != 2 {
 		t.Fatalf("candidates = %v, want two coordinates", focus["candidates"])
+	}
+}
+
+// A targeted analysis must render the coordinates the focus strategy already
+// resolved: the declaration target, the bounded call edges, and the importer
+// directories. Counts alone made the model call a second tool or read files
+// just to learn which coordinate the analysis meant.
+func TestStructureAnalysisRendersActionableFocusNeighborhood(t *testing.T) {
+	tool := analysisFixture(t)
+	result := tool.Execute(testContext(), map[string]any{
+		"view": "analysis", "intent": "flow", "symbol": "Serve",
+	})
+	if result.IsError {
+		t.Fatalf("analysis failed: %s", result.Text)
+	}
+	for _, want := range []string{
+		"target: service.Serve at service/svc.go:5",
+		"caller: api.Handle at api/api.go:5",
+		"callee: store.Get at service/svc.go:5",
+		"importers: api",
+	} {
+		if !strings.Contains(result.Text, want) {
+			t.Fatalf("analysis output omitted %q:\n%s", want, result.Text)
+		}
+	}
+	details := structureDetails(t, result)
+	focus, ok := details["focus_report"].(map[string]any)
+	if !ok {
+		t.Fatalf("focus_report = %T", details["focus_report"])
+	}
+	targets, ok := focus["target_locations"].([]map[string]any)
+	if !ok || len(targets) != 1 || targets[0]["path"] != "service/svc.go" {
+		t.Fatalf("target_locations = %v, want the Serve declaration coordinate", focus["target_locations"])
+	}
+	coords, ok := details["coordinates"].([]map[string]any)
+	if !ok {
+		t.Fatalf("coordinates = %T", details["coordinates"])
+	}
+	wantCoords := map[string]bool{
+		"impact_target|service/svc.go": true,
+		"caller|api/api.go":            true,
+		"call|service/svc.go":          true,
+		"importer|api":                 true,
+	}
+	for _, coord := range coords {
+		key := coord["kind"].(string) + "|" + coord["path"].(string)
+		delete(wantCoords, key)
+	}
+	if len(wantCoords) != 0 {
+		t.Fatalf("coordinates missed %v: %v", wantCoords, coords)
+	}
+}
+
+// A symbol with more callees than the bounded call projection must still show
+// its callers. Filling the call bound from the callee list first hid every
+// inbound caller, which is the opposite of what a caller question needs.
+func TestStructureAnalysisKeepsCallersWhenCalleesExceedBound(t *testing.T) {
+	files := map[string]string{
+		"api/api.go": `package api
+
+import "example.com/app/service"
+
+func Handle() { service.Serve() }
+`,
+		"service/svc.go":     "package service\n\nfunc Serve() { ",
+		"service/callees.go": "package service\n",
+	}
+	for i := 0; i < 15; i++ {
+		name := fmt.Sprintf("F%02d", i)
+		files["service/callees.go"] += "\nfunc " + name + "() {}\n"
+		files["service/svc.go"] += name + "(); "
+	}
+	files["service/svc.go"] += "}\n"
+	tool := NewStructureTool(NewStructuralSource(structureFixture(t, files)))
+	result := tool.Execute(testContext(), map[string]any{
+		"view": "analysis", "intent": "flow", "symbol": "Serve",
+	})
+	if result.IsError {
+		t.Fatalf("analysis failed: %s", result.Text)
+	}
+	if !strings.Contains(result.Text, "caller: api.Handle at api/api.go:5") {
+		t.Fatalf("focus call bound hid the caller:\n%s", result.Text)
+	}
+	details := structureDetails(t, result)
+	focus, ok := details["focus_report"].(map[string]any)
+	if !ok {
+		t.Fatalf("focus_report = %T", details["focus_report"])
+	}
+	calls, ok := focus["calls"].([]map[string]any)
+	if !ok || len(calls) != 12 {
+		t.Fatalf("calls = %v, want the bounded 12", focus["calls"])
+	}
+	callers := 0
+	for _, call := range calls {
+		if call["direction"] == "caller" {
+			callers++
+		}
+	}
+	if callers == 0 {
+		t.Fatalf("bounded calls kept no caller direction: %v", calls)
+	}
+	if focus["truncated"] != true || focus["reason"] != "focus_call_limit" {
+		t.Fatalf("truncation = %v/%v, want true/focus_call_limit", focus["truncated"], focus["reason"])
+	}
+}
+
+// A top-level directory path has no slash or extension. Guessing the focus
+// kind from the string treated "api" as a symbol, so a path-scoped locate
+// analysis reported found=false even though the directory exists.
+func TestStructureAnalysisTreatsTopLevelDirectoryPathAsPath(t *testing.T) {
+	tool := analysisFixture(t)
+	result := tool.Execute(testContext(), map[string]any{
+		"view": "analysis", "intent": "locate", "path": "api",
+	})
+	if result.IsError {
+		t.Fatalf("analysis failed: %s", result.Text)
+	}
+	details := structureDetails(t, result)
+	focus, ok := details["focus_report"].(map[string]any)
+	if !ok {
+		t.Fatalf("focus_report = %T", details["focus_report"])
+	}
+	if focus["selector_kind"] != "path" || focus["found"] != true {
+		t.Fatalf("focus = %+v, want a found path selector", focus)
+	}
+	if !strings.Contains(result.Text, "  target: ") {
+		t.Fatalf("path analysis rendered no target coordinates:\n%s", result.Text)
+	}
+}
+
+// A file path can carry many declarations. The bounded target list must lead
+// with exported coordinates instead of spending every line on unexported
+// helpers that appear first in file order.
+func TestStructureAnalysisPrioritizesExportedFocusTargets(t *testing.T) {
+	tool := NewStructureTool(NewStructuralSource(structureFixture(t, map[string]string{
+		"api/api.go": `package api
+
+type helperOne struct{}
+type helperTwo struct{}
+type helperThree struct{}
+type helperFour struct{}
+
+func Run() {}
+`,
+	})))
+	result := tool.Execute(testContext(), map[string]any{
+		"view": "analysis", "intent": "locate", "path": "api",
+	})
+	if result.IsError {
+		t.Fatalf("analysis failed: %s", result.Text)
+	}
+	if !strings.Contains(result.Text, "target: api.Run at api/api.go:8") {
+		t.Fatalf("bounded target list did not lead with the exported function:\n%s", result.Text)
 	}
 }

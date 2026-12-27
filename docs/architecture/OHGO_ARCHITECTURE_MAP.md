@@ -81,7 +81,7 @@ create a boundary that does not exist.
 | **continuity** | `continuity/session`, `continuity/task`, `continuity/recovery`, `continuity/ledger`, `memory` | The durable transcript; the durable task checkpoint; the edit history; the append-only per-action ledger; the project-memory trust boundary | What should be recorded (that is control-plane) |
 | **experience** | `experience` | Verified execution experience: deterministic incidents, lessons, candidate strategies, validation, promotion, scoped store, and advisory path advice | Authority, evidence, completion, task lifecycle, transcript, tool execution |
 | **external** | `external/knowledge`, `external/search` | The external-evidence envelope; the web-search client | Repository knowledge |
-| **configuration** | `config`, `state`, `project` | Machine settings; the single `~/.ohgo` path owner; project identity | Runtime authority (that is `workspace` + the gate) |
+| **configuration** | `config`, `state`, `project` | Machine settings; the single `~/.ohgo` path owner; project identity and the bounded Project Card orientation | Runtime authority (that is `workspace` + the gate) |
 | **vocabulary** | `jsonschema`, `tokens`, `diff`, `edit` | Argument schemas; token estimation; text diff; fuzzy edit | Any consumer's policy |
 | **vcs** | `vcs` | Git primitives | Whether a commit is allowed |
 | **prompt** | `prompt`, `promptopt` | System prompt text, `AGENTS.md` discovery, mention context; deterministic prompt compression and title sanitization | Deciding what to do with it, model calls |
@@ -126,9 +126,9 @@ edges that are architecturally forbidden (the ones enforced today are marked).
 | `internal/continuity/recovery` | edit history | `agent`, `diff`, `intelligence/ignore`, `state`, `vcs` | `tui`, `commit`, … **\[ENFORCED]** |
 | `internal/continuity/ledger` | append-only action ledger | stdlib only | authority, evidence, completion, or task lifecycle |
 | `internal/experience` | verified execution experience | `agent`, `control/{budget,cognition,contract}`, `jsonschema`, `provider/ai` — **exactly these** | `execution/*`, `continuity/*`, `tui`, application services **\[ENFORCED]** |
-| `internal/{config,project}` | settings; project identity | `config` → `state`; `project` → `vcs` | `agent`, `execution/*`, `tui` |
+| `internal/{config,project}` | settings; project identity; bounded Project Card orientation | `config` → `state`; `project` → `vcs` | `agent`, `execution/*`, `tui`, authority, or evidence |
 | `internal/state` | machine path owner | stdlib only **\[ENFORCED]** | every module package |
-| `internal/prompt` | system prompt text, project `AGENTS.md` context | `project`, `provider/ai` | authority or model calls |
+| `internal/prompt` | system prompt text, project `AGENTS.md` context, Project Card rendering | `project`, `provider/ai` | authority or model calls |
 | `internal/tui` | presentation | the whole tree **except** concrete capabilities and the task controller | `execution/tools`, `execution/mcp`, `continuity/task` **\[ENFORCED]** |
 | `internal/presentation/chart` | deterministic chart model, planner, layout, renderers | stdlib plus `x/ansi`/`go-runewidth` measurement; no module package **\[ENFORCED]** | terminal I/O, ANSI emission, the TUI viewport/style system, telemetry collection, authority, model calls |
 | `internal/{commit,startup,update,history,gryhook}` | application services | everything below them | being imported by anything below them **\[ENFORCED]** |
@@ -260,6 +260,7 @@ Read this before adding a field to anything.
 | Adaptive write intent | `contract.IntentContract.MutationScope` | the task contract | gate eligibility input (never authority), `/settings → Autonomy` policy text | `progress.json` (`contract`) |
 | Human decision pattern | the live session | `securityGate` (runtime-only) | one post-task Gym question after a surprising refusal; rule/one-off only changes the next prediction | never |
 | Repository structure | `ast.Index` | `tools.StructuralSource` | tool results, impact/inventory queries, language coverage | `~/.ohgo/cache/structural/` and `~/.ohgo/cache/retrieval/` (derived, disposable) |
+| Project Card orientation | `project.Card` (`project.LoadCard`/`GenerateCard`) | caller/hook (session system prompt) | `prompt.ProjectCardContext` into the stable system prefix; never evidence or authority | `<project>/.ohgo/cache/project-card.json` (derived, disposable, fingerprint-validated; written only when `.ohgo` already exists) |
 | Model facts | `catalog` | the catalog | pickers, cost | `cache/<provider>-models.json` (derived) |
 | Settings | `config` | the file | options | `settings.json` |
 | Adaptive next-step suggestion | `config.IntelligentSuggestions` (policy) | `suggest.Engine`, one request per settled turn | TUI ghost text, `/settings → Intelligent` | `settings.json` |

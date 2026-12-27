@@ -144,3 +144,60 @@ func TestTruncatedOrPartialStructuralEvidenceIsNotComplete(t *testing.T) {
 		t.Error("a partial structure result was recorded as complete")
 	}
 }
+
+// A targeted analysis result carries its focus neighbourhood as evidence
+// coordinates. The target, call site, and importer directory must become
+// facet-bearing items instead of only module containers.
+func TestStructureAnalysisFocusCoordinatesBecomeEvidence(t *testing.T) {
+	state := NewEvidenceState()
+	details := structuralDetails("structure")
+	details["view"] = "analysis"
+	details["focus_report"] = map[string]any{
+		"selector": "Serve", "found": true, "targets": 1, "truncated": false,
+		"target_locations": []map[string]any{{
+			"path": "service/svc.go", "line": 5, "end_line": 5, "symbol": "service.Serve",
+		}},
+		"calls": []map[string]any{{
+			"direction": "caller", "symbol": "api.Handle", "path": "api/api.go", "line": 5,
+		}},
+		"importer_paths": []string{"api"},
+	}
+	details["coordinates"] = []map[string]any{
+		{"path": "service/svc.go", "line": 5, "symbol": "service.Serve", "kind": "impact_target"},
+		{"path": "api/api.go", "line": 5, "symbol": "api.Handle", "kind": "caller"},
+		{"path": "api", "line": 1, "symbol": "api", "kind": "importer"},
+	}
+	state.ObserveOutcome(agent.ToolOutcome{
+		CallID: "structure-analysis-1", ToolName: "structure",
+		Args: map[string]any{"view": "analysis", "symbol": "Serve"},
+		Result: agent.Result{
+			Text:    "view: analysis\nfocus: Serve",
+			Details: details,
+		},
+	})
+	for _, tc := range []struct {
+		id     string
+		facets []EvidenceFacet
+	}{
+		{"symbol:service/svc.go:5:service.Serve", []EvidenceFacet{FacetTarget}},
+		{"call:api/api.go:5:api.Handle", []EvidenceFacet{FacetRelationship, FacetFlow}},
+		{"package:api:1:api", []EvidenceFacet{FacetTarget, FacetRelationship}},
+	} {
+		item, ok := state.Find(tc.id)
+		if !ok {
+			t.Fatalf("focus coordinate %q was not retained", tc.id)
+		}
+		for _, facet := range tc.facets {
+			found := false
+			for _, existing := range item.Facets {
+				if existing == facet {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Errorf("%s facets = %v, want %s", tc.id, item.Facets, facet)
+			}
+		}
+	}
+}

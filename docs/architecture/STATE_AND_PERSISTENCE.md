@@ -52,6 +52,7 @@ function.
 | Path | Meaning | Owner | Lifecycle |
 | --- | --- | --- | --- |
 | `project.yml` | `{id, name, root, user.name}` — stable project identity, human-readable project name, and the project worker identity | `project` | project; authoritative; machine-local, gitignored |
+| `cache/project-card.json` | bounded Project Card orientation: name, purpose, languages, signals, entry points, areas, build declarations, per-field provenance, schema version, and freshness fingerprint | `project` | project; **derived and disposable**; validated against a stat-record fingerprint of the contributing root files and layout; written only when `.ohgo/` already exists, so generating a Card never creates the project boundary; never authority or evidence |
 | `progress.json` | authoritative durable task checkpoint (schema version 9, read-old/refuse-newer): identity, lifecycle, contract, snapshot, budget, evidence state, active role, handoff record (continuity metadata, never authority), persistent execution contract (origin + human-authorized capabilities, evidence for the transition policy, never the gate), the bounded timeline and completion proof, and structured shared/role context whose evidence entries reference the same file's evidence state | `task` | project; authoritative; rewritten atomically at lifecycle boundaries, checkpoint write is the commit point |
 | `task.md` | human- and model-readable task projection | `task` | project; projection only; never authoritative over `progress.json` |
 | `tasks/<id>.json` | detached task archive, including its context | `task` | project; durable until resumed, cancelled, or deleted by the human |
@@ -185,6 +186,7 @@ model output into durable state because no such path exists.
 ├── update.json      (derived)    ├── ledger.jsonl  (action ledger)
 └── update-transition.json        ├── history       (project prompt history)
     (lifecycle)                   ├── scratch/      (ephemeral prompts)
+                                  ├── cache/project-card.json (derived orientation)
                                   └── [graph.db]    (future; derived; disposable)
 ```
 
@@ -226,6 +228,7 @@ The authoritative layout is fixed and minimal:
 Global state            ~/.ohgo/                     machine/user scope
 Project state           <project>/.ohgo/             one per checkout
 Project identity        <project>/.ohgo/project.yml  the sole authority
+Project card cache      <project>/.ohgo/cache/project-card.json  derived orientation
 Primary instructions    <project>/AGENTS.md          human-authored
 Supplementary instrs    <project>/.ohgo/AGENTS.md    optional, OHGO-local
 Session storage         ~/.ohgo/sessions.db          scoped by project_id
@@ -246,6 +249,13 @@ project identity   ≠   project instructions
     project.yml answers "what project is this / who works on it".
     AGENTS.md answers "how should an agent operate here".
     Neither is written into the other.
+
+project card       ≠   project identity / instructions / proof
+    The Project Card is a bounded, derived orientation ("what kind of project
+    is this?") rendered into the stable system prefix. It is never authority,
+    completion evidence, or a substitute for reading source or running a check.
+    Its cache is disposable and fingerprint-validated; a missing or malformed
+    cache regenerates or omits the card without affecting the task.
 ```
 
 Rule of thumb: **put each piece of state in the smallest scope that owns it, and

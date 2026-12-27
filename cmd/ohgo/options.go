@@ -108,6 +108,10 @@ type options struct {
 	// benchmarkTools limits the constructed tool surface by name for the same
 	// benchmark. Nil means the full production surface.
 	benchmarkTools map[string]bool
+	// benchmarkNoProjectCard omits the Project Card system block for the live
+	// A/B benchmark. Production leaves it false; only an opt-in benchmark
+	// comparison sets it so one variable changes between arms.
+	benchmarkNoProjectCard bool
 }
 
 // authority returns the workspace in force.

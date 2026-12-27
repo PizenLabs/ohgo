@@ -62,6 +62,12 @@ type Request struct {
 	// Focus is the path or symbol the intent is about. It is required for
 	// locate, flow, impact, and isolation.
 	Focus string
+	// FocusKind explicitly names Focus as "path" or "symbol" when the caller
+	// knows which selector it passed. A top-level directory such as "internal"
+	// is a path even though it carries no slash or file extension; leaving the
+	// kind empty keeps the legacy looksLikePath heuristic for callers that
+	// only have one string.
+	FocusKind string `json:"focus_kind,omitempty"`
 	// Level is the deepest resolution the caller authorises.
 	Level Level
 	// MaxFiles bounds materialised file nodes.

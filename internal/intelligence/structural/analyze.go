@@ -71,6 +71,17 @@ type FocusCall struct {
 	Test      bool   `json:"test,omitempty"`
 }
 
+// FocusTarget is one resolved declaration coordinate for the focus selector.
+// The counts alone do not tell a caller which file to open next.
+type FocusTarget struct {
+	Symbol  string `json:"symbol"`
+	Path    string `json:"path"`
+	Line    int    `json:"line,omitempty"`
+	EndLine int    `json:"end_line,omitempty"`
+	Package string `json:"package,omitempty"`
+	Kind    string `json:"kind,omitempty"`
+}
+
 // FocusReport is the structural neighbourhood of the request's selector.
 type FocusReport struct {
 	Selector     string   `json:"selector"`
@@ -79,8 +90,11 @@ type FocusReport struct {
 	Ambiguous    bool     `json:"ambiguous"`
 	Candidates   []string `json:"candidates,omitempty"`
 	Targets      int      `json:"targets"`
-	References   int      `json:"references"`
-	Callers      int      `json:"callers"`
+	// TargetLocations names the declaration coordinates the Targets count
+	// refers to, bounded and ordered as the impact resolver returned them.
+	TargetLocations []FocusTarget `json:"target_locations,omitempty"`
+	References      int           `json:"references"`
+	Callers         int           `json:"callers"`
 	// Callees are the forward call edges from the selector. A flow report
 	// without them can only describe what reaches the target, not what the
 	// target reaches.

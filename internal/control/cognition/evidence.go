@@ -980,6 +980,9 @@ func (s *EvidenceState) hasVCSObservation() bool {
 // hasAnyExact reports whether any exact observation exists.
 func (s *EvidenceState) hasAnyExact() bool {
 	for _, item := range s.Items {
+		if isConclusionObservation(item.ID) || modelEchoObservation(item) {
+			continue
+		}
 		if item.Retention == RetentionExact && item.Status != StatusRequired && item.Status != StatusUnknown {
 			return true
 		}
@@ -1593,7 +1596,8 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 		// pending conclusion target: the model re-inspected the named
 		// coordinate and saw its full payload, so the target observation must
 		// count even though the file item was cached.
-		if latest, ok := s.latestConclusion(); ok && !latest.Complete && len(latest.Unresolved) > 0 {
+		if latest, ok := s.latestConclusion(); ok && !latest.Complete && len(latest.Unresolved) > 0 &&
+			settlementObservation(outcome) {
 			path := detailString(detailsMap(outcome.Result.Details), "path")
 			if path == "" {
 				path = argString(outcome.Args, "path")
@@ -1707,7 +1711,10 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 		// diagnostic control observation, not repository evidence.
 		fact = !outcome.Result.Useless
 	case "conclude":
-		fact, changed = true, s.addConclusion(outcome, details, seq)
+		// A conclusion is a control decision, not a repository fact. Counting
+		// it as observed/novel progress let a model avoid the no-new-evidence
+		// bound by rephrasing its verdict.
+		changed = s.addConclusion(outcome, details, seq)
 	case "write", "edit", "delete":
 		fact = true
 		if outcome.Result.Mutates {
@@ -1719,7 +1726,8 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 			}
 		}
 	case "bash", "check", "verify":
-		fact, changed = true, s.addBash(outcome, details, seq)
+		echoOnly := echoOnlyBashOutcome(outcome)
+		fact, changed = !echoOnly, s.addBash(outcome, details, seq)
 		if detailBool(details, "external_observation") && s.addExternal(outcome, details, seq) {
 			changed = true
 		}
@@ -1775,9 +1783,11 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 		fact, changed = false, false
 	}
 	// A conclusion's own payload never settles the gaps it declares; every
-	// other successful observation is matched against the pending targets
-	// while its full, untruncated text is still available.
-	if tool != "conclude" {
+	// other successful repository observation is matched against the pending
+	// targets while its full, untruncated text is still available. A control
+	// echo, external page, mutation, or review replay is not an observation,
+	// and a useless result established no coordinate.
+	if !outcome.Result.Useless && settlementObservation(outcome) {
 		s.settlePendingTargets(outcome, path, seq)
 	}
 	s.noteVerificationGap(outcome)
@@ -1870,6 +1880,9 @@ func coordinateLookupAvailable(tools []agent.Tool, facts RepositoryFacts) bool {
 
 // noteRequirementMisses spends the acquisition budget of a heuristic target.
 func (s *EvidenceState) noteRequirementMisses(outcome agent.ToolOutcome) {
+	if modelEchoTool(outcome.ToolName) {
+		return
+	}
 	if outcome.Refused() || outcome.Result.IsError || len(s.Requirements) == 0 {
 		return
 	}
@@ -2736,15 +2749,137 @@ func isConclusionObservation(id string) bool {
 		strings.HasPrefix(id, "conclusion-invalid:")
 }
 
-// hasObservationAfter reports whether the state recorded a non-conclusion
-// observation after seq. It is the attempt evidence for a hard UNRESOLVED
-// settlement: repeating a conclusion without doing anything is not an attempt.
+// modelEchoTool reports a control tool whose result echoes model-authored
+// content rather than observing the repository. Its output is feedback to the
+// model, never evidence: it cannot settle a named target, satisfy an evidence
+// requirement, or count as an observation attempt.
+func modelEchoTool(name string) bool {
+	switch name {
+	case agent.AnswerPlanToolName, "conclude", "todo", "artifact", "task":
+		return true
+	default:
+		return false
+	}
+}
+
+// echoOnlyBashOutcome reports a shell invocation that can only print the
+// model's own text. Its output is not a repository observation even though a
+// process ran.
+func echoOnlyBashOutcome(outcome agent.ToolOutcome) bool {
+	if outcome.ToolName != "bash" || outcome.Result.Mutates || outcome.Result.Verifies {
+		return false
+	}
+	details := detailsMap(outcome.Result.Details)
+	command := detailString(details, "command")
+	if command == "" {
+		command = argString(outcome.Args, "command")
+	}
+	return agent.ShellEchoOnly(command)
+}
+
+// settlementObservation reports whether an outcome may settle a pending
+// conclusion target by mentioning it. A mutation, control echo, external
+// result, review replay, or model-echo shell command cannot observe a
+// repository coordinate; only acquisition outcomes can settle one.
+func settlementObservation(outcome agent.ToolOutcome) bool {
+	if outcome.Result.IsError || outcome.Refused() || outcome.Result.Rejected() ||
+		modelEchoTool(outcome.ToolName) || echoOnlyBashOutcome(outcome) {
+		return false
+	}
+	switch outcome.ToolName {
+	case "read", "ls", "glob", "grep", "symbols", "graph", "refs", "structure",
+		"investigate", "targets":
+		return true
+	default:
+		return false
+	}
+}
+
+// modelEchoObservation reports a persisted generic evidence item whose only
+// source was a control echo. Older checkpoints could still carry one; it must
+// be ignored exactly as a new echo outcome is.
+func modelEchoObservation(item EvidenceItem) bool {
+	return strings.HasPrefix(item.ID, "tool:") && modelEchoTool(item.Source.Tool)
+}
+
+// echoOnlyCommandItem reports a persisted shell command item whose command
+// only printed model-authored text. It remains execution evidence for an
+// execution objective, but cannot count as a repository observation attempt.
+func echoOnlyCommandItem(item EvidenceItem) bool {
+	if item.Source.Tool != "bash" || !strings.HasPrefix(item.ID, "command:") {
+		return false
+	}
+	summary := strings.TrimPrefix(item.Summary, "$ ")
+	if cut := strings.IndexByte(summary, '\n'); cut >= 0 {
+		summary = summary[:cut]
+	}
+	if cut := strings.Index(summary, " (exit "); cut >= 0 {
+		summary = summary[:cut]
+	}
+	return agent.ShellEchoOnly(strings.TrimSpace(summary))
+}
+
+// observationRecord reports whether a persisted item can count as an
+// observation for conclusion-attempt accounting. Cache replays, external
+// results, delegated summaries, errors, and generic unknown-tool payloads are
+// control or transport facts, not fresh observations of the repository.
+func observationRecord(item EvidenceItem) bool {
+	if isConclusionObservation(item.ID) || modelEchoObservation(item) || echoOnlyCommandItem(item) {
+		return false
+	}
+	if item.Status == StatusRequired || item.Status == StatusUnknown {
+		return false
+	}
+	if item.Provenance == ProvenanceExternal {
+		return false
+	}
+	switch {
+	case strings.HasPrefix(item.ID, "error:"),
+		strings.HasPrefix(item.ID, "tool:"),
+		strings.HasPrefix(item.ID, "reused:"),
+		strings.HasPrefix(item.ID, "delegation:"),
+		strings.HasPrefix(item.ID, "provider-failure:"),
+		strings.HasPrefix(item.ID, "background:"),
+		strings.HasPrefix(item.ID, "external:"):
+		return false
+	}
+	return true
+}
+
+// coordinateObservationRecord reports whether an item can establish that a
+// named repository coordinate was observed. The same repository-observation
+// exclusions apply, and a mutation, command log, diagnosis, VCS snapshot, or
+// external page cannot substitute for inspecting the coordinate itself.
+func coordinateObservationRecord(item EvidenceItem) bool {
+	if !observationRecord(item) {
+		return false
+	}
+	if strings.HasPrefix(item.ID, "target_observed:") {
+		return true
+	}
+	if item.Provenance == ProvenanceDiagnostic {
+		return false
+	}
+	for _, prefix := range []string{
+		"file:", "dir:", "search:", "symbols:", "symbol:", "structure:",
+		"graph:", "graph_edge:", "call:", "refs:", "ref:", "package:",
+		"entrypoint:", "test:", "config:", "investigation:",
+	} {
+		if strings.HasPrefix(item.ID, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasObservationAfter reports whether the state recorded a genuine
+// non-conclusion observation after seq. It is the attempt evidence for a hard
+// UNRESOLVED settlement: repeating a conclusion, or producing an error, cache
+// replay, external page, or generic control echo, is not an observation
+// attempt.
 func (s *EvidenceState) hasObservationAfter(seq int) bool {
 	for _, item := range s.Items {
-		if item.Seq <= seq || isConclusionObservation(item.ID) {
-			continue
-		}
-		if item.Status == StatusRequired || item.Status == StatusUnknown {
+		if item.Seq <= seq || !observationRecord(item) {
 			continue
 		}
 		return true
@@ -2752,21 +2887,72 @@ func (s *EvidenceState) hasObservationAfter(seq int) bool {
 	return false
 }
 
+// targetMatchText returns the observed payload a pending conclusion target may
+// match. Query arguments, filenames in model-authored request IDs, and echoed
+// query headers are excluded: a model that queries a symbol by name has not
+// observed it merely by typing its name into the request.
+func targetMatchText(item EvidenceItem) string {
+	switch {
+	case strings.HasPrefix(item.ID, "target_observed:"):
+		return item.ID + "\n" + item.Summary
+	case strings.HasPrefix(item.ID, "file:"), strings.HasPrefix(item.ID, "dir:"):
+		// A read or listing proves the named coordinate exists; include the
+		// summary only for zero-value structural file coordinates.
+		return item.Source.Path + "\n" + item.Summary + "\n" + item.Value
+	case strings.HasPrefix(item.ID, "search:"):
+		if matches, ok := item.Counts["matches"]; ok && matches == 0 {
+			return ""
+		}
+		if files, ok := item.Counts["files"]; ok && files == 0 {
+			return ""
+		}
+		return item.Value
+	case strings.HasPrefix(item.ID, "symbols:"),
+		strings.HasPrefix(item.ID, "graph:"),
+		strings.HasPrefix(item.ID, "refs:"):
+		// Aggregate query items echo the model's selector; only the
+		// coordinate items carry observed coordinates.
+		return ""
+	case strings.HasPrefix(item.ID, "structure:"):
+		// A coordinate item names an actual path/line/symbol; the aggregate
+		// query item only carries the requested selector.
+		if item.Source.Path == "" {
+			return ""
+		}
+		return item.Source.Path + "\n" + item.ID + "\n" + item.Summary + "\n" + item.Value
+	case strings.HasPrefix(item.ID, "investigation:"):
+		// The item ID contains the model's question; only the rendered facts
+		// are observed content.
+		return item.Value
+	case strings.HasPrefix(item.ID, "symbol:"),
+		strings.HasPrefix(item.ID, "graph_edge:"),
+		strings.HasPrefix(item.ID, "call:"),
+		strings.HasPrefix(item.ID, "ref:"),
+		strings.HasPrefix(item.ID, "package:"),
+		strings.HasPrefix(item.ID, "entrypoint:"),
+		strings.HasPrefix(item.ID, "test:"),
+		strings.HasPrefix(item.ID, "config:"):
+		return item.Source.Path + "\n" + item.ID + "\n" + item.Summary + "\n" + item.Value
+	default:
+		return item.Value
+	}
+}
+
 // targetsObservedAfter reports whether every named target appears in a
-// non-conclusion observation after seq.
+// repository coordinate observation after seq.
 func (s *EvidenceState) targetsObservedAfter(seq int, targets []string) bool {
 	if len(targets) == 0 {
 		return true
 	}
 	observed := make(map[string]bool, len(targets))
 	for _, item := range s.Items {
-		if item.Seq <= seq || isConclusionObservation(item.ID) {
+		if item.Seq <= seq || !coordinateObservationRecord(item) {
 			continue
 		}
-		if item.Status == StatusRequired || item.Status == StatusUnknown {
+		haystack := targetMatchText(item)
+		if haystack == "" {
 			continue
 		}
-		haystack := item.Source.Path + "\n" + item.ID + "\n" + item.Summary + "\n" + item.Value
 		for _, target := range targets {
 			if conclusionTargetMatches(haystack, target) {
 				observed[target] = true
@@ -2779,6 +2965,32 @@ func (s *EvidenceState) targetsObservedAfter(seq int, targets []string) bool {
 		}
 	}
 	return true
+}
+
+// settlementTargetText returns the observed payload used to settle a pending
+// target at observe time. It excludes model-authored request text such as a
+// shell command header or a structural query line.
+func settlementTargetText(outcome agent.ToolOutcome, path string) string {
+	text := outcome.Result.Text
+	switch outcome.ToolName {
+	case "read", "ls":
+		return cleanPath(path) + "\n" + text
+	case "structure", "symbols", "graph", "refs":
+		var b strings.Builder
+		for _, coord := range coordinateMaps(detailsMap(outcome.Result.Details)["coordinates"]) {
+			if p := detailString(coord, "path"); p != "" {
+				b.WriteString(p)
+				b.WriteByte('\n')
+			}
+			if symbol := detailString(coord, "symbol"); symbol != "" {
+				b.WriteString(symbol)
+				b.WriteByte('\n')
+			}
+		}
+		return b.String()
+	default:
+		return text
+	}
 }
 
 // settlePendingTargets records, at observe time, the pending conclusion
@@ -2794,7 +3006,10 @@ func (s *EvidenceState) settlePendingTargets(outcome agent.ToolOutcome, path str
 	if !ok || latest.Complete || len(latest.Unresolved) == 0 {
 		return
 	}
-	haystack := cleanPath(path) + "\n" + outcome.Result.Text
+	haystack := settlementTargetText(outcome, path)
+	if haystack == "" {
+		return
+	}
 	for _, target := range latest.Unresolved {
 		if !conclusionTargetMatches(haystack, target) {
 			continue
@@ -3237,8 +3452,10 @@ func structuralCoordinateID(kind, path string, line int, symbol string) string {
 		prefix = "entrypoint"
 	case "test", "test_association":
 		prefix = "test"
-	case "call", "caller":
+	case "call", "caller", "callee":
 		prefix = "call"
+	case "importer":
+		prefix = "package"
 	case "reference", "ref":
 		prefix = "ref"
 	case "file":
@@ -3643,6 +3860,27 @@ func (s *EvidenceState) addBash(outcome agent.ToolOutcome, details map[string]an
 	if command == "" {
 		command = outcome.ToolName + " " + outcome.CallID
 	}
+	echoOnly := outcome.ToolName == "bash" && !outcome.Result.Mutates && !outcome.Result.Verifies &&
+		agent.ShellEchoOnly(command)
+	if echoOnly {
+		// Keep the deterministic process result for an execution objective,
+		// but never as repository observation or evidence gain. The item is
+		// diagnostic provenance, excluded from target settlement and
+		// conclusion-attempt accounting.
+		s.upsert(EvidenceItem{
+			ID:         "command:" + digest(command),
+			Status:     StatusKnown,
+			Retention:  RetentionDiagnostic,
+			Provenance: ProvenanceDiagnostic,
+			Summary:    bound("$ "+bound(command, 160), MaxEvidenceSummaryBytes),
+			Value:      bound(outcome.Result.Text, MaxEvidenceValueBytes),
+			Digest:     digest(outcome.Result.Text),
+			Source:     Source{Tool: outcome.ToolName, CallID: outcome.CallID},
+			Seq:        seq,
+			Executed:   outcome.Result.Executes && outcome.Result.Finished && !outcome.Result.IsError,
+		})
+		return false
+	}
 	// Preserve the historical bash evidence identity: checkpoints store these
 	// ids, and changing them would orphan every prior observation. Any other
 	// capability gets its own namespace so a command run by verify cannot
@@ -3958,6 +4196,9 @@ func (s *EvidenceState) addBrowser(outcome agent.ToolOutcome, details map[string
 
 // addGeneric records an unrecognised tool result conservatively.
 func (s *EvidenceState) addGeneric(outcome agent.ToolOutcome, seq int) {
+	if modelEchoTool(outcome.ToolName) {
+		return
+	}
 	text := bound(outcome.Result.Text, MaxEvidenceValueBytes)
 	retention := RetentionTransient
 	if len(text) > 0 && !outcome.Result.Useless {
