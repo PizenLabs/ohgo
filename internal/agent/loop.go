@@ -1152,10 +1152,30 @@ func boundObservationText(text string) (string, bool) {
 	return strings.TrimSpace(text[:cut]), true
 }
 
+// verificationSourceIdentity returns the current source-workspace identity
+// from the installed journal, or "" when no journal can report one.
+func (l *Loop) verificationSourceIdentity(ctx context.Context) string {
+	if l == nil {
+		return ""
+	}
+	identifier, ok := l.cfg.Journal.(SourceIdentifier)
+	if !ok {
+		return ""
+	}
+	identity, err := identifier.SourceIdentity(ctx)
+	if err != nil {
+		return ""
+	}
+	return identity
+}
+
 // noteVerificationPlan records one passing verification plan against the
-// change sequence it observed. It runs after noteEvidence, so a mutating and a
-// verifying call in the same batch are ordered before this record is written.
-func (l *Loop) noteVerificationPlan(tool Tool, args map[string]any, result Result) {
+// change sequence and source-workspace identity it observed. It runs after
+// noteEvidence, so a mutating and a verifying call in the same batch are
+// ordered before this record is written. source is the identity captured
+// before the check ran: a check that changed source after observing it must
+// not bind its pass to the post-check state.
+func (l *Loop) noteVerificationPlan(tool Tool, args map[string]any, result Result, source string) {
 	if l == nil || !result.Verifies || result.IsError || result.Refused || result.Reused {
 		return
 	}
@@ -1166,6 +1186,9 @@ func (l *Loop) noteVerificationPlan(tool Tool, args map[string]any, result Resul
 	signature, ok := reporter.VerificationSignature(args)
 	if !ok {
 		return
+	}
+	if source != "" {
+		signature += "|source:" + source
 	}
 	l.evidenceMu.Lock()
 	changeSeq := l.lastChangeSeq
@@ -1180,12 +1203,14 @@ func (l *Loop) noteVerificationPlan(tool Tool, args map[string]any, result Resul
 }
 
 // replayVerification answers an identical verification plan that already
-// passed without spending a second service lifecycle. The guard is the change
-// sequence: any definite change since the pass makes the record stale, so a
-// re-run is required. The replay is a read-only observation, never fresh
-// verification evidence, and the completion evaluator still uses the recorded
-// pass at its original position.
-func (l *Loop) replayVerification(tool Tool, args map[string]any) (Result, bool) {
+// passed at the same source-workspace content without spending a second
+// service lifecycle. The guard is both the change sequence and the journal's
+// source identity: a tool that normalizes a restarted port to the same plan
+// still cannot replay a pass against changed bytes, and a port change cannot
+// act as a cache buster on unchanged bytes. The replay is a read-only
+// observation, never fresh verification evidence, and the completion
+// evaluator still uses the recorded pass at its original position.
+func (l *Loop) replayVerification(ctx context.Context, tool Tool, args map[string]any) (Result, bool) {
 	if l == nil {
 		return Result{}, false
 	}
@@ -1196,6 +1221,9 @@ func (l *Loop) replayVerification(tool Tool, args map[string]any) (Result, bool)
 	signature, ok := reporter.VerificationSignature(args)
 	if !ok {
 		return Result{}, false
+	}
+	if source := l.verificationSourceIdentity(ctx); source != "" {
+		signature += "|source:" + source
 	}
 	l.evidenceMu.Lock()
 	changeSeq := l.lastChangeSeq
@@ -4303,6 +4331,12 @@ func (l *Loop) dispatch(
 	// write would silently drop the other change.
 	serial := l.correctionActive.Load() || batchHasOverlappingMutationPaths(byName, calls)
 	run := func(position int, call ai.ToolCall) {
+		var sourceIdentity string
+		if reporter, ok := byName[call.Name].(VerificationPlanReporter); ok {
+			if _, verifies := reporter.VerificationSignature(call.Arguments); verifies {
+				sourceIdentity = l.verificationSourceIdentity(ctx)
+			}
+		}
 		outcome := l.execute(ctx, byName, surface, refusals, assistant, call, turn, turnIndex, history, forcedConclusion)
 		// The Secret Boundary is the last control-plane step before an
 		// outcome can enter evidence, a transcript, or model context. It
@@ -4310,7 +4344,7 @@ func (l *Loop) dispatch(
 		// secret material.
 		outcome.Result = sealToolResult(outcome.Result, outcome.ToolName, outcome.Args, l.cfg.SecretPolicy)
 		l.noteEvidence(outcome.Result)
-		l.noteVerificationPlan(byName[call.Name], outcome.Args, outcome.Result)
+		l.noteVerificationPlan(byName[call.Name], outcome.Args, outcome.Result, sourceIdentity)
 		l.noteObservation(byName[call.Name], call, outcome.Result, turnIndex)
 		// Execution used the original invocation. The evidence/transcript
 		// copy must not persist a literal credential the model supplied.
@@ -4977,7 +5011,7 @@ func (l *Loop) execute(
 	// of spending the service lifecycle again; the completion evaluator still
 	// reads the pass at its original position. The check runs after grounding,
 	// so a verification the request never authorized is refused as before.
-	if replay, ok := l.replayVerification(tool, args); ok {
+	if replay, ok := l.replayVerification(ctx, tool, args); ok {
 		return ToolOutcome{CallID: call.ID, ToolName: call.Name, Args: args, Result: replay}
 	}
 
@@ -5324,6 +5358,17 @@ func refusalResult(decision security.Decision, failure string) Result {
 			Text:         failure,
 			Refused:      true,
 			FailureClass: ToolFailureAuthorization,
+		}
+	case decision.Rule == security.RuleInvalidMutation:
+		// A mutation whose own preview could not be built (stale or ambiguous
+		// anchor) is a rejected invocation, not a policy denial. Keep the
+		// security outcome for audit, but classify it request-level so the
+		// failure ledger refuses the identical bytes; a corrected anchor is a
+		// different invocation and remains eligible.
+		return Result{
+			Text:         failure,
+			IsError:      true,
+			FailureClass: ToolFailureInvocationRejected,
 		}
 	default:
 		return Result{

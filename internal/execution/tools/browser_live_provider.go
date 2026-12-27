@@ -846,8 +846,13 @@ func (p *liveProvider) dispatchLocked(ctx context.Context, s *liveSession, actio
 			X       float64 `json:"x"`
 			Y       float64 `json:"y"`
 		}
+		// CSS `scroll-behavior: smooth` makes scrollIntoView animate, so
+		// measuring the rect in the same expression would dispatch the click
+		// at the pre-scroll coordinates and miss an offscreen control.
+		// "instant" overrides the page's scroll behavior and leaves the final
+		// position synchronously observable.
 		expr := fmt.Sprintf(`(() => { const el = document.querySelector(%s); if (!el) return {found:false};
-			el.scrollIntoView({block:"center", inline:"center"});
+			el.scrollIntoView({block:"center", inline:"center", behavior:"instant"});
 			const r = el.getBoundingClientRect();
 			const visible = r.width > 0 && r.height > 0 && el.getClientRects().length > 0;
 			return {found:true, visible, x:r.left + r.width/2, y:r.top + r.height/2}; })()`, sel)

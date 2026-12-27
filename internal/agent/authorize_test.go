@@ -145,6 +145,31 @@ func TestAuthorizeDenyNeverExecutes(t *testing.T) {
 	}
 }
 
+func TestAuthorizeInvalidMutationIsRejectedInvocation(t *testing.T) {
+	tool := newScriptedTool("edit", "edited")
+	authorizer := &scriptedAuthorizer{decisions: []security.Decision{{
+		Outcome: security.OutcomeDeny,
+		Rule:    security.RuleInvalidMutation,
+		Reason:  "the edit could not be applied: old_string not found in \"index.html\"; closest match was line 2",
+	}}}
+	turns, scripted := runWithAuthorizer(t, tool, authorizer)
+	if got := len(scripted.invoked()); got != 0 {
+		t.Fatalf("an invalid mutation executed %d time(s)", got)
+	}
+	outcome := turns[0].Results[0]
+	if !outcome.Refused() {
+		t.Fatal("a denied invalid mutation was not a refusal")
+	}
+	if !outcome.Result.IsError || outcome.Result.FailureClass != ToolFailureInvocationRejected {
+		t.Fatalf("result = %+v, want a request-level rejected invocation", outcome.Result)
+	}
+	for _, want := range []string{security.RuleInvalidMutation, "closest match was line 2"} {
+		if !strings.Contains(outcome.Result.Text, want) {
+			t.Fatalf("refusal = %q, want %q", outcome.Result.Text, want)
+		}
+	}
+}
+
 // A workspace guard is terminal and produces a model-facing directive, not an
 // execution failure. The call must not run, and the result must not be an
 // error the transcript would paint red.

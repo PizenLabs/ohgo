@@ -976,3 +976,63 @@ func TestInvestigationWithProbeInstructionsStaysInformational(t *testing.T) {
 		t.Fatalf("BuildIntentContract kind = %s, want %s", got, contract.ObjectiveInformational)
 	}
 }
+
+// A supplied link placed into a rendered artifact ("use this link for the
+// avatar") is a repository change, even though its head verb is the execution
+// verb "use". The recorded failure classified it as EXECUTE with mutation
+// forbidden, so write/edit were withheld from the change the user asked for.
+func TestArtifactLinkPlacementRequestsMutation(t *testing.T) {
+	const link = "https://i.guim.co.uk/img/media/88f6/master/2560.jpg?width=1200"
+	for _, text := range []string{
+		"use this link '" + link + "' for avatar about",
+		"use " + link + " for the avatar",
+		"put the avatar at " + link,
+		"set the about avatar to " + link,
+	} {
+		if got := Classify(text); got != IntentExecute {
+			t.Errorf("Classify(%q) = %s, want EXECUTE", text, got)
+		}
+		if !RequestsMutation(text) {
+			t.Errorf("RequestsMutation(%q) = false, want a repository change", text)
+		}
+		c := BuildIntentContract(text)
+		if c.Kind != ObjectiveMutation {
+			t.Errorf("BuildIntentContract(%q).Kind = %s, want mutation", text, c.Kind)
+		}
+		if c.Ambiguous {
+			t.Errorf("BuildIntentContract(%q) = ambiguous, want concrete link acceptance", text)
+		}
+		if c.Grounding == nil || !c.Grounding.MutationIntent || c.Grounding.Action != contract.GroundingMutate ||
+			!c.Grounding.HasAction(contract.GroundingMutate) {
+			t.Errorf("grounding for %q = %+v, want a grounded mutation", text, c.Grounding)
+		}
+		if len(c.Acceptance) != 1 || c.Acceptance[0].Value != link || c.Acceptance[0].Label != "avatar" {
+			t.Errorf("acceptance for %q = %+v, want the avatar link artifact", text, c.Acceptance)
+		}
+		requirement := AnalyzeRequest(text)
+		if requirement.Capability != CapabilityMutate || requirement.Strength != StrengthStrong {
+			t.Errorf("AnalyzeRequest(%q) = %+v, want a strong mutation requirement", text, requirement)
+		}
+	}
+}
+
+// The same artifact-link phrasing stays informational or execution-only when
+// it asks a question, explains an approach, observes the link, or names no
+// rendered artifact target.
+func TestArtifactLinkPlacementStaysNonMutatingWithoutPlacement(t *testing.T) {
+	const link = "https://example.com/avatar.png"
+	noMutation := []string{
+		"should I use " + link + " for the avatar?",
+		"explain how to use " + link + " for the avatar",
+		"check " + link + " for the avatar",
+		"use " + link + " to check the page",
+	}
+	for _, text := range noMutation {
+		if RequestsMutation(text) {
+			t.Errorf("RequestsMutation(%q) = true, want no change request", text)
+		}
+		if kind := BuildIntentContract(text).Kind; kind == ObjectiveMutation {
+			t.Errorf("BuildIntentContract(%q).Kind = mutation, want non-mutation", text)
+		}
+	}
+}

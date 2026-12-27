@@ -2,6 +2,8 @@ package tools
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -91,4 +93,127 @@ func TestCheckDiscoveryReadsActiveTransactionManifest(t *testing.T) {
 	if strings.Contains(hostPlan.Text, "go test") {
 		t.Fatalf("host discovery retained the retired shadow manifest: %s", hostPlan.Text)
 	}
+}
+
+// A model may name an absolute host-workspace path while a transaction shadow
+// is active. File tools must rebase that path into the shadow instead of
+// rejecting it as an escape, and the same rebasing must hold for the security
+// gate's mutation preview.
+func TestFileToolsRebaseAbsoluteHostPathsIntoTransactionShadow(t *testing.T) {
+	root := t.TempDir()
+	writeTree(t, root, map[string]string{"index.html": "<p>host</p>\n"})
+	shadow := t.TempDir()
+	writeTree(t, shadow, map[string]string{"index.html": "<p>staged</p>\n"})
+	session := agenttx.NewSession(root)
+	session.SetActive("tx-path", shadow, nil)
+	ctx := agent.Context{Ctx: context.Background()}
+	hostPath := filepath.Join(root, "index.html")
+
+	read := NewReadTool(root)
+	read.Transactions = session
+	got := read.Execute(ctx, map[string]any{"path": hostPath})
+	if got.IsError || !strings.Contains(got.Text, "staged") || strings.Contains(got.Text, "host") {
+		t.Fatalf("read absolute host path = %q, want staged shadow bytes", got.Text)
+	}
+
+	edit := NewEditTool(root)
+	edit.Transactions = session
+	edited := edit.Execute(ctx, map[string]any{
+		"path": hostPath, "old_string": "staged", "new_string": "updated",
+	})
+	if edited.IsError {
+		t.Fatalf("edit absolute host path failed: %s", edited.Text)
+	}
+	shadowData, err := os.ReadFile(filepath.Join(shadow, "index.html"))
+	if err != nil || !strings.Contains(string(shadowData), "updated") {
+		t.Fatalf("shadow bytes = %q, err %v; want updated staged content", shadowData, err)
+	}
+	hostData, err := os.ReadFile(hostPath)
+	if err != nil || !strings.Contains(string(hostData), "host") {
+		t.Fatalf("host bytes = %q, err %v; want the host file untouched", hostData, err)
+	}
+
+	preview, applicable, err := MutationPreviewForTool("edit", root, shadow, map[string]any{
+		"path": hostPath, "old_string": "updated", "new_string": "final",
+	})
+	if !applicable || err != nil {
+		t.Fatalf("preview applicable=%v err=%v, want a valid shadow preview", applicable, err)
+	}
+	if !strings.Contains(preview.Diff, "final") {
+		t.Fatalf("preview diff = %q, want the shadow diff", preview.Diff)
+	}
+}
+
+// Rebasing an absolute host path must not bypass containment: traversal out of
+// the host root, a symlink to an outside directory, and a shadow symlink that
+// points back at the host workspace all stay refused. A symlink to a file
+// inside the workspace is rebased to its target inside the shadow.
+func TestResolveWorkspacePathRejectsSymlinkAndTraversalEscapes(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "host")
+	shadow := filepath.Join(parent, "shadow")
+	outside := filepath.Join(parent, "outside")
+	for _, dir := range []string{root, shadow, filepath.Join(root, "sub"), outside} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTree(t, root, map[string]string{"index.html": "<p>host</p>\n", "real.html": "<p>real</p>\n"})
+	writeTree(t, shadow, map[string]string{"index.html": "<p>shadow</p>\n", "real.html": "<p>real-shadow</p>\n"})
+	writeTree(t, outside, map[string]string{"secret.txt": "outside\n"})
+
+	if err := os.Symlink(outside, filepath.Join(root, "escape-dir")); err != nil {
+		t.Skipf("symlinks are unavailable: %v", err)
+	}
+	if err := os.Symlink("real.html", filepath.Join(root, "alias.html")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(hostPathForTest(root), "index.html"), filepath.Join(shadow, "to-host.html")); err != nil {
+		t.Fatal(err)
+	}
+
+	rejected := []string{
+		filepath.Join(root, "..", "outside", "secret.txt"),
+		filepath.Join(root, "escape-dir", "secret.txt"),
+		filepath.Join(shadow, "to-host.html"),
+	}
+	for _, raw := range rejected {
+		got, err := resolveWorkspacePath(root, shadow, raw)
+		if err == nil {
+			t.Errorf("resolveWorkspacePath(%q) = %q, want an escape rejection", raw, got)
+		}
+	}
+
+	normalized := filepath.Join(root, "sub", "..", "real.html")
+	got, err := resolveWorkspacePath(root, shadow, normalized)
+	if err != nil {
+		t.Fatalf("resolveWorkspacePath(%q) failed: %v", normalized, err)
+	}
+	if want := filepath.Join(shadow, "real.html"); got != want {
+		t.Fatalf("resolveWorkspacePath(%q) = %q, want %q", normalized, got, want)
+	}
+
+	// Editing through an absolute host symlink updates the shadow target and
+	// leaves the host file untouched.
+	edit := NewEditTool(root)
+	edit.Transactions = agenttx.NewSession(root)
+	edit.Transactions.SetActive("tx-symlink", shadow, nil)
+	result := edit.Execute(agent.Context{Ctx: context.Background()}, map[string]any{
+		"path": filepath.Join(root, "alias.html"), "old_string": "real-shadow", "new_string": "edited-shadow",
+	})
+	if result.IsError {
+		t.Fatalf("edit through in-workspace symlink failed: %s", result.Text)
+	}
+	shadowData, err := os.ReadFile(filepath.Join(shadow, "real.html"))
+	if err != nil || !strings.Contains(string(shadowData), "edited-shadow") {
+		t.Fatalf("shadow real.html = %q, err %v; want the edited shadow target", shadowData, err)
+	}
+	hostData, err := os.ReadFile(filepath.Join(root, "real.html"))
+	if err != nil || !strings.Contains(string(hostData), "real") || strings.Contains(string(hostData), "edited-shadow") {
+		t.Fatalf("host real.html = %q, err %v; want the host target untouched", hostData, err)
+	}
+}
+
+func hostPathForTest(root string) string {
+	return root
 }

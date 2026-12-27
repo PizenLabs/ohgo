@@ -40,6 +40,11 @@ immutable.
 
 ### Changed
 
+- Verification replay now folds volatile service ports and check labels in the
+  verify plan identity and binds each recorded pass to the journal's
+  source-workspace content identity. A model that restarts the same service on
+  another port or renames a check can no longer bypass the replay cache, while
+  changed source still retires the record.
 - A request for read or explanation stays in the current capable workspace
   (BUILD/FUZZ) with read-only grounding; it no longer forces an ASK transition.
   Action directives such as `Call the tx commit subcommand` are execution
@@ -54,6 +59,24 @@ immutable.
 
 ### Fixed
 
+- A security denial for an `invalid_mutation` (stale or ambiguous edit anchor)
+  is recorded as a request-level rejected invocation, so repeating the exact
+  `(path, old_string, new_string)` tuple is refused without executing or
+  prompting again while a corrected anchor stays eligible. The edit error also
+  names the closest candidate's actual line and includes a bounded
+  line-numbered snippet of the current file instead of `line 0`.
+- Completion refuses changed source that still contains a secret-boundary
+  redaction marker (`$$SECRETn$$`) as a persisted placeholder, and refuses
+  changed web source that introduces stateful activation handlers without a
+  live interaction assertion after the last change. A mutation adding a
+  stateful handler also adds a projection requirement, so a `browser_live open`
+  page observation no longer closes the action surface before the interaction
+  assert; persisted browser verification keeps its target modality and the
+  offscreen click scroll jumps instantly under CSS smooth scrolling.
+- A loopback URL in the request (`127.0.0.1`, `localhost`, `[::1]`, `0.0.0.0`)
+  is local execution evidence, not an external-knowledge requirement. Product
+  names in a content brief (for example `OpenCode`) and secret-boundary
+  markers (`$$SECRET1$$`) no longer become impossible symbol targets.
 - `structure` view `analysis` now renders its resolved focus target coordinate,
   bounded caller/callee edges (interleaved so high fan-out cannot hide every
   caller), and importer directories, and registers those coordinates for

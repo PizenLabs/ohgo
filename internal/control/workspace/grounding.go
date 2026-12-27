@@ -210,6 +210,9 @@ func groundingActions(text string) []contract.GroundingAction {
 			add(contract.GroundingRead)
 		}
 	}
+	if artifactLinkPlacement(text) {
+		add(contract.GroundingMutate)
+	}
 	return out
 }
 

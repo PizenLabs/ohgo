@@ -287,3 +287,105 @@ func TestReferenceOnlyURLStillRequiresExternalKnowledge(t *testing.T) {
 		t.Fatalf("external = %+v, want a reference-only URL to remain an external requirement", shape.External)
 	}
 }
+
+// A loopback URL names a server the workspace itself owns. Requiring external
+// knowledge for it withdrew local tools and forced mcp/web discovery before a
+// page could be built or its local interaction asserted.
+func TestLoopbackURLIsLocalExecutionNotExternalKnowledge(t *testing.T) {
+	for _, text := range []string{
+		"create index.html and verify http://127.0.0.1:8225/index.html with browser_live",
+		"build the page and open http://localhost:3000/index.html",
+		"serve the site at http://[::1]:8080/ and verify it",
+	} {
+		shape := BuildShape(workspace.BuildIntentContract(text), ShapeParams{Authority: "build"})
+		if shape.External.Required {
+			t.Errorf("BuildShape(%q).External = %+v, want local loopback URL not external", text, shape.External)
+		}
+	}
+}
+
+// The avatar-link request must keep write and edit on the action surface: an
+// execution-only shape withdraws both and traps the turn in explore even
+// though the user explicitly asked for a repository change.
+func TestAvatarLinkRequestOffersMutationTools(t *testing.T) {
+	const link = "https://i.guim.co.uk/img/media/88f6/master/2560.jpg?width=1200"
+	intent := workspace.BuildIntentContract("use this link '" + link + "' for avatar about")
+	shape := BuildShape(intent, ShapeParams{Authority: "build", Facts: RepositoryFacts{JavaScript: true}})
+	if shape.ContractAmbiguous {
+		t.Fatalf("shape = ambiguous, want inferred link acceptance: %+v", shape.ContractIssues)
+	}
+	if !shape.Mutation.Allowed || !shape.Authority.MutationAllowed {
+		t.Fatalf("shape mutation = %+v, want mutation allowed in BUILD", shape.Mutation)
+	}
+	if shape.External.Required {
+		t.Fatalf("external = %+v, want the supplied avatar link treated as input", shape.External)
+	}
+	if len(shape.Acceptance) != 1 || shape.Acceptance[0].Value != link || shape.Acceptance[0].Label != "avatar" {
+		t.Fatalf("acceptance = %+v, want the avatar link acceptance", shape.Acceptance)
+	}
+	tools := []agent.Tool{
+		testTool{name: "read", tier: agent.TierRead},
+		testTool{name: "write", tier: agent.TierWrite, classes: []agent.ActionClass{agent.ActionMutate}},
+		testTool{name: "edit", tier: agent.TierWrite, classes: []agent.ActionClass{agent.ActionMutate, agent.ActionRequiresExisting}, ops: []contract.ChangeOp{contract.ChangeModify}},
+	}
+	suff := EvaluateSufficiency(shape, NewEvidenceState(), ExecutionState{}, false)
+	set := Candidates(shape, NewEvidenceState(), ExecutionState{}, tools, shape.RepositoryFacts, suff)
+	var names []string
+	for _, tool := range set.Tools {
+		names = append(names, tool.Name())
+	}
+	if strings.Join(names, ",") != "read,write,edit" {
+		t.Fatalf("candidates = %v, want read,write,edit", names)
+	}
+}
+
+// A URL whose path happens to contain an artifact word is still an external
+// target when the request asks to inspect it; only the surrounding request
+// vocabulary can mark a link as content to embed.
+func TestArtifactWordInURLPathDoesNotSuppressExternalRequirement(t *testing.T) {
+	intent := workspace.BuildIntentContract("use https://example.com/avatar.png to check the page")
+	shape := BuildShape(intent, ShapeParams{Authority: "build"})
+	if !shape.External.Required {
+		t.Fatalf("external = %+v, want the URL treated as an external observation target", shape.External)
+	}
+	if shape.Mutation.Allowed {
+		t.Fatalf("mutation = %+v, want no repository change for an observation request", shape.Mutation)
+	}
+}
+
+// Placement and external observation are separate requirements even when both
+// mention the same artifact word: one asks to embed a supplied link, the other
+// asks to inspect an endpoint whose content or authentication is not supplied.
+func TestArtifactPlacementAndExternalCheckAreDistinct(t *testing.T) {
+	const link = "https://cdn.example.com/avatar.png"
+	placements := []string{
+		"use " + link + " for the avatar",
+		"embed the avatar from " + link,
+		"put the image at " + link + " in the header",
+	}
+	for _, text := range placements {
+		shape := BuildShape(workspace.BuildIntentContract(text), ShapeParams{Authority: "build"})
+		if shape.External.Required {
+			t.Errorf("BuildShape(%q).External = %+v, want supplied link as input", text, shape.External)
+		}
+		if !shape.Mutation.Allowed {
+			t.Errorf("BuildShape(%q).Mutation = %+v, want the placement classified as a change", text, shape.Mutation)
+		}
+	}
+	observations := []string{
+		"verify the avatar at " + link,
+		"confirm the image at " + link + " loads",
+		"validate the endpoint at " + link,
+		"test the logo at " + link,
+		"inspect the avatar at " + link,
+	}
+	for _, text := range observations {
+		shape := BuildShape(workspace.BuildIntentContract(text), ShapeParams{Authority: "build"})
+		if !shape.External.Required {
+			t.Errorf("BuildShape(%q).External = %+v, want the URL as an external observation", text, shape.External)
+		}
+		if shape.Mutation.Allowed {
+			t.Errorf("BuildShape(%q).Mutation = %+v, want no repository change for an inspection", text, shape.Mutation)
+		}
+	}
+}

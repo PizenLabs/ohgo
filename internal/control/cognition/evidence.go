@@ -941,6 +941,8 @@ func (s *EvidenceState) Satisfied(key string, execution ExecutionState) bool {
 		return s.ClaimSummary().TestSourceObserved
 	case key == "verification":
 		return execution.VerifiedAfterMutation || len(execution.Verifications) > 0
+	case key == "interaction_verification":
+		return execution.verifiesObservationAfter(execution.LastMutation, contract.ObserveInteraction)
 	case key == "execution_result":
 		// A static source finding is a legitimate limited outcome when the
 		// runtime could not reproduce the behaviour: conclude already marks a
@@ -1582,6 +1584,14 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 		if outcome.Result.FailureRejected {
 			s.Seq++
 			s.recordFailureRefusal(outcome, s.Seq)
+		}
+		// A denied mutation whose anchor could not be applied is a rejected
+		// invocation, not a policy decision about the repository. Recording it
+		// request-level makes the exact (path, old_string, new_string) repeat
+		// deterministic while every corrected invocation stays eligible.
+		if outcome.Result.FailureClass == agent.ToolFailureInvocationRejected {
+			s.Seq++
+			s.recordFailure(outcome, s.Seq)
 		}
 		// A refused delegation proposal records the failed launch request so
 		// its lifecycle is explicit; Launched stays false because no child
@@ -3642,7 +3652,28 @@ func (s *EvidenceState) addMutation(outcome agent.ToolOutcome, path string, deta
 	if path != "" {
 		s.LastMutationSeq[path] = seq
 	}
+	if diff := detailString(details, "diff"); diff != "" && contract.IntroducesStatefulUIHandler(diff) {
+		s.requireInteractionVerification()
+	}
 	return changed
+}
+
+// requireInteractionVerification adds a projection requirement when changed
+// source introduces a stateful UI control. A page-open observation proves the
+// page rendered, not that a click performed its transition; without this
+// dynamic requirement the projector closed the action surface after open and
+// made the interaction assertion the completion gate requires unreachable.
+func (s *EvidenceState) requireInteractionVerification() {
+	const key = "interaction_verification"
+	for _, existing := range s.Requirements {
+		if existing.Key == key {
+			return
+		}
+	}
+	s.Requirements = append(s.Requirements, Requirement{
+		Key:    key,
+		Reason: "the changed source implements stateful UI controls; a live interaction assertion must verify the state transition",
+	})
 }
 
 // hasExplicitMutation reports whether a tool outcome already attributed a
@@ -3940,49 +3971,7 @@ func (s *EvidenceState) addBash(outcome agent.ToolOutcome, details map[string]an
 		}
 	}
 	if outcome.Result.Verifies {
-		check := ""
-		class := ""
-		scope := ""
-		target := ""
-		candidate := ""
-		reference := ""
-		txID := ""
-		if outcome.Result.Verification != nil {
-			check = string(outcome.Result.Verification.EffectiveCheck())
-			class = string(outcome.Result.Verification.Class.EffectiveClass())
-			target = outcome.Result.Verification.Target.Key()
-			candidate = outcome.Result.Verification.CandidateID
-			reference = outcome.Result.Verification.Reference
-			txID = outcome.Result.Verification.TransactionID
-			for _, s := range outcome.Result.Verification.Scopes {
-				if s.All {
-					scope = "*"
-					break
-				}
-				if scope == "" {
-					scope = s.Path
-				}
-			}
-		}
-		if txID == "" {
-			txID = outcome.Result.TransactionID
-		}
-		id := "verification:" + digest(idKey)
-		if s.upsert(EvidenceItem{
-			ID:         id,
-			Status:     StatusKnown,
-			Retention:  RetentionExact,
-			Provenance: ProvenanceObservation,
-			Summary:    bound("verification "+check+" "+scope+": "+summary, MaxEvidenceSummaryBytes),
-			Value:      text,
-			Digest:     digest(text),
-			Source: Source{Tool: outcome.ToolName, CallID: outcome.CallID, Check: check,
-				Class: class, Scope: scope, Target: target, CandidateID: candidate, Reference: reference,
-				TransactionID: txID},
-			Seq:      seq,
-			Executed: true,
-			Runtime:  runtime,
-		}) {
+		if s.addVerificationEvidence(outcome, seq, idKey, summary, runtime) {
 			changed = true
 		}
 	}
@@ -4181,7 +4170,7 @@ func (s *EvidenceState) addBrowser(outcome agent.ToolOutcome, details map[string
 	if verdict := detailString(details, "verdict"); verdict != "" {
 		summary += " " + verdict
 	}
-	return s.upsert(EvidenceItem{
+	changed := s.upsert(EvidenceItem{
 		ID:         "browser:" + bound(key, 240),
 		Status:     StatusKnown,
 		Retention:  RetentionExact,
@@ -4191,6 +4180,63 @@ func (s *EvidenceState) addBrowser(outcome agent.ToolOutcome, details map[string
 		Digest:     digest(text),
 		Source:     Source{Tool: outcome.ToolName, CallID: outcome.CallID},
 		Seq:        seq,
+	})
+	if outcome.Result.Verifies {
+		if s.addVerificationEvidence(outcome, seq, "browser:"+key, summary, false) {
+			changed = true
+		}
+	}
+	return changed
+}
+
+// addVerificationEvidence records a successful check as verification evidence.
+// It is shared by shell/verify/check and browser_live assertions: a passed
+// browser state transition is a real check after the change, and without the
+// evidence item ExecutionFromEvidence cannot satisfy the verification
+// requirement even though the assertion passed.
+func (s *EvidenceState) addVerificationEvidence(outcome agent.ToolOutcome, seq int, idKey, summary string, runtime bool) bool {
+	check := ""
+	class := ""
+	scope := ""
+	target := ""
+	candidate := ""
+	reference := ""
+	txID := ""
+	if outcome.Result.Verification != nil {
+		check = string(outcome.Result.Verification.EffectiveCheck())
+		class = string(outcome.Result.Verification.Class.EffectiveClass())
+		target = outcome.Result.Verification.Target.Key()
+		candidate = outcome.Result.Verification.CandidateID
+		reference = outcome.Result.Verification.Reference
+		txID = outcome.Result.Verification.TransactionID
+		for _, s := range outcome.Result.Verification.Scopes {
+			if s.All {
+				scope = "*"
+				break
+			}
+			if scope == "" {
+				scope = s.Path
+			}
+		}
+	}
+	if txID == "" {
+		txID = outcome.Result.TransactionID
+	}
+	text := bound(outcome.Result.Text, MaxEvidenceValueBytes)
+	return s.upsert(EvidenceItem{
+		ID:         "verification:" + digest(idKey),
+		Status:     StatusKnown,
+		Retention:  RetentionExact,
+		Provenance: ProvenanceObservation,
+		Summary:    bound("verification "+check+" "+scope+": "+summary, MaxEvidenceSummaryBytes),
+		Value:      text,
+		Digest:     digest(text),
+		Source: Source{Tool: outcome.ToolName, CallID: outcome.CallID, Check: check,
+			Class: class, Scope: scope, Target: target, CandidateID: candidate, Reference: reference,
+			TransactionID: txID},
+		Seq:      seq,
+		Executed: true,
+		Runtime:  runtime,
 	})
 }
 

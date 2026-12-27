@@ -722,6 +722,12 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			return agent.ErrorResult("command refused: %v", err)
 		}
 		sandbox.Configure(cmd)
+		// A foreground command owns its process group for the whole call.
+		// A child left behind by `cmd &` (for example a hand-started web
+		// server) must not survive the shell exit and hold a port that a later
+		// verify call cannot observe. Background work uses the background
+		// job path instead.
+		defer func() { _ = sandbox.Kill(cmd) }()
 		if len(baseEnv) > 0 {
 			cmd.Env = mergeEnv(os.Environ(), baseEnv)
 		}
@@ -747,6 +753,10 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		switch {
 		case runErr == nil:
 			// Success.
+		case errors.Is(runErr, exec.ErrWaitDelay):
+			// The shell exited successfully; an orphaned child kept an output
+			// pipe open until WaitDelay closed it. The deferred group kill
+			// removes the child, and the command's own exit status stands.
 		case runCtx.Err() != nil:
 			// A killed process reports exit -1, so the context state is the only
 			// way to tell a timeout from a genuine non-zero exit. A command that

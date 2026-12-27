@@ -246,16 +246,15 @@ func (t *VerifyTool) ReadOnlyExecution(args map[string]any) bool {
 	return len(verifyCheckCommands(args)) == 0
 }
 
-// VerificationSignature identifies one plan by its canonical arguments. Two
-// calls with byte-identical plans observe the same targets and assertions, so
-// repaying the lifecycle after a pass at the same workspace state adds no
-// evidence. The runtime owns the state guard; this identity only says the
-// invocation is the same.
+// VerificationSignature identifies one plan's semantic arguments. Two calls
+// that assert the same propositions with a different check label or a
+// restarted service port are the same plan; the loop binds this identity to a
+// content hash so an unchanged workspace replays the recorded pass.
 func (t *VerifyTool) VerificationSignature(args map[string]any) (string, bool) {
 	if t == nil {
 		return "", false
 	}
-	signature := agent.CallSignature(t.Name(), args)
+	signature := agent.CallSignature(t.Name(), normalizeVerifyReplayArgs(args))
 	if _, txID := t.workspace(); txID != "" {
 		signature += "|tx:" + txID
 	}
@@ -830,23 +829,16 @@ func serviceAdvertisesEndpoint(output, endpoint string) bool {
 }
 
 func (t *VerifyTool) resolveDir(raw string) (string, error) {
-	root, txID := t.workspace()
+	root, _ := t.workspace()
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return root, nil
 	}
-	if txID != "" && filepath.IsAbs(raw) {
-		if rel, err := filepath.Rel(t.Root, raw); err == nil &&
-			rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			raw = rel
-		}
-	}
 	// A model may name the workspace by its absolute path. The boundary is
-	// containment, not spelling: resolvePath accepts any spelling that stays
-	// inside the root and rejects anything that escapes it. Refusing the
-	// absolute form before resolution cost a turn and taught the model nothing
-	// about the project.
-	path, err := resolvePath(root, raw)
+	// containment, not spelling: resolveWorkspacePath rebases an absolute host
+	// path into the active transaction shadow and rejects anything that
+	// escapes the workspace.
+	path, err := resolveWorkspacePath(t.Root, root, raw)
 	if err != nil {
 		return "", err
 	}
@@ -1547,7 +1539,7 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 			if !strings.Contains(pageText, normalizeBrowserCheckText(want)) {
 				result.Status = "FAIL"
 				result.FailureClass = agent.ToolFailureVerification
-				result.Detail = fmt.Sprintf("rendered page text does not contain %q", want)
+				result.Detail = fmt.Sprintf("rendered page text does not contain %q; browser contains matches visible text only (markup and <head> attributes are excluded) — use an http check for source content", want)
 				return result
 			}
 		}

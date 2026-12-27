@@ -51,7 +51,7 @@ func (t *DeleteTool) Execute(ctx agent.Context, args map[string]any) agent.Resul
 	}
 	root := workspaceRoot(t.Root, t.Transactions)
 	active, inTx := activeTransaction(t.Transactions)
-	path, err := resolvePath(root, raw)
+	path, err := resolveWorkspacePath(t.Root, root, raw)
 	if err != nil {
 		return agent.ErrorResult("resolve path: %v", err)
 	}

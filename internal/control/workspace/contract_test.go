@@ -476,6 +476,32 @@ func TestHostingNamesAreNotSymbolTargets(t *testing.T) {
 	}
 }
 
+// A secret-boundary marker is a redaction placeholder, not a declaration.
+// Extracting SECRET1 from "$$SECRET1$$" made the marker invariant report an
+// impossible missing-symbol target alongside the real placeholder finding.
+func TestSecretBoundaryMarkerIsNotASymbolTarget(t *testing.T) {
+	contract := BuildIntentContract("Write marker.txt containing the literal text $$SECRET1$$.")
+	for _, target := range contract.Targets {
+		if target.Kind == TargetSymbol {
+			t.Errorf("secret-boundary marker became symbol target %q", target.Value)
+		}
+	}
+}
+
+// A product named in a content brief is page content, not a declaration to
+// locate. Treating "OpenCode" as a symbol target left an interaction-verified
+// greenfield portfolio stuck at NEEDS_REVIEW, because no repository symbol can
+// ever satisfy a new file's content list.
+func TestContentProductNamesAreNotSymbolTargets(t *testing.T) {
+	contract := BuildIntentContract("Create a static portfolio website for Andrey Ng, " +
+		"an AI engineer, featuring open-source contributions such as: OpenCode, Docker, Pi agent, fzf.")
+	for _, target := range contract.Targets {
+		if target.Kind == TargetSymbol {
+			t.Errorf("content product name became symbol target %q", target.Value)
+		}
+	}
+}
+
 // "Implement the fix for this failing test" names a check as the success
 // condition. The contract must recognise it as behavioural rather than
 // ambiguous, or the runtime cannot verify a change the user clearly asked for.

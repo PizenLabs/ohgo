@@ -757,6 +757,35 @@ func TestEditToolSuggestsTheClosestMatch(t *testing.T) {
 	}
 }
 
+// A rejected edit reports the closest lines with their actual line numbers.
+// The line number alone still leaves the model guessing what the file says,
+// which is what produced repeated identical retries against a stale anchor.
+func TestEditToolFailureIncludesNumberedSnippet(t *testing.T) {
+	root := t.TempDir()
+	body := "alpha\nconst theme = 'an-theme';\nomega\n"
+	if err := os.WriteFile(filepath.Join(root, "a.js"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result := NewEditTool(root).Execute(testContext(), map[string]any{
+		"path":       "a.js",
+		"old_string": "const theme = 'zz-theme';",
+		"new_string": "const theme = 'an-theme';",
+	})
+	if !result.IsError {
+		t.Fatalf("a stale anchor was accepted: %q", result.Text)
+	}
+	for _, want := range []string{
+		"closest match was line 2",
+		"1\talpha",
+		"2\tconst theme = 'an-theme';",
+		"3\tomega",
+	} {
+		if !strings.Contains(result.Text, want) {
+			t.Fatalf("edit error missing %q:\n%s", want, result.Text)
+		}
+	}
+}
+
 func TestEditToolStillRefusesAnAmbiguousMatch(t *testing.T) {
 	// Adding fuzzy matching must not weaken the ambiguity rule: guessing which
 	// occurrence a model meant would silently corrupt the wrong line.

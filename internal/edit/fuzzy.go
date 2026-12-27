@@ -354,7 +354,7 @@ func (c candidate) match() *Match {
 	return &Match{
 		ActualText: c.ActualText,
 		StartIndex: c.StartIndex,
-		StartLine:  0,
+		StartLine:  c.LineIndex + 1,
 		Confidence: c.Confidence,
 	}
 }

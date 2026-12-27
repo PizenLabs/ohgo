@@ -1269,11 +1269,16 @@ the model said. Two properties keep the loop honest and small:
   The continuation is installed by the host (`VerificationContinuationRequest`);
   an absent directive leaves completion's existing boundary in force.
 - **A passing verification plan is not replayed against the same tree.** The
-  verify, check, and bash capabilities report a stable plan identity. When an
-  identical plan already passed and no definite change followed, the runtime
-  answers from the recorded result instead of paying the service lifecycle
-  again; the replay is a reused observation, never fresh verification evidence,
-  and the completion evaluator still reads the pass at its original position.
+  verify, check, and bash capabilities report a stable plan identity. The
+  verify identity folds volatile service ports and cosmetic check labels, and
+  the loop binds every recorded pass to the journal's source-workspace content
+  identity as well as the change sequence. When a plan already passed and the
+  source identity is unchanged, the runtime answers from the recorded result
+  instead of paying the service lifecycle again; a restarted port or renamed
+  check cannot act as a cache buster, while changed source retires the record
+  even when no mutation outcome reached the loop. The replay is a reused
+  observation, never fresh verification evidence, and the completion evaluator
+  still reads the pass at its original position.
   Any later change retires the record, so the check must run again. A shell
   plan qualifies only when every segment is a recognized check, a directory
   change, or a read-only benign tail: a mutation or arbitrary setup program
@@ -1394,7 +1399,10 @@ the model said. Two properties keep the loop honest and small:
   input data, not external knowledge, so it does not create an
   `external_observation` requirement; an observation cue before the link
   (`read https://… and add a link`) keeps the external requirement separate
-  from the known artifact.
+  from the known artifact. A loopback URL (`127.0.0.1`, `localhost`, `[::1]`,
+  `0.0.0.0`) names a server the workspace owns, so it is local execution
+  evidence rather than external knowledge; requiring a web fetch for it
+  withdrew local tools and forced discovery before a page could be built.
 - **Durable execution state crosses a resume.** A run starts with no completed
   turns, but the task may already carry a change and a check from a prior run.
   `ExecutionFromEvidence` reconstructs the execution state from the durable
@@ -1434,6 +1442,26 @@ the model said. Two properties keep the loop honest and small:
   never as proof of rendered behavior; two competing links or alternatives the
   request itself names stay ambiguous, so clarification is reserved for a
   genuine choice.
+- **Changed source passes two completion invariants before it can certify.**
+  A changed source file that still contains a secret-boundary redaction marker
+  (`$$SECRETn$$`) is a persisted placeholder, not a finished artifact, so
+  completion returns `NEEDS_REVIEW` and names the file instead of publishing
+  it. Changed web source whose added lines (or a newly created file) wire an
+  activation handler (`addEventListener` for click/input/change/submit and
+  similar, or an inline `on…` handler) introduces a stateful control:
+  completion requires a live interaction assertion after the last change,
+  because a geometry, content, appearance, or motion check proves what the page
+  rendered, not that the control performed its state transition. An edit that
+  leaves a pre-existing handler untouched, and observer-only handlers (scroll,
+  pointer movement, `IntersectionObserver`), are not a stateful-control
+  introduction. The same mutation adds an `interaction_verification`
+  requirement in the evidence projection, so a passing `browser_live open`
+  (page modality) satisfies ordinary verification but does not close the
+  action surface before the click/assert transition is observed. Browser
+  assertions persist as verification evidence with their target modality
+  intact, and both the projection and completion read that durable record.
+  The page-open observation still carries behavioral evidence for a rendered
+  content claim when no stateful control was introduced.
 - **A verification PASS is classed by what it observed.** Every
   `agent.VerificationEvidence` carries `STATIC`, `TEST`, `BEHAVIORAL`,
   `VISUAL`, `MOTION`, `LOOP`, or `PERFORMANCE`. Builds, static analysis, and
@@ -1707,6 +1735,13 @@ tables would let `bash` start jobs no `wait` could ever see.
 A detached job survives the turn so `wait` can observe it, but it does not
 outlive the session that owns it: session shutdown terminates every running
 job's process group. "Detached from the turn" is not "orphaned".
+
+A foreground `bash` call also owns its process group for the whole call. When
+the shell exits, any descendant it left behind (`cmd &`) is killed so a
+hand-started server cannot hold a port into the next turn; use
+`background: true` for work that must outlive the call. A child that held the
+output pipe until Go's `WaitDelay` closed it still yields the shell's own
+success and exit code.
 
 ## Verification runtime
 
@@ -2488,7 +2523,11 @@ CapabilityRequest → admission → root budget → bounded execution
   session (loopback default; public hosts require `browser.allowedHosts`) with
   `open`/`observe`/`act`/`assert`/`capture`/`close`; `act` is
   `external.browser.execute` (FUZZ/BUILD, never ASK), and only a passing
-  `assert` is a behaviour check. Contract:
+  `assert` after a dispatched `act` establishes an interaction transition.
+  `open`/`observe` carry behavioral `page` evidence for rendered-content
+  claims, but not for an `interaction_verification` requirement. Clicks scroll
+  the target into view with `behavior:"instant"`, so CSS smooth scrolling
+  cannot leave the mouse dispatch at pre-scroll coordinates. Contract:
   [`BROWSER_CAPABILITY.md`](BROWSER_CAPABILITY.md).
 - **Budget** adds `external_calls` and `external_bytes` to the existing
   root-owned grant. Per-request caps bound one response; the root grant bounds

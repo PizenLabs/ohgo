@@ -11,6 +11,7 @@
 package cognition
 
 import (
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -1042,7 +1043,7 @@ func externalRequirement(objective string, intent contract.IntentContract) Exter
 		// the command is execution evidence, not a web-research gap.
 		return ExternalRequirement{Required: false, Reason: "the request is a command line; URLs and paths are arguments"}
 	}
-	if hasURL(objective) && !inputArtifactURLs(objective) {
+	if hasExternalURL(objective) && len(contract.InputArtifactLinks(objective)) == 0 {
 		return ExternalRequirement{Required: true, Reason: "the request names a URL"}
 	}
 	normalized := " " + normalizeWords(objective) + " "
@@ -1058,37 +1059,6 @@ func externalRequirement(objective string, intent contract.IntentContract) Exter
 		}
 	}
 	return ExternalRequirement{Required: false, Reason: "no external knowledge was requested"}
-}
-
-// observationCuePattern names verbs that ask the runtime to inspect a URL
-// rather than embed it. It is applied only to the text before the first link,
-// so "add the link and check the build" stays an input artifact.
-var observationCuePattern = regexp.MustCompile(
-	`(?i)\b(?:visit|fetch|read|browse|search|look\s+up|look\s+at|inspect|review|check|open|summari[sz]e|scrape|download|access|according\s+to)\b`)
-
-// inputArtifactURLs reports whether the objective supplies its link values as
-// artifacts to embed and no observation cue asks the runtime to inspect them.
-// It applies even when the request also names a file target, which is exactly
-// when inferred acceptance does not run.
-func inputArtifactURLs(objective string) bool {
-	values := contract.ArtifactLinks(objective)
-	if len(values) == 0 {
-		return false
-	}
-	for _, value := range values {
-		index := strings.Index(objective, value)
-		if index < 0 {
-			continue
-		}
-		prefix := objective[:index]
-		if boundary := strings.LastIndexAny(prefix, ".!?;\n"); boundary >= 0 {
-			prefix = prefix[boundary+1:]
-		}
-		if observationCuePattern.MatchString(prefix) {
-			return false
-		}
-	}
-	return true
 }
 
 // constraintVocabulary extracts explicit limits stated by the request.
@@ -1756,8 +1726,27 @@ func appendOperation(values []contract.ChangeOp, value contract.ChangeOp) []cont
 	return append(values, value)
 }
 
-// hasURL reports whether text contains an http or https URL.
-func hasURL(text string) bool {
-	lower := strings.ToLower(text)
-	return strings.Contains(lower, "http://") || strings.Contains(lower, "https://")
+// httpURLPattern finds URL tokens in an objective for host classification.
+var httpURLPattern = regexp.MustCompile(`(?i)https?://[^\s<>"'` + "`" + `)]+`)
+
+// hasExternalURL reports whether text contains an http or https URL whose
+// host is not loopback. A local address (127.0.0.1, localhost, [::1], 0.0.0.0)
+// names a runtime the workspace owns, so it is execution evidence, not
+// knowledge from outside the workspace. Treating it as external withdrew the
+// local tools and forced a web fetch before a page could even be built.
+func hasExternalURL(text string) bool {
+	for _, raw := range httpURLPattern.FindAllString(text, -1) {
+		raw = strings.TrimRight(raw, ".,;:!?")
+		parsed, err := url.Parse(raw)
+		if err != nil {
+			return true
+		}
+		host := strings.ToLower(parsed.Hostname())
+		switch host {
+		case "localhost", "127.0.0.1", "::1", "0.0.0.0":
+			continue
+		}
+		return true
+	}
+	return false
 }

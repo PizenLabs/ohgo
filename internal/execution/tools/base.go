@@ -374,6 +374,55 @@ func workspaceRoot(root string, session *agenttx.Session) string {
 	return root
 }
 
+// resolveWorkspacePath resolves a model-supplied path in the active workspace.
+//
+// The active root is a transaction shadow while a transaction is open. An
+// absolute path inside the host workspace names the same repository file, so
+// it is rebased into the shadow instead of being rejected as an escape. The
+// containment check still runs after resolution.
+func resolveWorkspacePath(hostRoot, activeRoot, raw string) (string, error) {
+	path, err := resolvePath(activeRoot, raw)
+	if err == nil || activeRoot == hostRoot || !filepath.IsAbs(raw) {
+		return path, err
+	}
+	// Only an absolute path whose own spelling is inside the host workspace
+	// is rebased. Checking after symlink resolution would let a path spelling
+	// inside the shadow (or another tree) that links back into the host be
+	// mistaken for a host path and redirected into the shadow.
+	if !absolutePathWithinHost(hostRoot, raw) {
+		return "", err
+	}
+	hostPath, hostErr := resolvePath(hostRoot, raw)
+	if hostErr != nil {
+		return "", err
+	}
+	rel, relErr := filepath.Rel(hostRoot, hostPath)
+	if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", err
+	}
+	return resolvePath(activeRoot, rel)
+}
+
+// absolutePathWithinHost reports whether an absolute path is spelled inside
+// the host root, accepting both the root's original spelling and its physical
+// symlink-resolved spelling (macOS /var vs /private/var). Symlink and
+// traversal containment is still enforced afterwards by resolvePath.
+func absolutePathWithinHost(hostRoot, raw string) bool {
+	cleaned := filepath.Clean(raw)
+	rootAbs, err := filepath.Abs(hostRoot)
+	if err != nil {
+		return false
+	}
+	if withinRoot(filepath.Clean(rootAbs), cleaned) {
+		return true
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(rootAbs)
+	if err != nil {
+		return false
+	}
+	return withinRoot(resolvedRoot, cleaned)
+}
+
 // activeTransaction reports the open transaction session state, when any.
 func activeTransaction(session *agenttx.Session) (agenttx.ActiveTransaction, bool) {
 	if session == nil {

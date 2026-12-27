@@ -485,24 +485,34 @@ func inferredAcceptance(text string) []contract.AcceptanceRequirement {
 // A longer token is not an artifact a bounded source scan should carry.
 const maxAcceptanceLinkBytes = 2048
 
-// acceptanceLabel names the artifact the request asks to add before the link
-// ("discord" in "add discord with link: …"). It returns "" when no meaningful
-// word precedes the link; the requirement value still identifies it.
+// acceptanceLabel names the artifact the request asks to add ("discord" in
+// "add discord with link: …", "avatar" in "use this link … for avatar"). It
+// looks before the link first and after it when the request only places the
+// link into a named artifact. It returns "" when no meaningful word names the
+// artifact; the requirement value still identifies it.
 func acceptanceLabel(text, value string) string {
 	index := strings.Index(text, value)
-	if index <= 0 {
+	if index < 0 {
 		return ""
 	}
-	prefix := text[:index]
-	tokens := strings.FieldsFunc(prefix, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_'
-	})
+	tokenize := func(part string) []string {
+		return strings.FieldsFunc(part, func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '-' && r != '_'
+		})
+	}
+	tokens := tokenize(text[:index])
 	for len(tokens) > 0 {
 		last := strings.ToLower(tokens[len(tokens)-1])
 		if !acceptanceLabelStopWords[last] {
 			return last
 		}
 		tokens = tokens[:len(tokens)-1]
+	}
+	for _, token := range tokenize(text[index+len(value):]) {
+		lower := strings.ToLower(token)
+		if !acceptanceLabelStopWords[lower] {
+			return lower
+		}
 	}
 	return ""
 }
@@ -517,6 +527,10 @@ var acceptanceLabelStopWords = map[string]bool{
 	"linking": true, "href": true, "url": true, "anchor": true, "button": true,
 	"please": true, "opens": true, "opening": true, "points": true,
 	"pointing": true, "goes": true, "going": true, "has": true, "having": true,
+	"use": true, "using": true, "set": true, "place": true, "embed": true,
+	"show": true, "display": true, "render": true, "this": true,
+	"these": true, "those": true, "it": true, "for": true, "as": true, "of": true,
+	"from": true, "into": true, "by": true,
 }
 
 // visualVerificationRequested delegates to the contract vocabulary without
@@ -2215,6 +2229,8 @@ var (
 	qualifiedPattern  = regexp.MustCompile(`\b[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+\b`)
 	qualifiedExact    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$`)
 	camelCandidate    = regexp.MustCompile(`\b[A-Z][A-Za-z0-9_]*\b`)
+	markerCandidate   = regexp.MustCompile(`\$\$[A-Za-z0-9_]+\$\$`)
+	contentListCue    = regexp.MustCompile(`(?i)\b(?:featuring|feat\.|such\s+as|showcas(?:e|ing)|highlights?|links?\s+to)\b`)
 	packagePattern    = regexp.MustCompile(`\bpackage\s+([a-z][a-z0-9_]*)\b`)
 	namedPackage      = regexp.MustCompile(`\b([a-z][a-z0-9_]*)\s+package\b`)
 )
@@ -2281,12 +2297,15 @@ var symbolStopWords = map[string]bool{
 func extractSymbolTargets(text string) []string {
 	var out []string
 	// A URL can contain a path segment that looks like a Go identifier
-	// ("https://discord.gg/U3ne6GqR4R"). The address is data, not a code
-	// coordinate, so no part of a URL may become a symbol target.
-	urlMatches := urlToken.FindAllStringIndex(text, -1)
-	urls := make([][2]int, len(urlMatches))
-	for i, span := range urlMatches {
-		urls[i] = [2]int{span[0], span[1]}
+	// ("https://discord.gg/U3ne6GqR4R"), and a secret-boundary marker
+	// ("$$SECRET1$$") is a redaction placeholder. Neither is a code
+	// coordinate, so no part of either may become a symbol target.
+	excluded := make([][2]int, 0, 8)
+	for _, match := range urlToken.FindAllStringIndex(text, -1) {
+		excluded = append(excluded, [2]int{match[0], match[1]})
+	}
+	for _, match := range markerCandidate.FindAllStringIndex(text, -1) {
+		excluded = append(excluded, [2]int{match[0], match[1]})
 	}
 	for _, value := range extractBackticked(text) {
 		if qualifiedExact.MatchString(value) || identifierPattern.MatchString(value) {
@@ -2297,7 +2316,7 @@ func extractSymbolTargets(text string) []string {
 	}
 	var qualifiedSpans [][2]int
 	for _, match := range qualifiedPattern.FindAllStringIndex(text, -1) {
-		if insideAnySpan(match[0], urls) {
+		if insideAnySpan(match[0], excluded) {
 			continue
 		}
 		value := text[match[0]:match[1]]
@@ -2311,11 +2330,18 @@ func extractSymbolTargets(text string) []string {
 		out = appendUnique(out, value)
 	}
 	for _, match := range camelCandidate.FindAllStringIndex(text, -1) {
-		if insideAnySpan(match[0], qualifiedSpans) || insideAnySpan(match[0], urls) {
+		if insideAnySpan(match[0], qualifiedSpans) || insideAnySpan(match[0], excluded) {
 			continue
 		}
 		value := text[match[0]:match[1]]
 		if contextOnlyName(strings.ToLower(value)) || !camelLike(value) {
+			continue
+		}
+		if inContentListContext(text, match[0]) {
+			// "featuring OpenCode, Docker, Pi agent, fzf" names page
+			// content, not a declaration to locate. Treating a product name
+			// in a feature list as a symbol target made a greenfield page
+			// impossible to complete.
 			continue
 		}
 		if pathStemAt(text, match[1]) {
@@ -2430,6 +2456,18 @@ func looksLikePath(value string) bool {
 		return true
 	}
 	return looksLikeFile(value)
+}
+
+// inContentListContext reports whether a token starts inside a content list
+// introduced by "featuring", "such as", or a similar inclusion cue in the same
+// clause. A proper noun there describes what a page or document should contain,
+// not a declaration to edit.
+func inContentListContext(text string, start int) bool {
+	prefix := text[:start]
+	if boundary := strings.LastIndexAny(prefix, ".;!?\n"); boundary >= 0 {
+		prefix = prefix[boundary+1:]
+	}
+	return contentListCue.MatchString(prefix)
 }
 
 // camelLike reports whether an identifier has the internal shape of a Go

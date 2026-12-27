@@ -156,3 +156,70 @@ func TestVerificationPlanRerunsAfterAWorkspaceChange(t *testing.T) {
 		t.Fatalf("turns = %d, want edit, pass, edit, re-run, answer", len(turns))
 	}
 }
+
+// sourceIdentityJournal reports a mutable source-workspace identity, standing
+// in for the recovery journal's content hash.
+type sourceIdentityJournal struct {
+	identity string
+}
+
+func (j *sourceIdentityJournal) BeginEdit(context.Context, EditBoundary) (EditTransaction, error) {
+	return nil, nil
+}
+
+func (j *sourceIdentityJournal) SourceIdentity(context.Context) (string, error) {
+	return j.identity, nil
+}
+
+// The replay record is bound to the source content identity, not only to the
+// change sequence. When the journal observes different content without a
+// mutation outcome reaching the loop (an opaque execution), the identical
+// plan must run again; while the content is unchanged it replays.
+func TestVerificationReplayIsLockedToSourceContentHash(t *testing.T) {
+	journal := &sourceIdentityJournal{identity: "source-1"}
+	verify := newReplayVerifyTool()
+	calls := []ai.AssistantMessage{
+		toolCallMessage(verifyReplayCall("verify-1", "home")),
+		toolCallMessage(verifyReplayCall("verify-2", "home")),
+		toolCallMessage(verifyReplayCall("verify-3", "home")),
+		textMessage("The change is verified."),
+	}
+	index := 0
+	stream := func(context.Context, ai.Request) (*ai.Stream, error) {
+		if index >= len(calls) {
+			t.Fatal("provider request exceeded the scripted turn count")
+		}
+		if index == 2 {
+			journal.identity = "source-2"
+		}
+		message := calls[index]
+		index++
+		return ai.NewCompletedStream(message), nil
+	}
+	loop, err := New(Config{
+		Model:    ai.Model{ID: "m", Provider: "p"},
+		Stream:   stream,
+		Tools:    []Tool{verify},
+		Journal:  journal,
+		MaxTurns: 8,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "Change the home route and verify it."}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := verify.executions.Load(); got != 2 {
+		t.Fatalf("verify executions = %d, want one replay then one re-run after the content identity changed", got)
+	}
+	if len(turns) < 3 {
+		t.Fatalf("turns = %d, want three verification outcomes", len(turns))
+	}
+	if turns[1].Results[0].Result.Reused != true {
+		t.Fatalf("the second plan at the same source identity was not replayed: %+v", turns[1].Results[0].Result)
+	}
+	if turns[2].Results[0].Result.Reused {
+		t.Fatalf("the plan replayed across a source identity change: %+v", turns[2].Results[0].Result)
+	}
+}

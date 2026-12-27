@@ -9,6 +9,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/control/budget"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/external/knowledge"
+	"github.com/PizenLabs/ohgo/internal/security"
 )
 
 func failureOutcome(callID, tool string, args map[string]any, class knowledge.FailureClass, retryable bool) agent.ToolOutcome {
@@ -208,6 +209,55 @@ func TestNonFailuresDoNotEnterTheLedger(t *testing.T) {
 	})
 	if records := state.FailureState().Records; len(records) != 0 {
 		t.Fatalf("control decisions entered the failure ledger: %+v", records)
+	}
+}
+
+// A security denial whose own mutation preview failed (a stale or ambiguous
+// edit anchor) is a rejected invocation, not a policy decision about the
+// repository. The ledger must record it request-level so the exact
+// (path, old_string, new_string) tuple is refused without executing again,
+// while a corrected anchor stays eligible.
+func TestInvalidMutationDenialRefusesIdenticalTuple(t *testing.T) {
+	state := NewEvidenceState()
+	args := map[string]any{
+		"path":       "index.html",
+		"old_string": "  nav .brand { font-weight: 600; }",
+		"new_string": "  nav .brand { display: flex; }",
+	}
+	state.ObserveOutcome(agent.ToolOutcome{
+		CallID:   "edit-1",
+		ToolName: "edit",
+		Args:     args,
+		Result: agent.Result{
+			Text:         "authorization denied (invalid_mutation): old_string not found in \"index.html\"",
+			IsError:      true,
+			FailureClass: agent.ToolFailureInvocationRejected,
+		},
+		Authorization: &security.Decision{
+			Outcome: security.OutcomeDeny,
+			Rule:    security.RuleInvalidMutation,
+			Reason:  "old_string not found",
+		},
+	})
+
+	failures := state.FailureState()
+	if len(failures.Records) != 1 {
+		t.Fatalf("failure records = %+v, want the rejected invocation", failures.Records)
+	}
+	record := failures.Records[0]
+	if !record.RequestLevel() || !record.Refuses() || record.Blocks() {
+		t.Fatalf("invalid mutation record = %+v, want request-level refusal without blocking", record)
+	}
+	if _, refused := failures.Refusals[agent.CallSignature("edit", args)]; !refused {
+		t.Fatal("the identical invalid mutation tuple was not refused")
+	}
+	corrected := map[string]any{
+		"path":       "index.html",
+		"old_string": "  nav .brand { font-weight: 600; letter-spacing: -0.01em; }",
+		"new_string": "  nav .brand { display: flex; }",
+	}
+	if _, refused := failures.Refusals[agent.CallSignature("edit", corrected)]; refused {
+		t.Fatal("a corrected edit tuple was refused with the stale one")
 	}
 }
 

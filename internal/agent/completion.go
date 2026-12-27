@@ -1445,6 +1445,11 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	resolvedTargets := ResolveAbsentNamedTargets(input.Snapshot, observedPaths)
 	scoped := WithResolvedTargetScope(effective, resolvedTargets)
 	acceptance := AssessAcceptance(scoped.Acceptance, root, observedPaths)
+	redactionIssue := redactionPlaceholderIssue(root, observedPaths)
+	var interactionIssue string
+	if !contractRequiresInteraction(effective.Verification) {
+		interactionIssue = statefulUIInteractionIssue(root, observedPaths, evidence, input.Turns, input.Mutations)
+	}
 
 	var structural StructuralEvidence
 	if effective.Kind == contract.ObjectiveMutation && len(effective.Targets) > 0 {
@@ -1519,6 +1524,12 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	}
 	if !acceptance.Satisfied {
 		reasons = append(reasons, acceptance.Detail)
+	}
+	if redactionIssue != "" {
+		reasons = append(reasons, redactionIssue)
+	}
+	if interactionIssue != "" {
+		reasons = append(reasons, interactionIssue)
 	}
 	if effective.Ambiguous && limited == "" {
 		detail := "the request does not name a verifiable target or behavioural check"
