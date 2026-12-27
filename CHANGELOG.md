@@ -54,6 +54,13 @@ immutable.
 
 ### Fixed
 
+- `structure` view `analysis` now renders its resolved focus target coordinate,
+  bounded caller/callee edges (interleaved so high fan-out cannot hide every
+  caller), and importer directories, and registers those coordinates for
+  evidence settlement; `relations` reports a found target with no edges as
+  `ok` instead of `not_found`; `overview` bounds its config list to the
+  displayed slice. Prompt and tool routing now name which structure view
+  answers repository-level versus targeted relationship questions.
 - A pending conclusion coordinate can no longer be settled by model-authored
   query text: aggregate `symbols`/`structure`/`graph`/`refs` IDs, investigation
   question IDs, search scope paths, shell `$ command` headers, and useless
