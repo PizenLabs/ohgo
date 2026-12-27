@@ -1736,6 +1736,13 @@ A detached job survives the turn so `wait` can observe it, but it does not
 outlive the session that owns it: session shutdown terminates every running
 job's process group. "Detached from the turn" is not "orphaned".
 
+A foreground `bash` call also owns its process group for the whole call. When
+the shell exits, any descendant it left behind (`cmd &`) is killed so a
+hand-started server cannot hold a port into the next turn; use
+`background: true` for work that must outlive the call. A child that held the
+output pipe until Go's `WaitDelay` closed it still yields the shell's own
+success and exit code.
+
 ## Verification runtime
 
 `verify` is one execution capability for a structured verification plan, not a
