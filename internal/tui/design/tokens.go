@@ -67,9 +67,13 @@ type Tokens struct {
 	User      string
 	ToolName  string
 	Prompt    string
-	Footer    string
-	Idle      string
-	Info      string
+	// URL is the display-only accent for http(s) links in prompt input and
+	// submitted user prompts. It is a muted cyan/teal so links read as
+	// reference data without competing with the authority accents.
+	URL    string
+	Footer string
+	Idle   string
+	Info   string
 
 	// Document structure accents. They are not additional focus tiers: a
 	// heading is still High Focus, but its hue says "this is a boundary in
@@ -160,6 +164,7 @@ func Dark() Tokens {
 		User:      "#5FB3A1",
 		ToolName:  "#8FB3C9",
 		Prompt:    "#5FB3A1",
+		URL:       "#73DACA",
 		Footer:    "#6E9C93",
 		Idle:      "#7E8BA0",
 		Info:      "#8FB4D9",
@@ -231,6 +236,7 @@ func Light() Tokens {
 		User:      "#1F6F61",
 		ToolName:  "#2F6B7D",
 		Prompt:    "#1F6F61",
+		URL:       "#136F7A",
 		Footer:    "#4E7069",
 		Idle:      "#626B7A",
 		Info:      "#3C6E96",

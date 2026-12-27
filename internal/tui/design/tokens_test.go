@@ -207,6 +207,7 @@ func TestTokenContrast(t *testing.T) {
 				"code string":    tok.CodeString,
 				"diff header":    tok.DiffHeader,
 				"diff context":   tok.DiffContext,
+				"url":            tok.URL,
 				"support":        tok.SupportPrimary,
 				"support accent": tok.SupportSecondary,
 			}
