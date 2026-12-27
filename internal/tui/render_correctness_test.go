@@ -185,6 +185,7 @@ func forcedPalette() *Palette {
 		Quote:       fg("244").Italic(true),
 		Bullet:      fg("104"),
 		Muted:       fg("240"),
+		URL:         fg("79"),
 		Separator:   fg("240"),
 	}
 }
