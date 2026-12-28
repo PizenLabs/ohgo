@@ -82,6 +82,11 @@ const (
 	// failure was not recovered, or a requested change was never observed. It
 	// is not terminal; a later turn may supply the missing evidence.
 	StatusNeedsReview Status = "NEEDS_REVIEW"
+	// StatusBlockedEnvironment means the staged change and its task-specific
+	// verification are complete, while a full workspace check is blocked by a
+	// pre-existing environment defect outside the change. It is resumable and
+	// never claims the failed check passed.
+	StatusBlockedEnvironment Status = "BLOCKED_ENV"
 	// StatusCompleted means the task reached its objective. Terminal.
 	StatusCompleted Status = "COMPLETED"
 	// StatusFailed means the task hit an unrecoverable execution error.
@@ -111,7 +116,7 @@ func (s Status) IsTerminal() bool {
 func (s Status) Valid() bool {
 	switch s {
 	case StatusPending, StatusRunning, StatusPaused, StatusNeedsReview,
-		StatusCompleted, StatusFailed, StatusCancelled, StatusUndone:
+		StatusBlockedEnvironment, StatusCompleted, StatusFailed, StatusCancelled, StatusUndone:
 		return true
 	default:
 		return false
@@ -248,6 +253,11 @@ type Task struct {
 	// baseline. It is evidence, never authority. The type is the one Phase 4
 	// owns; persisting it here avoids a second, drifting snapshot definition.
 	Snapshot *agent.TargetSnapshot `json:"snapshot,omitempty"`
+	// SpecAdvisory is the non-blocking task-creation advisory when the
+	// request named no verifiable acceptance criteria. It is persisted so a
+	// restart keeps the hint, and cleared once a passing check and in-scope
+	// change complete the task. It never causes NEEDS_REVIEW.
+	SpecAdvisory string `json:"specAdvisory,omitempty"`
 	// ReviewReason explains why the task entered NEEDS_REVIEW. It is durable
 	// so a resume or a restart does not lose the evidence boundary.
 	ReviewReason string `json:"reviewReason,omitempty"`
@@ -313,8 +323,8 @@ func (t Task) Validate() error {
 		if err := t.Conclusion.Validate(); err != nil {
 			return fmt.Errorf("%w: conclusion: %w", ErrInvalidTask, err)
 		}
-		if t.Status != StatusNeedsReview {
-			return fmt.Errorf("%w: conclusion is only current at a review boundary", ErrInvalidTask)
+		if t.Status != StatusNeedsReview && t.Status != StatusBlockedEnvironment {
+			return fmt.Errorf("%w: conclusion is only current at a review or environment-blocked boundary", ErrInvalidTask)
 		}
 	}
 	if t.ReviewProof != nil {
@@ -550,11 +560,11 @@ func (t *Task) transition(to Status, at time.Time) error {
 		return fmt.Errorf("%w: %s -> %s", ErrInvalidTransition, t.Status, to)
 	}
 	t.Status = to
-	if to != StatusNeedsReview {
-		// A conclusion is current state only at the review boundary it
-		// explains. Resuming, pausing, completing, or failing resolves or
-		// supersedes it; keeping it would report a terminal outcome the
-		// lifecycle no longer holds.
+	if to != StatusNeedsReview && to != StatusBlockedEnvironment {
+		// A conclusion is current state only at the boundary it explains.
+		// Resuming, pausing, completing, or failing resolves or supersedes it;
+		// keeping it would report a terminal outcome the lifecycle no longer
+		// holds.
 		t.Conclusion = nil
 	}
 	t.UpdatedAt = at
@@ -575,13 +585,17 @@ func canTransition(from, to Status) bool {
 		return to == StatusRunning || to == StatusCancelled
 	case StatusRunning:
 		return to == StatusPaused || to == StatusNeedsReview ||
-			to == StatusCompleted || to == StatusFailed || to == StatusCancelled
+			to == StatusBlockedEnvironment || to == StatusCompleted ||
+			to == StatusFailed || to == StatusCancelled
 	case StatusPaused:
 		return to == StatusRunning || to == StatusNeedsReview ||
-			to == StatusCancelled || to == StatusFailed
+			to == StatusBlockedEnvironment || to == StatusCancelled || to == StatusFailed
 	case StatusNeedsReview:
 		return to == StatusRunning || to == StatusPaused ||
-			to == StatusCancelled || to == StatusFailed
+			to == StatusBlockedEnvironment || to == StatusCancelled || to == StatusFailed
+	case StatusBlockedEnvironment:
+		return to == StatusRunning || to == StatusPaused ||
+			to == StatusNeedsReview || to == StatusCancelled || to == StatusFailed
 	default:
 		// Terminal states absorb every transition.
 		return false
@@ -604,6 +618,13 @@ func (t *Task) Resume(at time.Time) error { return t.transition(StatusRunning, a
 // completion. It is not a failure and not a completion.
 func (t *Task) NeedsReview(at time.Time) error { return t.transition(StatusNeedsReview, at) }
 
+// BlockedEnvironment records that the staged change and its task-specific
+// check are complete, while a pre-existing environment defect blocks the full
+// workspace verification. It stays resumable and is not a failed edit.
+func (t *Task) BlockedEnvironment(at time.Time) error {
+	return t.transition(StatusBlockedEnvironment, at)
+}
+
 // Complete marks the task finished. It is the only path to COMPLETED, and the
 // caller is responsible for having actual completion evidence: an interruption
 // must never reach this method.
@@ -618,6 +639,7 @@ func (t *Task) Complete(at time.Time) error {
 	t.ReviewReason = ""
 	t.ReviewIssues = nil
 	t.ReviewProof = nil
+	t.SpecAdvisory = ""
 	return nil
 }
 
@@ -676,6 +698,7 @@ func (t *Task) UndoWorkspace(at time.Time) error {
 	t.ReviewProof = nil
 	t.Conclusion = nil
 	t.Handoff = nil
+	t.SpecAdvisory = ""
 	return nil
 }
 

@@ -128,6 +128,11 @@ func TestRegressionVerifyOwnershipRefusalKeepsTheRetryAvailable(t *testing.T) {
 		Budget:    cognition.BudgetShapeFrom(loop.Budget().Snapshot()),
 	})
 	projector := cognition.NewProjector(shape, cognition.NewEvidenceState(), facts)
+	// This regression exercises two refused service plans and two recovery
+	// commands before the successful check; keep the verification window wide
+	// enough that the retry-availability contract, not the default cap, is
+	// what the test measures.
+	projector.Options.VerificationTurns = 8
 	loop.SetGrounding(intent.Grounding)
 	loop.SetProjectionHook(projector.Project)
 

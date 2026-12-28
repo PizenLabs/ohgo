@@ -183,3 +183,55 @@ func TestBashShadowPreviewMarksLockfileBulk(t *testing.T) {
 		t.Fatalf("Cargo.toml = %+v, want reviewable diff", preview.Files[1])
 	}
 }
+
+// A host symlink materialized as a regular file in the shadow is a staged
+// typechange: the staged evidence and preview both mark it so completion can
+// drive a concrete review reason.
+func TestBashMarksShadowSymlinkTypeChange(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("fake tx harness uses a POSIX shell script")
+	}
+	root := t.TempDir()
+	for _, base := range []string{root, filepath.Join(root, ".agent-tx", "tx-type", "shadow")} {
+		if err := os.MkdirAll(filepath.Join(base, "assets"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(base, "assets", "real.txt"), []byte("real"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("real.txt", filepath.Join(root, "assets", "link.txt")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".agent-tx", "tx-type", "shadow", "assets", "link.txt"), []byte("real"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	receipt := `{"schema_version":1,"tx_id":"tx-type","seq":1,"backend":"copy","command":["sh","-c","touch assets/link.txt"],"cwd_rel":".","risk_tier":"tier0","decision":"allow","exit_code":0,"timed_out":false,"duration_ms":1,"changed_files":[{"path":"assets/link.txt","op":"modify"}],"stdout_path":"receipts/001.stdout.log","stderr_path":"","truncated":false}`
+	script := filepath.Join(t.TempDir(), "tx")
+	body := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"--version\" ]; then exit 0; fi\n" +
+		"mkdir -p \"$PWD/.agent-tx/tx-type/receipts\"\n" +
+		"printf 'staged\\n' > \"$PWD/.agent-tx/tx-type/receipts/001.stdout.log\"\n" +
+		"cat <<'JSON'\n" + receipt + "\nJSON\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bash := NewBashTool(root)
+	bash.SetAgentTxConfig(&agenttx.Config{Enabled: true, Binary: script, Backend: "copy", Mode: "auto"})
+	result := bash.Execute(agent.Context{Ctx: context.Background()}, map[string]any{"command": "touch assets/link.txt"})
+	if result.IsError {
+		t.Fatalf("staged typechange command failed: %s", result.Text)
+	}
+	if len(result.StagedChanges) != 1 || !result.StagedChanges[0].TypeChange {
+		t.Fatalf("staged changes = %+v, want one typechange", result.StagedChanges)
+	}
+	if !strings.Contains(result.Text, "typechange") {
+		t.Fatalf("result text = %q, want the typechange named in shadow summary", result.Text)
+	}
+	details, _ := result.Details.(map[string]any)
+	txInfo, _ := details["agent_tx"].(map[string]any)
+	preview, _ := txInfo["preview"].(*agent.TxPreview)
+	if preview == nil || len(preview.Files) != 1 || !preview.Files[0].TypeChange {
+		t.Fatalf("preview = %#v, want one typechange preview file", preview)
+	}
+}

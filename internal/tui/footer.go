@@ -60,6 +60,10 @@ type TurnFooter struct {
 	// example "agent-tx: off (single-file edit)") when the auto policy
 	// evaluated this run. Empty leaves the footer unchanged.
 	AgentTx string
+	// PendingTx is the distinct pending shadow badge, e.g.
+	// "tx pending (4 files, 4 typechanges)". It is separate from both the
+	// run choice and a review verdict.
+	PendingTx string
 }
 
 // turnFacts is the bounded, observed evidence a verified footer may state.
@@ -238,12 +242,33 @@ func reviewFooter(detail string, turns []agent.Turn, taskID string) *TurnFooter 
 // must approve it or the model must correct the target/anchor first.
 func reviewNextFor(detail, taskID string) string {
 	lower := strings.ToLower(strings.TrimSpace(detail))
+	if strings.Contains(lower, "blocked_env") || strings.Contains(lower, "staged in tx, ready for commit") {
+		txID := transactionIDFromSummary(detail)
+		if txID != "" {
+			next := "Restore the missing prerequisite outside the change, then tx commit " + txID +
+				" to apply the staged changes or tx abort " + txID + " to discard them"
+			if id := strings.TrimSpace(taskID); id != "" {
+				return next + " · /task resume " + id + " · /new starts fresh"
+			}
+			return next + " · /retry · /new starts fresh"
+		}
+		if id := strings.TrimSpace(taskID); id != "" {
+			return "Restore the missing prerequisite outside the change, then /task resume " + id + " · /new starts fresh"
+		}
+		return "Restore the missing prerequisite outside the change, then /retry · /new starts fresh"
+	}
 	if strings.Contains(lower, "not applied") || strings.Contains(lower, "edit was refused") ||
 		strings.Contains(lower, "approval rejected") || strings.Contains(lower, "consecutive turns of edit") {
 		if id := strings.TrimSpace(taskID); id != "" {
 			return "Approve the edit or correct the target and anchor, then /task resume " + id + " · /new starts fresh"
 		}
 		return "Approve the edit or correct the target and anchor, then /retry · /new starts fresh"
+	}
+	if strings.Contains(lower, "environment blocker") || strings.Contains(lower, "missing pre-existing path") {
+		if id := strings.TrimSpace(taskID); id != "" {
+			return "Restore the missing prerequisite outside the change, then /task resume " + id + " · /new starts fresh"
+		}
+		return "Restore the missing prerequisite outside the change, then /retry · /new starts fresh"
 	}
 	if strings.Contains(lower, "verification was not established") || strings.Contains(lower, "verification did not establish") {
 		if id := strings.TrimSpace(taskID); id != "" {
@@ -254,12 +279,74 @@ func reviewNextFor(detail, taskID string) string {
 	return reviewNext(taskID)
 }
 
+// stageBlockedNext replaces a tool-dependent recovery prompt when the task
+// stage has closed the tool surface. The summary and pending transaction badge
+// are already final; asking for a check no tool can run would be misleading.
+func stageBlockedNext(detail, taskID string) string {
+	return stageBlockedNextWithTx(detail, taskID, transactionIDFromSummary(detail))
+}
+
+// stageBlockedNextWithTx includes the pending transaction's resolution
+// commands when the host knows its id. A blocked stage cannot run a follow-up
+// check, so the user needs the transaction action rather than another tool
+// prompt.
+func stageBlockedNextWithTx(detail, taskID, txID string) string {
+	lower := strings.ToLower(strings.TrimSpace(detail))
+	blockedEnv := strings.Contains(lower, "environment blocker") ||
+		strings.Contains(lower, "missing pre-existing path") ||
+		strings.Contains(lower, "blocked_env") ||
+		strings.Contains(lower, "staged in tx, ready for commit")
+	lead := "No further tool can run in this blocked stage; review the summary and pending transaction"
+	if blockedEnv {
+		lead = "No further tool can run until the missing prerequisite outside the change is restored"
+	}
+	if id := strings.TrimSpace(txID); id != "" {
+		if blockedEnv {
+			lead += "; then tx commit " + id + " to apply the staged changes or tx abort " + id + " to discard them"
+		} else {
+			lead += " (" + id + ": tx commit " + id + " / tx abort " + id + ")"
+		}
+	}
+	if id := strings.TrimSpace(taskID); id != "" {
+		return lead + ", then /task resume " + id + " · /new starts fresh"
+	}
+	return lead + ", then /retry · /new starts fresh"
+}
+
+// transactionIDFromSummary extracts the canonical tx-* identifier from a
+// runtime summary so review actions can name the exact commit/abort commands.
+func transactionIDFromSummary(text string) string {
+	var field strings.Builder
+	consider := func() string {
+		value := strings.Trim(field.String(), "-_")
+		field.Reset()
+		if strings.HasPrefix(value, "tx-") && len(value) > len("tx-") {
+			return value
+		}
+		return ""
+	}
+	for _, r := range text {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z',
+			r >= '0' && r <= '9', r == '-', r == '_':
+			field.WriteRune(r)
+		default:
+			if found := consider(); found != "" {
+				return found
+			}
+		}
+	}
+	return consider()
+}
+
 // reviewHeadline translates an evidence-boundary reason into the one sentence
 // a user needs. The technical reason is deliberately not rendered: reason
 // codes belong to /task and the trace, not to the handoff.
 func reviewHeadline(detail string) string {
 	lower := strings.ToLower(strings.TrimSpace(detail))
 	switch {
+	case strings.Contains(lower, "blocked_env") || strings.Contains(lower, "staged in tx, ready for commit"):
+		return "Blocked — the staged change passed its task check; full workspace verification is blocked by a pre-existing environment defect."
 	case strings.Contains(lower, "not applied") || strings.Contains(lower, "edit was refused") ||
 		strings.Contains(lower, "approval rejected") || strings.Contains(lower, "consecutive turns of edit"):
 		return "Paused — the requested change was not applied: the edit was refused or failed."
@@ -285,6 +372,8 @@ func reviewHeadline(detail string) string {
 		return "Paused — the answer did not meet the evidence bar, so it was withheld for review."
 	case strings.Contains(lower, "guarded") || strings.Contains(lower, "authority") || strings.Contains(lower, "permission"):
 		return "Paused — the workspace authority held the requested action."
+	case strings.Contains(lower, "environment blocker"):
+		return "Paused — verification is blocked by a pre-existing missing file outside the current change."
 	case strings.Contains(lower, "verification"):
 		return "Paused — verification did not establish the requested behavior."
 	default:
@@ -545,7 +634,14 @@ func footerText(footer *TurnFooter) string {
 			label = "verified"
 		}
 		detail := strings.TrimSpace(sanitizeInline(footer.Detail))
-		if agentTx := strings.TrimSpace(sanitizeInline(footer.AgentTx)); agentTx != "" {
+		if pendingTx := strings.TrimSpace(sanitizeInline(footer.PendingTx)); pendingTx != "" {
+			if detail == "" {
+				detail = pendingTx
+			} else {
+				detail += " · " + pendingTx
+			}
+		}
+		if agentTx := visibleFooterAgentTx(footer); agentTx != "" {
 			if detail == "" {
 				detail = agentTx
 			} else {
@@ -597,7 +693,13 @@ func footerRows(footer *TurnFooter, width int) []footerRow {
 	if len(rows)+len(progress)+len(actionRows) <= maxReviewRows {
 		rows = append(rows, progress...)
 	}
-	if agentTx := strings.TrimSpace(sanitizeInline(footer.AgentTx)); agentTx != "" {
+	if pendingTx := strings.TrimSpace(sanitizeInline(footer.PendingTx)); pendingTx != "" {
+		pendingRows := hangingRows("  ", pendingTx, width, 2, footerRoleEvidence)
+		if len(rows)+len(pendingRows)+len(actionRows) <= maxReviewRows {
+			rows = append(rows, pendingRows...)
+		}
+	}
+	if agentTx := visibleFooterAgentTx(footer); agentTx != "" {
 		txRows := hangingRows("  ", agentTx, width, 2, footerRoleEvidence)
 		if len(rows)+len(txRows)+len(actionRows) <= maxReviewRows {
 			rows = append(rows, txRows...)
@@ -748,6 +850,19 @@ func wrapHanging(prefix, body string, width, indent int) []string {
 		return []string{strings.TrimRight(prefix, " ")}
 	}
 	return rows
+}
+
+// visibleFooterAgentTx returns the per-run choice unless the same footer
+// already carries the canonical pending-transaction badge. One transaction
+// state must not render twice.
+func visibleFooterAgentTx(footer *TurnFooter) string {
+	if footer == nil {
+		return ""
+	}
+	if strings.TrimSpace(sanitizeInline(footer.PendingTx)) != "" {
+		return ""
+	}
+	return strings.TrimSpace(sanitizeInline(footer.AgentTx))
 }
 
 // footerStyle selects the footer's base presentation tier.

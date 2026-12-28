@@ -1050,6 +1050,9 @@ type State struct {
 	// AgentTxGuard is the pending uncommitted transaction warning shown before
 	// a new task boundary detaches the active transaction pointer.
 	AgentTxGuard *AgentTxGuardState
+	// AgentTxPending is the distinct pending-transaction badge rendered in the
+	// header/status/footer. It is independent of needs_review.
+	AgentTxPending *AgentTxPendingState
 	// AutoPruneEnabled and KeepRecentMax record the durable transcript
 	// cleanup preference. Pruning itself is owned by the host; these fields
 	// only make /settings render and edit the configured values.
@@ -2224,11 +2227,25 @@ func (s *State) Apply(event Event) {
 	case AgentTxRunSelected:
 		s.AgentTxRun = strings.TrimSpace(e.Status)
 
+	case AgentTxPendingUpdated:
+		if strings.TrimSpace(e.TxID) == "" {
+			s.AgentTxPending = nil
+		} else {
+			s.AgentTxPending = &AgentTxPendingState{
+				TxID:            e.TxID,
+				ChangedFiles:    e.ChangedFiles,
+				TypeChanges:     e.TypeChanges,
+				TypeChangePaths: append([]string(nil), e.TypeChangePaths...),
+			}
+		}
+
 	case AgentTxGuardOpened:
 		s.AgentTxGuard = &AgentTxGuardState{
-			TxID:         e.TxID,
-			ChangedFiles: e.ChangedFiles,
-			Cursor:       len(agentTxGuardChoices) - 1,
+			TxID:            e.TxID,
+			ChangedFiles:    e.ChangedFiles,
+			TypeChanges:     e.TypeChanges,
+			TypeChangePaths: append([]string(nil), e.TypeChangePaths...),
+			Cursor:          len(agentTxGuardChoices) - 1,
 		}
 
 	case AgentTxGuardMoved:
@@ -5097,11 +5114,24 @@ type AgentTxRunSelected struct {
 
 func (AgentTxRunSelected) eventKind() string { return "agent_tx_run_selected" }
 
+// AgentTxPendingUpdated publishes the distinct pending-transaction badge. An
+// empty TxID clears it.
+type AgentTxPendingUpdated struct {
+	TxID            string
+	ChangedFiles    int
+	TypeChanges     int
+	TypeChangePaths []string
+}
+
+func (AgentTxPendingUpdated) eventKind() string { return "agent_tx_pending_updated" }
+
 // AgentTxGuardOpened raises the non-destructive warning for a pending
 // uncommitted transaction before a new task detaches the active pointer.
 type AgentTxGuardOpened struct {
-	TxID         string
-	ChangedFiles int
+	TxID            string
+	ChangedFiles    int
+	TypeChanges     int
+	TypeChangePaths []string
 }
 
 func (AgentTxGuardOpened) eventKind() string { return "agent_tx_guard_opened" }

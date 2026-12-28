@@ -119,6 +119,25 @@ type StagedChange struct {
 	// ShadowRoot is the absolute shadow-workspace root containing the staged
 	// post-change bytes.
 	ShadowRoot string `json:"shadow_root,omitempty"`
+	// TypeChange marks a staged path whose filesystem kind changed relative
+	// to the host (for example a symlink materialized as a regular file).
+	// Unlike an ordinary add/modify it is a side-effect hazard the completion
+	// boundary reports as a hard review reason.
+	TypeChange bool `json:"type_change,omitempty"`
+}
+
+// IsTypeChange reports whether this staged change is a filesystem type
+// change, either flagged by the producer or named by the receipt operation.
+func (c StagedChange) IsTypeChange() bool {
+	if c.TypeChange {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(c.Op)) {
+	case "typechange", "type_change", "type-change", "symlink":
+		return true
+	default:
+		return false
+	}
 }
 
 // Result is what a tool returns.

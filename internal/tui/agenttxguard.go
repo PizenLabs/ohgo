@@ -34,30 +34,56 @@ var agentTxGuardChoices = []agentTxGuardChoice{
 }
 
 // AgentTxGuardInfo is the pending transaction projection the host supplies
-// when a new task boundary opens.
+// when a new task boundary opens or the status/footer badge is refreshed.
 type AgentTxGuardInfo struct {
-	TxID         string
-	ChangedFiles int
+	TxID            string
+	ChangedFiles    int
+	TypeChanges     int
+	TypeChangePaths []string
 }
 
 // AgentTxGuardHooks installs the host seams behind the pending-transaction
-// warning. Pending reports an active transaction with staged changes; Resolve
-// performs commit, abort, or detach for that transaction; Reset clears the
-// active pointer at an explicit /new boundary.
+// warning. Pending reports an active transaction with staged changes; Current
+// reports the unresolved shadow for the status/footer badge even after the
+// guard was dismissed. Resolve performs commit, abort, or detach for that
+// transaction; Reset clears the active pointer at an explicit /new boundary.
 type AgentTxGuardHooks struct {
 	Pending func() (AgentTxGuardInfo, bool)
+	Current func() (AgentTxGuardInfo, bool)
 	Resolve func(txID, action string) (string, error)
 	Reset   func()
+}
+
+// AgentTxPendingState is the distinct pending-transaction badge. It is shown
+// separately from needs_review so a verified staged task can be complete while
+// its shadow state remains visible.
+type AgentTxPendingState struct {
+	TxID            string
+	ChangedFiles    int
+	TypeChanges     int
+	TypeChangePaths []string
+}
+
+// Label renders the badge's exact count form. Typechanges are surfaced
+// beside files so a symlink materialization cannot hide inside a generic
+// pending count.
+func (p AgentTxPendingState) Label() string {
+	if p.TxID == "" && p.ChangedFiles == 0 && p.TypeChanges == 0 {
+		return ""
+	}
+	return fmt.Sprintf("tx pending (%d files, %d typechanges)", p.ChangedFiles, p.TypeChanges)
 }
 
 // AgentTxGuardState is the open pending-transaction warning. Cursor defaults
 // to the conservative "continue detached" choice, so Enter alone never
 // commits or aborts staged work.
 type AgentTxGuardState struct {
-	TxID         string
-	ChangedFiles int
-	Cursor       int
-	Notice       string
+	TxID            string
+	ChangedFiles    int
+	TypeChanges     int
+	TypeChangePaths []string
+	Cursor          int
+	Notice          string
 }
 
 // Move shifts the highlighted choice, clamping at the ends so navigation
@@ -110,12 +136,22 @@ func agentTxGuardCardForTheme(guard *AgentTxGuardState, cardW int, theme string)
 		Render("Agent-TX transaction pending")
 	question := lipgloss.NewStyle().
 		Foreground(lipgloss.Color(t.TextPrimary)).
-		Render(fmt.Sprintf("Transaction %s has %s.", guard.TxID, agentTxGuardFileLabel(guard.ChangedFiles)))
+		Render(fmt.Sprintf("Transaction %s has %s (%d typechanges).",
+			guard.TxID, agentTxGuardFileLabel(guard.ChangedFiles), guard.TypeChanges))
+	detailText := "A new run detaches the active transaction pointer. Choose how to handle it:"
+	if guard.TypeChanges > 0 {
+		paths := strings.Join(guard.TypeChangePaths, ", ")
+		if paths == "" {
+			paths = fmt.Sprintf("%d staged paths", guard.TypeChanges)
+		}
+		detailText = fmt.Sprintf(
+			"Symlink/file typechange staged on %s. Discard or restore the symlinks before commit (tx abort %s). "+
+				"A new run detaches the active transaction pointer. Choose how to handle it:",
+			paths, guard.TxID)
+	}
 	detail := lipgloss.NewStyle().
 		Foreground(lipgloss.Color(t.TextSecondary)).
-		Render(strings.Join(WrapToWidth(
-			"A new run detaches the active transaction pointer. Choose how to handle it:",
-			cardW-4), "\n"))
+		Render(strings.Join(WrapToWidth(detailText, cardW-4), "\n"))
 	rows := []string{title, question, detail, ""}
 	for i, choice := range agentTxGuardChoices {
 		active := i == guard.Cursor
@@ -205,6 +241,72 @@ func (p *Program) SetAgentTxRunStartHandler(handler func(workspace.IntentContrac
 	p.onAgentTxRunStart = handler
 }
 
+// agentTxPendingLabel returns the canonical pending-transaction badge, or ""
+// when no pending shadow exists.
+func agentTxPendingLabel(s State) string {
+	if s.AgentTxPending == nil {
+		return ""
+	}
+	return strings.TrimSpace(s.AgentTxPending.Label())
+}
+
+// visibleAgentTxRun returns the per-run agent-tx choice only when no active
+// pending transaction exists. A pending transaction's canonical badge owns the
+// transaction surface; showing both labels reports one state twice.
+func visibleAgentTxRun(s State) string {
+	if agentTxPendingLabel(s) != "" {
+		return ""
+	}
+	return strings.TrimSpace(s.AgentTxRun)
+}
+
+// agentTxPendingSnapshot reads the current unresolved shadow state through the
+// host seam. Current wins because it reports pending shadows even after the
+// guard dismissed a detached pointer; Pending remains the fallback so hosts
+// and tests installing only the guard seam still surface the badge.
+func (p *Program) agentTxPendingSnapshot() *AgentTxPendingState {
+	if p == nil {
+		return nil
+	}
+	provider := p.agentTxGuard.Current
+	if provider == nil {
+		provider = p.agentTxGuard.Pending
+	}
+	if provider == nil {
+		return nil
+	}
+	info, ok := provider()
+	if !ok || strings.TrimSpace(info.TxID) == "" {
+		return nil
+	}
+	return &AgentTxPendingState{
+		TxID:            info.TxID,
+		ChangedFiles:    info.ChangedFiles,
+		TypeChanges:     info.TypeChanges,
+		TypeChangePaths: append([]string(nil), info.TypeChangePaths...),
+	}
+}
+
+// refreshAgentTxPending publishes the distinct pending-transaction badge and
+// returns the snapshot so the caller can attach the same label to a footer.
+func (p *Program) refreshAgentTxPending() *AgentTxPendingState {
+	if p == nil || (p.agentTxGuard.Current == nil && p.agentTxGuard.Pending == nil) {
+		return nil
+	}
+	snapshot := p.agentTxPendingSnapshot()
+	if snapshot == nil {
+		p.publish(AgentTxPendingUpdated{})
+		return nil
+	}
+	p.publish(AgentTxPendingUpdated{
+		TxID:            snapshot.TxID,
+		ChangedFiles:    snapshot.ChangedFiles,
+		TypeChanges:     snapshot.TypeChanges,
+		TypeChangePaths: append([]string(nil), snapshot.TypeChangePaths...),
+	})
+	return snapshot
+}
+
 // openAgentTxGuard asks the host for a pending transaction and opens the
 // warning when one has staged changes. It returns true when the caller must
 // defer its work until the human answers.
@@ -217,6 +319,7 @@ func (p *Program) openAgentTxGuard() bool {
 		return false
 	}
 	p.state.Apply(AgentTxGuardOpened(info))
+	p.state.Apply(AgentTxPendingUpdated(info))
 	return true
 }
 
@@ -264,6 +367,7 @@ func (p *Program) resolveAgentTxGuard(action string) (tea.Model, tea.Cmd) {
 		return p, nil
 	}
 	p.state.Apply(AgentTxGuardClosed{})
+	p.refreshAgentTxPending()
 	continuation := p.pendingTxContinuation
 	p.pendingTxContinuation = nil
 	if strings.TrimSpace(notice) != "" {

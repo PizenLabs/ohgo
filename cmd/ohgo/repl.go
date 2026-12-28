@@ -587,7 +587,11 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 		// session this turn belongs to and cleared afterwards.
 		h.loop.SetJournal(h.journal())
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		_, turns := runHeadlessTurnWithTask(ctx, h.loop, h.root, out, text, history, authority, h.tasks)
+		verificationTurns := 0
+		if h.settings != nil {
+			verificationTurns = h.settings.VerificationBoundaryTurns
+		}
+		_, turns := runHeadlessTurnWithSettings(ctx, h.loop, h.root, out, text, history, authority, h.tasks, verificationTurns)
 		h.loop.SetReasoningPolicy(nil)
 		h.loop.SetJournal(nil)
 		stop()

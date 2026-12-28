@@ -149,7 +149,7 @@ func activityDialogOwns(s State) bool {
 // transcript and a terminal projection without items.
 func HeaderPhase(s State) (RuntimeState, bool) {
 	switch runtime := DeriveRuntime(s); runtime {
-	case RuntimeIdle, RuntimeReview, RuntimeShuttingDown:
+	case RuntimeIdle, RuntimeReview, RuntimeBlockedEnvironment, RuntimeShuttingDown:
 		return runtime, true
 	default:
 		return runtime, false

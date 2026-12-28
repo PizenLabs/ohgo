@@ -509,7 +509,8 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 	case c.task.ID != "" && !c.task.Status.IsTerminal():
 		c.planStale = false
 		c.resuming = resumeRequested ||
-			c.task.Status == StatusPaused || c.task.Status == StatusPending || c.task.Status == StatusNeedsReview
+			c.task.Status == StatusPaused || c.task.Status == StatusPending || c.task.Status == StatusNeedsReview ||
+			c.task.Status == StatusBlockedEnvironment
 		// The persisted contract is the authority the task was created under
 		// and the human widened. A task-owned turn first moves the live gate to
 		// Task.TurnRole, so the live role here is either inside that contract
@@ -554,7 +555,8 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 		}
 		// A paused, reviewable, or pending task resumes with its identity
 		// intact; a running one continues (a turn boundary, not a new task).
-		if c.task.Status == StatusPaused || c.task.Status == StatusPending || c.task.Status == StatusNeedsReview {
+		if c.task.Status == StatusPaused || c.task.Status == StatusPending || c.task.Status == StatusNeedsReview ||
+			c.task.Status == StatusBlockedEnvironment {
 			if err := c.task.Start(now); err != nil {
 				return Task{}, err
 			}
@@ -598,6 +600,10 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 		c.auditMu.Unlock()
 	}
 
+	// The task-creation advisory is derived from the persisted contract, not
+	// from model text or the current prompt's rephrasing. A completion clears
+	// it; while the task is open it remains a non-blocking hint only.
+	c.task.SpecAdvisory = agent.SpecAdvisory(intent)
 	// The contract is the user-derived boundary, so its explicit constraints
 	// are trustworthy task context. The contract is immutable across a resume,
 	// which makes this deterministic and never a second source of truth.
@@ -635,7 +641,8 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 			Status:  string(c.task.Status),
 			Summary: "task created: " + describeObjective(c.task.Objective),
 		})
-	case previousStatus == StatusPaused || previousStatus == StatusPending || previousStatus == StatusNeedsReview:
+	case previousStatus == StatusPaused || previousStatus == StatusPending ||
+		previousStatus == StatusNeedsReview || previousStatus == StatusBlockedEnvironment:
 		c.task.AppendEvent(TimelineEvent{
 			At:      now,
 			Kind:    TimelineResumed,
@@ -820,16 +827,19 @@ func (c *Controller) ReviewWithProof(reason string, proof agent.Proof, issues ..
 	return c.review(reason, nil, &proof, issues...)
 }
 
-// ReviewUnresolved records a NEEDS_REVIEW transition whose run cannot continue
-// and whose semantic outcome is UNRESOLVED.
+// ReviewUnresolved records a terminal run boundary whose semantic outcome is
+// UNRESOLVED or BLOCKED_ENV.
 //
-// It is not a failure and never completes the task: the lifecycle stays
-// NEEDS_REVIEW so a later turn can supply the missing evidence. The conclusion
-// is the terminal explanation this run owes the user, separate from the
-// lifecycle position. A plain NeedsReview replaces it with no conclusion,
-// because a resumable review without a terminal verdict must not inherit a
-// stale unresolved outcome.
+// It is not a failure and never completes the task. An UNRESOLVED boundary
+// stays NEEDS_REVIEW; a BLOCKED_ENV boundary records the distinct resumable
+// BLOCKED_ENV status because the staged change's own check passed and only a
+// pre-existing workspace defect blocked the full check. A plain NeedsReview
+// replaces either conclusion, because a resumable review without a terminal
+// verdict must not inherit a stale outcome.
 func (c *Controller) ReviewUnresolved(reason string, conclusion agent.RunConclusion, issues ...contract.GroundingIssue) (Task, error) {
+	if conclusion.Status == agent.ConclusionBlockedEnvironment {
+		return c.reviewBoundary(reason, &conclusion, nil, StatusBlockedEnvironment, issues...)
+	}
 	return c.review(reason, &conclusion, nil, issues...)
 }
 
@@ -838,6 +848,12 @@ func (c *Controller) ReviewUnresolved(reason string, conclusion agent.RunConclus
 // checkpoint, so the lifecycle and its semantic outcome cannot disagree after
 // a crash.
 func (c *Controller) review(reason string, conclusion *agent.RunConclusion, proof *agent.Proof, issues ...contract.GroundingIssue) (Task, error) {
+	return c.reviewBoundary(reason, conclusion, proof, StatusNeedsReview, issues...)
+}
+
+// reviewBoundary is the one review/environment-boundary writer. It selects the
+// lifecycle status explicitly so BLOCKED_ENV never masquerades as review.
+func (c *Controller) reviewBoundary(reason string, conclusion *agent.RunConclusion, proof *agent.Proof, target Status, issues ...contract.GroundingIssue) (Task, error) {
 	if err := c.ensureLoaded(); err != nil {
 		return Task{}, err
 	}
@@ -855,7 +871,7 @@ func (c *Controller) review(reason string, conclusion *agent.RunConclusion, proo
 		c.task.ReviewReason = reviewed
 	}
 	c.task.ReviewIssues = boundReviewIssues(claimIssues(issues))
-	// The newest review owns the work proof, exactly like ReviewReason and
+	// The newest boundary owns the work proof, exactly like ReviewReason and
 	// ReviewIssues. A plain review (or an unresolved conclusion) must not
 	// inherit a proof from an earlier answer refusal.
 	if proof != nil && proof.Tier.Valid() && proof.Tier != agent.ProofNone {
@@ -864,8 +880,14 @@ func (c *Controller) review(reason string, conclusion *agent.RunConclusion, proo
 	} else {
 		c.task.ReviewProof = nil
 	}
-	if c.task.Status != StatusNeedsReview {
-		if err := c.task.NeedsReview(c.now().UTC()); err != nil {
+	if c.task.Status != target {
+		var err error
+		if target == StatusBlockedEnvironment {
+			err = c.task.BlockedEnvironment(c.now().UTC())
+		} else {
+			err = c.task.NeedsReview(c.now().UTC())
+		}
+		if err != nil {
 			return c.task.Clone(), err
 		}
 	}
@@ -876,7 +898,7 @@ func (c *Controller) review(reason string, conclusion *agent.RunConclusion, proo
 	} else {
 		c.task.Conclusion = nil
 	}
-	c.lastAction = firstNonEmpty(reason, "needs review")
+	c.lastAction = firstNonEmpty(reason, string(target))
 	c.noteRoleProgress(c.lastAction)
 	c.task.AppendEventIfChanged(TimelineEvent{
 		At:      c.task.UpdatedAt,
@@ -1055,7 +1077,8 @@ func (c *Controller) resumeDirective() string {
 		return ""
 	}
 	resuming := c.resuming || c.resumePending ||
-		c.task.Status == StatusPaused || c.task.Status == StatusNeedsReview
+		c.task.Status == StatusPaused || c.task.Status == StatusNeedsReview ||
+		c.task.Status == StatusBlockedEnvironment
 	summary, pending, hasChange := c.pendingVerification()
 	review := strings.TrimSpace(c.task.ReviewReason)
 	if !resuming && !hasChange && review == "" {
@@ -1611,7 +1634,7 @@ func (c *Controller) ResumeTask(id string) (Task, error) {
 	now := c.now().UTC()
 	c.resumePending = true
 	switch c.task.Status {
-	case StatusPaused, StatusPending, StatusNeedsReview:
+	case StatusPaused, StatusPending, StatusNeedsReview, StatusBlockedEnvironment:
 		if err := c.task.Start(now); err != nil {
 			return Task{}, err
 		}

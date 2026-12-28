@@ -513,6 +513,16 @@ func (g *agentTxGuardState) undismiss(txID string) {
 // session's active pointer and then scanning .agent-tx so a transaction left
 // pending across a restart is still surfaced before a new task starts.
 func (g *agentTxGuardState) pending(root string, settings config.Settings, toolSet []agent.Tool) (agenttx.PendingTransaction, bool) {
+	return g.probePending(root, settings, toolSet, true)
+}
+
+// current reports the unresolved shadow for the status/footer badge without
+// filtering a transaction the human chose to leave pending via detach.
+func (g *agentTxGuardState) current(root string, settings config.Settings, toolSet []agent.Tool) (agenttx.PendingTransaction, bool) {
+	return g.probePending(root, settings, toolSet, false)
+}
+
+func (g *agentTxGuardState) probePending(root string, settings config.Settings, toolSet []agent.Tool, respectDismissed bool) (agenttx.PendingTransaction, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	session := toolSetTransactionSession(toolSet)
@@ -523,22 +533,18 @@ func (g *agentTxGuardState) pending(root string, settings config.Settings, toolS
 	if session != nil {
 		active, hasActive = session.Active()
 	}
-	if hasActive && !g.isDismissed(active.TxID) {
-		changed := len(active.Changes)
+	if hasActive && (!respectDismissed || !g.isDismissed(active.TxID)) {
 		cfg := agentTxProbeConfig(root, settings)
-		if info, err := agenttx.ReadStatus(ctx, cfg, root, active.TxID); err == nil {
-			if info.Status == "active" {
-				changed = info.ChangedFiles
-			} else {
-				changed = 0
+		if item, ok, err := agenttx.ReadPending(ctx, cfg, root, active.TxID); err == nil && ok {
+			if item.ShadowRoot == "" {
+				item.ShadowRoot = active.ShadowRoot
 			}
-		}
-		if changed > 0 {
-			return agenttx.PendingTransaction{
-				TxID:         active.TxID,
-				ChangedFiles: changed,
-				ShadowRoot:   active.ShadowRoot,
-			}, true
+			if item.ChangedFiles <= 0 {
+				item.ChangedFiles = len(active.Changes)
+			}
+			if item.ChangedFiles > 0 {
+				return item, true
+			}
 		}
 	}
 	list, err := agenttx.PendingActive(ctx, agentTxProbeConfig(root, settings), root)
@@ -546,10 +552,10 @@ func (g *agentTxGuardState) pending(root string, settings config.Settings, toolS
 		return agenttx.PendingTransaction{}, false
 	}
 	for _, item := range list {
-		if g.isDismissed(item.TxID) {
+		if respectDismissed && g.isDismissed(item.TxID) {
 			continue
 		}
-		if hasActive && item.TxID == active.TxID {
+		if hasActive && item.TxID == active.TxID && respectDismissed {
 			continue
 		}
 		return item, true
@@ -608,6 +614,17 @@ func resetAgentTxSession(toolSet []agent.Tool) {
 	}
 }
 
+// agentTxGuardInfo projects a pending transaction into the TUI's guard/badge
+// shape, preserving the typechange counter and exact paths.
+func agentTxGuardInfo(pending agenttx.PendingTransaction) tui.AgentTxGuardInfo {
+	return tui.AgentTxGuardInfo{
+		TxID:            pending.TxID,
+		ChangedFiles:    pending.ChangedFiles,
+		TypeChanges:     pending.TypeChanges,
+		TypeChangePaths: append([]string(nil), pending.TypeChangePaths...),
+	}
+}
+
 // installAgentTxGuard wires the pending-transaction warning into the TUI.
 func installAgentTxGuard(program *tui.Program, opts *options, loop *agent.Loop) {
 	if program == nil || opts == nil || loop == nil {
@@ -620,7 +637,14 @@ func installAgentTxGuard(program *tui.Program, opts *options, loop *agent.Loop) 
 			if !ok {
 				return tui.AgentTxGuardInfo{}, false
 			}
-			return tui.AgentTxGuardInfo{TxID: pending.TxID, ChangedFiles: pending.ChangedFiles}, true
+			return agentTxGuardInfo(pending), true
+		},
+		Current: func() (tui.AgentTxGuardInfo, bool) {
+			pending, ok := guard.current(opts.root, opts.settings, loop.Tools())
+			if !ok {
+				return tui.AgentTxGuardInfo{}, false
+			}
+			return agentTxGuardInfo(pending), true
 		},
 		Resolve: func(txID, action string) (string, error) {
 			return guard.resolve(opts.root, &opts.settings, loop.Tools(), txID, action)
@@ -651,8 +675,16 @@ func promptAgentTxGuard(reader interface {
 	if pending.ChangedFiles == 1 {
 		noun = "file"
 	}
-	_, _ = fmt.Fprintf(out, "\nwarning: agent-tx transaction %s has %d staged %s pending.\n",
-		pending.TxID, pending.ChangedFiles, noun)
+	_, _ = fmt.Fprintf(out, "\nwarning: agent-tx transaction %s has %d staged %s pending (%d typechanges).\n",
+		pending.TxID, pending.ChangedFiles, noun, pending.TypeChanges)
+	if pending.TypeChanges > 0 {
+		paths := strings.Join(pending.TypeChangePaths, ", ")
+		if paths == "" {
+			paths = fmt.Sprintf("%d staged paths", pending.TypeChanges)
+		}
+		_, _ = fmt.Fprintf(out, "warning: symlink/file typechange on %s; discard or restore the symlinks before commit (tx abort %s).\n",
+			paths, pending.TxID)
+	}
 	for {
 		_, _ = fmt.Fprint(out, "  commit first [c] (tx commit) · abort [a] (tx abort) · continue detached leaving it pending [d] · cancel [q]: ")
 		line, err := reader.ReadString('\n')

@@ -189,9 +189,9 @@ func TestTurnTaskOutcomeAcceptsVerifiedMutation(t *testing.T) {
 	}
 }
 
-// An unbounded mutation objective with a successful test run is still not
-// enough evidence that the requested change happened.
-func TestTurnTaskOutcomeRejectsAmbiguousMutation(t *testing.T) {
+// A vague mutation prompt with a passing check and in-scope change completes;
+// the missing acceptance criteria travel as a non-blocking advisory only.
+func TestTurnTaskOutcomeCompletesAmbiguousMutationWithAdvisory(t *testing.T) {
 	turns := []agent.Turn{
 		{Results: []agent.ToolOutcome{{
 			ToolName: "write",
@@ -203,9 +203,112 @@ func TestTurnTaskOutcomeRejectsAmbiguousMutation(t *testing.T) {
 		}}},
 		stopTurn(),
 	}
-	action, reason, _ := turnTaskOutcome(nil, turns, workspace.BuildIntentContract("Update the code to be more robust."), nil, nil)
-	if action != taskActionReview {
-		t.Fatalf("action = %v, want review (reason %q)", action, reason)
+	intent := workspace.BuildIntentContract("Update the code to be more robust.")
+	out := classifyTaskOutcome(nil, turns, intent, nil, nil, "", false, agent.EvidenceProvenance{})
+	if out.Action != taskActionComplete {
+		t.Fatalf("action = %v (%s), want complete", out.Action, out.Reason)
+	}
+	if !strings.Contains(out.Advisory, "verifiable target") {
+		t.Fatalf("advisory = %q, want the spec advisory retained without review", out.Advisory)
+	}
+	if strings.Contains(out.Reason, "verifiable target") {
+		t.Fatalf("completion reason = %q, want no vague-review reason", out.Reason)
+	}
+}
+
+// A symlink typechange staged in a shadow transaction drives needs_review with
+// the exact pathway and transaction remediation, even when checks passed.
+func TestTurnTaskOutcomeReportsStagedTypeChangeRisk(t *testing.T) {
+	const path = "crates/gry-core/assets/nomic/foo.json"
+	const txID = "tx-20261228-05"
+	turns := []agent.Turn{
+		{Results: []agent.ToolOutcome{{
+			ToolName: "bash",
+			Result: agent.Result{
+				Text: "staged", Executes: true, Finished: true, Verifies: true,
+				Verification: &agent.VerificationEvidence{
+					Command: "./scripts/release.sh check", TransactionID: txID,
+				},
+				StagedChanges: []agent.StagedChange{{
+					Path: path, Op: "modify", TransactionID: txID, TypeChange: true,
+				}},
+				TransactionID: txID, TransactionOutcome: agent.TransactionActive,
+			},
+		}}},
+		stopTurn(),
+	}
+	intent := workspace.BuildIntentContract("Update the code to be more robust.")
+	out := classifyTaskOutcome(nil, turns, intent, nil, nil, "", false, agent.EvidenceProvenance{})
+	if out.Action != taskActionReview {
+		t.Fatalf("action = %v (%s), want review", out.Action, out.Reason)
+	}
+	for _, want := range []string{path, "typechange", txID, "discard", "restore"} {
+		if !strings.Contains(out.Reason, want) {
+			t.Fatalf("review reason = %q, want %q", out.Reason, want)
+		}
+	}
+}
+
+// A failed required check remains a hard review reason and names the exact
+// check command rather than a generic tool failure.
+func TestTurnTaskOutcomeNamesFailedCheck(t *testing.T) {
+	turns := []agent.Turn{
+		{Results: []agent.ToolOutcome{{
+			ToolName: "write",
+			Result:   agent.Result{Text: "wrote", Mutates: true, Details: map[string]any{"path": "note.txt"}},
+		}}},
+		{Results: []agent.ToolOutcome{{
+			ToolName: "bash",
+			Result: agent.Result{
+				Text:         "FAIL\tgo test ./...",
+				IsError:      true,
+				FailureClass: agent.ToolFailureVerification,
+				Executes:     true,
+				Finished:     true,
+				Diagnosis:    &agent.VerificationEvidence{Command: "go test ./...", Check: contract.CheckTest},
+				Details:      map[string]any{"command": "go test ./..."},
+			},
+		}}},
+		stopTurn(),
+	}
+	out := classifyTaskOutcome(nil, turns, workspace.BuildIntentContract("Update note.txt."), nil, nil, "", false, agent.EvidenceProvenance{})
+	if out.Action != taskActionReview {
+		t.Fatalf("action = %v (%s), want review", out.Action, out.Reason)
+	}
+	if !strings.Contains(out.Reason, "go test ./...") {
+		t.Fatalf("review reason = %q, want the failed check named", out.Reason)
+	}
+}
+
+// A skipped required check (precondition/unavailable) cites the check name in
+// the review reason instead of only the generic verification gap.
+func TestTurnTaskOutcomeNamesSkippedRequiredCheck(t *testing.T) {
+	turns := []agent.Turn{
+		{Results: []agent.ToolOutcome{{
+			ToolName: "write",
+			Result:   agent.Result{Text: "wrote", Mutates: true, Details: map[string]any{"path": "note.txt"}},
+		}}},
+		{Results: []agent.ToolOutcome{{
+			ToolName: "check",
+			Result: agent.Result{
+				Text: "checks: SKIPPED_PRECONDITION",
+				Details: map[string]any{
+					"status": "SKIPPED_PRECONDITION", "mode": "run",
+					"checks": []map[string]any{{
+						"command": "go build ./...", "status": "SKIPPED_PRECONDITION",
+						"precondition": "generated artifact absent",
+					}},
+				},
+			},
+		}}},
+		stopTurn(),
+	}
+	out := classifyTaskOutcome(nil, turns, workspace.BuildIntentContract("Update note.txt."), nil, nil, "", false, agent.EvidenceProvenance{})
+	if out.Action != taskActionReview {
+		t.Fatalf("action = %v (%s), want review", out.Action, out.Reason)
+	}
+	if !strings.Contains(out.Reason, "go build ./...") {
+		t.Fatalf("review reason = %q, want the skipped check named", out.Reason)
 	}
 }
 

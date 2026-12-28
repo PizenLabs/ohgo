@@ -305,8 +305,8 @@ func runOnce(cmd *cobra.Command, text string) error {
 	txGuard := newAgentTxGuardState()
 	if pendingTx, ok := txGuard.pending(opts.root, opts.settings, loop.Tools()); ok {
 		_, _ = fmt.Fprintf(os.Stderr,
-			"ohgo: warning: agent-tx transaction %s has %d staged file(s) pending; leaving it pending (tx commit %s or tx abort %s)\n",
-			pendingTx.TxID, pendingTx.ChangedFiles, pendingTx.TxID, pendingTx.TxID)
+			"ohgo: warning: tx pending (%d files, %d typechanges) in transaction %s; leaving it pending (tx commit %s or tx abort %s)\n",
+			pendingTx.ChangedFiles, pendingTx.TypeChanges, pendingTx.TxID, pendingTx.TxID, pendingTx.TxID)
 		resetAgentTxSession(loop.Tools())
 		txGuard.dismiss(pendingTx.TxID)
 	}
@@ -315,7 +315,7 @@ func runOnce(cmd *cobra.Command, text string) error {
 	}
 
 	tasks := newHeadlessTaskHost(opts.root, loop.Tools(), func() workspace.Workspace { return opts.authority() })
-	outcome, turns := runHeadlessTurnWithTask(ctx, loop, opts.root, out, text, history, route.Active.String(), tasks)
+	outcome, turns := runHeadlessTurnWithSettings(ctx, loop, opts.root, out, text, history, route.Active.String(), tasks, opts.settings.VerificationBoundaryTurns)
 	usage.Add(turns)
 	recordRunUsage(store, sess, turns)
 	if outcome.State == runCompleted {
@@ -458,6 +458,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 			programOpts = append(programOpts, tui.WithMouseReporting())
 		}
 		program := tui.NewProgram(loop, opts.model.Ref(), opts.model.ContextWindow, programOpts...)
+		program.SetVerificationBoundaryTurns(opts.settings.VerificationBoundaryTurns)
 		// The startup warning is printed on stderr before the alt-screen
 		// opens, where it scrolls out of view. Record it in the transcript
 		// too so the substitution stays visible inside ohgo.

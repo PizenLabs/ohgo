@@ -35,6 +35,9 @@ type ProjectorOptions struct {
 	// avoid repeating the query; a 360-byte summary discards them and causes
 	// the redundant exploration this cap exists to prevent.
 	StructuralKeepBytes int
+	// VerificationTurns caps turns spent at the verification boundary after a
+	// change without a passing check. Zero uses MaxVerifyObservationTurns.
+	VerificationTurns int
 }
 
 // DefaultProjectorOptions returns the built-in bounds.
@@ -52,6 +55,7 @@ func DefaultProjectorOptions() ProjectorOptions {
 		DiagnosticKeepBytes: 8192,
 		ExternalKeepBytes:   4096,
 		StructuralKeepBytes: 8192,
+		VerificationTurns:   MaxVerifyObservationTurns,
 	}
 }
 
@@ -75,6 +79,9 @@ func (o ProjectorOptions) normalized() ProjectorOptions {
 	}
 	if o.StructuralKeepBytes <= 0 {
 		o.StructuralKeepBytes = defaults.StructuralKeepBytes
+	}
+	if o.VerificationTurns <= 0 {
+		o.VerificationTurns = defaults.VerificationTurns
 	}
 	return o
 }
@@ -314,6 +321,13 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 			if outcome.Result.Verifies && !outcome.Result.IsError {
 				actionSucceeded = true
 			}
+			if outcome.ToolName == "artifact" && !outcome.Result.IsError && !outcome.Refused() {
+				// Recording a finding or implemented change is a task state
+				// transition, not another verification retry. It resets the
+				// boundary wait so a multi-phase finding -> change -> check
+				// handoff is not cut short by the retry cap.
+				activity.verificationProgress = true
+			}
 			if browserInteractionProgress(outcome) {
 				// A dispatched interaction or a first-time assertion failure is
 				// new runtime evidence: the page state may have moved, or the
@@ -535,6 +549,10 @@ type turnActivity struct {
 	// actionSucceeded reports a successful mutation or check in this batch. It
 	// resets the consecutive failed-action counter.
 	actionSucceeded bool
+	// verificationProgress reports a successful task artifact recording (a
+	// finding or implemented change) that is meaningful progress rather than
+	// another verification retry.
+	verificationProgress bool
 	// actionFailure is the last model-facing failure text, for the stop reason.
 	actionFailure string
 	// seeded reports that this projection established the progress baseline. A
@@ -644,6 +662,10 @@ func terminalRunConclusion(shape TaskShape, suff *Sufficiency, execution Executi
 		reason = agent.ConclusionChangeNotApplied
 		blocked = "the requested change was not applied: consecutive edit or shell attempts were refused or failed."
 		next = "Approve the edit or correct the target and anchor, then resume; do not repeat the refused call."
+	case suff.Kind == BlockEnvironmentBlocker:
+		reason = agent.ConclusionVerificationNotEstablished
+		blocked = "verification is blocked by a pre-existing missing path outside the current change."
+		next = "Restore the missing prerequisite or repair the environment, then resume and re-run the check."
 	case suff.Kind == BlockVerificationStalled:
 		reason = agent.ConclusionVerificationNotEstablished
 		blocked = "the requested verification was not established within the bounded verification window."
@@ -1026,12 +1048,16 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// the window bounds waiting, not iteration. This is the only bound at the
 	// verification boundary; the generic no-progress counter is reset there
 	// rather than closing the surface first.
-	if activity.mutated {
+	if activity.mutated || activity.verificationProgress {
 		p.verifyTurns = 0
+	}
+	verificationTurns := options.VerificationTurns
+	if verificationTurns <= 0 {
+		verificationTurns = MaxVerifyObservationTurns
 	}
 	if suff.Stage == StageVerify && suff.Kind == BlockNone && !activity.onlyProtocolFailure && !activity.refusedOnly && !activity.failedActionOnly {
 		p.verifyTurns++
-		if p.verifyTurns > MaxVerifyObservationTurns {
+		if p.verifyTurns >= verificationTurns {
 			suff.State = Blocked
 			suff.Stage = StageBlocked
 			suff.Kind = BlockVerificationStalled

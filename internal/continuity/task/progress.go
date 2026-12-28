@@ -133,6 +133,10 @@ type Progress struct {
 	Contract *contract.IntentContract `json:"contract,omitempty"`
 	// Snapshot is the pre-run target evidence that belongs to Contract.
 	Snapshot *agent.TargetSnapshot `json:"snapshot,omitempty"`
+	// SpecAdvisory is the non-blocking task-creation advisory for a request
+	// that named no verifiable acceptance criteria. Additive and optional: an
+	// older checkpoint loads without one. It never drives NEEDS_REVIEW.
+	SpecAdvisory string `json:"specAdvisory,omitempty"`
 	// ReviewReason is the evidence-boundary explanation persisted when the
 	// task entered NEEDS_REVIEW.
 	ReviewReason string `json:"reviewReason,omitempty"`
@@ -256,6 +260,7 @@ func ProgressFrom(t Task) Progress {
 		cloned := cloneSnapshot(*t.Snapshot)
 		p.Snapshot = &cloned
 	}
+	p.SpecAdvisory = t.SpecAdvisory
 	p.ReviewReason = t.ReviewReason
 	p.ReviewIssues = boundReviewIssues(t.ReviewIssues)
 	if t.ReviewProof != nil && t.ReviewProof.Tier.Valid() && t.ReviewProof.Tier != agent.ProofNone {
@@ -524,6 +529,7 @@ func (s *Store) Load() (Snapshot, error) {
 			cloned := cloneSnapshot(*progress.Snapshot)
 			t.Snapshot = &cloned
 		}
+		t.SpecAdvisory = progress.SpecAdvisory
 		t.ReviewReason = progress.ReviewReason
 		t.ReviewIssues = boundReviewIssues(progress.ReviewIssues)
 		// The work proof is current only at an open review boundary.
@@ -541,7 +547,8 @@ func (s *Store) Load() (Snapshot, error) {
 		// checkpoint drops it rather than failing the whole task load: the
 		// review reason still names the boundary.
 		if progress.Conclusion != nil &&
-			t.Status == StatusNeedsReview && progress.Conclusion.Validate() == nil {
+			(t.Status == StatusNeedsReview || t.Status == StatusBlockedEnvironment) &&
+			progress.Conclusion.Validate() == nil {
 			cloned := *progress.Conclusion
 			t.Conclusion = &cloned
 		} else {
@@ -557,6 +564,10 @@ func (s *Store) Load() (Snapshot, error) {
 			progress.ReviewIssues = nil
 			t.ReviewProof = nil
 			progress.ReviewProof = nil
+			// The task-creation advisory is cleared by a proven completion:
+			// checks passed and no drift was observed.
+			t.SpecAdvisory = ""
+			progress.SpecAdvisory = ""
 		}
 		if progress.CheckpointAt.After(t.UpdatedAt) {
 			t.UpdatedAt = progress.CheckpointAt

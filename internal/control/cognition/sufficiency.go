@@ -83,6 +83,10 @@ const (
 	// verification, not general progress; the stop reason must not collapse it
 	// into "no meaningful task progress".
 	BlockVerificationStalled BlockKind = "verification_stalled"
+	// BlockEnvironmentBlocker means repeated verification attempts failed on a
+	// pre-existing missing path outside the current change. Re-running the same
+	// full workspace check cannot resolve the environment defect.
+	BlockEnvironmentBlocker BlockKind = "environment_blocker"
 	// BlockCandidateAmbiguity means more than one enumerated target reproduced
 	// the defect, or the request did not identify which component to repair.
 	// Selecting one would be an unjustified guess.
@@ -218,15 +222,14 @@ func InvestigationObservationAllowance(shape TaskShape) int {
 	return MaxInvestigationObservationTurns
 }
 
-// MaxVerifyObservationTurns bounds how long a change may remain at the
-// verification boundary without a successful check. A change is new work and
-// restarts the window; without one, another turn cannot establish the pending
-// verification, whether the model is still reading or repeating a failing
-// check. This is the sole bound at that boundary, so the generic no-progress
-// counter does not close the surface first. Verification is a concrete,
-// already-available action, so its window is a constant rather than a share of
-// the grant.
-const MaxVerifyObservationTurns = 8
+// MaxVerifyObservationTurns is the default verification-boundary budget. A
+// change is new work and restarts the window; without one, another turn cannot
+// establish the pending verification, whether the model is still reading or
+// repeating a failing check. This is the sole bound at that boundary, so the
+// generic no-progress counter does not close the surface first. Verification is
+// a concrete, already-available action, so its default is small; hosts may
+// override it through ProjectorOptions.VerificationTurns.
+const MaxVerifyObservationTurns = 3
 
 // MaxVerificationActionTurns bounds how long the model may keep observing
 // after the runtime has supplied a selector-based verification candidate and
@@ -261,6 +264,9 @@ type VerificationRecord struct {
 	// scopes candidate arbitration to the components matched against that
 	// artifact instead of every component the enumeration happened to find.
 	Reference string
+	// TaskSpecific marks a repository check-script receipt accepted only for
+	// metadata-only mutations.
+	TaskSpecific bool
 }
 
 // ExecutionState is the runtime's summary of what the run has done.
@@ -446,16 +452,35 @@ func SummarizeExecution(turns []agent.Turn) ExecutionState {
 				continue
 			}
 			definite := outcome.Result.Mutates || (outcome.Authorization != nil && outcome.Authorization.Mutates)
+			if len(outcome.Result.StagedChanges) > 0 && !outcome.Result.IsError {
+				definite = true
+				for _, change := range outcome.Result.StagedChanges {
+					if path := cleanPath(change.Path); path != "" {
+						state.MutatedPaths = appendUnique(state.MutatedPaths, path)
+					} else {
+						state.MutatedUnattributed = true
+					}
+				}
+			}
 			if definite {
 				state.Mutated = true
 				state.LastMutation = position
 				if state.FirstMutation < 0 {
 					state.FirstMutation = position
 				}
-				if path := outcomePath(outcome); path != "" {
-					state.MutatedPaths = appendUnique(state.MutatedPaths, path)
-				} else {
+				paths := outcome.Result.AffectedPaths
+				if len(paths) == 0 {
+					if path := outcomePath(outcome); path != "" {
+						paths = []string{path}
+					}
+				}
+				if len(paths) == 0 && len(outcome.Result.StagedChanges) == 0 {
 					state.MutatedUnattributed = true
+				}
+				for _, path := range paths {
+					if cleaned := cleanPath(path); cleaned != "" {
+						state.MutatedPaths = appendUnique(state.MutatedPaths, cleaned)
+					}
 				}
 			}
 			if outcome.Result.Executes && outcome.Result.Finished {
@@ -477,16 +502,23 @@ func SummarizeExecution(turns []agent.Turn) ExecutionState {
 			if outcome.Result.Executes && !outcome.Result.Finished {
 				state.BackgroundStarted = true
 			}
-			if outcome.Result.Verifies {
+			verificationAccepted := outcome.Result.Verifies
+			if verificationAccepted && outcome.Result.Verification != nil &&
+				outcome.Result.Verification.TaskSpecific &&
+				(state.MutatedUnattributed || !agent.MetadataOnlyPaths(state.MutatedPaths)) {
+				verificationAccepted = false
+			}
+			if verificationAccepted {
 				state.Executed = true
 				state.LastVerification = position
 				record := VerificationRecord{
-					Position:    position,
-					Check:       outcome.Result.Verification.EffectiveCheck(),
-					Class:       outcome.Result.Verification.Class.EffectiveClass(),
-					Target:      outcome.Result.Verification.Target,
-					CandidateID: outcome.Result.Verification.CandidateID,
-					Reference:   outcome.Result.Verification.Reference,
+					Position:     position,
+					Check:        outcome.Result.Verification.EffectiveCheck(),
+					Class:        outcome.Result.Verification.Class.EffectiveClass(),
+					Target:       outcome.Result.Verification.Target,
+					CandidateID:  outcome.Result.Verification.CandidateID,
+					Reference:    outcome.Result.Verification.Reference,
+					TaskSpecific: outcome.Result.Verification.TaskSpecific,
 				}
 				if outcome.Result.Verification != nil {
 					for _, scope := range outcome.Result.Verification.Scopes {
@@ -552,6 +584,7 @@ func ExecutionFromEvidence(state *EvidenceState) ExecutionState {
 	}
 	out.Candidates = append([]agent.TargetCandidate(nil), state.Candidates...)
 	out.CandidatesTruncated = state.CandidatesTruncated
+	metadataOnly := state.metadataOnlyMutation()
 	for _, item := range state.Items {
 		if item.Status == StatusRequired || item.Status == StatusUnknown {
 			continue
@@ -587,6 +620,9 @@ func ExecutionFromEvidence(state *EvidenceState) ExecutionState {
 				CandidateID: item.Source.CandidateID, Reference: item.Source.Reference,
 			})
 		case isVerificationEvidenceItem(item):
+			if item.Source.TaskSpecific && !metadataOnly {
+				break
+			}
 			check := contract.VerificationCheck(item.Source.Check)
 			if check == "" {
 				check = contract.CheckAny
@@ -607,6 +643,7 @@ func ExecutionFromEvidence(state *EvidenceState) ExecutionState {
 				Position: item.Seq, Check: check, Class: class.EffectiveClass(),
 				Target:      persistedTargetIdentity(item.Source.Target),
 				CandidateID: item.Source.CandidateID, Reference: item.Source.Reference,
+				TaskSpecific: item.Source.TaskSpecific,
 			}
 			if scope != "" {
 				record.Scopes = append(record.Scopes, scope)
@@ -726,6 +763,50 @@ func targetlessDefect(shape TaskShape) bool {
 	return shape.Kind == contract.ObjectiveMutation && shape.DiagnosisRequired &&
 		shape.Investigation && !shape.ConditionalMutation && !shape.Phase &&
 		len(shape.Mutation.Paths) == 0 && len(shape.Mutation.Targets) == 0
+}
+
+// environmentBlockerSufficiency closes verification when repeated failures
+// name a pre-existing missing path outside the current change. It returns true
+// after mutating result so the caller stops evaluating further evidence.
+func environmentBlockerSufficiency(evidence *EvidenceState, result *Sufficiency) bool {
+	if evidence == nil || evidence.EnvironmentBlocker == nil || len(evidence.EnvironmentBlocker.MissingPaths) == 0 {
+		return false
+	}
+	blocker := evidence.EnvironmentBlocker
+	metadataTx, metadataVerified := evidence.metadataOnlyTransaction()
+	if !blocker.blocking() && !metadataVerified {
+		return false
+	}
+	if metadataVerified {
+		result.State = Blocked
+		result.Stage = StageBlocked
+		result.Kind = BlockEnvironmentBlocker
+		result.Missing = append(result.Missing, "verification")
+		result.Reasons = append(result.Reasons, blocker.Reason())
+		result.Next = append(result.Next,
+			fmt.Sprintf("restore %s, then tx commit %s (or tx abort %s) and re-run %s",
+				blocker.Paths(), metadataTx.TxID, metadataTx.TxID, blocker.Check))
+		result.Conclusion = &agent.RunConclusion{
+			Status:  agent.ConclusionBlockedEnvironment,
+			Reason:  agent.ConclusionEnvironmentBlocked,
+			Summary: blocker.blockedEnvironmentSummary(metadataTx),
+		}
+		return true
+	}
+	reason := blocker.Reason()
+	result.State = Blocked
+	result.Stage = StageBlocked
+	result.Kind = BlockEnvironmentBlocker
+	result.Missing = append(result.Missing, "verification")
+	result.Reasons = append(result.Reasons, reason)
+	result.Next = append(result.Next, blocker.Remediation())
+	result.Conclusion = &agent.RunConclusion{
+		Status: agent.ConclusionUnresolved,
+		Reason: agent.ConclusionVerificationNotEstablished,
+		Summary: fmt.Sprintf("%s. %s. No further turn can establish verification until the environment is repaired; the task remains resumable.",
+			reason, blocker.Remediation()),
+	}
+	return true
 }
 
 func requiredObservation(shape TaskShape) contract.Observation {
@@ -1264,6 +1345,9 @@ func evaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 				}
 				return result
 			}
+			if len(shape.Verification) > 0 && environmentBlockerSufficiency(evidence, &result) {
+				return result
+			}
 			if required, missing := unsatisfiedObservation(shape, execution); missing {
 				result.State = Insufficient
 				result.Stage = StageVerify
@@ -1400,6 +1484,9 @@ func evaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 		result.Reasons = append(result.Reasons, "the required pre-change evidence is known")
 		return result
 	case contract.ObjectiveExecution:
+		if len(shape.Verification) > 0 && environmentBlockerSufficiency(evidence, &result) {
+			return result
+		}
 		if required, missing := unsatisfiedObservation(shape, execution); missing {
 			result.State = Insufficient
 			result.Stage = StageVerify

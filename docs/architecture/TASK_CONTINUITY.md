@@ -1204,10 +1204,35 @@ two are orthogonal, not two names for the same
 state: a reviewed task may have no terminal conclusion (a plain review clarified
 by the next turn) or carry one describing why this run could not establish its
 objective. An ambiguous request whose contract names no verifiable target or
-behavioural check appears in the same review boundary as an explicit
-`acceptance_contract` criterion: the runtime asks the human for the acceptance
-condition and never treats an invented check or a passing browser interaction
-as satisfying it.
+behavioural check records a non-blocking task-creation advisory
+(`Task.SpecAdvisory`, projected as `spec_advisory`): the `acceptance_contract`
+ledger entry is advisory, not a pending proof obligation, and tells the model
+not to invent scope. Once an in-scope change is followed by a passing check
+and no drift is observed, the task completes and the advisory clears; prompt
+vagueness alone no longer produces `NEEDS_REVIEW`. The review boundary is
+driven by objective post-execution evidence instead: failed or skipped
+required checks (named explicitly in the reason), scope drift, staged symlink
+`typechange` (which names the exact paths and the discard/restore
+remediation), stale or unverified active `agent-tx` shadow state, and answer
+audits. Pending shadow state is also rendered as its own canonical
+`tx pending (<N> files, <M> typechanges)` badge in the header, status bar, and
+footer, independent of the review flag; while it is present, the redundant
+per-run `agent-tx: shadow (...)` label is suppressed on those surfaces. The
+verification boundary itself has a strict turn budget (default 3, configurable
+through `ProjectorOptions.VerificationTurns` / `verificationBoundaryTurns`).
+Repeated failures naming the same pre-existing missing path outside the active
+change close the boundary early with an actionable environment-blocker
+remediation, and a task-specific repository check-script receipt (for example
+`scripts/release.sh check`) satisfies verification for metadata-only
+manifest/documentation changes while code or asset edits keep the strict
+recognized-check requirement. A metadata-only transaction with that receipt
+whose full workspace check fails solely on a pre-existing out-of-scope blocker
+records the distinct resumable `BLOCKED_ENV` status and clean summary rather
+than `NEEDS_REVIEW` as a failed edit. When the stage has already blocked tool
+execution, the handoff finalizes that report—what succeeded, the exact missing
+paths, the pending transaction id, and its `tx commit`/`tx abort` commands—in
+the footer without repeating unresolved boilerplate or telling the user to run
+a check no tool can execute.
 
 #### Phase completion under a lower authority
 

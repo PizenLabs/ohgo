@@ -401,6 +401,7 @@ func taskResume(recorded task.Task) tui.TaskResume {
 		ID:           recorded.ID,
 		Status:       string(recorded.Status),
 		Objective:    recorded.Objective,
+		SpecAdvisory: recorded.SpecAdvisory,
 		ReviewReason: recorded.ReviewReason,
 		WorkSummary:  recorded.ReviewWorkSummary(),
 		Role:         string(recorded.LastRole()),
@@ -464,6 +465,7 @@ func taskProjection(recorded task.Task, err error) tui.TaskProjection {
 		ID:             recorded.ID,
 		Status:         string(recorded.Status),
 		Objective:      recorded.Objective,
+		SpecAdvisory:   recorded.SpecAdvisory,
 		ReviewReason:   recorded.ReviewReason,
 		ReviewIssues:   recorded.ReviewIssues,
 		ObjectiveState: string(recorded.ObjectiveState()),
@@ -815,7 +817,7 @@ func (h *headlessTaskHost) finish(outcome runOutcome, turns []agent.Turn, mutati
 			Answered:               answered,
 			VerificationLimitation: strings.TrimSpace(outcome.Reason),
 		})
-	case runNeedsReview:
+	case runNeedsReview, runBlockedEnvironment:
 		if outcome.Conclusion != nil {
 			_, err = h.controller.ReviewUnresolved(outcome.Reason, *outcome.Conclusion)
 		} else {

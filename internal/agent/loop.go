@@ -1582,10 +1582,11 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// executed result only restated an observation already current or returned
 	// no new information. It is semantic no-progress (the evidence frontier did
 	// not move), not a per-tool call count: a productive action in any turn
-	// resets it. It sits above the projector's dedicated 8-turn verification
-	// window and 4-turn generic window so the control plane's specific semantic
-	// stop owns those cases first; this net catches a surface that keeps replaying
-	// without ever reaching a projector stop.
+	// resets it. It sits above the projector's dedicated verification window
+	// (3 turns by default, host-configurable) and 4-turn generic window so the
+	// control plane's specific semantic stop owns those cases first; this net
+	// catches a surface that keeps replaying without ever reaching a projector
+	// stop.
 	const maxNoProgressTurns = 12
 	// A schema-invalid conclude invocation is correction feedback, not a
 	// failed verdict. Give the model bounded corrected attempts instead of

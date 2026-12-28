@@ -76,6 +76,7 @@ func runSessionWizard(cmd *cobra.Command, opts options, registry *ai.Registry, o
 		programOpts = append(programOpts, tui.WithMouseReporting())
 	}
 	program := tui.NewProgram(loop, opts.model.Ref(), opts.model.ContextWindow, programOpts...)
+	program.SetVerificationBoundaryTurns(opts.settings.VerificationBoundaryTurns)
 	scratch := installPromptScratch(program, opts.root)
 	stopScratchSignals := installScratchSignalCleanup(func() { _ = scratch.ReleaseAll() })
 	defer stopScratchSignals()

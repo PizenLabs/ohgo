@@ -128,12 +128,17 @@ type Spec struct {
 	ReadOnly bool
 }
 
-// FileChange is one changed file from a receipt.
+// FileChange is one changed file from a receipt or shadow diff.
 type FileChange struct {
 	Path         string `json:"path"`
 	Op           string `json:"op"`
 	SHA256Before string `json:"sha256_before,omitempty"`
 	SHA256After  string `json:"sha256_after,omitempty"`
+	// TypeChange marks a path whose filesystem kind changed between the host
+	// and the shadow (for example a symlink materialized as a regular file).
+	// It is derived by the adapter when comparing both trees, and may also be
+	// reported by a newer tx receipt operation.
+	TypeChange bool `json:"type_change,omitempty"`
 }
 
 // Receipt is the agent-tx receipt.json contract (schema_version 1).
@@ -351,6 +356,9 @@ type StatusInfo struct {
 	Status       string `json:"status"`
 	Backend      string `json:"backend"`
 	ChangedFiles int    `json:"changed_files"`
+	// TypeChanges is the optional type-change count a newer tx status may
+	// report. The adapter also derives it from the shadow diff when absent.
+	TypeChanges int `json:"typechanges,omitempty"`
 }
 
 // ReadStatus reports the full lifecycle status of one transaction id without
@@ -398,7 +406,165 @@ func readStatusWithBinary(ctx context.Context, binary, root, txID string) (Statu
 type PendingTransaction struct {
 	TxID         string
 	ChangedFiles int
-	ShadowRoot   string
+	// TypeChanges counts staged paths whose filesystem kind differs from the
+	// host (symlink <-> regular file) or whose receipt reports a typechange.
+	TypeChanges int
+	// TypeChangePaths names those staged paths in deterministic order.
+	TypeChangePaths []string
+	ShadowRoot      string
+}
+
+// IsTypeChangeOp reports whether a receipt or diff operation names a
+// filesystem type change rather than an add/modify/delete.
+func IsTypeChangeOp(op string) bool {
+	switch strings.ToLower(strings.TrimSpace(op)) {
+	case "typechange", "type_change", "type-change", "typechange_replace", "symlink":
+		return true
+	default:
+		return false
+	}
+}
+
+// PathKind classifies one filesystem path without following a symlink.
+type PathKind string
+
+// Filesystem path kinds relevant to transaction type-change detection.
+const (
+	PathMissing PathKind = "missing"
+	PathSymlink PathKind = "symlink"
+	PathRegular PathKind = "regular"
+	PathDir     PathKind = "directory"
+	PathOther   PathKind = "other"
+)
+
+// LstatKind reports the filesystem kind at base/rel without following the
+// final symlink. A missing path is PathMissing, not an error.
+func LstatKind(base, rel string) PathKind {
+	rel = strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(rel)), "./")
+	if rel == "" || base == "" {
+		return PathMissing
+	}
+	info, err := os.Lstat(filepath.Join(base, filepath.FromSlash(rel)))
+	if err != nil {
+		return PathMissing
+	}
+	mode := info.Mode()
+	switch {
+	case mode&os.ModeSymlink != 0:
+		return PathSymlink
+	case mode.IsRegular():
+		return PathRegular
+	case mode.IsDir():
+		return PathDir
+	default:
+		return PathOther
+	}
+}
+
+// PathTypeChanged reports whether one staged path changed filesystem kind
+// between the host and the shadow, or its receipt operation names a type
+// change. A symlink materialized as a regular file (or the reverse) is the
+// side-effect hazard this boundary exists to detect.
+func PathTypeChanged(hostRoot, shadowRoot, rel, op string, flagged bool) bool {
+	rel = strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(rel)), "./")
+	if rel == "" {
+		return false
+	}
+	if flagged || IsTypeChangeOp(op) {
+		return true
+	}
+	hostKind := LstatKind(hostRoot, rel)
+	shadowKind := LstatKind(shadowRoot, rel)
+	if hostKind == shadowKind {
+		return false
+	}
+	return (hostKind == PathSymlink && shadowKind != PathSymlink && shadowKind != PathMissing) ||
+		(shadowKind == PathSymlink && hostKind != PathSymlink && hostKind != PathMissing)
+}
+
+// TypeChangePaths returns the changed paths whose host and shadow kinds differ
+// in a way that materializes or removes a symlink. A receipt op that already
+// names a typechange is included even when one side is absent.
+func TypeChangePaths(hostRoot, shadowRoot string, changes []FileChange) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, change := range changes {
+		path := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(change.Path)), "./")
+		if path == "" || seen[path] {
+			continue
+		}
+		if !PathTypeChanged(hostRoot, shadowRoot, path, change.Op, change.TypeChange) {
+			continue
+		}
+		seen[path] = true
+		out = append(out, path)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ReadDiff reads the shadow diff for one transaction and returns its changed
+// files. It is read-only and tolerates an older tx binary that does not
+// support `diff --json` by returning an error the caller may ignore.
+func ReadDiff(ctx context.Context, cfg Config, root, txID string) ([]FileChange, error) {
+	if err := validTxID(txID); err != nil {
+		return nil, err
+	}
+	binary, err := LookupBinary(cfg)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, binary, "diff", txID, "--json")
+	cmd.Dir = root
+	sandbox.Configure(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("agent-tx: diff %s: %w", txID, err)
+	}
+	var doc struct {
+		ChangedFiles []FileChange `json:"changed_files"`
+	}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		return nil, fmt.Errorf("agent-tx: decode diff: %w", err)
+	}
+	return doc.ChangedFiles, nil
+}
+
+// ReadPending reports one transaction's pending projection when it is active
+// with staged changes. The status document is authoritative for liveness and
+// file count; the shadow diff supplies per-path type-change risk when the tx
+// binary supports it.
+func ReadPending(ctx context.Context, cfg Config, root, txID string) (PendingTransaction, bool, error) {
+	if err := validTxID(txID); err != nil {
+		return PendingTransaction{}, false, err
+	}
+	binary, err := LookupBinary(cfg)
+	if err != nil {
+		return PendingTransaction{}, false, err
+	}
+	info, err := readStatusWithBinary(ctx, binary, root, txID)
+	if err != nil {
+		return PendingTransaction{}, false, err
+	}
+	if info.Status != "active" || info.ChangedFiles <= 0 {
+		return PendingTransaction{}, false, nil
+	}
+	shadowRoot := ShadowRootFor(root, txID)
+	paths := []string(nil)
+	if changes, diffErr := ReadDiff(ctx, cfg, root, txID); diffErr == nil {
+		paths = TypeChangePaths(root, shadowRoot, changes)
+	}
+	typeChanges := len(paths)
+	if typeChanges == 0 && info.TypeChanges > 0 {
+		typeChanges = info.TypeChanges
+	}
+	return PendingTransaction{
+		TxID:            txID,
+		ChangedFiles:    info.ChangedFiles,
+		TypeChanges:     typeChanges,
+		TypeChangePaths: paths,
+		ShadowRoot:      shadowRoot,
+	}, true, nil
 }
 
 // PendingActive discovers active transactions with staged changes
@@ -447,11 +613,19 @@ func PendingActive(ctx context.Context, cfg Config, root string) ([]PendingTrans
 		if info.Status != "active" || info.ChangedFiles <= 0 {
 			continue
 		}
-		pending = append(pending, PendingTransaction{
+		item := PendingTransaction{
 			TxID:         name,
 			ChangedFiles: info.ChangedFiles,
 			ShadowRoot:   ShadowRootFor(root, name),
-		})
+		}
+		if changes, diffErr := ReadDiff(ctx, cfg, root, name); diffErr == nil {
+			item.TypeChangePaths = TypeChangePaths(root, item.ShadowRoot, changes)
+			item.TypeChanges = len(item.TypeChangePaths)
+		}
+		if item.TypeChanges == 0 && info.TypeChanges > 0 {
+			item.TypeChanges = info.TypeChanges
+		}
+		pending = append(pending, item)
 	}
 	return pending, nil
 }

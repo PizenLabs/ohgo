@@ -249,6 +249,45 @@ func IsTestPath(path string) bool {
 	return false
 }
 
+// IsMetadataOnlyPath reports whether a changed path is release/documentation
+// metadata rather than code or an asset. A metadata-only change may be
+// verified by a task-specific receipt (for example a release check script),
+// while code, configuration, and asset changes still require a standard
+// verification check.
+func IsMetadataOnlyPath(path string) bool {
+	normalized := strings.ToLower(filepath.ToSlash(strings.TrimSpace(path)))
+	if normalized == "" {
+		return false
+	}
+	// A file under an assets tree is an artifact even when its extension is
+	// textual (.txt, .json, .md). Treating it as prose would let a metadata
+	// receipt cover a missing or mutated asset.
+	if normalized == "assets" || strings.HasPrefix(normalized, "assets/") ||
+		strings.Contains(normalized, "/assets/") || strings.HasSuffix(normalized, "/assets") {
+		return false
+	}
+	switch ClassifyPath(normalized) {
+	case PathManifest, PathDocumentation:
+		return true
+	default:
+		return false
+	}
+}
+
+// MetadataOnlyPaths reports whether every changed path is metadata-only and
+// at least one path is named. An empty or unattributed change returns false.
+func MetadataOnlyPaths(paths []string) bool {
+	if len(paths) == 0 {
+		return false
+	}
+	for _, path := range paths {
+		if !IsMetadataOnlyPath(path) {
+			return false
+		}
+	}
+	return true
+}
+
 // ManifestLanguage returns the implementation language a manifest path
 // identifies, or "" when the path is not a recognized manifest or the language
 // is not modeled.

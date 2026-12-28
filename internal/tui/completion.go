@@ -38,10 +38,11 @@ const (
 // at this boundary makes the terminal footer and resume projection report a
 // verified fix as unchecked.
 type taskOutcome struct {
-	Action taskAction
-	Reason string
-	Issues []contract.GroundingIssue
-	Proof  agent.Proof
+	Action   taskAction
+	Reason   string
+	Issues   []contract.GroundingIssue
+	Proof    agent.Proof
+	Advisory string
 }
 
 // turnTaskOutcome maps a run's result and evidence to a task transition.
@@ -162,7 +163,7 @@ func classifyTaskOutcomeForAuthority(err error, turns []agent.Turn, intent contr
 // of the persisted objective; only the latter may record a proof. The issues
 // travel only with a review verdict: every other action has no claim list.
 func projectTaskVerdict(classified agent.RunClassification, phase bool) taskOutcome {
-	out := taskOutcome{Proof: classified.Proof}
+	out := taskOutcome{Proof: classified.Proof, Advisory: classified.Advisory}
 	switch classified.Verdict {
 	case agent.RunCompleted:
 		if phase {

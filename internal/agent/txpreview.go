@@ -32,4 +32,7 @@ type TxPreviewFile struct {
 	// Bulk marks a lockfile or large generated file whose diff stays compact
 	// by default so it cannot crowd out ordinary source changes.
 	Bulk bool `json:"bulk,omitempty"`
+	// TypeChange marks a staged path whose filesystem kind differs from the
+	// host (for example a symlink materialized as a regular file).
+	TypeChange bool `json:"type_change,omitempty"`
 }

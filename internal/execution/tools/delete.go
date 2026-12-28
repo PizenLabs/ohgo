@@ -64,7 +64,7 @@ func (t *DeleteTool) Execute(ctx agent.Context, args map[string]any) agent.Resul
 		return agent.ErrorResult("delete %q: %v", raw, err)
 	}
 	relPath := repositoryPath(root, path, raw)
-	mutates, staged, txID, txOutcome := stagedMutationResultFields(t.Transactions, active, inTx, root, relPath, agent.MutationDelete)
+	mutates, staged, txID, txOutcome := stagedMutationResultFields(t.Transactions, active, inTx, t.Root, root, relPath, agent.MutationDelete)
 	text := fmt.Sprintf("Deleted %s.", raw)
 	if inTx {
 		text += fmt.Sprintf(" Staged in transaction %s (not applied to host).", active.TxID)

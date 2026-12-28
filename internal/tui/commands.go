@@ -148,7 +148,7 @@ func (p *Program) resumeSettledTaskForRetry() string {
 		}
 		for i := len(candidates) - 1; i >= 0; i-- {
 			status := strings.ToUpper(strings.TrimSpace(candidates[i].Status))
-			if candidates[i].ID != "" && (status == "NEEDS_REVIEW" || status == "PAUSED") {
+			if candidates[i].ID != "" && (status == "NEEDS_REVIEW" || status == "PAUSED" || status == "BLOCKED_ENV") {
 				id = candidates[i].ID
 				break
 			}

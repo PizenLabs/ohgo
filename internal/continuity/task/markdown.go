@@ -30,7 +30,7 @@ func RenderMarkdown(t Task) string {
 
 	if state := t.ObjectiveState(); state == ObjectiveProven || state == ObjectiveCompletedUnproven ||
 		state == ObjectiveCompletedLimited || state == ObjectiveBlocked ||
-		state == ObjectiveCancelled || state == ObjectiveUndone {
+		state == ObjectiveBlockedEnvironment || state == ObjectiveCancelled || state == ObjectiveUndone {
 		fmt.Fprintf(&sb, "## Objective State\n\n%s\n\n", state)
 		if summary := strings.TrimSpace(t.CompletionSummary()); summary != "" {
 			fmt.Fprintf(&sb, "%s\n\n", sanitizeLine(summary))
@@ -77,7 +77,7 @@ func RenderMarkdown(t Task) string {
 		sb.WriteString("_None._\n\n")
 	}
 
-	if t.Conclusion != nil && t.Status == StatusNeedsReview {
+	if t.Conclusion != nil && (t.Status == StatusNeedsReview || t.Status == StatusBlockedEnvironment) {
 		sb.WriteString("## Conclusion\n\n")
 		fmt.Fprintf(&sb, "%s\n\n", sanitizeLine(t.Conclusion.Label()))
 		if summary := strings.TrimSpace(t.Conclusion.Summary); summary != "" {

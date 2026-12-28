@@ -310,6 +310,9 @@ func verificationActionProjector(t *testing.T) (*Projector, func([]agent.Turn) a
 	t.Helper()
 	shape := BuildShape(shellContract(), ShapeParams{Authority: "build"})
 	projector := NewProjector(shape, NewEvidenceState(), RepositoryFacts{})
+	// These tests exercise the action-convergence window (3 turns), which must
+	// fire before the verification budget; leave enough budget to isolate it.
+	projector.Options.VerificationTurns = MaxVerificationActionTurns + MaxConsecutiveNoProgress + 3
 	tools := append(workingTools(), testTool{
 		name: "verify", tier: agent.TierExec, classes: []agent.ActionClass{agent.ActionExecute},
 	})
@@ -364,7 +367,7 @@ func TestCandidateGuidanceConvergesOnAVerificationAction(t *testing.T) {
 
 // The recorded failure path: the runtime offered the candidate and the check
 // path, then the model kept surveying. The convergence window must stop before
-// the eight-turn verification budget, and the terminal outcome must remain the
+// the configured verification budget, and the terminal outcome must remain the
 // truthful UNRESOLVED rather than pretending the motion was checked.
 func TestCandidateGuidanceStopsASurveyLoopBeforeTheVerificationBudget(t *testing.T) {
 	_, request := verificationActionProjector(t)
@@ -386,8 +389,9 @@ func TestCandidateGuidanceStopsASurveyLoopBeforeTheVerificationBudget(t *testing
 	if !terminal {
 		t.Fatalf("the survey loop was not stopped early: %+v", projected.Report)
 	}
-	if projected.Report.VerificationTurns >= MaxVerifyObservationTurns {
-		t.Fatalf("the survey loop consumed the verification budget: %d turns", projected.Report.VerificationTurns)
+	projector, _ := verificationActionProjector(t)
+	if projected.Report.VerificationTurns >= projector.Options.VerificationTurns {
+		t.Fatalf("the survey loop consumed the configured verification budget: %d turns", projected.Report.VerificationTurns)
 	}
 	if !strings.Contains(projected.Report.StopReason, "verification candidate") ||
 		!strings.Contains(projected.Report.StopReason, ".projects__track") {

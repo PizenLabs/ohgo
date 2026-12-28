@@ -105,6 +105,9 @@ type RunClassification struct {
 	// It is zero when the stop happened before any completion evaluation
 	// (cancellation, deadline, blocked capability).
 	Proof Proof
+	// Advisory is a non-blocking task-creation hint carried only when the run
+	// completed. It never turns a completion into review.
+	Advisory string
 }
 
 // ClassifyRun maps a finished run's error and evidence to one verdict, its
@@ -218,9 +221,10 @@ func ClassifyRunOutcome(err error, input CompletionInput, deadlineExpired bool) 
 	}
 	completion := EvaluateTaskCompletion(input)
 	out := RunClassification{
-		Reason: completion.Reason,
-		Issues: completion.Issues,
-		Proof:  completion.Proof,
+		Reason:   completion.Reason,
+		Issues:   completion.Issues,
+		Proof:    completion.Proof,
+		Advisory: completion.Advisory,
 	}
 	if completion.Complete() {
 		// A completion's reason is the limitation it declares, never a review
@@ -245,9 +249,9 @@ func budgetVerdict(input CompletionInput, reason string) RunClassification {
 	completion := EvaluateBudgetCompletion(input, true)
 	if completion.Complete() {
 		if completion.State == CompletionCompletedLimited {
-			return RunClassification{Verdict: RunCompletedLimited, Reason: completion.Limitation, Proof: completion.Proof}
+			return RunClassification{Verdict: RunCompletedLimited, Reason: completion.Limitation, Proof: completion.Proof, Advisory: completion.Advisory}
 		}
-		return RunClassification{Verdict: RunCompleted, Reason: completion.Limitation, Proof: completion.Proof}
+		return RunClassification{Verdict: RunCompleted, Reason: completion.Limitation, Proof: completion.Proof, Advisory: completion.Advisory}
 	}
 	return RunClassification{Verdict: RunPaused, Reason: reason}
 }

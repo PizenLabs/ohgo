@@ -88,7 +88,7 @@ func stagedMutationResultFields(
 	session *agenttx.Session,
 	active agenttx.ActiveTransaction,
 	inTx bool,
-	shadowRoot, relPath string,
+	hostRoot, shadowRoot, relPath string,
 	op agent.MutationOp,
 ) (mutates bool, staged []agent.StagedChange, txID string, outcome agent.TransactionOutcome) {
 	if !inTx {
@@ -109,6 +109,7 @@ func stagedMutationResultFields(
 		Op:            opName,
 		TransactionID: active.TxID,
 		ShadowRoot:    shadowRoot,
+		TypeChange:    agenttx.PathTypeChanged(hostRoot, shadowRoot, relPath, opName, false),
 	}}, active.TxID, agent.TransactionActive
 }
 

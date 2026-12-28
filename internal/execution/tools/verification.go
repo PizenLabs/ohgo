@@ -63,6 +63,7 @@ func verificationFor(root, command string) *agent.VerificationEvidence {
 	dir := "."
 	outside := false
 	var evidence *agent.VerificationEvidence
+	taskScript := ""
 
 	setCandidate := func(candidate *agent.VerificationEvidence) {
 		if evidence == nil || verificationCheckRank(candidate.Check) >= verificationCheckRank(evidence.Check) {
@@ -71,14 +72,22 @@ func verificationFor(root, command string) *agent.VerificationEvidence {
 	}
 
 	for _, segment := range verificationSegments(command) {
+		words := shellWords(segment.text)
+		program, args := programAndArgs(words)
 		if segment.op != "" && segment.op != "&&" {
 			// A disjunction, pipeline, or statement separator can hide a
 			// failure of an earlier check. Only a check after this break can
-			// establish the final state.
-			evidence = nil
+			// establish the final state. A task-specific check script may be
+			// followed by the same script's read-only observation subcommand
+			// (for example `release.sh check; release.sh notes`); the script
+			// check remains the receipt and the observation does not mutate.
+			keepTaskReceipt := evidence != nil && evidence.TaskSpecific &&
+				segment.op == ";" && taskSpecificObservationCommand(program, args, taskScript)
+			if !keepTaskReceipt {
+				evidence = nil
+				taskScript = ""
+			}
 		}
-		words := shellWords(segment.text)
-		program, args := programAndArgs(words)
 		if program == "" {
 			continue
 		}
@@ -121,9 +130,26 @@ func verificationFor(root, command string) *agent.VerificationEvidence {
 			continue
 		}
 
+		if script, ok := taskSpecificVerificationScript(program, args); ok {
+			checkCommand := strings.TrimSpace(segment.text)
+			setCandidate(&agent.VerificationEvidence{
+				Command:      checkCommand,
+				Check:        contract.CheckAny,
+				Class:        agent.VerificationStatic,
+				Target:       verifyCommandTarget(checkCommand),
+				TaskSpecific: true,
+			})
+			taskScript = script
+			continue
+		}
 		if !verificationProgram(base, args) {
-			if evidence != nil && (segment.op != "&&" || !verificationBenignTail(segment.text)) {
+			keepObservation := evidence != nil &&
+				((segment.op == "&&" && verificationBenignTail(segment.text)) ||
+					((segment.op == "&&" || segment.op == ";") &&
+						taskSpecificObservationCommand(program, args, taskScript)))
+			if evidence != nil && !keepObservation {
 				evidence = nil
+				taskScript = ""
 			}
 			continue
 		}
@@ -549,6 +575,96 @@ func goVerificationScopes(args []string) ([]agent.VerificationScope, bool) {
 		scopes = append(scopes, agent.VerificationScope{Path: "."})
 	}
 	return scopes, true
+}
+
+// taskSpecificVerificationScript recognizes a repository-local check script
+// invocation such as "scripts/release.sh check v1.0.8" or
+// "bash scripts/release.sh check", returning its cleaned script path. The
+// receipt is gated by the metadata-only mutation rule so a script check cannot
+// stand in for a code or asset edit.
+func taskSpecificVerificationScript(program string, args []string) (string, bool) {
+	script := strings.TrimSpace(program)
+	rest := args
+	base := path.Base(strings.ToLower(strings.TrimSpace(program)))
+	if base == "bash" || base == "sh" || base == "zsh" {
+		script = ""
+		for i, arg := range args {
+			if strings.HasPrefix(arg, "-") {
+				continue
+			}
+			script = arg
+			rest = args[i+1:]
+			break
+		}
+	}
+	cleaned, ok := workspaceCheckScriptPath(script)
+	if !ok {
+		return "", false
+	}
+	sub := strings.ToLower(strings.TrimSpace(firstNonFlag(rest)))
+	switch sub {
+	case "check", "verify", "test", "validate", "lint":
+		return cleaned, true
+	}
+	return "", false
+}
+
+// taskSpecificObservationCommand reports whether program,args invoke a
+// read-only observation subcommand of the same repository check script. It
+// lets a check and its immediate notes/status output share one command without
+// treating an unrelated trailing mutation as the final receipt.
+func taskSpecificObservationCommand(program string, args []string, script string) bool {
+	script = strings.TrimSpace(script)
+	if script == "" {
+		return false
+	}
+	target := strings.TrimSpace(program)
+	rest := args
+	base := path.Base(strings.ToLower(strings.TrimSpace(program)))
+	if base == "bash" || base == "sh" || base == "zsh" {
+		target = ""
+		for i, arg := range args {
+			if strings.HasPrefix(arg, "-") {
+				continue
+			}
+			target = arg
+			rest = args[i+1:]
+			break
+		}
+	}
+	cleaned, ok := workspaceCheckScriptPath(target)
+	if !ok || cleaned != script {
+		return false
+	}
+	sub := strings.ToLower(strings.TrimSpace(firstNonFlag(rest)))
+	switch sub {
+	case "notes", "status", "version", "show", "list", "diff", "help":
+		return true
+	}
+	return false
+}
+
+// workspaceCheckScriptPath reports whether script names a repository-local
+// script and returns its cleaned path, rather than a system binary or an
+// absolute/expanded path.
+func workspaceCheckScriptPath(script string) (string, bool) {
+	script = strings.TrimSpace(script)
+	if script == "" || strings.ContainsAny(script, "$`") {
+		return "", false
+	}
+	cleaned := path.Clean(filepath.ToSlash(script))
+	if filepath.IsAbs(cleaned) || cleaned == "." || cleaned == ".." ||
+		strings.HasPrefix(cleaned, "../") {
+		return "", false
+	}
+	if !strings.Contains(cleaned, "/") {
+		return "", false
+	}
+	switch strings.ToLower(path.Ext(cleaned)) {
+	case ".sh", ".bash", ".zsh", ".py", ".pl":
+		return cleaned, true
+	}
+	return cleaned, strings.HasPrefix(cleaned, "scripts/")
 }
 
 // verificationProgram reports whether program, invoked with args, is a

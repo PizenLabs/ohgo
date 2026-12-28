@@ -295,6 +295,10 @@ type Program struct {
 
 	// window is the context window used for the budget display.
 	window int
+	// verificationBoundaryTurns overrides the projector's default
+	// verification-boundary turn cap when positive. Settled before a turn
+	// begins.
+	verificationBoundaryTurns int
 	// (windowTokens below prefers the loop's live allocation, which a local
 	// provider may raise after the constructor value was captured.)
 
@@ -4981,6 +4985,15 @@ func (p *Program) SetAppearanceDetector(detect func() (theme string, ok bool)) {
 	p.detectAppearance = detect
 }
 
+// SetVerificationBoundaryTurns overrides the verification-boundary turn cap.
+// Non-positive values keep the projector's built-in default.
+func (p *Program) SetVerificationBoundaryTurns(turns int) {
+	if p == nil {
+		return
+	}
+	p.verificationBoundaryTurns = turns
+}
+
 // PublishWorkspace records chrome metadata (cwd, session, usage) without
 // touching the transcript. Safe before Run (applies directly) and usable as
 // documentation for the event path used live.
@@ -6882,6 +6895,9 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	if p.task.Evidence != nil {
 		evidence := p.task.Evidence()
 		projector := cognition.NewProjector(shape, evidence, facts)
+		if p.verificationBoundaryTurns > 0 {
+			projector.Options.VerificationTurns = p.verificationBoundaryTurns
+		}
 		projector.Advisor = p.experience.Advisor
 		projector.TaskID = taskID
 		p.loop.SetProjectionHook(projector.Project)
@@ -7352,15 +7368,22 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	// the user-visible explanation are the same decision. A stale report from
 	// an earlier run is ignored: only a terminal projection owns a conclusion.
 	var conclusion *agent.RunConclusion
+	stageBlocked := false
 	if p.task.LastProjection != nil {
 		if report, ok := p.task.LastProjection(); ok {
 			limit.Unresolved = report.Unresolved
 			limit.Facets = report.UnresolvedFacets
 			limit.Verification = report.VerificationLimited
+			stageBlocked = report.Terminal && report.Stage == string(cognition.StageBlocked)
 			if report.Terminal && report.Conclusion != nil {
 				cloned := *report.Conclusion
 				conclusion = &cloned
 			}
+		}
+	}
+	if stageBlocked && conclusion != nil {
+		if pending := p.agentTxPendingSnapshot(); pending != nil {
+			conclusion.Summary = withPendingTxResolution(conclusion.Summary, pending.TxID)
 		}
 	}
 	var action = taskActionNone
@@ -7779,9 +7802,19 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	// The terminal verdict is the single footer of the turn. The decision is
 	// derived from the runtime's own action, never from the model's closing
 	// sentence; a cancelled turn is closed by TurnCancelled in the same slot.
+	pendingTx := p.refreshAgentTxPending()
 	footer := turnFooterForOutcomeWithTask(action, reason, reviewNotice, loopErr, turns, activeAuthority, proof, taskID)
-	if footer != nil && strings.TrimSpace(agentTxStatus) != "" {
+	if footer != nil && pendingTx != nil {
+		footer.PendingTx = pendingTx.Label()
+	} else if footer != nil && strings.TrimSpace(agentTxStatus) != "" {
 		footer.AgentTx = agentTxStatus
+	}
+	if footer != nil && footer.Kind == FooterReview && stageBlocked {
+		if pendingTx != nil {
+			footer.Next = stageBlockedNextWithTx(footer.Detail, taskID, pendingTx.TxID)
+		} else {
+			footer.Next = stageBlockedNext(footer.Detail, taskID)
+		}
 	}
 	if footer != nil && footer.Kind == FooterReview && p.loop != nil {
 		if hint := localNarrowHint(p.loop.Model()); hint != "" {
@@ -7828,6 +7861,25 @@ func turnExecuted(turns []agent.Turn) bool {
 		}
 	}
 	return false
+}
+
+// withPendingTxResolution makes the blocked-stage final report name the
+// pending transaction's commit/abort commands even when the projection summary
+// predates the host's badge snapshot.
+func withPendingTxResolution(summary, txID string) string {
+	summary = strings.TrimSpace(summary)
+	txID = strings.TrimSpace(txID)
+	if txID == "" {
+		return summary
+	}
+	if strings.Contains(summary, "tx commit "+txID) && strings.Contains(summary, "tx abort "+txID) {
+		return summary
+	}
+	line := fmt.Sprintf("Pending transaction: %s (tx commit %s / tx abort %s).", txID, txID, txID)
+	if summary == "" {
+		return line
+	}
+	return summary + "\n" + line
 }
 
 // reviewDetail chooses the footer's technical reason. A terminal runtime
@@ -7904,6 +7956,9 @@ func runtimeFinalizationConclusion(reason string, turns []agent.Turn, proof agen
 		strings.Contains(lower, "edit was refused") || strings.Contains(lower, "consecutive turns of edit"):
 		state = agent.ConclusionChangeNotApplied
 		next = "Approve the edit or correct the target and anchor, then resume; do not repeat the refused call."
+	case strings.Contains(lower, "environment blocker") || strings.Contains(lower, "missing pre-existing path"):
+		state = agent.ConclusionVerificationNotEstablished
+		next = "Restore the missing prerequisite outside the current change, then resume and re-run the check."
 	case strings.Contains(lower, "verification"):
 		state = agent.ConclusionVerificationNotEstablished
 		next = "Run the required check after the change; if the endpoint is already serving, call verify without a service block."

@@ -459,6 +459,7 @@ func newSubagentSpawner(opts options, registry *ai.Registry, parentTools []agent
 			Snapshot:  spec.Snapshot,
 		})
 		childProjector := cognition.NewProjector(shape, cognition.NewEvidenceState(), facts)
+		childProjector.Options = projectorOptions(opts.settings.VerificationBoundaryTurns)
 		spec.Project = childProjector.Project
 		var lastReport agent.ProjectionReport
 		haveReport := false

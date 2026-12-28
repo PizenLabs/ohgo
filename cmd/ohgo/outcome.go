@@ -32,6 +32,10 @@ const (
 	// non-terminal and resumable in the interactive task path; a one-shot run
 	// reports it rather than inventing continuity it does not have.
 	runNeedsReview runState = "NEEDS_REVIEW"
+	// runBlockedEnvironment means the staged change and its task check passed,
+	// while a pre-existing workspace defect blocked full verification. It is a
+	// distinct clean summary, not an unresolved failed-edit review.
+	runBlockedEnvironment runState = "BLOCKED_ENV"
 	// runPaused means a resource or interruption stopped the run before a
 	// verdict could be reached.
 	runPaused runState = "PAUSED"
@@ -63,6 +67,10 @@ type runOutcome struct {
 	State runState
 	// Reason explains a non-success verdict in evidence terms.
 	Reason string
+	// Advisory is the non-blocking task-creation hint carried on a completed
+	// run (for example a vague spec that a passing check resolved). It is
+	// never printed as a review reason and never changes the exit code.
+	Advisory string
 	// Conclusion is the runtime-authored terminal semantic outcome when the
 	// projection produced one. The durable headless task records it through
 	// the same ReviewUnresolved transition the TUI uses.
@@ -79,7 +87,7 @@ func (o runOutcome) exitCode() int {
 	switch o.State {
 	case runCompleted:
 		return exitCompleted
-	case runNeedsReview:
+	case runNeedsReview, runBlockedEnvironment:
 		return exitNeedsReview
 	case runPaused:
 		return exitPaused
@@ -163,15 +171,20 @@ func projectRun(err error, turns []agent.Turn, intent contract.IntentContract, s
 	// persists them with NeedsReview so a later turn repairs the named claims.
 	// The headless shell reports a single verdict and reason per run, so they
 	// are not duplicated into the exit vocabulary here.
-	verdict, reason, _ := agent.ClassifyRun(err, input, deadlineExpired)
+	classified := agent.ClassifyRunOutcome(err, input, deadlineExpired)
+	verdict, reason := classified.Verdict, classified.Reason
 	switch verdict {
 	case agent.RunCompleted:
-		return newOutcome(runCompleted, "")
+		outcome := newOutcome(runCompleted, "")
+		outcome.Advisory = classified.Advisory
+		return outcome
 	case agent.RunCompletedLimited:
 		// The objective's observed result exists and the workspace cannot
 		// verify it. That is a completion with a stated limitation, not a
 		// review the user must resolve.
-		return newOutcome(runCompleted, reason)
+		outcome := newOutcome(runCompleted, reason)
+		outcome.Advisory = classified.Advisory
+		return outcome
 	case agent.RunNeedsReview:
 		return newOutcome(runNeedsReview, reason)
 	case agent.RunPaused:
@@ -229,11 +242,25 @@ func runHeadlessTurnAs(ctx context.Context, loop *agent.Loop, root string, out i
 	return runHeadlessTurnWithTask(ctx, loop, root, out, text, history, authority, nil)
 }
 
+func projectorOptions(verificationTurns int) cognition.ProjectorOptions {
+	options := cognition.DefaultProjectorOptions()
+	if verificationTurns > 0 {
+		options.VerificationTurns = verificationTurns
+	}
+	return options
+}
+
 // runHeadlessTurnWithTask is the headless entrypoint with the canonical task
 // controller attached. The controller is the same durable state machine the
 // TUI uses: it owns task identity, evidence, completion proof, and the terminal
 // lifecycle. A nil host keeps the old stateless embedder path.
 func runHeadlessTurnWithTask(ctx context.Context, loop *agent.Loop, root string, out io.Writer, text string, history []agent.Message, authority string, tasks *headlessTaskHost) (runOutcome, []agent.Turn) {
+	return runHeadlessTurnWithSettings(ctx, loop, root, out, text, history, authority, tasks, 0)
+}
+
+// runHeadlessTurnWithSettings is runHeadlessTurnWithTask with the host's
+// configured verification-boundary turn cap.
+func runHeadlessTurnWithSettings(ctx context.Context, loop *agent.Loop, root string, out io.Writer, text string, history []agent.Message, authority string, tasks *headlessTaskHost, verificationTurns int) (runOutcome, []agent.Turn) {
 	intent := workspace.BuildIntentContract(text)
 	resolver := structuralResolver(loop.Tools())
 
@@ -336,6 +363,7 @@ func runHeadlessTurnWithTask(ctx context.Context, loop *agent.Loop, root string,
 	loop.SetConclusionMode(contract.ConclusionModeFor(shapeIntent.Kind, shapeIntent.Objective))
 	defer loop.SetConclusionMode("")
 	projector := cognition.NewProjector(shape, evidence, facts)
+	projector.Options = projectorOptions(verificationTurns)
 	loop.SetProjectionHook(projector.Project)
 	// A bare stateless run has no durable task checkpoint, but it still has
 	// authoritative authority, objective, and contract. The production headless
@@ -415,6 +443,15 @@ func runHeadlessTurnWithTask(ctx context.Context, loop *agent.Loop, root string,
 	if haveReport && lastReport.Conclusion != nil {
 		conclusion := *lastReport.Conclusion
 		outcome.Conclusion = &conclusion
+		if conclusion.Status == agent.ConclusionBlockedEnvironment {
+			outcome.State = runBlockedEnvironment
+			reason := strings.TrimSpace(conclusion.Summary)
+			reason = strings.TrimSpace(strings.TrimPrefix(reason, "BLOCKED_ENV:"))
+			if reason == "" {
+				reason = "staged in tx, ready for commit pending env fix"
+			}
+			outcome.Reason = reason
+		}
 	}
 	if taskActive {
 		tasks.finish(outcome, turns, mutations)

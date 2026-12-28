@@ -322,7 +322,7 @@ func (t *WriteTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 	}
 
 	relPath := repositoryPath(root, path, raw)
-	mutates, staged, txID, txOutcome := stagedMutationResultFields(t.Transactions, active, inTx, root, relPath, op)
+	mutates, staged, txID, txOutcome := stagedMutationResultFields(t.Transactions, active, inTx, t.Root, root, relPath, op)
 	text := fmt.Sprintf("Wrote %d bytes to %s.", len(content), raw)
 	if inTx {
 		text += fmt.Sprintf(" Staged in transaction %s (not applied to host).", active.TxID)

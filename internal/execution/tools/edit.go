@@ -130,7 +130,7 @@ func (t *EditTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		text += fmt.Sprintf(" Matched approximately (confidence %.2f).", match.Confidence)
 	}
 	relPath := repositoryPath(root, path, raw)
-	mutates, staged, txID, txOutcome := stagedMutationResultFields(t.Transactions, active, inTx, root, relPath, agent.MutationModify)
+	mutates, staged, txID, txOutcome := stagedMutationResultFields(t.Transactions, active, inTx, t.Root, root, relPath, agent.MutationModify)
 	if inTx {
 		text += fmt.Sprintf(" Staged in transaction %s (not applied to host).", active.TxID)
 	}
