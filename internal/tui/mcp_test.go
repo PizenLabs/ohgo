@@ -194,7 +194,7 @@ func TestMCPManagerEmptyStateIsActionable(t *testing.T) {
 	out := Render(p.state)
 	for _, want := range []string{
 		"MCP · no servers configured",
-		"> + Add server",
+		modalActiveMarker + "+ Add server",
 		"↑↓ navigate · Enter select · Esc close",
 	} {
 		if !strings.Contains(out, want) {
@@ -285,6 +285,53 @@ func TestMCPManagerCardMatchesTheModalFamily(t *testing.T) {
 	for _, forbidden := range []string{"╭", "╮", "╰", "╯", "stdio", "streamable-http", "http://", "https://"} {
 		if strings.Contains(out, forbidden) {
 			t.Errorf("manager card leaked %q:\n%s", forbidden, out)
+		}
+	}
+}
+
+// The manager card carries the shared two-cell inner padding, focus gutter,
+// and surface tint, while keeping its Space/Enter/Esc footer context.
+func TestMCPManagerCardUsesSharedFocusGutterAndTint(t *testing.T) {
+	useTrueColor(t)
+	p := openMCPManager(t, []MCPServerRow{
+		{Name: "lynx", Enabled: true},
+		{Name: "github", Enabled: false},
+	})
+	pal := DarkPalette()
+	layout := Layout{Mode: LayoutMedium, ShowDetail: true}
+	out := renderMCPPickerCard(p.state.Picker, pal, layout, 64, 0)
+	bg := pal.UserBG.GetBackground()
+	if !strings.Contains(out, pal.Selected.Background(bg).Render(modalActiveMarker)) {
+		t.Error("selected MCP row lacks the shared focus marker highlight")
+	}
+	plain := stripANSI(out)
+	lines := strings.Split(plain, "\n")
+	start, end := -1, -1
+	for i, line := range lines {
+		if strings.HasPrefix(line, "┌") && strings.Contains(line, "MCP") {
+			start = i
+		}
+		if start >= 0 && strings.HasPrefix(line, "└") {
+			end = i
+			break
+		}
+	}
+	if start < 0 || end < 0 {
+		t.Fatalf("MCP card frame missing:\n%s", plain)
+	}
+	for _, line := range lines[start+1 : end] {
+		if !strings.HasPrefix(line, "│  ") || !strings.HasSuffix(line, "  │") {
+			t.Errorf("MCP card row lacks two-cell inner padding: %q", line)
+		}
+	}
+	for _, want := range []string{"Space toggle", "Enter apply", "Esc cancel"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("MCP footer missing %q:\n%s", want, plain)
+		}
+	}
+	for _, forbidden := range []string{"type to filter", "Ctrl+R"} {
+		if strings.Contains(plain, forbidden) {
+			t.Errorf("MCP footer advertised unrelated %q:\n%s", forbidden, plain)
 		}
 	}
 }
@@ -441,6 +488,74 @@ func TestMCPInspectionRendersAuthority(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("inspection = %q, want %q", out, want)
 		}
+	}
+}
+
+// The MCP inspection and list surfaces use the shared inner padding, spaced
+// sections, and aligned capability columns even outside a modal frame.
+func TestMCPInspectionAndListSurfacesUseSharedPadding(t *testing.T) {
+	inspection := RenderMCPInspection(MCPInspection{
+		Server:       "github",
+		Transport:    "stdio",
+		Trust:        "external",
+		Cached:       true,
+		DiscoveredAt: time.Unix(0, 0).UTC(),
+		Capabilities: []MCPCapabilityRow{
+			{ID: "github:search_code", Name: "search_code", Kind: "tool", Authority: "READ"},
+			{ID: "github:create_issue", Name: "create_issue", Kind: "tool", Authority: "EXTERNAL_SIDE_EFFECT"},
+		},
+	})
+	lines := strings.Split(inspection, "\n")
+	indent := strings.Repeat(" ", modalPadX)
+	for i, line := range lines {
+		if line != "" && !strings.HasPrefix(line, indent) {
+			t.Errorf("inspection row %d lacks modal inner padding: %q", i, line)
+		}
+	}
+	var searchLine, createLine string
+	for i, line := range lines {
+		if strings.Contains(line, "search_code") {
+			searchLine = line
+			if i == 0 || lines[i-1] != "" {
+				t.Errorf("capability table lacks a blank line before it:\n%s", inspection)
+			}
+		}
+		if strings.Contains(line, "create_issue") {
+			createLine = line
+		}
+	}
+	if searchLine == "" || createLine == "" {
+		t.Fatalf("capability rows missing:\n%s", inspection)
+	}
+	col := func(line, word string) int {
+		at := strings.Index(line, word)
+		if at < 0 {
+			return -1
+		}
+		return CellWidth(line[:at])
+	}
+	if col(searchLine, "search_code") != col(createLine, "create_issue") {
+		t.Errorf("capability name column misaligned: %q vs %q", searchLine, createLine)
+	}
+	if col(searchLine, "tool") != col(createLine, "tool") {
+		t.Errorf("capability kind column misaligned: %q vs %q", searchLine, createLine)
+	}
+
+	list := RenderMCPServers([]MCPServerRow{
+		{Name: "lynx", Trust: "local", Enabled: true, Cached: true, Capabilities: 12},
+		{Name: "postgres", Trust: "external", Enabled: false},
+	})
+	for i, line := range strings.Split(list, "\n") {
+		if line != "" && !strings.HasPrefix(line, indent) {
+			t.Errorf("list row %d lacks modal inner padding: %q", i, line)
+		}
+	}
+	help := HelpText()
+	if !strings.HasPrefix(help, indent) {
+		t.Errorf("help text lacks modal inner padding: %q", help)
+	}
+	if !strings.Contains(help, "\n\n"+indent+CommandGroupControl) {
+		t.Errorf("help text lacks a blank line before the CONTROL group:\n%s", help)
 	}
 }
 

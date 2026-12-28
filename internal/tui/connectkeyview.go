@@ -59,10 +59,11 @@ func connectKeyModalTitle(view ConnectKeyView) string {
 
 // connectKeyInputLines renders the masked credential field: the label on the
 // first row, bullets only, and a block cursor while the field is editable. The
-// raw key is never rendered.
+// raw key is never rendered. The label shares the configuration field axis and
+// the value yields to the shared right padding.
 func connectKeyInputLines(view ConnectKeyView, pal *Palette, interior int) []string {
 	col := modalValueCol(connectLabelWidth)
-	fieldW := interior - col
+	fieldW := interior - modalPadX - col
 	if fieldW < 4 {
 		fieldW = 4
 	}
@@ -85,9 +86,9 @@ func connectKeyInputLines(view ConnectKeyView, pal *Palette, interior int) []str
 	for i, part := range parts {
 		prefix := strings.Repeat(" ", col)
 		if i == 0 {
-			prefix = strings.Repeat(" ", statusFieldIndent) + pal.Muted.Render(padModalLabel("Key", connectLabelWidth))
+			prefix = strings.Repeat(" ", modalPadX) + pal.Secondary.Render(padModalLabel("Key", connectLabelWidth))
 		}
-		rows = append(rows, TruncateToWidth(prefix+part, interior))
+		rows = append(rows, TruncateToWidth(prefix+part, maxInt(interior-modalPadX, 1)))
 	}
 	return rows
 }
@@ -103,63 +104,63 @@ func connectKeyHintLine(view ConnectKeyView, pal *Palette, interior int) string 
 		id := statusValueOr(sanitizeInline(strings.TrimSpace(view.Provider.ID)), "this provider")
 		text = "paste the key for " + id + " · stored only if you save it"
 	}
-	return TruncateToWidth(strings.Repeat(" ", statusFieldIndent)+pal.Muted.Render(text), interior)
+	return strings.Repeat(" ", modalPadX) +
+		pal.Muted.Render(TruncateToWidth(text, modalBodyWidth(interior)))
 }
 
 // connectKeyStatusLines reports the in-flight check or the last failure in
 // place. Either way the modal stays open: a rejected key is something to fix,
 // not a reason to lose the interface.
 func connectKeyStatusLines(view ConnectKeyView, pal *Palette, interior int) []string {
+	bodyWidth := modalBodyWidth(interior)
 	if view.Validating {
-		line := strings.Repeat(" ", statusFieldIndent) +
-			pal.ToolRun.Render("validating "+connectProviderName(view.Provider)+"…")
-		return []string{TruncateToWidth(line, interior)}
+		line := strings.Repeat(" ", modalPadX) +
+			pal.ToolRun.Render(TruncateToWidth("validating "+connectProviderName(view.Provider)+"…", bodyWidth))
+		return []string{line}
 	}
 	if strings.TrimSpace(view.Error) == "" {
 		return nil
 	}
-	width := interior - statusFieldIndent
-	if width < 4 {
-		width = 4
-	}
 	var rows []string
-	for _, row := range WrapToWidth(sanitizeInline(view.Error), width) {
-		rows = append(rows, strings.Repeat(" ", statusFieldIndent)+pal.ToolError.Render(row))
+	for _, row := range WrapToWidth(sanitizeInline(view.Error), bodyWidth) {
+		rows = append(rows, strings.Repeat(" ", modalPadX)+pal.ToolError.Render(row))
 	}
 	return rows
 }
 
-// connectKeyModalContent builds the modal body: the provider facts, a rule,
-// then the credential field and its status.
+// connectKeyModalContent builds the modal body: the provider facts and the
+// credential field, separated by the shared spaced inset divider.
 func connectKeyModalContent(view ConnectKeyView, pal *Palette, interior int) []string {
 	field := func(label, value string) []string {
 		return modalField(label, value, pal, interior, 0, connectLabelWidth)
 	}
-	rows := statusBlock("CONNECT PROVIDER", pal, interior,
+	statusStyle := pal.Muted
+	if view.Provider.Configured {
+		statusStyle = pal.ToolDone
+	}
+	provider := statusBlock("CONNECT PROVIDER", pal, interior,
 		field("Provider", connectProviderPair(view.Provider)),
 		field("Driver", connectDriverText(view.Provider)),
-		field("Status", connectStatusLine(view.Provider)),
+		modalFieldStyled("Status", connectStatusLine(view.Provider), statusStyle, pal, interior, 0, connectLabelWidth),
 		field("Credential", connectDetailText(view.Provider)),
 	)
-	rows = append(rows, statusRule(pal, interior))
-	rows = append(rows, statusSectionHeader("API KEY", interior))
-	rows = append(rows, connectKeyInputLines(view, pal, interior)...)
-	rows = append(rows, connectKeyHintLine(view, pal, interior))
-	rows = append(rows, connectKeyStatusLines(view, pal, interior)...)
-	return rows
+	keyBlock := []string{statusSectionHeader("API KEY", interior)}
+	keyBlock = append(keyBlock, connectKeyInputLines(view, pal, interior)...)
+	keyBlock = append(keyBlock, connectKeyHintLine(view, pal, interior))
+	keyBlock = append(keyBlock, connectKeyStatusLines(view, pal, interior)...)
+	return modalJoinSections(pal, interior, [][]string{provider, keyBlock})
 }
 
 // connectKeyFooterBar names the keys that work right now: validate while the
-// field is editable, cancel always.
+// field is editable, cancel always, inside the shared modal footer padding.
 func connectKeyFooterBar(view ConnectKeyView, pal *Palette, interior int) string {
-	line := strings.Repeat(" ", statusFieldIndent)
 	if view.Validating {
-		line += pal.Bold.Render("Esc") + pal.Muted.Render(" cancel")
-	} else {
-		line += pal.Bold.Render("↵") + pal.Muted.Render(" validate  ·  ") +
-			pal.Bold.Render("Esc") + pal.Muted.Render(" cancel")
+		return modalFooterBar(pal, interior, modalBinding{key: "Esc", label: "cancel"})
 	}
-	return TruncateToWidth(line, interior)
+	return modalFooterBar(pal, interior,
+		modalBinding{key: "↵", label: "validate"},
+		modalBinding{key: "Esc", label: "cancel"},
+	)
 }
 
 // RenderConnectKeyModal composes the /connect API-key modal as an ANSI string.

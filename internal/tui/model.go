@@ -324,6 +324,15 @@ type ToolEntry struct {
 	// nil. Like Chart it is UI-only and derived from Details; the model-facing
 	// Text is unchanged, and a resumed transcript simply has no projection.
 	Browser *BrowserEvidence
+	// TxPreview is the structured agent-tx shadow preview carried by a bash
+	// result, or nil. It renders as a child block under this row, independent
+	// of Expanded so the transactional diff is visible while raw stdout stays
+	// collapsed.
+	TxPreview *agent.TxPreview
+	// TxPreviewBulkExpanded discloses bulk files inside TxPreview. It is
+	// presentation-only and defaults to false; ordinary source/config diffs
+	// stay auto-expanded regardless of this flag.
+	TxPreviewBulkExpanded bool
 }
 
 // toolRun is one adjacent batch of tool calls. The collapsed projection is a
@@ -351,17 +360,25 @@ func (t *ToolEntry) Duration() time.Duration {
 }
 
 // revealsArtifact reports whether the compact row hides content the call
-// produced: a unified diff, or a chart. It is the one behavioural rule for
-// default disclosure, so a standalone block, a batch node, and a reopened
-// tree all agree without branching on a tool name or a fixed size.
+// produced: a unified diff, a chart, or a transaction preview. It is the one
+// behavioural rule for default disclosure, so a standalone block, a batch
+// node, and a reopened tree all agree without branching on a tool name or a
+// fixed size.
 func (t *ToolEntry) revealsArtifact() bool {
 	if t == nil {
 		return false
 	}
-	if t.Chart != nil {
+	if t.Chart != nil || t.TxPreview != nil {
 		return true
 	}
 	return t.Status == ToolDone && strings.TrimSpace(t.Diff) != ""
+}
+
+// revealsBody reports whether default disclosure expands the raw tool body.
+// A transaction preview is already visible as a child block, so it opens the
+// containing batch without expanding the command's raw stdout.
+func (t *ToolEntry) revealsBody() bool {
+	return t != nil && t.revealsArtifact() && t.TxPreview == nil
 }
 
 // durationAt measures a call against the presentation clock. A running call
@@ -1019,11 +1036,20 @@ type State struct {
 	// toggle suppresses it. The rail still stays hidden unless an open task has
 	// at least one open todo.
 	TaskRailDisabled bool
-	// AgentTxStatus projects the optional execution boundary ("enabled",
-	// "disabled", "env override", or "fallback"). AgentTxLocked is true while
-	// an active transaction owns the workspace.
+	// AgentTxPolicy projects the stored task-selection policy ("disabled",
+	// "auto", or "enabled"). AgentTxStatus projects the effective runtime
+	// boundary ("enabled", "disabled", "auto", "env override", or "fallback").
+	// AgentTxLocked is true while an active transaction owns the workspace.
+	AgentTxPolicy string
 	AgentTxStatus string
 	AgentTxLocked bool
+	// AgentTxRun is the resolved per-run choice surfaced in the status/footer
+	// while a turn runs and after it settles. Empty means no per-run choice
+	// was advertised (disabled policy or an unsupported host).
+	AgentTxRun string
+	// AgentTxGuard is the pending uncommitted transaction warning shown before
+	// a new task boundary detaches the active transaction pointer.
+	AgentTxGuard *AgentTxGuardState
 	// AutoPruneEnabled and KeepRecentMax record the durable transcript
 	// cleanup preference. Pruning itself is owned by the host; these fields
 	// only make /settings render and edit the configured values.
@@ -1255,6 +1281,7 @@ func (s *State) Apply(event Event) {
 		s.ProviderWait = nil
 		s.footerEmitted = false
 		s.TurnStartedAt = e.At
+		s.AgentTxRun = ""
 		s.resetTelemetryStatus()
 		// A new execution phase clears the previous turn's ghost cache. The
 		// worker result is also sequence-checked, so a late reply cannot
@@ -1612,6 +1639,8 @@ func (s *State) Apply(event Event) {
 		tool.Truncated = e.Truncated
 		tool.Chart = e.Chart
 		tool.Browser = e.Browser
+		tool.TxPreview = e.TxPreview
+		tool.TxPreviewBulkExpanded = false
 		switch {
 		case e.Guarded:
 			tool.Status = ToolGuarded
@@ -1623,11 +1652,15 @@ func (s *State) Apply(event Event) {
 			tool.Status = ToolDone
 		}
 		if tool.revealsArtifact() {
-			// A diff or chart is the artifact of the call, not hidden detail.
-			// The renderer bounds the rows, so a large edit cannot flood the
-			// transcript. The same rule opens a batch that contains it, or the
-			// diff would be invisible behind a collapsed footer.
-			tool.Expanded = true
+			// A diff, chart, or transaction preview is the artifact of the
+			// call, not hidden detail. The renderer bounds the rows, so a
+			// large change cannot flood the transcript. The same rule opens a
+			// batch that contains it, or the artifact would be invisible
+			// behind a collapsed footer. A tx preview opens the batch without
+			// expanding the bash row's raw stdout body.
+			if tool.revealsBody() {
+				tool.Expanded = true
+			}
 			if tool.run != nil {
 				tool.run.isOpen = true
 			}
@@ -1666,13 +1699,19 @@ func (s *State) Apply(event Event) {
 				// for. This is a projection rule, never execution state.
 				if tool.run.isOpen {
 					for _, member := range tool.run.members {
-						member.Expanded = member.revealsArtifact()
+						member.Expanded = member.revealsBody()
+						if member.TxPreview != nil {
+							member.TxPreviewBulkExpanded = member.Expanded
+						}
 					}
 				}
 				s.bumpToolRun(tool.run)
 				return
 			}
 			tool.Expanded = !tool.Expanded
+			if tool.TxPreview != nil {
+				tool.TxPreviewBulkExpanded = tool.Expanded
+			}
 			s.bumpEntry(idx)
 		}
 
@@ -1689,6 +1728,9 @@ func (s *State) Apply(event Event) {
 				return
 			}
 			tool.Expanded = !tool.Expanded
+			if tool.TxPreview != nil {
+				tool.TxPreviewBulkExpanded = tool.Expanded
+			}
 			s.bumpToolRun(tool.run)
 		}
 
@@ -2141,6 +2183,9 @@ func (s *State) Apply(event Event) {
 	case SettingsOpened:
 		s.SettingsModal = &SettingsState{
 			Autonomy:       normalizeAutonomyLabel(s.Status.Autonomy),
+			AgentTxPolicy:  s.AgentTxPolicy,
+			AgentTxStatus:  s.AgentTxStatus,
+			AgentTxLocked:  s.AgentTxLocked,
 			SuggestionMode: config.NormalizeSuggestionMode(s.SuggestionMode),
 			AutoPrune:      s.AutoPruneEnabled,
 			KeepRecent:     normalizeKeepRecent(s.KeepRecentMax),
@@ -2163,12 +2208,41 @@ func (s *State) Apply(event Event) {
 		s.TaskRailDisabled = !e.Enabled
 
 	case AgentTxChanged:
+		policy := normalizeAgentTxPolicy(e.Policy)
+		if strings.TrimSpace(e.Policy) == "" {
+			policy = normalizeAgentTxPolicy(e.Status)
+		}
+		s.AgentTxPolicy = policy
 		s.AgentTxStatus = e.Status
 		s.AgentTxLocked = e.Locked
 		if s.SettingsModal != nil {
+			s.SettingsModal.AgentTxPolicy = policy
 			s.SettingsModal.AgentTxStatus = e.Status
 			s.SettingsModal.AgentTxLocked = e.Locked
 		}
+
+	case AgentTxRunSelected:
+		s.AgentTxRun = strings.TrimSpace(e.Status)
+
+	case AgentTxGuardOpened:
+		s.AgentTxGuard = &AgentTxGuardState{
+			TxID:         e.TxID,
+			ChangedFiles: e.ChangedFiles,
+			Cursor:       len(agentTxGuardChoices) - 1,
+		}
+
+	case AgentTxGuardMoved:
+		if s.AgentTxGuard != nil {
+			s.AgentTxGuard.Move(e.Delta)
+		}
+
+	case AgentTxGuardNoticed:
+		if s.AgentTxGuard != nil {
+			s.AgentTxGuard.Notice = e.Text
+		}
+
+	case AgentTxGuardClosed:
+		s.AgentTxGuard = nil
 
 	case SuggestionModeChanged:
 		s.SuggestionMode = config.NormalizeSuggestionMode(e.Mode)
@@ -4564,7 +4638,10 @@ type ToolFinished struct {
 	// Browser is the UI-only structured evidence a browser_live result
 	// carried. Nil for every other tool and for a result without Details.
 	Browser *BrowserEvidence
-	At      time.Time
+	// TxPreview is the structured shadow preview carried by an agent-tx bash
+	// outcome. Nil for every non-tx call.
+	TxPreview *agent.TxPreview
+	At        time.Time
 	// Seq identifies the turn. Zero accepts any turn for legacy callers.
 	Seq int
 }
@@ -5001,14 +5078,49 @@ type TaskRailToggled struct{ Enabled bool }
 
 func (TaskRailToggled) eventKind() string { return "task_rail_toggled" }
 
-// AgentTxChanged publishes the effective optional execution boundary after the
-// host applies a settings toggle or resolves the runtime status.
+// AgentTxChanged publishes the agent-tx task-selection policy and effective
+// execution boundary after the host applies a settings toggle or resolves the
+// runtime status.
 type AgentTxChanged struct {
+	Policy string
 	Status string
 	Locked bool
 }
 
 func (AgentTxChanged) eventKind() string { return "agent_tx_changed" }
+
+// AgentTxRunSelected publishes the resolved per-run choice for the status and
+// footer projection. An empty Status clears the marker.
+type AgentTxRunSelected struct {
+	Status string
+}
+
+func (AgentTxRunSelected) eventKind() string { return "agent_tx_run_selected" }
+
+// AgentTxGuardOpened raises the non-destructive warning for a pending
+// uncommitted transaction before a new task detaches the active pointer.
+type AgentTxGuardOpened struct {
+	TxID         string
+	ChangedFiles int
+}
+
+func (AgentTxGuardOpened) eventKind() string { return "agent_tx_guard_opened" }
+
+// AgentTxGuardMoved shifts the highlighted guard choice.
+type AgentTxGuardMoved struct{ Delta int }
+
+func (AgentTxGuardMoved) eventKind() string { return "agent_tx_guard_moved" }
+
+// AgentTxGuardNoticed records a failed guard action while leaving the warning
+// open so the user can choose a different resolution.
+type AgentTxGuardNoticed struct{ Text string }
+
+func (AgentTxGuardNoticed) eventKind() string { return "agent_tx_guard_noticed" }
+
+// AgentTxGuardClosed dismisses the pending-transaction warning.
+type AgentTxGuardClosed struct{}
+
+func (AgentTxGuardClosed) eventKind() string { return "agent_tx_guard_closed" }
 
 // CleanupSettingsChanged applies the durable session-retention preference.
 // The host owns persistence and the actual pruning pass.
@@ -5888,10 +6000,14 @@ func LookupCommand(name string) (CommandSpec, bool) {
 // opens the Command & Help Center instead, so the same registry is presented
 // as a navigable, filterable modal.
 func HelpText() string {
+	indent := strings.Repeat(" ", modalPadX)
 	var sb strings.Builder
-	sb.WriteString("Commands:\n")
-	for _, group := range []string{CommandGroupWorkspace, CommandGroupControl} {
-		sb.WriteString(group + "\n")
+	sb.WriteString(indent + "Commands:\n\n")
+	for i, group := range []string{CommandGroupWorkspace, CommandGroupControl} {
+		if i > 0 {
+			sb.WriteString("\n")
+		}
+		sb.WriteString(indent + group + "\n")
 		for _, spec := range Commands {
 			if spec.Hidden {
 				continue
@@ -5899,13 +6015,13 @@ func HelpText() string {
 			if groupOf(spec) != group {
 				continue
 			}
-			fmt.Fprintf(&sb, "  /%-22s %s\n", spec.Usage, spec.Description)
+			fmt.Fprintf(&sb, "%s  /%-22s %s\n", indent, spec.Usage, spec.Description)
 			for _, sub := range spec.Subcommands {
-				fmt.Fprintf(&sb, "    /%-20s %s\n", spec.Name+" "+sub.Usage, sub.Description)
+				fmt.Fprintf(&sb, "%s    /%-20s %s\n", indent, spec.Name+" "+sub.Usage, sub.Description)
 			}
 		}
 	}
-	sb.WriteString("\nAnything else is sent to the model.")
+	sb.WriteString("\n" + indent + "Anything else is sent to the model.")
 	return strings.TrimRight(sb.String(), "\n")
 }
 

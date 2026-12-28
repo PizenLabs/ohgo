@@ -402,10 +402,23 @@ type Program struct {
 	// onTaskRailChanged persists the task-rail preference. Nil means
 	// session-only, which is also the safe default for embedded hosts.
 	onTaskRailChanged func(enabled bool)
-	// onAgentTxChanged persists and applies the optional execution boundary.
+	// onAgentTxChanged persists and applies the legacy binary boundary.
 	// agentTxState projects the current effective status when /settings opens.
 	onAgentTxChanged func(enabled bool) (status string, locked bool, err error)
 	agentTxState     func() (status string, locked bool)
+	// onAgentTxPolicyChanged persists and applies the disabled/auto/enabled
+	// task-selection policy. agentTxPolicyState projects policy plus runtime
+	// status whenever /settings opens.
+	onAgentTxPolicyChanged func(policy string) (nextPolicy, status string, locked bool, err error)
+	agentTxPolicyState     func() (policy, status string, locked bool)
+	// onAgentTxRunStart evaluates the per-run auto policy once before the loop
+	// runs and returns the resolved choice label for the status/footer.
+	onAgentTxRunStart func(workspace.IntentContract, string) string
+	// agentTxGuard holds the pending uncommitted transaction warning seams.
+	agentTxGuard AgentTxGuardHooks
+	// pendingTxContinuation is the deferred turn or /new action resumed after
+	// the human resolves the pending-transaction warning.
+	pendingTxContinuation func() tea.Cmd
 	// onCleanupChanged persists the retention preferences; onCleanupRun
 	// executes the immediate manual pass. Both are host-owned seams.
 	onCleanupChanged func(autoPrune bool, keepRecent int)
@@ -1342,7 +1355,7 @@ const mouseScrollLines = 3
 // owning the keyboard. That is the state a reader is in, and the one where
 // scrolling is what the user means. Typing keeps the arrows for editing.
 func wheelScrolls(s State) bool {
-	if s.Picker != nil || s.Plane != nil || s.ConnectKey != nil || s.Pending != nil || s.QuitConfirm != nil || s.Transition != nil || s.Gym != nil || s.UpdateRestart != nil || s.PostUpdate != nil || s.SupportPanel != nil || s.Permissions != nil || s.Diff != nil || s.HelpModal != nil || s.SettingsModal != nil || s.StatusModal != nil || s.UsageModal != nil || s.InfoModal != nil || s.InformationModal != nil {
+	if s.Picker != nil || s.Plane != nil || s.ConnectKey != nil || s.Pending != nil || s.QuitConfirm != nil || s.Transition != nil || s.AgentTxGuard != nil || s.Gym != nil || s.UpdateRestart != nil || s.PostUpdate != nil || s.SupportPanel != nil || s.Permissions != nil || s.Diff != nil || s.HelpModal != nil || s.SettingsModal != nil || s.StatusModal != nil || s.UsageModal != nil || s.InfoModal != nil || s.InformationModal != nil {
 		return false
 	}
 	return s.Input == ""
@@ -1666,6 +1679,12 @@ func (p *Program) handleKeyCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return p, nil
 		}
 		return p, nil
+	}
+	// A pending uncommitted transaction owns the keyboard until the human
+	// chooses commit, abort, or detach; no turn or /new may reset the active
+	// pointer underneath the warning.
+	if p.state.AgentTxGuard != nil {
+		return p.handleAgentTxGuardKey(msg)
 	}
 	// A post-task learning question is a reflection surface, not a pending
 	// execution: Esc dismisses it, and no tool is waiting on its answer.
@@ -2810,10 +2829,26 @@ func (p *Program) createNewSessionWithTitle(name string) {
 	p.createNewSession(strings.Join(strings.Fields(name), " "))
 }
 
-// createNewSession creates and adopts exactly one session. An empty title
-// starts the local-title path; a non-empty title is persisted immediately so
-// the first prompt never overwrites an explicit name.
+// createNewSession creates and adopts exactly one session. A pending
+// uncommitted transaction is surfaced first so /new never silently detaches
+// staged work.
 func (p *Program) createNewSession(title string) {
+	if p.newSessionCreating {
+		return
+	}
+	if p.openAgentTxGuard() {
+		p.pendingTxContinuation = func() tea.Cmd {
+			p.createNewSessionNow(title)
+			return nil
+		}
+		return
+	}
+	p.createNewSessionNow(title)
+}
+
+// createNewSessionNow is the unguarded new-session transition used after the
+// pending transaction warning has been resolved.
+func (p *Program) createNewSessionNow(title string) {
 	if p.newSessionCreating {
 		return
 	}
@@ -2829,6 +2864,12 @@ func (p *Program) createNewSession(title string) {
 		p.state.Apply(Notice{Text: "new session: " + err.Error()})
 		return
 	}
+	// /new starts a new task boundary from the host workspace: the pending
+	// guard already protected staged work, so detach the pointer now.
+	if p.agentTxGuard.Reset != nil {
+		p.agentTxGuard.Reset()
+	}
+	p.state.Apply(AgentTxRunSelected{})
 	p.detachTaskForNewSession()
 	p.adoptSession(sess, opened)
 	if sess != nil {
@@ -5597,6 +5638,18 @@ func (p *Program) startTurnWithChoice(text string, choice workspace.Workspace) t
 }
 
 func (p *Program) startTurnWithPolicy(text string, choice workspace.Workspace, newTask bool) tea.Cmd {
+	if p.openAgentTxGuard() {
+		p.pendingTxContinuation = func() tea.Cmd {
+			return p.startTurnWithPolicyNow(text, choice, newTask)
+		}
+		return nil
+	}
+	return p.startTurnWithPolicyNow(text, choice, newTask)
+}
+
+// startTurnWithPolicyNow is the unguarded turn start used after the pending
+// transaction warning has been resolved.
+func (p *Program) startTurnWithPolicyNow(text string, choice workspace.Workspace, newTask bool) tea.Cmd {
 	p.clearAmbiguousPrompt()
 	p.resetTurnLock(choice)
 	seq := p.beginTurn()
@@ -7032,12 +7085,13 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 		}
 		switch progress.Stage() {
 		case agent.ProgressFinished:
-			text, truncated := TruncateForDisplay(progress.Result.Text, toolOutputLimit)
+			txPreview, displayText := extractTxPreview(progress.Result.Details, progress.Result.Text)
+			text, truncated := TruncateForDisplay(displayText, toolOutputLimit)
 			path, operation, diff := MutationMetadata(progress.Result.Details)
 			ok := p.publishOK(ToolFinished{
 				ID:        progress.CallID,
 				Text:      text,
-				Summary:   CompactResultSummary(progress.Result.Text, progress.Result.IsError),
+				Summary:   CompactResultSummary(displayText, progress.Result.IsError),
 				Diff:      diff,
 				Path:      path,
 				Operation: operation,
@@ -7045,6 +7099,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 				Truncated: truncated,
 				Chart:     chartInput(progress.Result.Details),
 				Browser:   BrowserEvidenceFrom(progress.ToolName, progress.Result.Details),
+				TxPreview: txPreview,
 				At:        time.Now(),
 				Seq:       seq,
 			})
@@ -7206,6 +7261,12 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 			p.publish(ContextUpdated{Used: turn.Assistant.Usage.Total, Window: p.windowTokens()})
 		}
 	})
+
+	agentTxStatus := ""
+	if p.onAgentTxRunStart != nil {
+		agentTxStatus = p.onAgentTxRunStart(intent, activeAuthority)
+		p.publish(AgentTxRunSelected{Status: agentTxStatus})
+	}
 
 	turns, err := p.loop.Run(ctx, request)
 	// The run published its edit checkpoint, if any. Clearing the journal
@@ -7474,9 +7535,10 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 				})
 			}
 			if !state.finished || !state.started {
-				text, truncated := TruncateForDisplay(outcome.Result.Text, toolOutputLimit)
+				txPreview, displayText := extractTxPreview(outcome.Result.Details, outcome.Result.Text)
+				text, truncated := TruncateForDisplay(displayText, toolOutputLimit)
 				path, operation, diff := MutationMetadata(outcome.Result.Details)
-				summary := CompactResultSummary(outcome.Result.Text, outcome.Result.IsError)
+				summary := CompactResultSummary(displayText, outcome.Result.IsError)
 				switch {
 				case outcome.Guarded():
 					summary = guardedToolSummary(outcome.Authorization.Authority)
@@ -7496,6 +7558,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 					Truncated: truncated,
 					Chart:     chartInput(outcome.Result.Details),
 					Browser:   BrowserEvidenceFrom(outcome.ToolName, outcome.Result.Details),
+					TxPreview: txPreview,
 					At:        time.Now(),
 					Seq:       seq,
 				})
@@ -7717,6 +7780,9 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	// derived from the runtime's own action, never from the model's closing
 	// sentence; a cancelled turn is closed by TurnCancelled in the same slot.
 	footer := turnFooterForOutcomeWithTask(action, reason, reviewNotice, loopErr, turns, activeAuthority, proof, taskID)
+	if footer != nil && strings.TrimSpace(agentTxStatus) != "" {
+		footer.AgentTx = agentTxStatus
+	}
 	if footer != nil && footer.Kind == FooterReview && p.loop != nil {
 		if hint := localNarrowHint(p.loop.Model()); hint != "" {
 			footer.Next = strings.TrimSpace(footer.Next + "\n" + hint)

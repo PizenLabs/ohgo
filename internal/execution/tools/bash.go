@@ -541,6 +541,7 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		txActiveID     string
 		txShadowRoot   string
 		txShadowNote   string
+		txPreview      *agent.TxPreview
 	)
 
 	if useTx {
@@ -664,7 +665,11 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			txShadowRoot = shadowRoot
 		}
 		if (txStatus == "active" || txStatus == "conflict") && !ctx.ReadOnly && len(txChanged) > 0 {
-			txShadowNote = txShadowSummary(t.Root, shadowRoot, txChanged)
+			txPreview = txShadowPreview(receipt.TxID, t.Root, shadowRoot, txChanged)
+			if txPreview != nil {
+				txShadowNote = txShadowSummary(txPreview)
+				txDetails["preview"] = txPreview
+			}
 		}
 		if receipt.TimedOut || txStatus == "timeout" {
 			r := timeoutResult(txWrapped())
@@ -1407,83 +1412,109 @@ func changePaths(changes []agenttx.FileChange) []string {
 	return out
 }
 
-// Bounds for the [tx-shadow] diffstat. A summary is telemetry, not a full
-// diff: it reads bounded host/shadow snapshots and names at most a few paths
-// per group so a large transaction cannot crowd out tool output.
+// Bounds for the [tx-shadow] diffstat and structured preview. A summary is
+// telemetry, not a full diff: it reads bounded host/shadow snapshots and keeps
+// each file's hunks within a small per-file budget so one bulk file cannot
+// truncate every later path.
 const (
 	txShadowStatMaxBytes = 1 << 20
 	txShadowMarkerLines  = 8
 	txShadowHunkLines    = 24
-	txShadowDiffMaxLines = 32
 	txShadowSummaryLimit = 4
+	// txShadowBulkLines is the changed-line count above which a file is
+	// treated as large bulk content rather than an ordinary reviewable diff.
+	txShadowBulkLines = 80
+	// txShadowGeneratedLines keeps generated changelog data compact while a
+	// human-facing CHANGELOG.md still expands like ordinary text.
+	txShadowGeneratedLines = 24
+	// txPreviewDiffComputeLines bounds the unified diff computation for the
+	// structured preview. Larger files remain a compact stat line.
+	txPreviewDiffComputeLines = 240
 )
 
 // txShadowFileStat is the bounded line delta for one staged path.
 type txShadowFileStat struct {
 	Path    string
+	Op      string
 	Added   int
 	Removed int
+	Bulk    bool
 	// Note names why counts are unavailable (binary or unreadable); empty for
 	// a computed text diff.
 	Note string
-	// Diff holds bounded unified hunks for compact marker/code edits. A bulk
-	// generated file keeps only its stat line so it cannot flood the result.
+	// Diff holds bounded unified hunks for reviewable text. A bulk generated
+	// file keeps only its stat line unless the change is small enough to
+	// disclose on demand.
 	Diff string
+}
+
+// txShadowPreview builds the structured preview of staged shadow files.
+func txShadowPreview(txID, hostRoot, shadowRoot string, changes []agenttx.FileChange) *agent.TxPreview {
+	if strings.TrimSpace(shadowRoot) == "" || len(changes) == 0 {
+		return nil
+	}
+	stats := txShadowFileStats(hostRoot, shadowRoot, changes)
+	if len(stats) == 0 {
+		return nil
+	}
+	preview := &agent.TxPreview{TxID: txID, Files: make([]agent.TxPreviewFile, 0, len(stats))}
+	for _, stat := range stats {
+		preview.Files = append(preview.Files, agent.TxPreviewFile{
+			Path:    stat.Path,
+			Op:      stat.Op,
+			Added:   stat.Added,
+			Removed: stat.Removed,
+			Note:    stat.Note,
+			Diff:    stat.Diff,
+			Bulk:    stat.Bulk,
+		})
+	}
+	return preview
 }
 
 // txShadowSummary renders a concise per-file diffstat for shell mutations
 // held in a transaction shadow. Small marker edits stay separate from bulk
-// insertions such as the generated changelog.json release entry.
-func txShadowSummary(hostRoot, shadowRoot string, changes []agenttx.FileChange) string {
-	if strings.TrimSpace(shadowRoot) == "" || len(changes) == 0 {
-		return ""
-	}
-	stats := txShadowFileStats(hostRoot, shadowRoot, changes)
-	if len(stats) == 0 {
+// files, and each reviewable file gets its own bounded hunks.
+func txShadowSummary(preview *agent.TxPreview) string {
+	if preview == nil || len(preview.Files) == 0 {
 		return ""
 	}
 	totalAdded, totalRemoved := 0, 0
 	var markers, bulk []string
-	for _, stat := range stats {
-		if stat.Note == "" {
-			totalAdded += stat.Added
-			totalRemoved += stat.Removed
+	for _, file := range preview.Files {
+		if file.Note == "" {
+			totalAdded += file.Added
+			totalRemoved += file.Removed
 		}
-		entry := stat.Path
-		if stat.Note != "" {
-			entry += " (" + stat.Note + ")"
+		entry := file.Path
+		if file.Note != "" {
+			entry += " (" + file.Note + ")"
 		} else {
-			entry += fmt.Sprintf(" +%d/-%d", stat.Added, stat.Removed)
+			entry += fmt.Sprintf(" +%d/-%d", file.Added, file.Removed)
 		}
-		if stat.Note == "" && stat.Added+stat.Removed <= txShadowMarkerLines {
-			markers = append(markers, entry)
-		} else {
+		if file.Bulk {
 			bulk = append(bulk, entry)
+		} else if file.Note == "" && file.Added+file.Removed <= txShadowMarkerLines {
+			markers = append(markers, entry)
 		}
 	}
 	lines := []string{fmt.Sprintf("[tx-shadow] %d file(s) staged: +%d/-%d",
-		len(stats), totalAdded, totalRemoved)}
+		len(preview.Files), totalAdded, totalRemoved)}
 	if len(markers) > 0 {
 		lines = append(lines, "[tx-shadow] markers: "+boundedShadowEntries(markers))
 	}
 	if len(bulk) > 0 {
 		lines = append(lines, "[tx-shadow] bulk: "+boundedShadowEntries(bulk))
 	}
-	remaining := txShadowDiffMaxLines
-	for _, stat := range stats {
-		if stat.Diff == "" {
+	for _, file := range preview.Files {
+		if file.Bulk || file.Diff == "" {
 			continue
 		}
-		if remaining <= 0 {
-			lines = append(lines, "[tx-shadow] diff truncated (line budget reached)")
-			break
+		diffLines := strings.Split(strings.TrimRight(file.Diff, "\n"), "\n")
+		if len(diffLines) > txShadowHunkLines {
+			diffLines = append(diffLines[:txShadowHunkLines], "... (truncated)")
 		}
-		diffLines := strings.Split(strings.TrimRight(stat.Diff, "\n"), "\n")
-		if len(diffLines) > remaining {
-			diffLines = append(diffLines[:remaining], "... (truncated)")
-		}
-		remaining -= len(diffLines)
-		lines = append(lines, "[tx-shadow] diff "+stat.Path+":")
+		lines = append(lines, "[tx-shadow] diff "+file.Path+":")
 		for _, line := range diffLines {
 			lines = append(lines, "[tx-shadow]   "+line)
 		}
@@ -1508,7 +1539,7 @@ func txShadowFileStats(hostRoot, shadowRoot string, changes []agenttx.FileChange
 	stats := make([]txShadowFileStat, 0, len(paths))
 	for _, rel := range paths {
 		change := byPath[rel]
-		stat := txShadowFileStat{Path: rel}
+		stat := txShadowFileStat{Path: rel, Op: txShadowNormalizeOp(change.Op)}
 		before, beforeOK := txShadowStatText(hostRoot, rel)
 		after, afterOK := txShadowStatText(shadowRoot, rel)
 		switch strings.ToLower(strings.TrimSpace(change.Op)) {
@@ -1535,18 +1566,49 @@ func txShadowFileStats(hostRoot, shadowRoot string, changes []agenttx.FileChange
 				stat.Removed += run.Count
 			}
 		}
-		// Small marker edits and ordinary code changes get unified hunks.
-		// A large generated changelog insertion stays a stat line only: its
-		// diff is hundreds of repetitive insertions the user cannot audit in
-		// a tool result.
-		generatedChangelog := strings.HasSuffix(strings.ToLower(rel), "changelog.json")
-		if stat.Added+stat.Removed <= txShadowHunkLines ||
-			(!generatedChangelog && stat.Added+stat.Removed <= txShadowDiffMaxLines) {
+		stat.Bulk = txShadowBulk(rel, stat.Added+stat.Removed)
+		if stat.Added+stat.Removed <= txPreviewDiffComputeLines {
 			stat.Diff = diff.Unified(before, after, diff.DefaultContextLines)
 		}
 		stats = append(stats, stat)
 	}
 	return stats
+}
+
+// txShadowNormalizeOp canonicalizes the receipt operation for rendering.
+func txShadowNormalizeOp(op string) string {
+	switch strings.ToLower(strings.TrimSpace(op)) {
+	case "add", "create":
+		return "add"
+	case "delete", "remove":
+		return "delete"
+	default:
+		return "modify"
+	}
+}
+
+// txShadowBulk classifies lockfiles and large generated files whose full diff
+// should stay compact by default.
+func txShadowBulk(path string, changed int) bool {
+	base := strings.ToLower(path)
+	if i := strings.LastIndexAny(base, `/\\`); i >= 0 {
+		base = base[i+1:]
+	}
+	switch base {
+	case "cargo.lock", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock",
+		"pnpm-lock.yaml", "go.sum", "poetry.lock", "uv.lock", "pipfile.lock",
+		"composer.lock", "gemfile.lock", "podfile.lock", "package.resolved",
+		"flake.lock", "mix.lock", "pubspec.lock", "bun.lockb", "gradle.lockfile",
+		"packages.lock.json", "paket.lock":
+		return true
+	}
+	if strings.HasSuffix(base, ".lock") || strings.HasSuffix(base, ".lockb") {
+		return true
+	}
+	if base == "changelog.json" && changed > txShadowGeneratedLines {
+		return true
+	}
+	return changed > txShadowBulkLines
 }
 
 // txShadowStatText reads one bounded file from a workspace or shadow root.

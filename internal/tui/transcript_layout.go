@@ -14,6 +14,7 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"strings"
 	"time"
@@ -388,6 +389,19 @@ func fixtureRevision(entry Entry) uint64 {
 		}
 		if entry.Tool.Expanded {
 			_, _ = h.Write([]byte{1})
+		}
+		if entry.Tool.TxPreviewBulkExpanded {
+			_, _ = h.Write([]byte{5})
+		}
+		if entry.Tool.TxPreview != nil {
+			_, _ = h.Write([]byte(entry.Tool.TxPreview.TxID))
+			for _, file := range entry.Tool.TxPreview.Files {
+				_, _ = h.Write([]byte(file.Path))
+				_, _ = h.Write([]byte(file.Op))
+				_, _ = h.Write([]byte(file.Note))
+				_, _ = h.Write([]byte(file.Diff))
+				_, _ = fmt.Fprintf(h, "%d/%d/%t", file.Added, file.Removed, file.Bulk)
+			}
 		}
 	}
 	if entry.Shell != nil {

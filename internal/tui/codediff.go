@@ -308,13 +308,32 @@ func renderExpandedCodeDiff(sb *strings.Builder, tool *ToolEntry, pal *Palette, 
 	if indent == "" {
 		indent = "    "
 	}
+	sb.WriteString(renderCodeDiffHeader(path, view.add, view.del, tool.Operation, width, indent, pal) + "\n")
+	renderCodeDiffRows(sb, view, path, pal, layout, indent, maxToolLines(layout))
+	return true
+}
+
+// renderCodeDiffRows draws one parsed diff body at the caller's indent. The
+// edit tool and the agent-tx preview share this projection so hunks, line
+// numbers, syntax tinting, and truncation are identical in both surfaces.
+func renderCodeDiffRows(sb *strings.Builder, view codeDiffView, path string, pal *Palette, layout Layout, indent string, limit int) {
+	if sb == nil || len(view.lines) == 0 {
+		return
+	}
+	width := textWidth(layout)
+	if width <= 0 {
+		width = 80
+	}
+	if indent == "" {
+		indent = "    "
+	}
 	inner := width - CellWidth(indent)
 	if inner < 8 {
 		inner = 8
 	}
-
-	sb.WriteString(renderCodeDiffHeader(path, view.add, view.del, tool.Operation, width, indent, pal) + "\n")
-
+	if limit <= 0 {
+		limit = maxToolLines(layout)
+	}
 	gutter := 2
 	for _, line := range view.lines {
 		if line.number > 0 {
@@ -323,7 +342,6 @@ func renderExpandedCodeDiff(sb *strings.Builder, tool *ToolEntry, pal *Palette, 
 			}
 		}
 	}
-	limit := maxToolLines(layout)
 	shown := 0
 	for _, line := range view.lines {
 		if shown >= limit {
@@ -340,21 +358,29 @@ func renderExpandedCodeDiff(sb *strings.Builder, tool *ToolEntry, pal *Palette, 
 		}
 		shown++
 	}
-	return true
 }
 
 // renderCodeDiffHeader draws the compact identity row: operation, truncated
 // path, change metrics, and the exact key that collapses the block.
 func renderCodeDiffHeader(path string, add, del int, operation string, width int, indent string, pal *Palette) string {
+	return renderCodeDiffHeaderWithHint(path, add, del, operation, width, indent, pal, "ctrl+o to collapse")
+}
+
+// renderCodeDiffHeaderWithHint is the shared identity row. An empty hint
+// leaves the collapse affordance off, which the agent-tx preview needs because
+// its child block is not an independent edit block.
+func renderCodeDiffHeaderWithHint(path string, add, del int, operation string, width int, indent string, pal *Palette, hint string) string {
 	label := diffOperationLabel(operation)
 	metrics := fmt.Sprintf("[+%d, -%d]", add, del)
-	hint := "ctrl+o to collapse"
 	prefix := indent + "⏺ " + label + " ("
 	close := ")"
 	suffix := "  " + metrics
-	trailer := "  ·  " + hint
+	trailer := ""
+	if hint != "" {
+		trailer = "  ·  " + hint
+	}
 	budget := width - CellWidth(prefix) - CellWidth(close) - CellWidth(suffix) - CellWidth(trailer)
-	if budget < 8 {
+	if hint != "" && budget < 8 {
 		hint = "^o collapse"
 		trailer = "  ·  " + hint
 		budget = width - CellWidth(prefix) - CellWidth(close) - CellWidth(suffix) - CellWidth(trailer)

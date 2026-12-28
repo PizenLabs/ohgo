@@ -36,8 +36,16 @@ const (
 	// border. Below it the card grows to this floor rather than rendering a
 	// degenerate box.
 	statusMinContent = 24
+	// modalPadX is the uniform horizontal inset inside every modal frame, so
+	// headers, dividers, rows, and footers share one left/right margin.
+	modalPadX = 2
+	// modalGutter reserves the active-row marker column. Both the marker and
+	// its blank replacement occupy two cells, so labels stay aligned.
+	modalGutter = 2
+	// modalActiveMarker is the focused-row glyph in the reserved gutter.
+	modalActiveMarker = "▸ "
 	// statusFieldIndent is the left axis every field row starts on.
-	statusFieldIndent = 2
+	statusFieldIndent = modalPadX
 	// statusModalTitle is the border-embedded title, matching the plane's
 	// "MODEL CONTROL · …" treatment.
 	statusModalTitle = "SYSTEM STATUS"
@@ -128,6 +136,51 @@ func statusCardWidth(termWidth int) int {
 // detailFieldLabelWidth is the label column shared by the field rows and the
 // model detail grid.
 const detailFieldLabelWidth = 8
+
+// modalBodyWidth is the content column inside the uniform horizontal padding.
+// Every modal body line stays within it so content never touches the border.
+func modalBodyWidth(interior int) int {
+	return maxInt(interior-modalPadX*2, 1)
+}
+
+// modalBinding is one key/meaning pair in a structured footer bar.
+type modalBinding struct {
+	key   string
+	label string
+}
+
+// modalBindingsText renders key/meaning pairs with bold keys and muted
+// explanations, matching the shared modal footer contract.
+func modalBindingsText(pal *Palette, bindings []modalBinding) string {
+	var b strings.Builder
+	for i, binding := range bindings {
+		if i > 0 {
+			b.WriteString(pal.Muted.Render(" · "))
+		}
+		b.WriteString(pal.Bold.Render(binding.key))
+		b.WriteString(pal.Muted.Render(" " + binding.label))
+	}
+	return b.String()
+}
+
+// modalBindingsWidth measures the plain footer text for a binding list.
+func modalBindingsWidth(bindings []modalBinding) int {
+	width := 0
+	for i, binding := range bindings {
+		if i > 0 {
+			width += 3
+		}
+		width += CellWidth(binding.key) + 1 + CellWidth(binding.label)
+	}
+	return width
+}
+
+// modalFooterBar renders a footer within the shared inner padding. The right
+// padding is preserved so the footer key line never touches the border.
+func modalFooterBar(pal *Palette, interior int, bindings ...modalBinding) string {
+	line := strings.Repeat(" ", modalPadX) + modalBindingsText(pal, bindings)
+	return TruncateToWidth(line, maxInt(interior-modalPadX, 1))
+}
 
 // modalValueCol is the cell a value column opens at for a padded label of the
 // given text width: the field indent, the label itself, and the " · "
@@ -220,10 +273,16 @@ func statusModalContent(view StatusView, pal *Palette, interior int) []string {
 			field("Autonomy", statusAutonomyLine(view)),
 		),
 	)
+	return modalJoinSections(pal, interior, blocks)
+}
+
+// modalJoinSections separates blocks with a uniformly spaced, inset rule so
+// every modal keeps the same vertical rhythm between sections.
+func modalJoinSections(pal *Palette, interior int, blocks [][]string) []string {
 	var rows []string
 	for i, block := range blocks {
 		if i > 0 {
-			rows = append(rows, statusRule(pal, interior))
+			rows = append(rows, "", statusRule(pal, interior), "")
 		}
 		rows = append(rows, block...)
 	}
@@ -239,30 +298,32 @@ func statusBlock(header string, pal *Palette, interior int, fields ...[]string) 
 	return rows
 }
 
-// statusSectionHeader renders one category label in the cyan modal accent,
-// flush with the interior's left edge like the plane's pane headings.
+// statusSectionHeader renders one category label in the cyan modal accent at
+// the shared inner padding, so it shares the left inset of every row below.
 func statusSectionHeader(title string, interior int) string {
-	return WorkspaceBadge("37", TruncateToWidth(title, interior))
+	return strings.Repeat(" ", modalPadX) +
+		WorkspaceBadge("37", TruncateToWidth(title, modalBodyWidth(interior)))
 }
 
-// statusRule is the full-width rule that separates two sections.
+// statusRule is the inset rule that separates two sections without touching
+// the frame border.
 func statusRule(pal *Palette, interior int) string {
-	return pal.Muted.Render(TruncateToWidth(strings.Repeat("─", maxInt(interior, 1)), interior))
+	return strings.Repeat(" ", modalPadX) +
+		pal.Muted.Render(TruncateToWidth(strings.Repeat("─", modalBodyWidth(interior)), modalBodyWidth(interior)))
 }
 
 // statusFooterRule is the inset rule above the footer bar, matching the
-// plane's divider that sets the key line apart from the body.
+// section dividers so no rule touches the border.
 func statusFooterRule(pal *Palette, interior int) string {
-	return pal.Muted.Render(TruncateToWidth(" "+strings.Repeat("─", maxInt(interior-2, 1))+" ", interior))
+	return strings.Repeat(" ", modalPadX) +
+		pal.Muted.Render(strings.Repeat("─", modalBodyWidth(interior))) +
+		strings.Repeat(" ", modalPadX)
 }
 
 // statusFooterBar is the structured key line: the dismiss keys in bold, their
-// meaning muted, padded to span the interior width.
+// meaning muted, padded inside the shared margin.
 func statusFooterBar(pal *Palette, interior int) string {
-	line := strings.Repeat(" ", statusFieldIndent) +
-		pal.Bold.Render("Esc") + pal.Muted.Render(" / ") + pal.Bold.Render("q") +
-		pal.Muted.Render("  close modal")
-	return TruncateToWidth(line, interior)
+	return modalFooterBar(pal, interior, modalBinding{key: "Esc / q", label: "close modal"})
 }
 
 // statusField renders one label/value row, wrapping the value onto the value
@@ -283,8 +344,15 @@ func statusFieldCapped(label, value string, pal *Palette, interior, maxRows int)
 // across every section; the /status card uses the detail-grid width and the
 // usage inspector a wider column for its longer metric names.
 func modalField(label, value string, pal *Palette, interior, maxRows, labelWidth int) []string {
+	return modalFieldStyled(label, value, pal.Choice, pal, interior, maxRows, labelWidth)
+}
+
+// modalFieldStyled is modalField with an explicit value style, so semantic
+// values (a configured status, a warning) keep their hierarchy while sharing
+// the same label column and wrapping bounds.
+func modalFieldStyled(label, value string, valueStyle lipgloss.Style, pal *Palette, interior, maxRows, labelWidth int) []string {
 	col := modalValueCol(labelWidth)
-	valueW := interior - col
+	valueW := interior - modalPadX - col
 	if valueW < 4 {
 		valueW = 4
 	}
@@ -299,9 +367,9 @@ func modalField(label, value string, pal *Palette, interior, maxRows, labelWidth
 	for i, part := range parts {
 		prefix := strings.Repeat(" ", col)
 		if i == 0 {
-			prefix = strings.Repeat(" ", statusFieldIndent) + pal.Muted.Render(padModalLabel(label, labelWidth))
+			prefix = strings.Repeat(" ", modalPadX) + pal.Secondary.Render(padModalLabel(label, labelWidth))
 		}
-		out = append(out, prefix+pal.Choice.Render(part))
+		out = append(out, prefix+valueStyle.Render(part))
 	}
 	return out
 }

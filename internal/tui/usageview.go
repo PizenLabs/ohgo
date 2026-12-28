@@ -164,59 +164,141 @@ func usageModalContent(view UsageView, pal *Palette, interior int) []string {
 		statusBlock("USAGE INSPECTOR", pal, interior, usage...),
 		statusBlock("PROVIDER STATUS", pal, interior, providers),
 	}
-	var rows []string
-	for i, block := range blocks {
-		if i > 0 {
-			rows = append(rows, statusRule(pal, interior))
-		}
-		rows = append(rows, block...)
-	}
-	return rows
+	return modalJoinSections(pal, interior, blocks)
 }
 
-// usageProviderLines renders the provider roster with a status marker per
-// provider: a check for a resolved credential, a cross otherwise. The active
-// provider is named so the roster doubles as orientation, not just a list.
+// usageProviderLines renders the provider roster grouped by operational
+// state: the active provider first, configured inactive providers next, and
+// missing-key entries last. Missing-key entries compact into columns when the
+// width allows, so a long list of unconfigured providers does not inflate the
+// card's height.
 func usageProviderLines(view UsageView, pal *Palette, interior int) []string {
 	if len(view.Providers) == 0 {
-		return []string{strings.Repeat(" ", statusFieldIndent) + pal.Muted.Render("no providers known")}
+		return []string{strings.Repeat(" ", modalPadX) +
+			pal.Muted.Render(TruncateToWidth("no providers known", modalBodyWidth(interior)))}
+	}
+	activeID := strings.TrimSpace(view.Provider)
+	var active, configured, missing []ProviderRow
+	for _, provider := range view.Providers {
+		switch {
+		case !provider.Configured:
+			missing = append(missing, provider)
+		case activeID != "" && usageProviderID(provider) == activeID:
+			active = append(active, provider)
+		default:
+			configured = append(configured, provider)
+		}
 	}
 	rows := make([]string, 0, len(view.Providers))
-	for _, provider := range view.Providers {
-		rows = append(rows, usageProviderRow(provider, provider.ID == view.Provider, pal, interior))
+	for _, provider := range active {
+		rows = append(rows, usageProviderRow(provider, true, pal, interior))
 	}
+	for _, provider := range configured {
+		rows = append(rows, usageProviderRow(provider, false, pal, interior))
+	}
+	rows = append(rows, usageMissingProviderRows(missing, pal, interior)...)
 	return rows
 }
 
-// usageProviderRow renders one provider line: the credential marker, the
-// provider id, and the plain-language status. The marker carries the state in
-// text as well as colour, so a monochrome terminal loses nothing.
+// usageProviderID resolves the display key for a provider row without
+// inventing one when both fields are empty.
+func usageProviderID(provider ProviderRow) string {
+	if id := strings.TrimSpace(provider.ID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(provider.Name)
+}
+
+// usageProviderRow renders one configured provider line: the credential
+// marker, the provider id, and the plain-language status. Active providers use
+// the green success accent; configured inactive providers use cyan; the row
+// keeps the state in text as well as colour.
 func usageProviderRow(provider ProviderRow, active bool, pal *Palette, interior int) string {
-	marker := "[×]"
-	markerStyle := pal.ToolError
-	status := "missing API key"
-	if provider.Configured {
-		marker = "[✓]"
+	id := usageProviderID(provider)
+	if id == "" {
+		id = "unknown"
+	}
+	bodyWidth := modalBodyWidth(interior)
+	marker := "[✓]"
+	markerStyle := pal.Cyan
+	idStyle := pal.Choice
+	status := "configured (inactive)"
+	statusStyle := pal.Muted
+	if active {
 		markerStyle = pal.ToolDone
-		status = "configured (inactive)"
-		if active {
-			status = "configured (active)"
+		idStyle = pal.Choice.Bold(true)
+		status = "configured (active)"
+		statusStyle = pal.ToolDone
+	}
+	fixed := CellWidth(marker) + 1 + CellWidth(" — "+status)
+	id = TruncateToWidth(id, maxInt(bodyWidth-fixed, 1))
+	line := markerStyle.Render(marker) + " " + idStyle.Render(id) +
+		statusStyle.Render(" — "+status)
+	return strings.Repeat(" ", modalPadX) + line
+}
+
+// usageMissingProviderEntry renders one missing-key provider compactly. The
+// muted marker and text keep missing entries visible without competing with
+// the active/configured rows above them.
+func usageMissingProviderEntry(provider ProviderRow, pal *Palette, width int) string {
+	id := usageProviderID(provider)
+	if id == "" {
+		id = "unknown"
+	}
+	suffix := " — missing API key"
+	fixed := CellWidth("[×]") + 1 + CellWidth(suffix)
+	id = TruncateToWidth(id, maxInt(width-fixed, 1))
+	return pal.Muted.Render("[×]") + " " + pal.Muted.Render(id) + pal.Muted.Render(suffix)
+}
+
+// usageMissingProviderRows lays missing-key providers out in columns when the
+// card is wide enough; otherwise it renders one per row.
+func usageMissingProviderRows(missing []ProviderRow, pal *Palette, interior int) []string {
+	if len(missing) == 0 {
+		return nil
+	}
+	bodyWidth := modalBodyWidth(interior)
+	const gap = 3
+	maxEntry := 0
+	for _, provider := range missing {
+		id := usageProviderID(provider)
+		if id == "" {
+			id = "unknown"
+		}
+		width := CellWidth("[×]") + 1 + CellWidth(id) + CellWidth(" — missing API key")
+		if width > maxEntry {
+			maxEntry = width
 		}
 	}
-	id := strings.TrimSpace(provider.ID)
-	if id == "" {
-		id = strings.TrimSpace(provider.Name)
+	columns := maxInt((bodyWidth+gap)/(maxEntry+gap), 1)
+	if columns > len(missing) {
+		columns = len(missing)
 	}
-	line := strings.Repeat(" ", statusFieldIndent) + markerStyle.Render(marker) +
-		" " + pal.Choice.Render(id) + pal.Muted.Render(" — "+status)
-	return TruncateToWidth(line, interior)
+	rows := make([]string, 0, (len(missing)+columns-1)/columns)
+	if columns == 1 {
+		for _, provider := range missing {
+			rows = append(rows, strings.Repeat(" ", modalPadX)+
+				usageMissingProviderEntry(provider, pal, bodyWidth))
+		}
+		return rows
+	}
+	for i := 0; i < len(missing); i += columns {
+		end := min(i+columns, len(missing))
+		parts := make([]string, 0, end-i)
+		for _, provider := range missing[i:end] {
+			parts = append(parts, usageMissingProviderEntry(provider, pal, bodyWidth))
+		}
+		rows = append(rows, strings.Repeat(" ", modalPadX)+
+			strings.Join(parts, strings.Repeat(" ", gap)))
+	}
+	return rows
 }
 
 // usageHintLine renders the provider block's footnote in the muted metadata
-// style, flush with the field indent.
+// style inside the shared horizontal padding.
 func usageHintLine(pal *Palette, interior int) string {
-	line := strings.Repeat(" ", statusFieldIndent) + pal.Muted.Render(usageHint)
-	return TruncateToWidth(line, interior)
+	return strings.Repeat(" ", modalPadX) +
+		pal.Muted.Render(TruncateToWidth(usageHint, modalBodyWidth(interior)))
 }
 
 // usageCacheCause renders the shortest honest explanation of a verdict.

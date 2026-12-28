@@ -38,6 +38,18 @@ const (
 	// settingsSectionCleanup groups transcript retention preferences.
 	settingsSectionCleanup = "CLEANUP"
 
+	// settingsPadX and settingsGutter alias the shared modal contract so the
+	// preferences surface cannot drift from the other modals.
+	settingsPadX = modalPadX
+
+	settingsGutter = modalGutter
+
+	settingsActiveMarker = modalActiveMarker
+
+	// settingsMinGap keeps at least two cells between a row label and its
+	// right-aligned value badge.
+	settingsMinGap = 2
+
 	// settingsTaskRailLabel and its descriptions name the trigger and the
 	// fallback so the toggle never needs a second explanatory row.
 	settingsTaskRailLabel = "Task rail"
@@ -57,13 +69,16 @@ const (
 	// a control panel, not a document.
 	settingsAutonomyLabel    = "Mode"
 	settingsAutonomyManual   = "Every approval asks; /permissions owns authority."
-	settingsAutonomyAdaptive = "Eligible local checks and bounded writes run unprompted; authority unchanged."
-	// Agent-TX is one optional execution-boundary row. Its value is one of
-	// enabled, disabled, env override, or fallback; the note names why.
+	settingsAutonomyAdaptive = "Checks and bounded writes run unprompted; authority unchanged."
+	// Agent-TX is one optional execution-boundary row. Its value is the
+	// task-selection policy (disabled, auto, or enabled); the note names the
+	// per-run rule or why the runtime fell back.
 	settingsAgentTxLabel    = "Agent-TX"
-	settingsAgentTxNote     = "Shell edits via agent-tx; writes agentTx.enabled."
+	settingsAgentTxNote     = "Shell edits via agent-tx; writes agentTx.selection."
+	settingsAgentTxAutoNote = "Auto: shadow only for multi-file or scripted edits."
+	settingsAgentTxFallback = "tx is unavailable; using native shell."
 	settingsExperienceLabel = "Lessons"
-	settingsExperienceNote  = "Validated lessons apply automatically; raw observations stay internal."
+	settingsExperienceNote  = "Validated lessons; raw notes hidden."
 
 	// Cleanup rows and their values. Labels are words, never bare glyphs.
 	settingsAutoPruneLabel   = "Auto-Prune Sessions"
@@ -102,10 +117,12 @@ type SettingsState struct {
 	// an in-place toggle. It is a projection of the gate's policy, never a
 	// second copy the settings screen may write on its own.
 	Autonomy string
-	// AgentTxStatus is the effective optional execution boundary:
-	// "enabled", "disabled", "env override", or "fallback". AgentTxLocked
-	// means an active transaction owns the workspace so the toggle is refused
-	// until it is committed or aborted.
+	// AgentTxPolicy is the stored task-selection policy: "disabled", "auto",
+	// or "enabled". AgentTxStatus is the effective runtime boundary:
+	// "enabled", "disabled", "auto", "env override", or "fallback".
+	// AgentTxLocked means an active transaction owns the workspace so the
+	// toggle is refused until it is committed or aborted.
+	AgentTxPolicy string
 	AgentTxStatus string
 	AgentTxLocked bool
 	// SuggestionMode is the projected adaptive-suggestion policy. The host
@@ -174,7 +191,7 @@ func RenderSettingsModal(view SettingsState, taskRailEnabled bool, pal *Palette,
 // than being embedded here.
 func settingsContent(view SettingsState, taskRailEnabled bool, pal *Palette, interior int) []string {
 	mode := normalizeAutonomyLabel(view.Autonomy)
-	rows := []string{statusSectionHeader(settingsSectionInterface, interior)}
+	rows := []string{settingsSectionHeader(settingsSectionInterface, interior)}
 	rows = append(rows, settingsToggleRow(view.Cursor == settingsRowTaskRail, settingsTaskRailLabel, taskRailEnabled, pal, interior))
 	description := settingsTaskRailOn
 	if !taskRailEnabled {
@@ -182,50 +199,71 @@ func settingsContent(view SettingsState, taskRailEnabled bool, pal *Palette, int
 	}
 	rows = append(rows, settingsDescription(description, pal, interior)...)
 	suggestionMode := config.NormalizeSuggestionMode(view.SuggestionMode)
+	suggestionStyle := pal.Muted
+	switch suggestionMode {
+	case config.SuggestionAuto:
+		suggestionStyle = pal.Cyan
+	case config.SuggestionAlways:
+		suggestionStyle = pal.ToolDone
+	}
 	rows = append(rows, settingsValueRow(view.Cursor == settingsRowSuggestion, settingsSuggestionLabel,
-		suggestionMode, pal.Choice, pal, interior))
+		suggestionMode, suggestionStyle, pal, interior))
 	rows = append(rows, settingsDescription(settingsSuggestionNote(suggestionMode), pal, interior)...)
 
 	rows = append(rows, "")
-	rows = append(rows, statusSectionHeader(settingsSectionAutonomy, interior))
+	rows = append(rows, settingsSectionHeader(settingsSectionAutonomy, interior))
+	modeStyle := pal.Choice
+	if mode == "adaptive" {
+		modeStyle = pal.Cyan
+	}
 	rows = append(rows, settingsValueRow(view.Cursor == settingsRowAutonomy, settingsAutonomyLabel,
-		mode, pal.Choice, pal, interior))
+		mode, modeStyle, pal, interior))
 	autonomyNote := settingsAutonomyManual
 	if mode == "adaptive" {
 		autonomyNote = settingsAutonomyAdaptive
 	}
 	rows = append(rows, settingsDescription(autonomyNote, pal, interior)...)
+	agentTxPolicy := normalizeAgentTxPolicy(view.AgentTxPolicy)
+	if strings.TrimSpace(view.AgentTxPolicy) == "" {
+		agentTxPolicy = normalizeAgentTxPolicy(view.AgentTxStatus)
+	}
 	agentTxStatus := normalizeAgentTxStatus(view.AgentTxStatus)
 	agentTxStyle := pal.Muted
-	switch agentTxStatus {
-	case agentTxStatusEnabled:
+	switch agentTxPolicy {
+	case agentTxPolicyEnabled:
 		agentTxStyle = pal.ToolDone
-	case agentTxStatusEnvOverride, agentTxStatusFallback:
+	case agentTxPolicyAuto:
+		agentTxStyle = pal.Cyan
+	}
+	if agentTxStatus == agentTxStatusFallback || agentTxStatus == agentTxStatusEnvOverride {
 		agentTxStyle = pal.Warning
 	}
 	rows = append(rows, settingsValueRow(view.Cursor == settingsRowAgentTx, settingsAgentTxLabel,
-		agentTxStatus, agentTxStyle, pal, interior))
-	if agentTxStatus != agentTxStatusDisabled || view.AgentTxLocked {
+		agentTxPolicy, agentTxStyle, pal, interior))
+	if agentTxPolicy != agentTxPolicyDisabled || agentTxStatus == agentTxStatusFallback ||
+		agentTxStatus == agentTxStatusEnvOverride || view.AgentTxLocked {
 		rows = append(rows, settingsDescription(settingsAgentTxStatusNote(view), pal, interior)...)
 	}
 
 	rows = append(rows, "")
-	rows = append(rows, statusSectionHeader(settingsSectionExperience, interior))
+	rows = append(rows, settingsSectionHeader(settingsSectionExperience, interior))
 	experienceValue := fmt.Sprintf("%d useful · %d review", view.ExperienceUseful, view.ExperienceReview)
 	rows = append(rows, settingsValueRow(view.Cursor == settingsRowExperience, settingsExperienceLabel,
-		experienceValue, pal.ToolDone, pal, interior))
+		experienceValue, pal.Choice, pal, interior))
 	rows = append(rows, settingsDescription(settingsExperienceNote, pal, interior)...)
 
-	rows = append(rows, statusSectionHeader(settingsSectionCleanup, interior))
+	rows = append(rows, "")
+	rows = append(rows, settingsSectionHeader(settingsSectionCleanup, interior))
 	rows = append(rows, settingsToggleRow(view.Cursor == settingsRowAutoPrune, settingsAutoPruneLabel, view.AutoPrune, pal, interior))
 	rows = append(rows, settingsValueRow(view.Cursor == settingsRowKeepRecent, settingsKeepRecentLabel,
-		fmt.Sprintf("%d", normalizeKeepRecent(view.KeepRecent)), pal.ToolDone, pal, interior))
+		fmt.Sprintf("%d", normalizeKeepRecent(view.KeepRecent)), pal.Choice, pal, interior))
 	rows = append(rows, settingsValueRow(view.Cursor == settingsRowManualClean, settingsManualCleanLabel,
-		settingsManualCleanValue, pal.Choice, pal, interior))
+		settingsManualCleanValue, pal.Muted, pal, interior))
 	rows = append(rows, settingsDescription(settingsCleanupNote, pal, interior)...)
 	if view.Notice != "" {
-		rows = append(rows, strings.Repeat(" ", statusFieldIndent)+
-			pal.ToolRun.Render(TruncateToWidth(sanitizeInline(view.Notice), maxInt(interior-statusFieldIndent, 1))))
+		indent := settingsPadX + settingsGutter
+		rows = append(rows, strings.Repeat(" ", indent)+
+			pal.ToolRun.Render(TruncateToWidth(sanitizeInline(view.Notice), settingsNoteWidth(interior))))
 	}
 	return rows
 }
@@ -242,14 +280,33 @@ func settingsSuggestionNote(mode string) string {
 	}
 }
 
-// Agent-tx status vocabulary. The values are the words the settings screen
-// renders; the host resolves them from settings plus the optional capability.
+// Agent-tx policy and status vocabulary. The policy values are the words the
+// settings row cycles; the status adds the effective runtime causes.
 const (
+	agentTxPolicyDisabled = "disabled"
+	agentTxPolicyAuto     = "auto"
+	agentTxPolicyEnabled  = "enabled"
+
 	agentTxStatusEnabled     = "enabled"
 	agentTxStatusDisabled    = "disabled"
+	agentTxStatusAuto        = "auto"
 	agentTxStatusEnvOverride = "env override"
 	agentTxStatusFallback    = "fallback"
 )
+
+// normalizeAgentTxPolicy clamps an unknown or empty policy to disabled so the
+// settings row never renders an invented state. A legacy fallback status maps
+// to the enabled policy that requested the boundary.
+func normalizeAgentTxPolicy(policy string) string {
+	switch strings.ToLower(strings.TrimSpace(policy)) {
+	case agentTxPolicyAuto:
+		return agentTxPolicyAuto
+	case agentTxPolicyEnabled, agentTxStatusFallback:
+		return agentTxPolicyEnabled
+	default:
+		return agentTxPolicyDisabled
+	}
+}
 
 // normalizeAgentTxStatus clamps an unknown or empty status to disabled so the
 // settings row never renders an invented state.
@@ -257,6 +314,8 @@ func normalizeAgentTxStatus(status string) string {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case agentTxStatusEnabled:
 		return agentTxStatusEnabled
+	case agentTxStatusAuto:
+		return agentTxStatusAuto
 	case agentTxStatusEnvOverride:
 		return agentTxStatusEnvOverride
 	case agentTxStatusFallback:
@@ -271,14 +330,21 @@ func settingsAgentTxStatusNote(view SettingsState) string {
 	if view.AgentTxLocked {
 		return "Active transaction; commit or abort before toggling."
 	}
-	switch normalizeAgentTxStatus(view.AgentTxStatus) {
+	status := normalizeAgentTxStatus(view.AgentTxStatus)
+	switch status {
 	case agentTxStatusEnvOverride:
 		return "OHGO_AGENT_TX overrides settings."
 	case agentTxStatusFallback:
-		return "tx is unavailable; using native shell."
-	default:
-		return settingsAgentTxNote
+		return settingsAgentTxFallback
 	}
+	policy := normalizeAgentTxPolicy(view.AgentTxPolicy)
+	if strings.TrimSpace(view.AgentTxPolicy) == "" {
+		policy = normalizeAgentTxPolicy(view.AgentTxStatus)
+	}
+	if policy == agentTxPolicyAuto {
+		return settingsAgentTxAutoNote
+	}
+	return settingsAgentTxNote
 }
 
 // normalizeAutonomyLabel clamps an unknown value to the safe default, so the
@@ -290,16 +356,31 @@ func normalizeAutonomyLabel(mode string) string {
 	return "manual"
 }
 
-// settingsDescription renders a muted explanatory paragraph at the dialog's
-// standard interior indent.
+// settingsBodyWidth is the content column inside the uniform horizontal
+// padding. Every body line stays within it so nothing hugs the frame border.
+func settingsBodyWidth(interior int) int {
+	return modalBodyWidth(interior)
+}
+
+// settingsNoteWidth is the wrapped width for explanatory notes: they align
+// with row labels after the reserved gutter and keep the right padding.
+func settingsNoteWidth(interior int) int {
+	return maxInt(settingsBodyWidth(interior)-settingsGutter, 8)
+}
+
+// settingsSectionHeader renders a section heading at the dialog's inner
+// padding so it shares the same left inset as the rows below it.
+func settingsSectionHeader(title string, interior int) string {
+	return statusSectionHeader(title, interior)
+}
+
+// settingsDescription renders a muted explanatory paragraph on the label axis
+// inside the dialog's horizontal padding.
 func settingsDescription(text string, pal *Palette, interior int) []string {
-	descWidth := interior - statusFieldIndent*2
-	if descWidth < 8 {
-		descWidth = 8
-	}
+	indent := settingsPadX + settingsGutter
 	out := make([]string, 0, 2)
-	for _, line := range WrapToWidth(text, descWidth) {
-		out = append(out, strings.Repeat(" ", statusFieldIndent)+pal.Muted.Render(line))
+	for _, line := range WrapToWidth(text, settingsNoteWidth(interior)) {
+		out = append(out, strings.Repeat(" ", indent)+pal.Muted.Render(line))
 	}
 	return out
 }
@@ -318,23 +399,40 @@ func settingsToggleRow(selected bool, label string, enabled bool, pal *Palette, 
 }
 
 // settingsValueRow renders one preference row with an arbitrary text value.
+// The marker lives in a fixed gutter and the badge sits at the right edge of
+// the body column, so labels stay on one vertical axis while focus moves. A
+// selected row carries a surface tint across the full body column, with the
+// label in crisp primary ink; inactive rows keep neutral labels and muted
+// descriptions.
 func settingsValueRow(selected bool, label, value string, valueStyle lipgloss.Style, pal *Palette, interior int) string {
-	marker := "  "
-	if selected {
-		marker = "› "
-	}
+	rowWidth := settingsBodyWidth(interior)
 	badge := "[" + value + "]"
-	labelText := TruncateToWidth(label, maxInt(interior-CellWidth(marker)-CellWidth(badge)-2, 1))
-	gap := interior - CellWidth(marker) - CellWidth(labelText) - CellWidth(badge)
-	if gap < 1 {
-		gap = 1
+	badgeWidth := CellWidth(badge)
+	labelWidth := maxInt(rowWidth-settingsGutter-badgeWidth-settingsMinGap, 1)
+	labelText := TruncateToWidth(label, labelWidth)
+	gap := rowWidth - settingsGutter - CellWidth(labelText) - badgeWidth
+	if gap < settingsMinGap {
+		gap = settingsMinGap
 	}
+
+	marker := strings.Repeat(" ", settingsGutter)
 	markerStyle := pal.Muted
+	labelStyle := pal.Choice
+	gapText := strings.Repeat(" ", gap)
+	gapStyle := lipgloss.NewStyle()
 	if selected {
-		markerStyle = pal.Choice
+		marker = settingsActiveMarker
+		bg := pal.UserBG.GetBackground()
+		markerStyle = pal.Selected.Background(bg)
+		labelStyle = pal.Choice.Bold(true).Background(bg)
+		valueStyle = valueStyle.Background(bg)
+		gapStyle = pal.UserBG
 	}
-	return markerStyle.Render(marker) + pal.Bold.Render(labelText) +
-		strings.Repeat(" ", gap) + valueStyle.Render(badge)
+	row := markerStyle.Render(marker) +
+		labelStyle.Render(labelText) +
+		gapStyle.Render(gapText) +
+		valueStyle.Render(badge)
+	return strings.Repeat(" ", settingsPadX) + row
 }
 
 // normalizeKeepRecent bounds a host-supplied retention count to a usable
@@ -350,13 +448,13 @@ func normalizeKeepRecent(value int) int {
 // enter/space toggles the highlighted row or runs the manual clean, and the
 // left/right pair adjusts the numeric retention value.
 func settingsFooterBar(pal *Palette, interior int) string {
-	sep := pal.Muted.Render("  ·  ")
-	line := strings.Repeat(" ", statusFieldIndent) +
+	sep := pal.Muted.Render(" · ")
+	line := strings.Repeat(" ", settingsPadX) +
 		pal.Bold.Render("↑↓") + pal.Muted.Render(" move") + sep +
 		pal.Bold.Render("enter / space") + pal.Muted.Render(" toggle / run") + sep +
 		pal.Bold.Render("←→") + pal.Muted.Render(" adjust") + sep +
 		pal.Bold.Render("Esc / q") + pal.Muted.Render(" close")
-	return TruncateToWidth(line, interior)
+	return TruncateToWidth(line, maxInt(interior-settingsPadX, 1))
 }
 
 // renderSettingsArea draws /settings centered over the workbench. The
@@ -398,10 +496,15 @@ func (p *Program) refreshSettingsSnapshot() {
 	useful, review, _ := p.experienceCounts()
 	view.ExperienceUseful, view.ExperienceReview = useful, review
 	view.SuggestionMode = config.NormalizeSuggestionMode(p.state.SuggestionMode)
-	if p.agentTxState != nil {
+	if p.agentTxPolicyState != nil {
+		policy, status, locked := p.agentTxPolicyState()
+		view.AgentTxPolicy, view.AgentTxStatus, view.AgentTxLocked = policy, status, locked
+		p.state.AgentTxPolicy, p.state.AgentTxStatus, p.state.AgentTxLocked = policy, status, locked
+	} else if p.agentTxState != nil {
 		status, locked := p.agentTxState()
+		view.AgentTxPolicy = normalizeAgentTxPolicy(status)
 		view.AgentTxStatus, view.AgentTxLocked = status, locked
-		p.state.AgentTxStatus, p.state.AgentTxLocked = status, locked
+		p.state.AgentTxPolicy, p.state.AgentTxStatus, p.state.AgentTxLocked = view.AgentTxPolicy, status, locked
 	}
 }
 
@@ -476,7 +579,8 @@ func (p *Program) experienceList() []ExperienceView {
 	return p.experience.List()
 }
 
-// toggleAgentTx flips the durable agent-tx opt-in through the host seam.
+// toggleAgentTx cycles the durable task-selection policy disabled -> auto ->
+// enabled -> disabled through the host seam.
 //
 // An active transaction owns the shadow workspace, so the toggle is refused
 // until it is committed or aborted. An environment override is authoritative
@@ -491,29 +595,72 @@ func (p *Program) toggleAgentTx() {
 		p.state.Apply(SettingsNoticed{Text: "active transaction in progress; commit or abort it before toggling agent-tx"})
 		return
 	}
-	status := normalizeAgentTxStatus(view.AgentTxStatus)
-	if status == agentTxStatusEnvOverride {
-		p.state.Apply(SettingsNoticed{Text: "OHGO_AGENT_TX overrides agentTx.enabled"})
+	if normalizeAgentTxStatus(view.AgentTxStatus) == agentTxStatusEnvOverride {
+		p.state.Apply(SettingsNoticed{Text: "OHGO_AGENT_TX overrides agentTx.selection"})
+		return
+	}
+	policy := normalizeAgentTxPolicy(view.AgentTxPolicy)
+	if strings.TrimSpace(view.AgentTxPolicy) == "" {
+		policy = normalizeAgentTxPolicy(view.AgentTxStatus)
+	}
+	nextPolicy := agentTxPolicyDisabled
+	switch policy {
+	case agentTxPolicyDisabled:
+		nextPolicy = agentTxPolicyAuto
+	case agentTxPolicyAuto:
+		nextPolicy = agentTxPolicyEnabled
+	}
+	if p.onAgentTxPolicyChanged != nil {
+		next, status, locked, err := p.onAgentTxPolicyChanged(nextPolicy)
+		if err != nil {
+			p.state.Apply(SettingsNoticed{Text: "agent-tx: " + err.Error()})
+			return
+		}
+		p.state.Apply(AgentTxChanged{Policy: next, Status: status, Locked: locked})
+		view.Notice = ""
 		return
 	}
 	if p.onAgentTxChanged == nil {
 		p.state.Apply(SettingsNoticed{Text: "agent-tx control is unavailable in this session"})
 		return
 	}
-	enabled := status == agentTxStatusDisabled
-	next, locked, err := p.onAgentTxChanged(enabled)
+	if nextPolicy == agentTxPolicyAuto {
+		p.state.Apply(SettingsNoticed{Text: "agent-tx auto policy requires host support"})
+		return
+	}
+	enabled := nextPolicy == agentTxPolicyEnabled
+	status, locked, err := p.onAgentTxChanged(enabled)
 	if err != nil {
 		p.state.Apply(SettingsNoticed{Text: "agent-tx: " + err.Error()})
 		return
 	}
-	p.state.Apply(AgentTxChanged{Status: next, Locked: locked})
+	p.state.Apply(AgentTxChanged{Policy: nextPolicy, Status: status, Locked: locked})
 	view.Notice = ""
 }
 
+// SetAgentTxPolicyState publishes the task-selection policy and effective
+// runtime status without writing the setting back.
+func (p *Program) SetAgentTxPolicyState(policy, status string, locked bool) {
+	p.state.Apply(AgentTxChanged{Policy: policy, Status: status, Locked: locked})
+}
+
+// SetAgentTxPolicyStateProvider projects policy plus runtime status whenever
+// settings opens, so an active transaction or binary availability is observed
+// at open time.
+func (p *Program) SetAgentTxPolicyStateProvider(provider func() (policy, status string, locked bool)) {
+	p.agentTxPolicyState = provider
+}
+
+// SetAgentTxPolicyChangedHandler installs the persistence and runtime-apply
+// seam behind the Agent-TX row policy cycle.
+func (p *Program) SetAgentTxPolicyChangedHandler(onChange func(policy string) (nextPolicy, status string, locked bool, err error)) {
+	p.onAgentTxPolicyChanged = onChange
+}
+
 // SetAgentTxState publishes the effective agent-tx status without writing the
-// setting back. It is used at startup and after the host applies a toggle.
+// setting back. It is kept for hosts that only project the binary boundary.
 func (p *Program) SetAgentTxState(status string, locked bool) {
-	p.state.Apply(AgentTxChanged{Status: status, Locked: locked})
+	p.state.Apply(AgentTxChanged{Policy: normalizeAgentTxPolicy(status), Status: status, Locked: locked})
 }
 
 // SetAgentTxStateProvider projects the current status whenever settings opens,
@@ -522,8 +669,8 @@ func (p *Program) SetAgentTxStateProvider(provider func() (status string, locked
 	p.agentTxState = provider
 }
 
-// SetAgentTxChangedHandler installs the persistence and runtime-apply seam
-// behind the Agent-TX row. It returns the effective status after the attempt.
+// SetAgentTxChangedHandler installs the legacy enabled/disabled persistence
+// seam behind the Agent-TX row.
 func (p *Program) SetAgentTxChangedHandler(onChange func(enabled bool) (status string, locked bool, err error)) {
 	p.onAgentTxChanged = onChange
 }

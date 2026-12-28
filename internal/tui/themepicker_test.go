@@ -27,6 +27,52 @@ func TestThemeCommandOpensPickerCard(t *testing.T) {
 	}
 }
 
+// The choice card keeps the shared padding, focus gutter, and surface tint,
+// and its footer names only the keys the chooser actually accepts.
+func TestThemePickerCardUsesSharedGutterHighlightAndFooter(t *testing.T) {
+	useTrueColor(t)
+	p := NewProgram(nil, "test", 0)
+	p.state.Apply(TerminalResized{Width: 80, Height: 24})
+	Command{Name: "theme"}.runOn(p)
+	pal := DarkPalette()
+	layout := Layout{Mode: LayoutMedium, ShowDetail: true}
+	out := renderThemePickerCard(p.state.Picker, pal, layout, 64, 0, themeSummaryFor(p.state))
+	bg := pal.UserBG.GetBackground()
+	if !strings.Contains(out, pal.Selected.Background(bg).Render(modalActiveMarker)) {
+		t.Error("focused theme row lacks the shared focus marker highlight")
+	}
+	plain := ansi.Strip(out)
+	for _, want := range []string{"Enter apply", "Esc close"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("theme footer missing %q:\n%s", want, plain)
+		}
+	}
+	for _, forbidden := range []string{"type to filter", "Ctrl+R", "Space toggle"} {
+		if strings.Contains(plain, forbidden) {
+			t.Errorf("theme footer advertised unrelated %q:\n%s", forbidden, plain)
+		}
+	}
+	lines := strings.Split(plain, "\n")
+	start, end := -1, -1
+	for i, line := range lines {
+		if strings.HasPrefix(line, "┌") && strings.Contains(line, "THEME") {
+			start = i
+		}
+		if start >= 0 && strings.HasPrefix(line, "└") {
+			end = i
+			break
+		}
+	}
+	if start < 0 || end < 0 {
+		t.Fatalf("theme card frame missing:\n%s", plain)
+	}
+	for _, line := range lines[start+1 : end] {
+		if !strings.HasPrefix(line, "│  ") || !strings.HasSuffix(line, "  │") {
+			t.Errorf("theme card row lacks two-cell inner padding: %q", line)
+		}
+	}
+}
+
 // The picker starts on the stored preference, not on the palette Auto happens
 // to resolve to, and it names the effective appearance and its source.
 func TestThemePickerShowsAutoPreference(t *testing.T) {

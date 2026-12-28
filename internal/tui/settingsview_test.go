@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/PizenLabs/ohgo/internal/config"
 	"github.com/PizenLabs/ohgo/internal/continuity/session"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -78,6 +79,143 @@ func TestSettingsModalFitsWidthAndStatesValue(t *testing.T) {
 			if !strings.Contains(plain, want) {
 				t.Errorf("width %d: settings surface missing %q:\n%s", width, want, plain)
 			}
+		}
+	}
+}
+
+// The settings dialog keeps a uniform inner margin, a reserved focus gutter,
+// blank lines before every section, and one-line descriptions at the standard
+// modal width.
+func TestSettingsModalLayoutAndHierarchy(t *testing.T) {
+	pal := DarkPalette()
+	view := SettingsState{
+		Cursor:         settingsRowSuggestion,
+		SuggestionMode: config.SuggestionAuto,
+	}
+	out := RenderSettingsModal(view, true, pal, 74, 0)
+	plain := ansi.Strip(out)
+	lines := strings.Split(plain, "\n")
+	if len(lines) < 3 {
+		t.Fatalf("settings modal rendered %d lines:\n%s", len(lines), plain)
+	}
+
+	// Every body and footer line keeps at least two cells of inner padding on
+	// both sides; the footer rule's inset rule is the only exception.
+	for _, line := range lines[1 : len(lines)-1] {
+		if strings.Contains(line, "──") {
+			continue
+		}
+		if !strings.HasPrefix(line, "│  ") || !strings.HasSuffix(line, "  │") {
+			t.Errorf("line lacks horizontal padding: %q", line)
+		}
+	}
+
+	inner := make([]string, 0, len(lines))
+	for _, line := range lines[1 : len(lines)-1] {
+		inner = append(inner, strings.TrimSpace(strings.Trim(line, "│")))
+	}
+	headers := []string{settingsSectionInterface, settingsSectionAutonomy, settingsSectionExperience, settingsSectionCleanup}
+	for _, header := range headers {
+		idx := -1
+		for i, line := range inner {
+			if line == header {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			t.Fatalf("section header %q missing:\n%s", header, plain)
+		}
+		if idx > 0 && inner[idx-1] != "" {
+			t.Errorf("section header %q is not preceded by a blank line:\n%s", header, plain)
+		}
+	}
+
+	labelCol := func(line, label string) int {
+		at := strings.Index(line, label)
+		if at < 0 {
+			return -1
+		}
+		return CellWidth(line[:at])
+	}
+	var railLine, suggestionLine string
+	for _, line := range lines {
+		if strings.Contains(line, settingsTaskRailLabel) {
+			railLine = line
+		}
+		if strings.Contains(line, settingsSuggestionLabel) {
+			suggestionLine = line
+		}
+	}
+	if railLine == "" || suggestionLine == "" {
+		t.Fatalf("settings rows missing:\n%s", plain)
+	}
+	railCol, suggestionCol := labelCol(railLine, settingsTaskRailLabel), labelCol(suggestionLine, settingsSuggestionLabel)
+	if railCol != suggestionCol {
+		t.Fatalf("label columns differ: %d vs %d", railCol, suggestionCol)
+	}
+	if !strings.Contains(suggestionLine, "│  "+settingsActiveMarker) {
+		t.Errorf("focused row missing the reserved gutter marker: %q", suggestionLine)
+	}
+	if !strings.Contains(railLine, "│    "+settingsTaskRailLabel) {
+		t.Errorf("inactive row label is not gutter-aligned: %q", railLine)
+	}
+
+	// Focus moves without shifting the labels.
+	view.Cursor = settingsRowTaskRail
+	plain = ansi.Strip(RenderSettingsModal(view, true, pal, 74, 0))
+	for _, line := range strings.Split(plain, "\n") {
+		if strings.Contains(line, settingsTaskRailLabel) {
+			if labelCol(line, settingsTaskRailLabel) != railCol {
+				t.Fatalf("task rail label moved on focus: %q", line)
+			}
+			if !strings.Contains(line, "│  "+settingsActiveMarker) {
+				t.Errorf("focused row missing the reserved gutter marker: %q", line)
+			}
+		}
+	}
+
+	// Lessons note stays on one clean line at the standard modal width.
+	view.Cursor = settingsRowExperience
+	plain = ansi.Strip(RenderSettingsModal(view, true, pal, 74, 0))
+	noteLines := 0
+	for _, line := range strings.Split(plain, "\n") {
+		if strings.Contains(line, settingsExperienceNote) {
+			noteLines++
+		}
+	}
+	if noteLines != 1 {
+		t.Fatalf("lessons note rendered on %d lines, want one:\n%s", noteLines, plain)
+	}
+
+	// Focused row carries the surface highlight; state values use the
+	// on=green, auto=teal/cyan, off/disabled/action=muted hierarchy.
+	out = RenderSettingsModal(view, true, pal, 74, 0)
+	for _, want := range []string{
+		pal.ToolDone.Render("[on]"),
+		pal.Cyan.Render("[auto]"),
+		pal.Muted.Render("[off]"),
+		pal.Muted.Render("[disabled]"),
+		pal.Muted.Render("[press Enter]"),
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("settings hierarchy missing style %q:\n%s", want, out)
+		}
+	}
+	bg := pal.UserBG.GetBackground()
+	if marker := pal.Selected.Background(bg).Render(settingsActiveMarker); !strings.Contains(out, "  "+marker) {
+		t.Errorf("focused row missing highlighted marker: %q", marker)
+	}
+	if label := pal.Choice.Bold(true).Background(bg).Render(settingsExperienceLabel); !strings.Contains(out, label) {
+		t.Errorf("focused row label missing crisp highlight: %q", label)
+	}
+
+	// Footer hints survive at the standard width.
+	for _, want := range []string{
+		"↑↓ move · enter / space toggle / run · ←→ adjust · Esc / q close",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("settings footer missing %q:\n%s", want, plain)
 		}
 	}
 }
@@ -273,21 +411,20 @@ func TestSettingsExposesAutonomyExperienceAndActivity(t *testing.T) {
 }
 
 // /settings exposes agent-tx as one optional execution-boundary row. The row
-// states the effective status, toggles through the host seam, refuses while an
-// active transaction owns the workspace, and never overrides an environment
-// variable.
-func TestSettingsAgentTxRowAndTransactionLock(t *testing.T) {
+// cycles disabled -> auto -> enabled -> disabled through the host seam,
+// refuses while an active transaction owns the workspace, and never overrides
+// an environment variable.
+func TestSettingsAgentTxRowCyclesPolicyAndTransactionLock(t *testing.T) {
 	p := NewProgram(nil, "test", 0)
 	p.state.Apply(TerminalResized{Width: 140, Height: 40})
-	status, locked := "disabled", false
-	p.SetAgentTxStateProvider(func() (string, bool) { return status, locked })
-	var toggles []bool
-	p.SetAgentTxChangedHandler(func(enabled bool) (string, bool, error) {
-		toggles = append(toggles, enabled)
-		if enabled {
-			return "enabled", false, nil
-		}
-		return "disabled", false, nil
+	policy, status, locked := "disabled", "disabled", false
+	p.SetAgentTxPolicyStateProvider(func() (string, string, bool) { return policy, status, locked })
+	var changes []string
+	p.SetAgentTxPolicyChangedHandler(func(next string) (string, string, bool, error) {
+		changes = append(changes, next)
+		policy = next
+		status = next
+		return policy, status, locked, nil
 	})
 	p.runCommand(Command{Name: "settings", Raw: "/settings"})
 	if p.state.SettingsModal == nil {
@@ -300,58 +437,63 @@ func TestSettingsAgentTxRowAndTransactionLock(t *testing.T) {
 		}
 	}
 
-	// Toggling the row asks the host to enable the optional boundary.
 	p.state.SettingsModal.Cursor = settingsRowAgentTx
 	keyPress(p, tea.KeyMsg{Type: tea.KeySpace})
-	if len(toggles) != 1 || !toggles[0] {
-		t.Fatalf("toggles = %v, want one enable request", toggles)
+	if len(changes) != 1 || changes[0] != "auto" {
+		t.Fatalf("policy changes = %v, want auto", changes)
 	}
-	if p.state.SettingsModal.AgentTxStatus != "enabled" {
-		t.Fatalf("status after enable = %q, want enabled", p.state.SettingsModal.AgentTxStatus)
+	if out := ansi.Strip(Render(p.state)); !strings.Contains(out, "[auto]") || !strings.Contains(out, "multi-file") {
+		t.Fatalf("row did not show the auto policy and note:\n%s", out)
+	}
+	keyPress(p, tea.KeyMsg{Type: tea.KeySpace})
+	if len(changes) != 2 || changes[1] != "enabled" {
+		t.Fatalf("policy changes = %v, want enabled after auto", changes)
 	}
 	if out := ansi.Strip(Render(p.state)); !strings.Contains(out, "[enabled]") {
-		t.Fatalf("row did not show the enabled status:\n%s", out)
+		t.Fatalf("row did not show the enabled policy:\n%s", out)
+	}
+	keyPress(p, tea.KeyMsg{Type: tea.KeySpace})
+	if len(changes) != 3 || changes[2] != "disabled" {
+		t.Fatalf("policy changes = %v, want disabled after enabled", changes)
+	}
+	if out := ansi.Strip(Render(p.state)); !strings.Contains(out, "[disabled]") {
+		t.Fatalf("row did not show the disabled policy:\n%s", out)
 	}
 
-	// A fallback status is reported with its cause and still toggles off.
-	status, locked = "fallback", false
+	// Fallback keeps the stored policy visible and explains the native shell.
+	policy, status, locked = "enabled", "fallback", false
 	p.state.Apply(SettingsOpened{})
 	p.refreshSettingsSnapshot()
 	out = ansi.Strip(Render(p.state))
-	for _, want := range []string{"[fallback]", "native shell"} {
+	for _, want := range []string{"[enabled]", "native shell"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("fallback render missing %q:\n%s", want, out)
 		}
 	}
-	p.state.SettingsModal.Cursor = settingsRowAgentTx
-	keyPress(p, tea.KeyMsg{Type: tea.KeySpace})
-	if len(toggles) != 2 || toggles[1] {
-		t.Fatalf("fallback toggle = %v, want a disable request", toggles)
-	}
 
 	// An active transaction disables the toggle and leaves the handler alone.
-	status, locked = "enabled", true
+	policy, status, locked = "enabled", "enabled", true
 	p.state.Apply(SettingsOpened{})
 	p.refreshSettingsSnapshot()
 	p.state.SettingsModal.Cursor = settingsRowAgentTx
 	keyPress(p, tea.KeyMsg{Type: tea.KeySpace})
-	if len(toggles) != 2 {
-		t.Fatalf("locked toggle called the handler: %v", toggles)
+	if len(changes) != 3 {
+		t.Fatalf("locked toggle called the handler: %v", changes)
 	}
 	if p.state.SettingsModal.Notice == "" || !strings.Contains(p.state.SettingsModal.Notice, "active transaction") {
 		t.Fatalf("locked notice = %q, want active transaction refusal", p.state.SettingsModal.Notice)
 	}
 
-	// An environment override is displayed and cannot be toggled from settings.
-	status, locked = "env override", false
+	// An environment override keeps the policy visible and refuses toggling.
+	policy, status, locked = "auto", "env override", false
 	p.state.Apply(SettingsOpened{})
 	p.refreshSettingsSnapshot()
 	p.state.SettingsModal.Cursor = settingsRowAgentTx
 	keyPress(p, tea.KeyMsg{Type: tea.KeySpace})
-	if len(toggles) != 2 {
-		t.Fatalf("env override called the handler: %v", toggles)
+	if len(changes) != 3 {
+		t.Fatalf("env override called the handler: %v", changes)
 	}
-	if out := ansi.Strip(Render(p.state)); !strings.Contains(out, "[env override]") {
-		t.Fatalf("row did not show env override:\n%s", out)
+	if out := ansi.Strip(Render(p.state)); !strings.Contains(out, "[auto]") {
+		t.Fatalf("row did not keep the stored policy under env override:\n%s", out)
 	}
 }

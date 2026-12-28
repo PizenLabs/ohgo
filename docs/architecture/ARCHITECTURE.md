@@ -2237,9 +2237,12 @@ approval, shutting down) are computed per render, never stored.
   (`+ [Phase: BUILD → FUZZ] · N tools · Xms`, Ctrl+O to expand). The phase is
   the measured workspace-authority span captured when the run opens and when
   its last member finishes; an unknown workspace omits the segment. A batch
-  that contains a call's artifact (a mutation diff or a chart) opens by
-  default, because the artifact is the outcome the transcript exists to show;
-  ordinary output stays compact. The expanded tree uses `├─`/`└─` branches, and
+  that contains a call's artifact (a mutation diff, an agent-tx shadow
+  preview, or a chart) opens by default, because the artifact is the outcome
+  the transcript exists to show; ordinary output stays compact. An agent-tx
+  preview is a child block under its bash call row, auto-expanded
+  independently of the call's collapsed raw stdout, with per-file diff
+  budgets and compact `bulk` stat rows for lockfiles/large generated files. The expanded tree uses `├─`/`└─` branches, and
   each node carries its own status glyph, invocation, measured duration, and
   compact outcome. The macro tree and an individual node body are separate
   presentation flags: clicking a node toggles only its bounded detail, while

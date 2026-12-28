@@ -78,10 +78,10 @@ func TestRenderUsageModalShowsSections(t *testing.T) {
 	if !strings.HasPrefix(lines[0], "┌") || !strings.HasSuffix(lines[0], "┐") || !strings.Contains(lines[0], "USAGE & PROVIDER INSPECTOR") {
 		t.Errorf("title is not embedded in the top border: %q", lines[0])
 	}
-	// The two sections are separated by a full-width rule.
+	// The two sections are separated by an inset rule.
 	rules := 0
 	for _, line := range lines[1 : len(lines)-1] {
-		inner := strings.TrimSuffix(strings.TrimPrefix(line, "│"), "│")
+		inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "│"), "│"))
 		if inner != "" && strings.Trim(inner, "─") == "" {
 			rules++
 		}
@@ -107,6 +107,91 @@ func TestRenderUsageModalFrameAlignment(t *testing.T) {
 	} {
 		if !strings.Contains(strings.Join(lines, "\n"), want) {
 			t.Errorf("label column not padded to the shared axis: %q", want)
+		}
+	}
+}
+
+// Every body line keeps the shared two-cell inner margin, and the section rule
+// sits between uniform blank rows.
+func TestUsageModalUsesInnerPaddingAndSectionSpacing(t *testing.T) {
+	lines := usageCardLines(usageViewFixture(), 84, 0)
+	for i, line := range lines[1 : len(lines)-1] {
+		if !strings.HasPrefix(line, "│  ") || !strings.HasSuffix(line, "  │") {
+			t.Errorf("row %d lacks two-cell inner padding: %q", i+1, line)
+		}
+	}
+	inner := func(line string) string {
+		return strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "│"), "│"))
+	}
+	bodyEnd := len(lines) - 3
+	for i := 1; i < bodyEnd; i++ {
+		value := inner(lines[i])
+		if value == "" || strings.Trim(value, "─") != "" {
+			continue
+		}
+		if inner(lines[i-1]) != "" || inner(lines[i+1]) != "" {
+			t.Errorf("section rule at row %d lacks blank space above and below:\n%s", i, strings.Join(lines, "\n"))
+		}
+	}
+}
+
+// The provider roster groups active and configured providers ahead of
+// missing-key entries and lays missing entries across columns when width
+// allows, keeping the card shorter without hiding any provider.
+func TestUsageProviderGroupingAndMissingCompaction(t *testing.T) {
+	view := usageViewFixture()
+	view.Provider = "openrouter"
+	view.Providers = []ProviderRow{
+		{ID: "gemini", Name: "Gemini"},
+		{ID: "mistral", Name: "Mistral"},
+		{ID: "groq", Name: "Groq", Configured: true},
+		{ID: "cohere", Name: "Cohere"},
+		{ID: "openrouter", Name: "OpenRouter", Configured: true},
+		{ID: "xai", Name: "xAI"},
+	}
+	wide := usageCard(view, 84, 0)
+	active := strings.Index(wide, "[✓] openrouter — configured (active)")
+	configured := strings.Index(wide, "[✓] groq — configured (inactive)")
+	missing := strings.Index(wide, "[×] gemini — missing API key")
+	if active < 0 || configured < 0 || missing < 0 {
+		t.Fatalf("provider states missing from the roster:\n%s", wide)
+	}
+	if active >= configured || configured >= missing {
+		t.Fatalf("provider grouping order = active %d, configured %d, missing %d:\n%s", active, configured, missing, wide)
+	}
+	compact := false
+	for _, line := range strings.Split(wide, "\n") {
+		if strings.Count(line, "[×]") > 1 {
+			compact = true
+			break
+		}
+	}
+	if !compact {
+		t.Fatalf("wide provider roster did not compact multiple missing-key entries:\n%s", wide)
+	}
+	narrow := usageCard(view, 44, 0)
+	for _, line := range strings.Split(narrow, "\n") {
+		if strings.Count(line, "[×]") > 1 {
+			t.Fatalf("narrow provider roster overflowed into multi-column missing rows: %q", line)
+		}
+	}
+}
+
+// Label contrast and status badges follow the shared modal hierarchy:
+// secondary labels, green active, cyan configured-inactive, muted missing.
+func TestUsageProviderStatusHierarchyAndLabelContrast(t *testing.T) {
+	useTrueColor(t)
+	pal := DarkPalette()
+	out := RenderUsageModal(usageViewFixture(), pal, 84, 0)
+	for _, want := range []string{
+		pal.Secondary.Render(padModalLabel("Provider", usageLabelWidth)),
+		pal.ToolDone.Render("[✓]"),
+		pal.Cyan.Render("[✓]"),
+		pal.Muted.Render("[×]"),
+		pal.ToolDone.Render(" — configured (active)"),
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("usage hierarchy missing %q:\n%s", want, out)
 		}
 	}
 }

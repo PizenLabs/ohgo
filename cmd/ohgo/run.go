@@ -302,6 +302,18 @@ func runOnce(cmd *cobra.Command, text string) error {
 		defer loop.SetJournal(nil)
 	}
 
+	txGuard := newAgentTxGuardState()
+	if pendingTx, ok := txGuard.pending(opts.root, opts.settings, loop.Tools()); ok {
+		_, _ = fmt.Fprintf(os.Stderr,
+			"ohgo: warning: agent-tx transaction %s has %d staged file(s) pending; leaving it pending (tx commit %s or tx abort %s)\n",
+			pendingTx.TxID, pendingTx.ChangedFiles, pendingTx.TxID, pendingTx.TxID)
+		resetAgentTxSession(loop.Tools())
+		txGuard.dismiss(pendingTx.TxID)
+	}
+	if label := applyAgentTxRun(opts.root, &opts.settings, loop.Tools(), runIntent, route.Active.String()); label != "" {
+		_, _ = fmt.Fprintln(out, label)
+	}
+
 	tasks := newHeadlessTaskHost(opts.root, loop.Tools(), func() workspace.Workspace { return opts.authority() })
 	outcome, turns := runHeadlessTurnWithTask(ctx, loop, opts.root, out, text, history, route.Active.String(), tasks)
 	usage.Add(turns)
@@ -697,6 +709,8 @@ func runSession(cmd *cobra.Command, args []string) error {
 			}
 		})
 		installAgentTxSettings(program, &opts, loop)
+		installAgentTxGuard(program, &opts, loop)
+		installAgentTxRunSelection(program, &opts, loop)
 		program.SetCleanupSettings(opts.settings.AutoPruneEnabled(), opts.settings.KeepRecentSessions())
 		program.SetCleanupChangedHandler(func(autoPrune bool, keepRecent int) {
 			opts.settings.SetCleanup(autoPrune, keepRecent)

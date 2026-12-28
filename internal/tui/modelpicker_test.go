@@ -70,12 +70,96 @@ func TestPickerMarkerRendersInViewport(t *testing.T) {
 	lines := strings.Split(out, "\n")
 	markers := 0
 	for _, line := range lines {
-		if strings.Contains(line, "> ") && !strings.Contains(line, "Search") {
+		if strings.Contains(line, modalActiveMarker) && !strings.Contains(line, "Search") {
 			markers++
 		}
 	}
 	if markers != 1 {
 		t.Errorf("rendered %d selection markers, want exactly 1 in the viewport:\n%s", markers, out)
+	}
+}
+
+// Every picker row reserves the same two-cell gutter, aligns labels with the
+// focused row, paints the shared focus tint, and keeps chrome inside the
+// horizontal padding. Footer hints follow the picker kind and width tier.
+func TestPickerOverlayUsesSharedGutterHighlightAndContextFooter(t *testing.T) {
+	useTrueColor(t)
+	pal := DarkPalette()
+	items := []PickerItem{
+		{Title: "Alpha", Value: "p/alpha", Provider: "p", Name: "Alpha"},
+		{Title: "Beta", Value: "p/beta", Provider: "p", Name: "Beta"},
+	}
+	s := New()
+	s.Apply(TerminalResized{Width: 120, Height: 24})
+	openModelsPicker(&s, items)
+	s.Apply(PickerMoved{Delta: 1})
+	var sb strings.Builder
+	renderPickerArea(&sb, s, pal, ComputeLayout(s))
+	out := sb.String()
+	plain := stripANSI(out)
+	lines := strings.Split(strings.TrimRight(plain, "\n"), "\n")
+
+	var alphaLine, betaLine string
+	for _, line := range lines {
+		if strings.Contains(line, "Alpha") {
+			alphaLine = line
+		}
+		if strings.Contains(line, "Beta") {
+			betaLine = line
+		}
+	}
+	if alphaLine == "" || betaLine == "" {
+		t.Fatalf("picker rows missing from render:\n%s", plain)
+	}
+	if !strings.HasPrefix(betaLine, strings.Repeat(" ", modalPadX)+modalActiveMarker) {
+		t.Errorf("focused row missing the shared gutter marker: %q", betaLine)
+	}
+	if !strings.HasPrefix(alphaLine, strings.Repeat(" ", modalPadX+modalGutter)+"Alpha") {
+		t.Errorf("inactive row label is not on the shared gutter axis: %q", alphaLine)
+	}
+	column := func(line, label string) int {
+		at := strings.Index(line, label)
+		if at < 0 {
+			return -1
+		}
+		return CellWidth(line[:at])
+	}
+	if column(alphaLine, "Alpha") != column(betaLine, "Beta") {
+		t.Fatalf("label columns differ: %q vs %q", alphaLine, betaLine)
+	}
+
+	bg := pal.UserBG.GetBackground()
+	if !strings.Contains(out, pal.Selected.Background(bg).Render(modalActiveMarker)) {
+		t.Error("focused picker row lacks the shared focus marker highlight")
+	}
+	if !strings.Contains(out, pal.Choice.Bold(true).Background(bg).Render("Beta")) {
+		t.Error("focused picker row lacks the shared label contrast")
+	}
+	for _, line := range lines {
+		if strings.Contains(line, "Models ·") || strings.Contains(line, "Search models") || strings.Contains(line, "↑↓") {
+			if !strings.HasPrefix(line, strings.Repeat(" ", modalPadX)) {
+				t.Errorf("picker chrome lacks inner padding: %q", line)
+			}
+		}
+		if CellWidth(line) > s.Width-1 {
+			t.Errorf("picker line overflows %d cells: %q", s.Width-1, line)
+		}
+	}
+	if !strings.Contains(plain, "Ctrl+R refresh") {
+		t.Errorf("wide model picker footer lost its refresh hint:\n%s", plain)
+	}
+
+	narrowState := New()
+	narrowState.Apply(TerminalResized{Width: 60, Height: 18})
+	openModelsPicker(&narrowState, items)
+	sb.Reset()
+	renderPickerArea(&sb, narrowState, pal, ComputeLayout(narrowState))
+	narrow := stripANSI(sb.String())
+	if strings.Contains(narrow, "Ctrl+R refresh") {
+		t.Errorf("narrow picker footer advertised refresh without room:\n%s", narrow)
+	}
+	if !strings.Contains(narrow, "Enter select") || !strings.Contains(narrow, "Esc close") {
+		t.Errorf("narrow picker footer lost its core hints:\n%s", narrow)
 	}
 }
 
@@ -454,8 +538,8 @@ func TestPickerLayoutAtTerminalSizes(t *testing.T) {
 			markers := 0
 			for _, line := range strings.Split(out, "\n") {
 				// The marker is styled, so match the substring, not a
-				// prefix: no other picker line contains "> ".
-				if strings.Contains(line, "> ") {
+				// prefix: no other picker line contains the gutter glyph.
+				if strings.Contains(line, modalActiveMarker) {
 					markers++
 				}
 				if CellWidth(line) > size[0] {

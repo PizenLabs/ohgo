@@ -352,6 +352,8 @@ func renderCanvasBody(sb *strings.Builder, state State, pal *Palette, layout Lay
 		renderPostUpdateArea(sb, state, pal, layout)
 	} else if state.Transition != nil {
 		renderTransitionArea(sb, state, pal, layout)
+	} else if state.AgentTxGuard != nil {
+		renderAgentTxGuardArea(sb, state, pal, layout)
 	} else if state.Gym != nil {
 		renderGymArea(sb, state, pal, layout)
 	} else if state.QuitConfirm != nil {
@@ -1058,6 +1060,56 @@ func mcpPickerWidth(terminal int) int {
 	return width
 }
 
+// modalRowStyle bundles the shared focus treatment for list rows: a fixed
+// two-cell gutter, crisp label ink, muted metadata, and the subtle UserBG
+// surface tint when the row is selected.
+type modalRowStyle struct {
+	marker       string
+	markerStyle  lipgloss.Style
+	labelStyle   lipgloss.Style
+	mutedStyle   lipgloss.Style
+	fillStyle    lipgloss.Style
+	successStyle lipgloss.Style
+	warningStyle lipgloss.Style
+	errorStyle   lipgloss.Style
+}
+
+// modalFocusStyles resolves the row styles for the focused or inactive state.
+func modalFocusStyles(selected bool, pal *Palette) modalRowStyle {
+	if !selected {
+		return modalRowStyle{
+			marker:       strings.Repeat(" ", modalGutter),
+			markerStyle:  pal.Muted,
+			labelStyle:   pal.Choice,
+			mutedStyle:   pal.Muted,
+			fillStyle:    lipgloss.NewStyle(),
+			successStyle: pal.ToolDone,
+			warningStyle: pal.ToolRun,
+			errorStyle:   pal.ToolError,
+		}
+	}
+	bg := pal.UserBG.GetBackground()
+	return modalRowStyle{
+		marker:       modalActiveMarker,
+		markerStyle:  pal.Selected.Background(bg),
+		labelStyle:   pal.Choice.Bold(true).Background(bg),
+		mutedStyle:   pal.Muted.Background(bg),
+		fillStyle:    pal.UserBG,
+		successStyle: pal.ToolDone.Background(bg),
+		warningStyle: pal.ToolRun.Background(bg),
+		errorStyle:   pal.ToolError.Background(bg),
+	}
+}
+
+// finish pads a row to the full body width so the selected surface tint spans
+// one continuous line instead of stopping after the last cell.
+func (s modalRowStyle) finish(row string, used, width int) string {
+	if gap := width - used; gap > 0 {
+		row += s.fillStyle.Render(strings.Repeat(" ", gap))
+	}
+	return row
+}
+
 // renderMCPPickerCard draws the MCP manager as a centered modal card.
 //
 // It reuses the shared card frame rather than a bespoke box: the border-embedded
@@ -1068,21 +1120,19 @@ func renderMCPPickerCard(picker *PickerState, pal *Palette, layout Layout, width
 	if interior < statusMinContent {
 		interior = statusMinContent
 	}
+	bodyWidth := modalBodyWidth(interior)
 
 	var rows []string
 	rows = append(rows, "")
 	filtered := picker.Filtered()
 	window, start := picker.windowOf(filtered)
 	if len(window) == 0 {
-		rows = append(rows, strings.Repeat(" ", statusFieldIndent)+pal.Muted.Render("(no servers)"))
+		rows = append(rows, strings.Repeat(" ", modalPadX)+
+			pal.Muted.Render(TruncateToWidth("(no servers)", bodyWidth)))
 	} else {
 		for i, item := range window {
-			marker := "  "
-			if start+i == picker.Cursor {
-				marker = pal.Selected.Render("> ")
-			}
-			row := renderMCPPickerRow(marker, item, pal, interior-statusFieldIndent)
-			rows = append(rows, strings.Repeat(" ", statusFieldIndent)+row)
+			row := renderMCPPickerRow(start+i == picker.Cursor, item, pal, bodyWidth)
+			rows = append(rows, strings.Repeat(" ", modalPadX)+row)
 		}
 	}
 	// The blank row above the footer rule gives the short list the same
@@ -1130,36 +1180,31 @@ func mcpServerCount(picker *PickerState) int {
 	return count
 }
 
-// mcpPickerFooter names the keys the manager actually handles. Keys are bold
-// and their meanings muted, matching the shared modal footer bar; the plain
-// text under the styles is the contract shown in the help and tests.
-func mcpPickerFooter(pal *Palette, picker *PickerState, layout Layout, interior int) string {
-	type binding struct{ key, label string }
-	var bindings []binding
+// mcpPickerBindings names the keys the manager actually handles in the
+// current context: the empty state selects the add row, while a populated
+// manager toggles staged changes and applies them on Enter.
+func mcpPickerBindings(picker *PickerState, layout Layout) []modalBinding {
 	narrow := layout.Mode == LayoutNarrow
 	switch {
 	case mcpServerCount(picker) == 0:
 		// The empty state's footer is the documented actionable-picker
 		// contract: one add row, navigate, select, close.
-		bindings = []binding{{"↑↓", "navigate"}, {"Enter", "select"}, {"Esc", "close"}}
+		return []modalBinding{{key: "↑↓", label: "navigate"}, {key: "Enter", label: "select"}, {key: "Esc", label: "close"}}
 	case narrow:
-		bindings = []binding{{"Space", "toggle"}, {"Enter", "apply"}, {"Esc", "cancel"}}
+		return []modalBinding{{key: "Space", label: "toggle"}, {key: "Enter", label: "apply"}, {key: "Esc", label: "cancel"}}
 	default:
-		bindings = []binding{
-			{"↑↓", "navigate"},
-			{"Space", "toggle"},
-			{"Enter", "apply"},
-			{"Esc", "cancel"},
+		return []modalBinding{
+			{key: "↑↓", label: "navigate"},
+			{key: "Space", label: "toggle"},
+			{key: "Enter", label: "apply"},
+			{key: "Esc", label: "cancel"},
 		}
 	}
-	line := strings.Repeat(" ", statusFieldIndent)
-	for i, binding := range bindings {
-		if i > 0 {
-			line += pal.Muted.Render(" · ")
-		}
-		line += pal.Bold.Render(binding.key) + pal.Muted.Render(" "+binding.label)
-	}
-	return TruncateToWidth(line, interior)
+}
+
+// mcpPickerFooter renders the manager footer inside the shared modal padding.
+func mcpPickerFooter(pal *Palette, picker *PickerState, layout Layout, interior int) string {
+	return modalFooterBar(pal, interior, mcpPickerBindings(picker, layout)...)
 }
 
 // newSessionPickerWidth clamps the /new creator to the same compact reading
@@ -1180,22 +1225,24 @@ func renderNewSessionPickerCard(picker *PickerState, pal *Palette, layout Layout
 	if interior < statusMinContent {
 		interior = statusMinContent
 	}
+	bodyWidth := modalBodyWidth(interior)
 
 	rows := []string{""}
 	filtered := picker.Filtered()
 	for i, item := range filtered {
-		marker := "  "
-		if i == picker.Cursor {
-			marker = pal.Selected.Render("> ")
-		}
-		title := sanitizeInline(item.Title)
-		line := marker + title
+		styles := modalFocusStyles(i == picker.Cursor, pal)
+		title := TruncateToWidth(sanitizeInline(item.Title), maxInt(bodyWidth-modalGutter, 1))
+		line := styles.markerStyle.Render(styles.marker) + styles.labelStyle.Render(title)
+		used := modalGutter + CellWidth(title)
 		if detail := sanitizeInline(item.Detail); detail != "" && layout.ShowDetail {
-			if room := interior - statusFieldIndent - CellWidth(line) - 2; room >= 8 {
-				line += "  " + pal.Muted.Render(TruncateToWidth(detail, room))
+			if room := bodyWidth - used - 2; room >= 8 {
+				detailText := TruncateToWidth(detail, room)
+				line += styles.fillStyle.Render("  ") + styles.mutedStyle.Render(detailText)
+				used += 2 + CellWidth(detailText)
 			}
 		}
-		rows = append(rows, strings.Repeat(" ", statusFieldIndent)+TruncateToWidth(line, interior-statusFieldIndent))
+		line = styles.finish(line, used, bodyWidth)
+		rows = append(rows, strings.Repeat(" ", modalPadX)+line)
 	}
 	rows = append(rows, "")
 
@@ -1211,10 +1258,10 @@ func renderNewSessionPickerCard(picker *PickerState, pal *Palette, layout Layout
 		cur = len(buffer)
 	}
 	typed := string(buffer[:cur]) + pal.Cursor.Render(" ") + string(buffer[cur:])
-	name := strings.Repeat(" ", statusFieldIndent) +
-		pal.Muted.Render(padModalLabel("Name", detailFieldLabelWidth)) +
+	name := strings.Repeat(" ", modalPadX) +
+		pal.Secondary.Render(padModalLabel("Name", detailFieldLabelWidth)) +
 		pal.Choice.Render(typed)
-	rows = append(rows, TruncateToWidth(name, interior))
+	rows = append(rows, TruncateToWidth(name, maxInt(interior-modalPadX, 1)))
 
 	// The title border, footer rule, footer bar, and bottom border claim four
 	// rows; everything else is body.
@@ -1226,21 +1273,16 @@ func renderNewSessionPickerCard(picker *PickerState, pal *Palette, layout Layout
 }
 
 // newSessionPickerFooter names the keys the creator actually handles: the
-// standard navigation and submit contract, with Esc cancelling the creation.
+// standard navigation, naming, and submit contract, with Esc cancelling.
 func newSessionPickerFooter(pal *Palette, layout Layout, interior int) string {
-	type binding struct{ key, label string }
-	bindings := []binding{{"Enter", "create"}, {"Esc", "cancel"}}
+	bindings := []modalBinding{{key: "Enter", label: "create"}, {key: "Esc", label: "cancel"}}
 	if layout.Mode != LayoutNarrow {
-		bindings = append([]binding{{"↑↓", "navigate"}}, bindings...)
+		bindings = append([]modalBinding{
+			{key: "↑↓", label: "navigate"},
+			{key: "type", label: "to name"},
+		}, bindings...)
 	}
-	line := strings.Repeat(" ", statusFieldIndent)
-	for i, binding := range bindings {
-		if i > 0 {
-			line += pal.Muted.Render(" · ")
-		}
-		line += pal.Bold.Render(binding.key) + pal.Muted.Render(" "+binding.label)
-	}
-	return TruncateToWidth(line, interior)
+	return modalFooterBar(pal, interior, bindings...)
 }
 
 // choicePickerWidth keeps fixed choice cards compact: a handful of rows and
@@ -1279,6 +1321,7 @@ func renderChoicePickerCard(card choiceCard, pal *Palette, layout Layout, width,
 	if interior < statusMinContent {
 		interior = statusMinContent
 	}
+	bodyWidth := modalBodyWidth(interior)
 	titleWidth := card.TitleWidth
 	if titleWidth <= 0 {
 		titleWidth = 10
@@ -1286,36 +1329,41 @@ func renderChoicePickerCard(card choiceCard, pal *Palette, layout Layout, width,
 
 	rows := []string{""}
 	for i, item := range card.Items {
-		marker := "  "
-		if i == card.Cursor {
-			marker = pal.Selected.Render("> ")
+		styles := modalFocusStyles(i == card.Cursor, pal)
+		title := TruncateToWidth(sanitizeInline(item.Title), maxInt(bodyWidth-modalGutter, 1))
+		line := styles.markerStyle.Render(styles.marker) + styles.labelStyle.Render(title)
+		used := modalGutter + CellWidth(title)
+		if pad := titleWidth - CellWidth(title); pad > 0 && used+pad <= bodyWidth {
+			line += styles.fillStyle.Render(strings.Repeat(" ", pad))
+			used += pad
 		}
-		title := sanitizeInline(item.Title)
-		line := marker + title
-		if pad := titleWidth - CellWidth(title); pad > 0 {
-			line += strings.Repeat(" ", pad)
-		}
-		current := ""
+		currentWidth := 0
 		if item.Active {
-			current = "  " + pal.ToolDone.Render("●")
+			currentWidth = CellWidth("  ●")
 		}
 		if detail := sanitizeInline(item.Detail); detail != "" && layout.ShowDetail {
-			room := interior - statusFieldIndent - CellWidth(line) - CellWidth(current) - 2
+			room := bodyWidth - used - currentWidth
 			if room >= 8 {
-				line += pal.Muted.Render(TruncateToWidth(detail, room))
+				detailText := TruncateToWidth(detail, room)
+				line += styles.mutedStyle.Render(detailText)
+				used += CellWidth(detailText)
 			}
 		}
-		line += current
-		rows = append(rows, strings.Repeat(" ", statusFieldIndent)+TruncateToWidth(line, interior-statusFieldIndent))
+		if item.Active {
+			line += styles.fillStyle.Render("  ") + styles.successStyle.Render("●")
+			used += currentWidth
+		}
+		line = styles.finish(line, used, bodyWidth)
+		rows = append(rows, strings.Repeat(" ", modalPadX)+line)
 	}
 	rows = append(rows, "")
 	if summary := strings.TrimSpace(card.Summary); summary != "" {
-		rows = append(rows, strings.Repeat(" ", statusFieldIndent)+
-			pal.Choice.Render(TruncateToWidth(summary, interior-statusFieldIndent)))
+		rows = append(rows, strings.Repeat(" ", modalPadX)+
+			pal.Choice.Render(TruncateToWidth(summary, bodyWidth)))
 	}
 	if note := strings.TrimSpace(card.Note); note != "" {
-		rows = append(rows, strings.Repeat(" ", statusFieldIndent)+
-			pal.Muted.Render(TruncateToWidth(note, interior-statusFieldIndent)))
+		rows = append(rows, strings.Repeat(" ", modalPadX)+
+			pal.Muted.Render(TruncateToWidth(note, bodyWidth)))
 	}
 	rows = append(rows, "")
 
@@ -1333,19 +1381,11 @@ func choicePickerFooter(pal *Palette, layout Layout, interior int, action string
 	if strings.TrimSpace(action) == "" {
 		action = "apply"
 	}
-	type binding struct{ key, label string }
-	bindings := []binding{{"Enter", action}, {"Esc", "close"}}
+	bindings := []modalBinding{{key: "Enter", label: action}, {key: "Esc", label: "close"}}
 	if layout.Mode != LayoutNarrow {
-		bindings = append([]binding{{"↑↓", "navigate"}}, bindings...)
+		bindings = append([]modalBinding{{key: "↑↓", label: "navigate"}}, bindings...)
 	}
-	line := strings.Repeat(" ", statusFieldIndent)
-	for i, binding := range bindings {
-		if i > 0 {
-			line += pal.Muted.Render(" · ")
-		}
-		line += pal.Bold.Render(binding.key) + pal.Muted.Render(" "+binding.label)
-	}
-	return TruncateToWidth(line, interior)
+	return modalFooterBar(pal, interior, bindings...)
 }
 
 // renderThemePickerCard draws the /theme chooser as a centered modal card.
@@ -1414,29 +1454,30 @@ func renderPickerArea(sb *strings.Builder, state State, pal *Palette, layout Lay
 		return
 	}
 	width := displayWidth(state, layout)
-	header := pal.Title.Render(TruncateToWidth(pickerHeader(picker), width))
+	contentWidth := pickerContentWidth(width)
+	header := renderPickerHeader(picker, pal, width)
 	search := renderPickerSearch(picker, pal, width)
-	footer := pal.Muted.Render(TruncateToWidth(pickerFooter(picker, layout), width))
+	footer := pickerFooterLine(picker, pal, layout, width)
 
 	var middle []string
 	filtered := picker.Filtered()
 	window, start := picker.windowOf(filtered)
 	if picker.Loading && len(window) == 0 {
-		middle = append(middle, pal.Muted.Render("  loading catalog…"))
+		middle = append(middle, pickerNoticeLine("loading catalog…", pal, width))
 	} else if len(window) == 0 {
-		middle = append(middle, pal.Muted.Render("  (no matches — esc clears the search)"))
+		middle = append(middle, pickerNoticeLine("(no matches — esc clears the search)", pal, width))
 	} else {
 		for i, item := range window {
-			row := renderPickerRow(start+i, picker, item, pal, layout, width)
-			middle = append(middle, WrapToWidth(row, width)...)
+			row := renderPickerRow(start+i, picker, item, pal, layout, contentWidth)
+			middle = append(middle, strings.Repeat(" ", modalPadX)+row)
 		}
 		if hidden := len(filtered) - start - len(window); hidden > 0 {
-			middle = append(middle, pal.Muted.Render(fmt.Sprintf("  … %d more", hidden)))
+			middle = append(middle, pickerNoticeLine(fmt.Sprintf("… %d more", hidden), pal, width))
 		}
 	}
 	if picker.Kind == PickerModels {
 		if status := pickerCatalogStatus(picker); status != "" {
-			middle = append(middle, pal.Muted.Render(TruncateToWidth(status, width)))
+			middle = append(middle, pickerNoticeLine(status, pal, width))
 		}
 	}
 
@@ -1477,6 +1518,25 @@ func renderPickerArea(sb *strings.Builder, state State, pal *Palette, layout Lay
 		sb.WriteString("\n")
 	}
 	sb.WriteString(footer + "\n")
+}
+
+// pickerContentWidth is the generic overlay's body column inside the shared
+// horizontal padding. It keeps both left and right margins clear.
+func pickerContentWidth(width int) int {
+	return maxInt(width-modalPadX*2, 1)
+}
+
+// renderPickerHeader renders the picker title inside the shared horizontal
+// padding.
+func renderPickerHeader(picker *PickerState, pal *Palette, width int) string {
+	return strings.Repeat(" ", modalPadX) +
+		pal.Title.Render(TruncateToWidth(pickerHeader(picker), pickerContentWidth(width)))
+}
+
+// pickerNoticeLine renders one muted notice row inside the shared padding.
+func pickerNoticeLine(text string, pal *Palette, width int) string {
+	return strings.Repeat(" ", modalPadX) +
+		pal.Muted.Render(TruncateToWidth(text, pickerContentWidth(width)))
 }
 
 // pickerHeader names the overlay, the provider scope, the result count, and
@@ -1542,14 +1602,17 @@ func renderPickerSearch(picker *PickerState, pal *Palette, width int) string {
 	if scope := picker.ProviderScope(); scope != "" && picker.Kind == PickerModels {
 		line += "  " + pal.Muted.Render("[provider:"+TruncateToWidth(scope, 24)+"]")
 	}
-	return TruncateToWidth(line, width)
+	return strings.Repeat(" ", modalPadX) + TruncateToWidth(line, pickerContentWidth(width))
 }
 
-// renderPickerRow draws one result row: marker first so long ids truncate
-// the text, never the selection indicator. The active model carries a ●
-// alongside the highlight; pricing appears only when metadata backs it.
+// renderPickerRow draws one result row into the standard body column. The
+// marker reserves a fixed two-cell gutter so labels align vertically across
+// every picker; a selected row carries the shared subtle surface tint. Long
+// ids truncate the text, never the selection indicator.
+//
 // index is the row's position in the filtered set: the marker lands exactly
-// on the highlight, never on a scrolled-off row.
+// on the highlight, never on a scrolled-off row. width is the body column
+// inside the shared horizontal padding.
 func renderPickerRow(index int, picker *PickerState, item PickerItem, pal *Palette, layout Layout, width int) string {
 	// Picker rows replay catalogs, session titles, and job commands: all
 	// external text, sanitized inline before measuring so a control
@@ -1559,27 +1622,72 @@ func renderPickerRow(index int, picker *PickerState, item PickerItem, pal *Palet
 	item.Value = sanitizeInline(item.Value)
 	item.Name = sanitizeInline(item.Name)
 	item.Provider = sanitizeInline(item.Provider)
-	marker := "  "
-	if index == picker.Cursor {
-		marker = pal.Selected.Render("> ")
+	if picker.Kind == PickerMCP {
+		return renderMCPPickerRow(index == picker.Cursor, item, pal, width)
 	}
+	styles := modalFocusStyles(index == picker.Cursor, pal)
 	active := ""
 	if item.Active {
 		active = "● "
 	}
-	if picker.Kind == PickerMCP {
-		return renderMCPPickerRow(marker, item, pal, width)
+	row := styles.markerStyle.Render(styles.marker)
+	used := modalGutter
+	if active != "" {
+		row += styles.successStyle.Render(active)
+		used += CellWidth(active)
 	}
+	gap := func(n int) {
+		if n <= 0 {
+			return
+		}
+		row += styles.fillStyle.Render(strings.Repeat(" ", n))
+		used += n
+	}
+	add := func(text string, style lipgloss.Style) {
+		if text == "" || used >= width {
+			return
+		}
+		if room := width - used; CellWidth(text) > room {
+			text = TruncateToWidth(text, room)
+		}
+		if text == "" {
+			return
+		}
+		row += style.Render(text)
+		used += CellWidth(text)
+	}
+	addMuted := func(text string, maxWidth int) {
+		if text == "" || used+2 >= width {
+			return
+		}
+		if maxWidth > 0 && CellWidth(text) > maxWidth {
+			text = TruncateToWidth(text, maxWidth)
+		}
+		room := width - used - 2
+		if room < 1 {
+			return
+		}
+		if CellWidth(text) > room {
+			text = TruncateToWidth(text, room)
+		}
+		if text == "" {
+			return
+		}
+		gap(2)
+		add(text, styles.mutedStyle)
+	}
+
 	if picker.Kind != PickerModels {
-		title := TruncateToWidth(item.Title, width-4-len(active))
-		line := marker + active + title
+		add(item.Title, styles.labelStyle)
 		if item.Detail != "" && layout.ShowDetail {
-			if detail := TruncateToWidth(item.Detail, width-CellWidth(title)-8); detail != "" {
-				line += "  " + pal.Muted.Render(detail)
+			detailBudget := width - used - 2
+			if detailBudget >= 8 {
+				addMuted(item.Detail, detailBudget)
 			}
 		}
-		return line
+		return styles.finish(row, used, width)
 	}
+
 	name := item.Title
 	if name == "" {
 		name = item.Value
@@ -1587,45 +1695,51 @@ func renderPickerRow(index int, picker *PickerState, item PickerItem, pal *Palet
 	switch layout.Mode {
 	case LayoutNarrow:
 		// Name and selection state only; ids truncate hard.
-		return marker + active + TruncateToWidth(name, width-4-len(active))
+		add(name, styles.labelStyle)
 	case LayoutMedium:
-		row := marker + active + TruncateToWidth(name, width-4-len(active)-20)
+		nameRoom := maxInt(width-used-20, 1)
+		add(TruncateToWidth(name, nameRoom), styles.labelStyle)
 		if item.Provider != "" {
-			row += "  " + pal.Muted.Render(TruncateToWidth(item.Provider, 16))
+			addMuted(item.Provider, 16)
 		}
 		if item.Context > 0 {
-			row += "  " + pal.Muted.Render(formatCount(item.Context))
+			addMuted(formatCount(item.Context), 0)
 		}
-		return row
 	default:
-		row := marker + active + TruncateToWidth(name, width-4-len(active)-40)
+		nameRoom := maxInt(width-used-40, 1)
+		add(TruncateToWidth(name, nameRoom), styles.labelStyle)
 		if item.Provider != "" {
-			row += "  " + pal.Muted.Render(TruncateToWidth(item.Provider, 16))
+			addMuted(item.Provider, 16)
 		}
 		if item.Context > 0 {
-			row += "  " + pal.Muted.Render(formatCount(item.Context)+" ctx")
+			addMuted(formatCount(item.Context)+" ctx", 0)
 		}
 		if item.PriceKnown && item.Free {
-			row += "  " + pal.Muted.Render("free")
+			addMuted("free", 0)
 		}
 		if item.Value != "" && item.Value != name {
-			if id := TruncateToWidth(item.Value, 42); id != "" {
-				row += "  " + pal.Muted.Render(id)
-			}
+			addMuted(item.Value, 42)
 		}
-		return row
 	}
+	return styles.finish(row, used, width)
 }
 
-// renderMCPPickerRow draws one MCP manager row: state, name, provenance, a
-// known capability count, and a live-connection claim only when one exists.
-// It never renders a command, URL, header, or secret because those are not in
-// PickerItem's management fields at all. A bounded failure keeps the row marked
-// with "!" even while the human stages a different desired state.
-func renderMCPPickerRow(marker string, item PickerItem, pal *Palette, width int) string {
+// renderMCPPickerRow draws one MCP manager row in the shared focus gutter:
+// state, name, provenance, a known capability count, and a live-connection
+// claim only when one exists. It never renders a command, URL, header, or
+// secret because those are not in PickerItem's management fields at all. A
+// bounded failure keeps the row marked with "!" even while the human stages a
+// different desired state.
+func renderMCPPickerRow(selected bool, item PickerItem, pal *Palette, width int) string {
+	styles := modalFocusStyles(selected, pal)
 	if item.Value == MCPAddValue {
-		title := TruncateToWidth(sanitizeInline(item.Title), maxInt(width-3, 1))
-		return marker + pal.Muted.Render(title)
+		title := TruncateToWidth(sanitizeInline(item.Title), maxInt(width-modalGutter, 1))
+		titleStyle := styles.mutedStyle
+		if selected {
+			titleStyle = styles.labelStyle
+		}
+		row := styles.markerStyle.Render(styles.marker) + titleStyle.Render(title)
+		return styles.finish(row, modalGutter+CellWidth(title), width)
 	}
 	state := item.State
 	if item.Pending {
@@ -1636,14 +1750,27 @@ func renderMCPPickerRow(marker string, item PickerItem, pal *Palette, width int)
 		}
 	}
 	glyph := "○"
+	glyphStyle := styles.mutedStyle
 	switch {
 	case state == "error" || item.Error != "":
 		glyph = "!"
+		glyphStyle = styles.errorStyle
 	case state == "enabled":
 		glyph = "●"
+		glyphStyle = styles.successStyle
 	}
 
 	var detail []string
+	// Status-critical facts come first so a narrow card never truncates the
+	// failure or staged-change state behind provenance metadata.
+	if item.Error != "" {
+		detail = append(detail, sanitizeInline(item.Error))
+	} else if state == "error" {
+		detail = append(detail, "connection failed")
+	}
+	if item.Pending {
+		detail = append(detail, "pending")
+	}
 	if item.Trust != "" {
 		detail = append(detail, sanitizeInline(item.Trust))
 	}
@@ -1653,25 +1780,22 @@ func renderMCPPickerRow(marker string, item PickerItem, pal *Palette, width int)
 	if item.Connected && state != "error" && item.Error == "" {
 		detail = append(detail, "connected")
 	}
-	if item.Error != "" {
-		detail = append(detail, sanitizeInline(item.Error))
-	} else if state == "error" {
-		detail = append(detail, "connection failed")
-	}
-	if item.Pending {
-		detail = append(detail, "pending")
-	}
 
-	nameW := maxInt(width-4, 1) // marker, glyph, and one separating cell
-	text := marker + glyph + " " + TruncateToWidth(sanitizeInline(item.Title), nameW)
+	prefixW := modalGutter + CellWidth(glyph) + 1
+	title := TruncateToWidth(sanitizeInline(item.Title), maxInt(width-prefixW, 1))
+	text := styles.markerStyle.Render(styles.marker) + glyphStyle.Render(glyph) +
+		styles.fillStyle.Render(" ") + styles.labelStyle.Render(title)
+	used := prefixW + CellWidth(title)
 	if joined := strings.Join(detail, " · "); joined != "" {
 		// Detail yields before the name and state marker do. A narrow card
 		// still shows the row identity; the facts appear whenever they fit.
-		if avail := width - CellWidth(text) - 2; avail >= 8 {
-			text += "  " + pal.Muted.Render(TruncateToWidth(joined, avail))
+		if avail := width - used - 2; avail >= 8 {
+			detailText := TruncateToWidth(joined, avail)
+			text += styles.fillStyle.Render("  ") + styles.mutedStyle.Render(detailText)
+			used += 2 + CellWidth(detailText)
 		}
 	}
-	return text
+	return styles.finish(text, used, width)
 }
 
 // pickerCatalogStatus reports catalog freshness in words: loading, live,
@@ -1698,43 +1822,82 @@ func pickerCatalogStatus(picker *PickerState) string {
 	return strings.Join(parts, " · ")
 }
 
-// pickerFooter lists the shortcuts that actually work in the picker,
-// shortened per tier so the footer never overflows a narrow viewport.
-func pickerFooter(picker *PickerState, layout Layout) string {
-	if picker.Kind == PickerMCP {
-		empty := true
-		for _, item := range picker.Items {
-			if item.Value != MCPAddValue {
-				empty = false
-				break
-			}
-		}
-		if empty {
-			if layout.Mode == LayoutNarrow {
-				return "Enter select · Esc close"
-			}
-			return "↑↓ navigate · Enter select · Esc close"
-		}
+// pickerFooterBindings lists the shortcuts that actually work in the picker,
+// chosen by kind and tier and admitting optional hints only when they fit.
+func pickerFooterBindings(picker *PickerState, layout Layout, contentWidth int) []modalBinding {
+	switch picker.Kind {
+	case PickerMCP:
+		return mcpPickerBindings(picker, layout)
+	case PickerThemes, PickerEfforts:
 		if layout.Mode == LayoutNarrow {
-			return "Space toggle · Enter apply · Esc cancel"
+			return []modalBinding{{key: "Enter", label: "apply"}, {key: "Esc", label: "close"}}
 		}
-		return "↑↓ navigate · Space toggle · Enter apply · Esc cancel"
+		return []modalBinding{
+			{key: "↑↓", label: "navigate"},
+			{key: "Enter", label: "apply"},
+			{key: "Esc", label: "close"},
+		}
+	case PickerNewSession:
+		bindings := []modalBinding{{key: "Enter", label: "create"}, {key: "Esc", label: "cancel"}}
+		if layout.Mode != LayoutNarrow {
+			bindings = append([]modalBinding{
+				{key: "↑↓", label: "navigate"},
+				{key: "type", label: "to name"},
+			}, bindings...)
+		}
+		return bindings
 	}
-	refresh := ""
-	if picker.Kind == PickerModels {
-		refresh = " · Ctrl+R refresh"
+	addIfFits := func(base []modalBinding, extra ...modalBinding) []modalBinding {
+		for _, binding := range extra {
+			candidate := append(append([]modalBinding(nil), base...), binding)
+			if modalBindingsWidth(candidate) <= contentWidth {
+				base = candidate
+			}
+		}
+		return base
 	}
 	switch layout.Mode {
 	case LayoutNarrow:
-		return "↑↓ nav · Enter select · Esc close"
-	case LayoutMedium:
-		return "↑↓ navigate · PgUp/PgDn · Enter select · Esc close" + refresh
-	default:
-		if picker.Kind == PickerModels {
-			return "↑↓ navigate · PgUp/PgDn scroll · Home/End jump · Enter select · Esc close · Ctrl+R refresh"
+		return []modalBinding{
+			{key: "↑↓", label: "nav"},
+			{key: "Enter", label: "select"},
+			{key: "Esc", label: "close"},
 		}
-		return "↑↓ navigate · PgUp/PgDn scroll · Home/End jump · Enter select · Esc close · type to filter"
+	case LayoutMedium:
+		base := []modalBinding{
+			{key: "↑↓", label: "navigate"},
+			{key: "PgUp/PgDn", label: "page"},
+			{key: "Enter", label: "select"},
+			{key: "Esc", label: "close"},
+		}
+		if picker.Kind == PickerModels {
+			return addIfFits(base, modalBinding{key: "Ctrl+R", label: "refresh"})
+		}
+		return addIfFits(base, modalBinding{key: "type", label: "to filter"})
+	default:
+		base := []modalBinding{
+			{key: "↑↓", label: "navigate"},
+			{key: "PgUp/PgDn", label: "scroll"},
+			{key: "Home/End", label: "jump"},
+			{key: "Enter", label: "select"},
+			{key: "Esc", label: "close"},
+		}
+		if picker.Kind == PickerModels {
+			return addIfFits(base,
+				modalBinding{key: "Ctrl+R", label: "refresh"},
+				modalBinding{key: "type", label: "to filter"})
+		}
+		return addIfFits(base, modalBinding{key: "type", label: "to filter"})
 	}
+}
+
+// pickerFooterLine renders the context-aware footer inside the shared
+// horizontal padding, keeping the right margin clear.
+func pickerFooterLine(picker *PickerState, pal *Palette, layout Layout, width int) string {
+	contentWidth := pickerContentWidth(width)
+	bindings := pickerFooterBindings(picker, layout, contentWidth)
+	return strings.Repeat(" ", modalPadX) +
+		TruncateToWidth(modalBindingsText(pal, bindings), contentWidth)
 }
 
 // composerPointer is the refined input marker shared by the foreground composer
@@ -2048,7 +2211,7 @@ func one(show bool) int {
 // Idleness stays quiet, and an approval modal owns its dialog, so both
 // yield no line at all.
 func composerStateLine(state State, pal *Palette, layout Layout) string {
-	if state.Pending != nil || state.QuitConfirm != nil || state.Transition != nil || state.Gym != nil || state.UpdateRestart != nil || state.PostUpdate != nil {
+	if state.Pending != nil || state.QuitConfirm != nil || state.Transition != nil || state.AgentTxGuard != nil || state.Gym != nil || state.UpdateRestart != nil || state.PostUpdate != nil {
 		return ""
 	}
 	n := len(state.Queued)
@@ -2564,22 +2727,31 @@ func renderToolRun(sb *strings.Builder, run *toolRun, pal *Palette, layout Layou
 		}
 		lineIndex++
 
-		if !member.Expanded || !toolExpandable(member) {
-			continue
-		}
 		bodyIndent := "     "
 		if i < len(run.members)-1 {
 			bodyIndent = "  │  "
 		}
-		var body strings.Builder
-		renderToolBody(&body, member, pal, layout, bodyIndent)
-		bodyLines := entryLines(body.String())
-		for _, bodyLine := range bodyLines {
-			sb.WriteString(bodyLine + "\n")
-			if rows != nil {
-				*rows = append(*rows, toolRunRow{line: lineIndex, id: member.ID})
+		if member.Expanded && toolExpandable(member) {
+			var body strings.Builder
+			renderToolBody(&body, member, pal, layout, bodyIndent)
+			for _, bodyLine := range entryLines(body.String()) {
+				sb.WriteString(bodyLine + "\n")
+				if rows != nil {
+					*rows = append(*rows, toolRunRow{line: lineIndex, id: member.ID})
+				}
+				lineIndex++
 			}
-			lineIndex++
+		}
+		if member.TxPreview != nil {
+			var preview strings.Builder
+			renderTxPreview(&preview, member.TxPreview, member.TxPreviewBulkExpanded, pal, layout, bodyIndent)
+			for _, previewLine := range entryLines(preview.String()) {
+				sb.WriteString(previewLine + "\n")
+				if rows != nil {
+					*rows = append(*rows, toolRunRow{line: lineIndex, id: member.ID})
+				}
+				lineIndex++
+			}
 		}
 	}
 }
@@ -2776,8 +2948,13 @@ func renderToolAt(sb *strings.Builder, tool *ToolEntry, pal *Palette, layout Lay
 
 	// Collapsed is the default: the body below only renders expanded.
 	// Expansion is presentation-only — the same semantic Text, bounded by
-	// the same truncation, wrapping, and sanitization as before.
-	if status == ToolRunning || !tool.Expanded || (tool.Text == "" && strings.TrimSpace(tool.Diff) == "" && tool.Chart == nil) {
+	// the same truncation, wrapping, and sanitization as before. A
+	// transaction preview is a child block with its own auto-expand state, so
+	// it renders even while this call's raw stdout body stays collapsed.
+	terminal := status != ToolRunning && status != ToolPending
+	showBody := terminal && tool.Expanded && (tool.Text != "" || strings.TrimSpace(tool.Diff) != "" || tool.Chart != nil)
+	showPreview := terminal && tool.TxPreview != nil
+	if !showBody && !showPreview {
 		// separate is only for a one-off projection (an expanded block printed
 		// into scrollback) that needs a trailing gap after it. Inline
 		// transcripts pass false and let the following block own the gap, so a
@@ -2787,8 +2964,15 @@ func renderToolAt(sb *strings.Builder, tool *ToolEntry, pal *Palette, layout Lay
 		}
 		return
 	}
-	renderToolBody(sb, tool, pal, layout, "    ")
-	sb.WriteString("\n")
+	if showBody {
+		renderToolBody(sb, tool, pal, layout, "    ")
+	}
+	if showPreview {
+		renderTxPreview(sb, tool.TxPreview, tool.TxPreviewBulkExpanded, pal, layout, "    ")
+	}
+	if showBody || (separate && (status == ToolDone || status == ToolError || status == ToolCancelled)) {
+		sb.WriteString("\n")
+	}
 }
 
 // renderToolBody writes the bounded detail below an expanded tool. indent is

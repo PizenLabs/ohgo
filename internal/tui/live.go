@@ -734,6 +734,8 @@ func liveOverlay(s State, pal *Palette, layout Layout) []string {
 		return livePostUpdateLines(s, pal, layout)
 	case s.Transition != nil:
 		return liveTransitionLines(s)
+	case s.AgentTxGuard != nil:
+		return liveAgentTxGuardLines(s, layout)
 	case s.Gym != nil:
 		return liveGymLines(s)
 	case s.QuitConfirm != nil:
@@ -898,23 +900,35 @@ func livePickerLines(s State, pal *Palette, layout Layout) []string {
 			return renderEffortPickerCard(picker, pal, layout, width, height, effortPickerSummary(s))
 		})
 	}
+	if picker.Kind == PickerThemes {
+		return liveModalCardLinesWidth(s, pal, layout, choicePickerWidth, func(width, height int) string {
+			return renderThemePickerCard(picker, pal, layout, width, height, themeSummaryFor(s))
+		})
+	}
+	if picker.Kind == PickerMCP {
+		return liveModalCardLinesWidth(s, pal, layout, mcpPickerWidth, func(width, height int) string {
+			return renderMCPPickerCard(picker, pal, layout, width, height)
+		})
+	}
 	width := displayWidth(s, layout)
-	head := pal.Title.Render(TruncateToWidth(pickerHeader(picker), width))
+	contentWidth := pickerContentWidth(width)
+	head := renderPickerHeader(picker, pal, width)
 	search := renderPickerSearch(picker, pal, width)
-	foot := pal.Muted.Render(TruncateToWidth(pickerFooter(picker, layout), width))
+	foot := pickerFooterLine(picker, pal, layout, width)
 
 	filtered := picker.Filtered()
 	window, start := picker.windowOf(filtered)
 	rows := make([]string, 0, len(window)+2)
 	for i, item := range window {
-		rows = append(rows, renderPickerRow(start+i, picker, item, pal, layout, width))
+		row := renderPickerRow(start+i, picker, item, pal, layout, contentWidth)
+		rows = append(rows, strings.Repeat(" ", modalPadX)+row)
 	}
 	if hidden := len(filtered) - start - len(window); hidden > 0 {
-		rows = append(rows, pal.Muted.Render(TruncateToWidth(fmt.Sprintf("  … %d more", hidden), width)))
+		rows = append(rows, pickerNoticeLine(fmt.Sprintf("… %d more", hidden), pal, width))
 	}
 	if picker.Kind == PickerModels {
 		if status := pickerCatalogStatus(picker); status != "" {
-			rows = append(rows, pal.Muted.Render(TruncateToWidth(status, width)))
+			rows = append(rows, pickerNoticeLine(status, pal, width))
 		}
 	}
 	room := liveRows(s) - 3 // header, search, footer
@@ -1025,6 +1039,9 @@ func liveStatusLine(s State, pal *Palette, layout Layout) string {
 	if advisory := sanitizeInline(strings.TrimSpace(s.Status.Advisory)); advisory != "" {
 		parts = append(parts, advisory)
 	}
+	if runChoice := sanitizeInline(strings.TrimSpace(s.AgentTxRun)); runChoice != "" {
+		parts = append(parts, runChoice)
+	}
 	// Token telemetry stays visible while streaming: the provider only
 	// reports measured usage at turn completion, so the footer would sit
 	// stale for the whole Responding phase without the in-flight estimate.
@@ -1087,7 +1104,7 @@ func liveComposerWidth(s State, layout Layout) int {
 // is simply the last thing on screen, which is where the terminal already
 // puts it.
 func liveComposerLines(s State, pal *Palette, layout Layout) []string {
-	if s.ConnectKey != nil || s.Picker != nil || s.HelpModal != nil || s.SettingsModal != nil || s.StatusModal != nil || s.UsageModal != nil || s.InfoModal != nil || s.InformationModal != nil || s.Pending != nil || s.QuitConfirm != nil || s.Transition != nil || s.Gym != nil || s.UpdateRestart != nil || s.PostUpdate != nil {
+	if s.ConnectKey != nil || s.Picker != nil || s.HelpModal != nil || s.SettingsModal != nil || s.StatusModal != nil || s.UsageModal != nil || s.InfoModal != nil || s.InformationModal != nil || s.Pending != nil || s.QuitConfirm != nil || s.Transition != nil || s.AgentTxGuard != nil || s.Gym != nil || s.UpdateRestart != nil || s.PostUpdate != nil {
 		return nil
 	}
 	clean, cleanCursor := sanitizeWithCursor(s.Input, s.Cursor)

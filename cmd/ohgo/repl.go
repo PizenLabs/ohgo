@@ -47,6 +47,7 @@ func writeREPLHeader(out io.Writer, opts options, greeting string) {
 // interfaces agree on what each command means.
 func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) error {
 	reader := bufio.NewReader(in)
+	txGuard := newAgentTxGuardState()
 	pending := ""
 	// lastEditDiff is the canonical diff from the previous turn's mutation
 	// tools. It is the fallback /copy uses when an edit turn's prose does not
@@ -341,6 +342,23 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 					_, _ = fmt.Fprintln(out, "no session store attached")
 					continue
 				}
+				if h.loop != nil && h.settings != nil {
+					if pendingTx, ok := txGuard.pending(h.root, *h.settings, h.loop.Tools()); ok {
+						action, confirmed := promptAgentTxGuard(reader, out, pendingTx)
+						if !confirmed {
+							_, _ = fmt.Fprintln(out, "new session cancelled; agent-tx transaction left pending")
+							continue
+						}
+						notice, err := txGuard.resolve(h.root, h.settings, h.loop.Tools(), pendingTx.TxID, action)
+						if err != nil {
+							_, _ = fmt.Fprintf(out, "agent-tx: %v\n", err)
+							continue
+						}
+						if notice != "" {
+							_, _ = fmt.Fprintln(out, notice)
+						}
+					}
+				}
 				sess, err := h.store.CreateWith(session.CreateOptions{
 					Cwd:       h.root,
 					Model:     h.model.Ref(),
@@ -354,6 +372,9 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 				title := strings.TrimSpace(strings.Join(command.Args, " "))
 				if title != "" {
 					_ = h.store.SetTitle(sess.ID, title)
+				}
+				if h.loop != nil {
+					resetAgentTxSession(h.loop.Tools())
 				}
 				if h.tasks != nil {
 					if err := h.tasks.detach(); err != nil {
@@ -480,6 +501,28 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 				continue
 			}
 			authority = route.Active.String()
+		}
+
+		if h.loop != nil && h.settings != nil {
+			if pendingTx, ok := txGuard.pending(h.root, *h.settings, h.loop.Tools()); ok {
+				action, confirmed := promptAgentTxGuard(reader, out, pendingTx)
+				if !confirmed {
+					_, _ = fmt.Fprintln(out, "request cancelled; agent-tx transaction left pending")
+					continue
+				}
+				notice, err := txGuard.resolve(h.root, h.settings, h.loop.Tools(), pendingTx.TxID, action)
+				if err != nil {
+					_, _ = fmt.Fprintf(out, "agent-tx: %v\n", err)
+					continue
+				}
+				if notice != "" {
+					_, _ = fmt.Fprintln(out, notice)
+				}
+			}
+			if label := applyAgentTxRun(h.root, h.settings, h.loop.Tools(),
+				workspace.BuildIntentContract(text), authority); label != "" {
+				_, _ = fmt.Fprintln(out, label)
+			}
 		}
 
 		// The prompt is appended to a history file best-effort, so a plain-REPL

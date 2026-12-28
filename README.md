@@ -814,7 +814,7 @@ native shell path with no runtime error and no doctor failure.
 ```json
 {
   "agentTx": {
-    "enabled": true,
+    "selection": "auto",
     "binary": "tx",
     "backend": "auto",
     "mode": "auto",
@@ -823,16 +823,30 @@ native shell path with no runtime error and no doctor failure.
 }
 ```
 
+- `selection` — the task-selection policy: `disabled` (default), `auto`, or
+  `enabled`. `auto` evaluates once at run start: read-only/explanation turns
+  and narrow single-file edits stay on the native shell, while multi-file
+  refactors and script-driven batch mutations run in a shadow transaction. The
+  resolved choice is shown in the run/footer status. The pre-selection
+  `enabled` boolean remains readable as a compatibility alias for
+  `enabled`/`disabled`.
 - `mode` — `auto` (default) uses `agent-tx` only when `tx` resolves cleanly;
   otherwise it falls back silently to the native shell. `strict` (opt-in)
-  fails closed when `tx` is missing or broken.
+  fails closed when `tx` is missing or broken. `mode` is independent of
+  `selection`: it decides missing/broken-binary behaviour for a turn that
+  selected the boundary.
 - `autoApply` — defaults to `false`. A successful BUILD command that changed
   files is left in an active transaction (`tx run --json` without
   `--auto-commit`) with the transaction id and changed paths surfaced in the
-  tool result. Apply explicitly with `tx commit <tx-id>` or discard with
+  text. Apply explicitly with `tx commit <tx-id>` or discard with
   `tx abort <tx-id>`. Setting `autoApply: true` opts into the previous
   automatic workspace apply (`--auto-commit`). This is a workspace apply, never
   a Git commit; `ohgo` never runs `git commit`.
+- Before a new run or `/new` detaches the active transaction pointer, `ohgo`
+  checks for an active transaction with staged changes (`changed_files > 0`).
+  A non-destructive warning names the transaction id and staged file count and
+  offers: commit it first (`tx commit`), abort it (`tx abort`), or continue
+  detached leaving it pending.
 - An active transaction is one candidate workspace. Later shell commands run
   in the same shadow (`tx exec`), and read/edit/delete/grep/glob/ls, `check`,
   `verify`, retrieval, symbols, graph, refs, and structure observe those
@@ -862,7 +876,12 @@ native shell path with no runtime error and no doctor failure.
 - Receipts are the source of truth: `ohgo` parses the `schema_version: 1`
   receipt, reads the captured stdout/stderr logs from
   `.agent-tx/<tx_id>/receipts/`, and reports the receipt metadata in the bash
-  tool result. Read-only authority uses `--ephemeral`, so shadow writes are
+  tool result. Staged shadow changes in an active transaction render as a
+  `[tx-preview]` child block directly beneath that bash tool row in the TUI:
+  the header states `staged only (not applied to host)`, reviewable diffs use
+  the standard diff renderer, and lockfiles/large generated files stay compact
+  `bulk` stat rows that expand with `ctrl+o`. Raw bash stdout remains collapsed
+  by default. Read-only authority uses `--ephemeral`, so shadow writes are
   discarded. Conflict exit `3` preserves the host bytes, keeps the
   transaction active, and surfaces the exact conflicting paths via
   `tx commit --dry-run --json`. A failed command reports the discarded changed
@@ -871,11 +890,13 @@ native shell path with no runtime error and no doctor failure.
 - Environment overrides: `OHGO_AGENT_TX=1|0` (tri-state: `0` disables even
   when settings opted in), `OHGO_AGENT_TX_MODE`, `OHGO_TX_AUTO_APPLY`,
   `OHGO_TX_BIN`, `OHGO_TX_POLICY`, and `OHGO_TX_BACKEND`.
-- `/settings` exposes one Agent-TX row. It maps to the single
-  `agentTx.enabled` key in `~/.ohgo/settings.json`, preserves every sibling
-  field, applies to the running shell tool without rebuilding, and reports
-  `enabled`, `disabled`, `env override`, or `fallback`. The toggle is refused
-  while an active transaction owns the workspace.
+- `/settings` exposes one Agent-TX row that cycles `disabled` → `auto` →
+  `enabled`. It maps to the single `agentTx.selection` key in
+  `~/.ohgo/settings.json`, preserves every sibling field, applies to the
+  running shell tool without rebuilding, and reports the policy plus
+  `env override` or `fallback` causes. The toggle is refused while an active
+  transaction owns the workspace; per-run auto evaluation also never toggles
+  the boundary while a transaction is active.
 - Scope boundary: agent-tx is an optional adapter for the external `tx` CLI at
   `tx run --json` schema version 1. It is not a universal adapter for other
   coding agents, and the native shell path remains a first-class product path.
