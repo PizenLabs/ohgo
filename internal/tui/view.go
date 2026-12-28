@@ -2727,22 +2727,31 @@ func renderToolRun(sb *strings.Builder, run *toolRun, pal *Palette, layout Layou
 		}
 		lineIndex++
 
-		if !member.Expanded || !toolExpandable(member) {
-			continue
-		}
 		bodyIndent := "     "
 		if i < len(run.members)-1 {
 			bodyIndent = "  │  "
 		}
-		var body strings.Builder
-		renderToolBody(&body, member, pal, layout, bodyIndent)
-		bodyLines := entryLines(body.String())
-		for _, bodyLine := range bodyLines {
-			sb.WriteString(bodyLine + "\n")
-			if rows != nil {
-				*rows = append(*rows, toolRunRow{line: lineIndex, id: member.ID})
+		if member.Expanded && toolExpandable(member) {
+			var body strings.Builder
+			renderToolBody(&body, member, pal, layout, bodyIndent)
+			for _, bodyLine := range entryLines(body.String()) {
+				sb.WriteString(bodyLine + "\n")
+				if rows != nil {
+					*rows = append(*rows, toolRunRow{line: lineIndex, id: member.ID})
+				}
+				lineIndex++
 			}
-			lineIndex++
+		}
+		if member.TxPreview != nil {
+			var preview strings.Builder
+			renderTxPreview(&preview, member.TxPreview, member.TxPreviewBulkExpanded, pal, layout, bodyIndent)
+			for _, previewLine := range entryLines(preview.String()) {
+				sb.WriteString(previewLine + "\n")
+				if rows != nil {
+					*rows = append(*rows, toolRunRow{line: lineIndex, id: member.ID})
+				}
+				lineIndex++
+			}
 		}
 	}
 }
@@ -2939,8 +2948,13 @@ func renderToolAt(sb *strings.Builder, tool *ToolEntry, pal *Palette, layout Lay
 
 	// Collapsed is the default: the body below only renders expanded.
 	// Expansion is presentation-only — the same semantic Text, bounded by
-	// the same truncation, wrapping, and sanitization as before.
-	if status == ToolRunning || !tool.Expanded || (tool.Text == "" && strings.TrimSpace(tool.Diff) == "" && tool.Chart == nil) {
+	// the same truncation, wrapping, and sanitization as before. A
+	// transaction preview is a child block with its own auto-expand state, so
+	// it renders even while this call's raw stdout body stays collapsed.
+	terminal := status != ToolRunning && status != ToolPending
+	showBody := terminal && tool.Expanded && (tool.Text != "" || strings.TrimSpace(tool.Diff) != "" || tool.Chart != nil)
+	showPreview := terminal && tool.TxPreview != nil
+	if !showBody && !showPreview {
 		// separate is only for a one-off projection (an expanded block printed
 		// into scrollback) that needs a trailing gap after it. Inline
 		// transcripts pass false and let the following block own the gap, so a
@@ -2950,8 +2964,15 @@ func renderToolAt(sb *strings.Builder, tool *ToolEntry, pal *Palette, layout Lay
 		}
 		return
 	}
-	renderToolBody(sb, tool, pal, layout, "    ")
-	sb.WriteString("\n")
+	if showBody {
+		renderToolBody(sb, tool, pal, layout, "    ")
+	}
+	if showPreview {
+		renderTxPreview(sb, tool.TxPreview, tool.TxPreviewBulkExpanded, pal, layout, "    ")
+	}
+	if showBody || (separate && (status == ToolDone || status == ToolError || status == ToolCancelled)) {
+		sb.WriteString("\n")
+	}
 }
 
 // renderToolBody writes the bounded detail below an expanded tool. indent is

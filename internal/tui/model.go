@@ -324,6 +324,15 @@ type ToolEntry struct {
 	// nil. Like Chart it is UI-only and derived from Details; the model-facing
 	// Text is unchanged, and a resumed transcript simply has no projection.
 	Browser *BrowserEvidence
+	// TxPreview is the structured agent-tx shadow preview carried by a bash
+	// result, or nil. It renders as a child block under this row, independent
+	// of Expanded so the transactional diff is visible while raw stdout stays
+	// collapsed.
+	TxPreview *agent.TxPreview
+	// TxPreviewBulkExpanded discloses bulk files inside TxPreview. It is
+	// presentation-only and defaults to false; ordinary source/config diffs
+	// stay auto-expanded regardless of this flag.
+	TxPreviewBulkExpanded bool
 }
 
 // toolRun is one adjacent batch of tool calls. The collapsed projection is a
@@ -351,17 +360,25 @@ func (t *ToolEntry) Duration() time.Duration {
 }
 
 // revealsArtifact reports whether the compact row hides content the call
-// produced: a unified diff, or a chart. It is the one behavioural rule for
-// default disclosure, so a standalone block, a batch node, and a reopened
-// tree all agree without branching on a tool name or a fixed size.
+// produced: a unified diff, a chart, or a transaction preview. It is the one
+// behavioural rule for default disclosure, so a standalone block, a batch
+// node, and a reopened tree all agree without branching on a tool name or a
+// fixed size.
 func (t *ToolEntry) revealsArtifact() bool {
 	if t == nil {
 		return false
 	}
-	if t.Chart != nil {
+	if t.Chart != nil || t.TxPreview != nil {
 		return true
 	}
 	return t.Status == ToolDone && strings.TrimSpace(t.Diff) != ""
+}
+
+// revealsBody reports whether default disclosure expands the raw tool body.
+// A transaction preview is already visible as a child block, so it opens the
+// containing batch without expanding the command's raw stdout.
+func (t *ToolEntry) revealsBody() bool {
+	return t != nil && t.revealsArtifact() && t.TxPreview == nil
 }
 
 // durationAt measures a call against the presentation clock. A running call
@@ -1622,6 +1639,8 @@ func (s *State) Apply(event Event) {
 		tool.Truncated = e.Truncated
 		tool.Chart = e.Chart
 		tool.Browser = e.Browser
+		tool.TxPreview = e.TxPreview
+		tool.TxPreviewBulkExpanded = false
 		switch {
 		case e.Guarded:
 			tool.Status = ToolGuarded
@@ -1633,11 +1652,15 @@ func (s *State) Apply(event Event) {
 			tool.Status = ToolDone
 		}
 		if tool.revealsArtifact() {
-			// A diff or chart is the artifact of the call, not hidden detail.
-			// The renderer bounds the rows, so a large edit cannot flood the
-			// transcript. The same rule opens a batch that contains it, or the
-			// diff would be invisible behind a collapsed footer.
-			tool.Expanded = true
+			// A diff, chart, or transaction preview is the artifact of the
+			// call, not hidden detail. The renderer bounds the rows, so a
+			// large change cannot flood the transcript. The same rule opens a
+			// batch that contains it, or the artifact would be invisible
+			// behind a collapsed footer. A tx preview opens the batch without
+			// expanding the bash row's raw stdout body.
+			if tool.revealsBody() {
+				tool.Expanded = true
+			}
 			if tool.run != nil {
 				tool.run.isOpen = true
 			}
@@ -1676,13 +1699,19 @@ func (s *State) Apply(event Event) {
 				// for. This is a projection rule, never execution state.
 				if tool.run.isOpen {
 					for _, member := range tool.run.members {
-						member.Expanded = member.revealsArtifact()
+						member.Expanded = member.revealsBody()
+						if member.TxPreview != nil {
+							member.TxPreviewBulkExpanded = member.Expanded
+						}
 					}
 				}
 				s.bumpToolRun(tool.run)
 				return
 			}
 			tool.Expanded = !tool.Expanded
+			if tool.TxPreview != nil {
+				tool.TxPreviewBulkExpanded = tool.Expanded
+			}
 			s.bumpEntry(idx)
 		}
 
@@ -1699,6 +1728,9 @@ func (s *State) Apply(event Event) {
 				return
 			}
 			tool.Expanded = !tool.Expanded
+			if tool.TxPreview != nil {
+				tool.TxPreviewBulkExpanded = tool.Expanded
+			}
 			s.bumpToolRun(tool.run)
 		}
 
@@ -4606,7 +4638,10 @@ type ToolFinished struct {
 	// Browser is the UI-only structured evidence a browser_live result
 	// carried. Nil for every other tool and for a result without Details.
 	Browser *BrowserEvidence
-	At      time.Time
+	// TxPreview is the structured shadow preview carried by an agent-tx bash
+	// outcome. Nil for every non-tx call.
+	TxPreview *agent.TxPreview
+	At        time.Time
 	// Seq identifies the turn. Zero accepts any turn for legacy callers.
 	Seq int
 }

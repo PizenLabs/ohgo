@@ -7085,12 +7085,13 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 		}
 		switch progress.Stage() {
 		case agent.ProgressFinished:
-			text, truncated := TruncateForDisplay(progress.Result.Text, toolOutputLimit)
+			txPreview, displayText := extractTxPreview(progress.Result.Details, progress.Result.Text)
+			text, truncated := TruncateForDisplay(displayText, toolOutputLimit)
 			path, operation, diff := MutationMetadata(progress.Result.Details)
 			ok := p.publishOK(ToolFinished{
 				ID:        progress.CallID,
 				Text:      text,
-				Summary:   CompactResultSummary(progress.Result.Text, progress.Result.IsError),
+				Summary:   CompactResultSummary(displayText, progress.Result.IsError),
 				Diff:      diff,
 				Path:      path,
 				Operation: operation,
@@ -7098,6 +7099,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 				Truncated: truncated,
 				Chart:     chartInput(progress.Result.Details),
 				Browser:   BrowserEvidenceFrom(progress.ToolName, progress.Result.Details),
+				TxPreview: txPreview,
 				At:        time.Now(),
 				Seq:       seq,
 			})
@@ -7533,9 +7535,10 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 				})
 			}
 			if !state.finished || !state.started {
-				text, truncated := TruncateForDisplay(outcome.Result.Text, toolOutputLimit)
+				txPreview, displayText := extractTxPreview(outcome.Result.Details, outcome.Result.Text)
+				text, truncated := TruncateForDisplay(displayText, toolOutputLimit)
 				path, operation, diff := MutationMetadata(outcome.Result.Details)
-				summary := CompactResultSummary(outcome.Result.Text, outcome.Result.IsError)
+				summary := CompactResultSummary(displayText, outcome.Result.IsError)
 				switch {
 				case outcome.Guarded():
 					summary = guardedToolSummary(outcome.Authorization.Authority)
@@ -7555,6 +7558,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 					Truncated: truncated,
 					Chart:     chartInput(outcome.Result.Details),
 					Browser:   BrowserEvidenceFrom(outcome.ToolName, outcome.Result.Details),
+					TxPreview: txPreview,
 					At:        time.Now(),
 					Seq:       seq,
 				})

@@ -56,6 +56,7 @@ func EntriesFromMessages(messages []agent.Message) []Entry {
 			// Rendered with its call above; a result without a recorded call
 			// still deserves a line rather than silence.
 			if !paired[m.ToolCallID] {
+				txPreview, displayText := extractTxPreview(nil, m.Text())
 				entries = append(entries, Entry{
 					Kind: EntryTool,
 					Tool: &ToolEntry{
@@ -63,8 +64,9 @@ func EntriesFromMessages(messages []agent.Message) []Entry {
 						Name:       m.ToolName,
 						Invocation: m.ToolName,
 						Status:     errorOrDone(m.IsError),
-						Text:       m.Text(),
-						Summary:    CompactResultSummary(m.Text(), m.IsError),
+						Text:       displayText,
+						Summary:    CompactResultSummary(displayText, m.IsError),
+						TxPreview:  txPreview,
 					},
 				})
 			}
@@ -146,7 +148,9 @@ func toolEntryFor(call ai.ToolCall, result agent.ToolResultMessage) Entry {
 		entry.Tool.Text = "(earlier result not shown)"
 		return entry
 	}
-	entry.Tool.Text = result.Text()
+	txPreview, displayText := extractTxPreview(nil, result.Text())
+	entry.Tool.Text = displayText
+	entry.Tool.TxPreview = txPreview
 	if !result.IsError && strings.HasPrefix(strings.TrimSpace(entry.Tool.Text), agent.GuardDirectivePrefix) {
 		// A guarded refusal is published as a non-error tool result. Replaying
 		// it as a success would claim an execution that never happened, so the
@@ -156,7 +160,7 @@ func toolEntryFor(call ai.ToolCall, result agent.ToolResultMessage) Entry {
 		return entry
 	}
 	entry.Tool.Status = errorOrDone(result.IsError)
-	entry.Tool.Summary = CompactResultSummary(result.Text(), result.IsError)
+	entry.Tool.Summary = CompactResultSummary(displayText, result.IsError)
 	return entry
 }
 
