@@ -46,6 +46,38 @@ func TestNewSessionCreatorPresentsBothTitleModes(t *testing.T) {
 	}
 }
 
+// The creator card shares the focus gutter, tint, padding, and context-aware
+// footer contract with the other picker cards.
+func TestNewSessionPickerCardUsesSharedGutterAndFooter(t *testing.T) {
+	useTrueColor(t)
+	p := NewProgram(nil, "test", 0)
+	p.openNewSessionPicker(nil)
+	item := p.state.Picker
+	pal := DarkPalette()
+	layout := Layout{Mode: LayoutMedium, ShowDetail: true}
+	card := renderNewSessionPickerCard(item, pal, layout, 64, 0)
+	bg := pal.UserBG.GetBackground()
+	if !strings.Contains(card, pal.Selected.Background(bg).Render(modalActiveMarker)) {
+		t.Error("focused title-mode row lacks the shared focus marker highlight")
+	}
+	plain := stripANSI(card)
+	for _, want := range []string{"type to name", "Enter create", "Esc cancel"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("new-session footer missing %q:\n%s", want, plain)
+		}
+	}
+	for _, forbidden := range []string{"type to filter", "Ctrl+R", "Space toggle"} {
+		if strings.Contains(plain, forbidden) {
+			t.Errorf("new-session footer advertised unrelated %q:\n%s", forbidden, plain)
+		}
+	}
+	for _, line := range strings.Split(plain, "\n")[1:strings.Count(plain, "\n")] {
+		if !strings.HasPrefix(line, "│  ") || !strings.HasSuffix(line, "  │") {
+			t.Errorf("new-session card row lacks two-cell inner padding: %q", line)
+		}
+	}
+}
+
 // Typing a name and submitting creates one session with that exact title.
 func TestNewSessionCreatorCustomNameCreatesTitledSession(t *testing.T) {
 	store, err := session.Open(filepath.Join(t.TempDir(), "sessions.db"))
