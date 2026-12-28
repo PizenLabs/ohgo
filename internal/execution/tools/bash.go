@@ -16,6 +16,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/budget"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
+	"github.com/PizenLabs/ohgo/internal/diff"
 	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 	"github.com/PizenLabs/ohgo/internal/execution/sandbox"
 )
@@ -539,6 +540,7 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		stagedChanges  []agent.StagedChange
 		txActiveID     string
 		txShadowRoot   string
+		txShadowNote   string
 	)
 
 	if useTx {
@@ -661,6 +663,9 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		} else if txStatus == "active" || txStatus == "conflict" {
 			txShadowRoot = shadowRoot
 		}
+		if (txStatus == "active" || txStatus == "conflict") && !ctx.ReadOnly && len(txChanged) > 0 {
+			txShadowNote = txShadowSummary(t.Root, shadowRoot, txChanged)
+		}
 		if receipt.TimedOut || txStatus == "timeout" {
 			r := timeoutResult(txWrapped())
 			r.Mutates = false
@@ -683,12 +688,16 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			if len(result.Conflicts) > 0 {
 				conflictText = " on: " + strings.Join(result.Conflicts, ", ")
 			}
+			text := fmt.Sprintf(
+				"command refused: agent-tx detected concurrent host changes%s. "+
+					"Host files were preserved and transaction %s remains active for inspection "+
+					"(`tx diff %s`) or explicit discard (`tx abort %s`): %s",
+				conflictText, receipt.TxID, receipt.TxID, receipt.TxID, command)
+			if txShadowNote != "" {
+				text += "\n" + txShadowNote
+			}
 			return agent.Result{
-				Text: fmt.Sprintf(
-					"command refused: agent-tx detected concurrent host changes%s. "+
-						"Host files were preserved and transaction %s remains active for inspection "+
-						"(`tx diff %s`) or explicit discard (`tx abort %s`): %s",
-					conflictText, receipt.TxID, receipt.TxID, receipt.TxID, command),
+				Text:    text,
 				IsError: true, Mutates: false, MutationAttempt: mutationAttempt,
 				Executes: true, Finished: true,
 				FailureClass:       agent.ToolFailureRuntime,
@@ -859,6 +868,9 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			}
 		case "conflict":
 			txResultOutcome = agent.TransactionConflict
+		}
+		if txShadowNote != "" {
+			text += "\n" + txShadowNote
 		}
 	}
 
@@ -1393,6 +1405,181 @@ func changePaths(changes []agenttx.FileChange) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// Bounds for the [tx-shadow] diffstat. A summary is telemetry, not a full
+// diff: it reads bounded host/shadow snapshots and names at most a few paths
+// per group so a large transaction cannot crowd out tool output.
+const (
+	txShadowStatMaxBytes = 1 << 20
+	txShadowMarkerLines  = 8
+	txShadowHunkLines    = 24
+	txShadowDiffMaxLines = 32
+	txShadowSummaryLimit = 4
+)
+
+// txShadowFileStat is the bounded line delta for one staged path.
+type txShadowFileStat struct {
+	Path    string
+	Added   int
+	Removed int
+	// Note names why counts are unavailable (binary or unreadable); empty for
+	// a computed text diff.
+	Note string
+	// Diff holds bounded unified hunks for compact marker/code edits. A bulk
+	// generated file keeps only its stat line so it cannot flood the result.
+	Diff string
+}
+
+// txShadowSummary renders a concise per-file diffstat for shell mutations
+// held in a transaction shadow. Small marker edits stay separate from bulk
+// insertions such as the generated changelog.json release entry.
+func txShadowSummary(hostRoot, shadowRoot string, changes []agenttx.FileChange) string {
+	if strings.TrimSpace(shadowRoot) == "" || len(changes) == 0 {
+		return ""
+	}
+	stats := txShadowFileStats(hostRoot, shadowRoot, changes)
+	if len(stats) == 0 {
+		return ""
+	}
+	totalAdded, totalRemoved := 0, 0
+	var markers, bulk []string
+	for _, stat := range stats {
+		if stat.Note == "" {
+			totalAdded += stat.Added
+			totalRemoved += stat.Removed
+		}
+		entry := stat.Path
+		if stat.Note != "" {
+			entry += " (" + stat.Note + ")"
+		} else {
+			entry += fmt.Sprintf(" +%d/-%d", stat.Added, stat.Removed)
+		}
+		if stat.Note == "" && stat.Added+stat.Removed <= txShadowMarkerLines {
+			markers = append(markers, entry)
+		} else {
+			bulk = append(bulk, entry)
+		}
+	}
+	lines := []string{fmt.Sprintf("[tx-shadow] %d file(s) staged: +%d/-%d",
+		len(stats), totalAdded, totalRemoved)}
+	if len(markers) > 0 {
+		lines = append(lines, "[tx-shadow] markers: "+boundedShadowEntries(markers))
+	}
+	if len(bulk) > 0 {
+		lines = append(lines, "[tx-shadow] bulk: "+boundedShadowEntries(bulk))
+	}
+	remaining := txShadowDiffMaxLines
+	for _, stat := range stats {
+		if stat.Diff == "" {
+			continue
+		}
+		if remaining <= 0 {
+			lines = append(lines, "[tx-shadow] diff truncated (line budget reached)")
+			break
+		}
+		diffLines := strings.Split(strings.TrimRight(stat.Diff, "\n"), "\n")
+		if len(diffLines) > remaining {
+			diffLines = append(diffLines[:remaining], "... (truncated)")
+		}
+		remaining -= len(diffLines)
+		lines = append(lines, "[tx-shadow] diff "+stat.Path+":")
+		for _, line := range diffLines {
+			lines = append(lines, "[tx-shadow]   "+line)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// txShadowFileStats computes deterministic per-path counts from the host and
+// shadow trees. Receipt order is ignored; paths are sorted.
+func txShadowFileStats(hostRoot, shadowRoot string, changes []agenttx.FileChange) []txShadowFileStat {
+	byPath := make(map[string]agenttx.FileChange, len(changes))
+	for _, change := range changes {
+		if path := strings.TrimSpace(change.Path); path != "" {
+			byPath[path] = change
+		}
+	}
+	paths := make([]string, 0, len(byPath))
+	for path := range byPath {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	stats := make([]txShadowFileStat, 0, len(paths))
+	for _, rel := range paths {
+		change := byPath[rel]
+		stat := txShadowFileStat{Path: rel}
+		before, beforeOK := txShadowStatText(hostRoot, rel)
+		after, afterOK := txShadowStatText(shadowRoot, rel)
+		switch strings.ToLower(strings.TrimSpace(change.Op)) {
+		case "add", "create":
+			before, beforeOK = "", true
+		case "delete", "remove":
+			after, afterOK = "", true
+		}
+		if !beforeOK || !afterOK {
+			stat.Note = "unreadable"
+			stats = append(stats, stat)
+			continue
+		}
+		if !isTextContent(before) || !isTextContent(after) {
+			stat.Note = "binary"
+			stats = append(stats, stat)
+			continue
+		}
+		for _, run := range diff.LineRuns(before, after) {
+			if run.Added {
+				stat.Added += run.Count
+			}
+			if run.Removed {
+				stat.Removed += run.Count
+			}
+		}
+		// Small marker edits and ordinary code changes get unified hunks.
+		// A large generated changelog insertion stays a stat line only: its
+		// diff is hundreds of repetitive insertions the user cannot audit in
+		// a tool result.
+		generatedChangelog := strings.HasSuffix(strings.ToLower(rel), "changelog.json")
+		if stat.Added+stat.Removed <= txShadowHunkLines ||
+			(!generatedChangelog && stat.Added+stat.Removed <= txShadowDiffMaxLines) {
+			stat.Diff = diff.Unified(before, after, diff.DefaultContextLines)
+		}
+		stats = append(stats, stat)
+	}
+	return stats
+}
+
+// txShadowStatText reads one bounded file from a workspace or shadow root.
+// A missing file is an empty side, not an unreadable one.
+func txShadowStatText(root, rel string) (string, bool) {
+	resolved, err := resolvePath(root, rel)
+	if err != nil {
+		return "", false
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", true
+		}
+		return "", false
+	}
+	if info.IsDir() || info.Size() > txShadowStatMaxBytes {
+		return "", false
+	}
+	data, err := os.ReadFile(resolved)
+	if err != nil {
+		return "", false
+	}
+	return string(data), true
+}
+
+// boundedShadowEntries keeps one summary row short without hiding the count.
+func boundedShadowEntries(entries []string) string {
+	if len(entries) <= txShadowSummaryLimit {
+		return strings.Join(entries, ", ")
+	}
+	return strings.Join(entries[:txShadowSummaryLimit], ", ") +
+		fmt.Sprintf(" (+%d more)", len(entries)-txShadowSummaryLimit)
 }
 
 // stagedChangesFor converts receipt changes into staged transition evidence
