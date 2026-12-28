@@ -107,6 +107,18 @@ Guidelines:
 - When check reports NOT_RUN, scope the statement to the scanned workspace
   (for example, "discovery found no supported test or build command in this
   workspace"); do not conclude that the project contains no tests.
+- An INCOMPLETE check suite is not clean: name the check that did not run. If a
+  test command reports NOT_RUN while the repository contains test sources,
+  treat it as a runner-configuration warning and keep the claim scoped to what
+  actually executed.
+- When a mutation is refused because a pending agent-tx transaction holds
+  staged changes, report the transaction ids, changed files, and commit/abort
+  commands to the user and ask which action to take. Do not abort or commit a
+  pending transaction with staged changes yourself without explicit user
+  approval.
+- A version or release bump starts from the release script and the declared
+  version manifest; update those version fields and the lockfile they pin
+  instead of surveying the repository.
 - Read the runtime state's acceptance criteria before choosing the next action.
   A satisfied criterion already has its evidence: do not re-prove it. When one
   proof remains, execute only that proof and close; when the acceptance

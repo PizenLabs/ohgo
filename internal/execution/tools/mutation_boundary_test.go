@@ -130,7 +130,17 @@ func TestForeignPendingTransactionRefusesMutatingTools(t *testing.T) {
 	}); !result.IsError || !result.Refused {
 		t.Fatalf("write was not refused for foreign pending tx: %+v", result)
 	} else {
-		for _, want := range []string{"tx-foreign", "tx commit tx-foreign", "tx abort tx-foreign"} {
+		storePath := filepath.Join(root, ".agent-tx")
+		for _, want := range []string{
+			"tx-foreign",
+			"state=pending",
+			"staged_files=2",
+			storePath,
+			"tx list --json",
+			"tx commit tx-foreign",
+			"tx abort tx-foreign",
+			"explicit approval",
+		} {
 			if !strings.Contains(result.Text, want) {
 				t.Fatalf("write refusal missing %q: %s", want, result.Text)
 			}

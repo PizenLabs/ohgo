@@ -61,6 +61,25 @@ func checkFailedTurn() Turn {
 	}}}
 }
 
+func checkIncompleteTurn() Turn {
+	return Turn{Results: []ToolOutcome{{
+		ToolName: "check",
+		Args:     map[string]any{"mode": "run"},
+		Result: Result{
+			Text:     "checks: INCOMPLETE (2 checks · rust)\n- test cargo test: NOT_RUN\n- build cargo build: PASS",
+			Executes: true,
+			Finished: true,
+			Details: map[string]any{
+				"status": "INCOMPLETE", "mode": "run",
+				"checks": []map[string]any{
+					{"kind": "test", "command": "cargo test", "status": "NOT_RUN"},
+					{"kind": "build", "command": "cargo build", "status": "PASS"},
+				},
+			},
+		},
+	}}}
+}
+
 // An objective whose observed change is followed only by the news that the
 // workspace has no check command is complete with a stated limitation. It is
 // not a review, because no later turn can produce the missing observation.
@@ -120,6 +139,23 @@ func TestTaskCompletionDoesNotTurnFailureIntoLimitation(t *testing.T) {
 	}
 	if verdict.State != CompletionNeedsReview {
 		t.Fatalf("state = %q, want review", verdict.State)
+	}
+}
+
+// A mixed check run whose test tier did not execute is incomplete, not a
+// verification limitation: the passing build does not stand in for the tests
+// that were requested, and the missing check stays in review.
+func TestTaskCompletionDoesNotTurnIncompleteSuiteIntoLimitation(t *testing.T) {
+	turns := []Turn{mutationTurn(), checkIncompleteTurn(), answerTurn("Updated the version.")}
+	verdict := EvaluateTaskCompletion(CompletionInput{Turns: turns, Contract: mutationContracts()})
+	if verdict.Complete() {
+		t.Fatalf("an incomplete suite was reported complete: %+v", verdict)
+	}
+	if verdict.State != CompletionNeedsReview {
+		t.Fatalf("state = %q (%s), want review", verdict.State, verdict.Reason)
+	}
+	if !strings.Contains(verdict.Reason, "cargo test") {
+		t.Fatalf("reason = %q, want the check that did not pass named", verdict.Reason)
 	}
 }
 

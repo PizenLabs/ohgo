@@ -255,6 +255,131 @@ func TestCheckToolZeroTestsIsNotRunNotPass(t *testing.T) {
 	}
 }
 
+// Cargo prints one "test result:" line per test binary, including empty
+// targets. Parsing only the first line reported 0 tests and NOT_RUN for a
+// workspace whose later targets executed the real suite.
+func TestCheckToolSumsEveryCargoTestTarget(t *testing.T) {
+	root := symbolsFixture(t, map[string]string{
+		"Cargo.toml":                "[workspace]\nmembers = [\"crates/app\"]\n",
+		"crates/app/src/lib.rs":     "pub fn a() {}\n",
+		"crates/app/tests/smoke.rs": "#[test]\nfn smoke() {}\n",
+	})
+	tool := NewCheckTool(NewStructuralSource(root))
+	tool.run = func(context.Context, checkCommand, time.Duration) checkExecution {
+		return checkExecution{exitCode: 0, output: strings.Join([]string{
+			"     Running unittests src/lib.rs",
+			"test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+			"     Running tests/smoke.rs",
+			"test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.10s",
+			"   Doc-tests app",
+			"test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+		}, "\n") + "\n"}
+	}
+	result := tool.Execute(testContext(), map[string]any{
+		"mode": "run", "checks": []any{"test"},
+	})
+	if result.IsError || !result.Verifies {
+		t.Fatalf("cargo test did not verify: error=%v verifies=%v\n%s", result.IsError, result.Verifies, result.Text)
+	}
+	if !strings.Contains(result.Text, "test cargo test: PASS (2 passed, 0 failed, 1 skipped, 0 not run)") {
+		t.Fatalf("cargo counts were not summed across targets:\n%s", result.Text)
+	}
+}
+
+// A default check run on a Rust repository keeps the test tier: Rust tests can
+// live inline in ordinary source files, so a filename inventory must not skip
+// cargo test in favor of the static+build fallback.
+func TestCheckToolDefaultRunRunsCargoTestsForRustSources(t *testing.T) {
+	root := symbolsFixture(t, map[string]string{
+		"Cargo.toml":            "[workspace]\nmembers = [\"crates/app\"]\n",
+		"crates/app/src/lib.rs": "pub fn a() {}\n",
+	})
+	tool := NewCheckTool(NewStructuralSource(root))
+	var ran []checkKind
+	tool.run = func(_ context.Context, command checkCommand, _ time.Duration) checkExecution {
+		ran = append(ran, command.kind)
+		return checkExecution{exitCode: 0, output: "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n"}
+	}
+	result := tool.Execute(testContext(), map[string]any{"mode": "run"})
+	if result.IsError || !result.Verifies {
+		t.Fatalf("default Rust check did not verify: error=%v verifies=%v\n%s", result.IsError, result.Verifies, result.Text)
+	}
+	if len(ran) != 1 || ran[0] != checkTest {
+		t.Fatalf("ran = %v, want only the test tier", ran)
+	}
+}
+
+// When cargo test executes no tests, the default run falls back to the
+// static+build tier instead of ending at NOT_RUN while supported checks exist.
+func TestCheckToolDefaultRunFallsBackWhenCargoTestsExecuteNone(t *testing.T) {
+	root := symbolsFixture(t, map[string]string{
+		"Cargo.toml":            "[workspace]\nmembers = [\"crates/app\"]\n",
+		"crates/app/src/lib.rs": "pub fn a() {}\n",
+	})
+	tool := NewCheckTool(NewStructuralSource(root))
+	var ran []checkKind
+	tool.run = func(_ context.Context, command checkCommand, _ time.Duration) checkExecution {
+		ran = append(ran, command.kind)
+		if command.kind == checkTest {
+			return checkExecution{exitCode: 0, output: "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"}
+		}
+		return checkExecution{exitCode: 0}
+	}
+	result := tool.Execute(testContext(), map[string]any{"mode": "run"})
+	if result.IsError || !result.Verifies {
+		t.Fatalf("fallback check did not verify: error=%v verifies=%v\n%s", result.IsError, result.Verifies, result.Text)
+	}
+	var sawTest, sawStatic, sawBuild bool
+	for _, kind := range ran {
+		switch kind {
+		case checkTest:
+			sawTest = true
+		case checkStatic:
+			sawStatic = true
+		case checkBuild:
+			sawBuild = true
+		}
+	}
+	if !sawTest || !sawStatic || !sawBuild {
+		t.Fatalf("ran = %v, want test then static+build fallback", ran)
+	}
+	if !strings.Contains(result.Text, "test tier executed no tests; static and build checks selected") {
+		t.Fatalf("fallback was not disclosed:\n%s", result.Text)
+	}
+}
+
+// A suite with one passing check and one NOT_RUN check is incomplete, not
+// PASS: the test tier that executed no tests must not read as "checks clean".
+func TestCheckToolMixedSuiteIsIncompleteWhenTestDidNotRun(t *testing.T) {
+	root := structureFixture(t, map[string]string{
+		"main.go": "package main\n\nfunc main() {}\n",
+	})
+	tool := NewCheckTool(NewStructuralSource(root))
+	tool.run = func(_ context.Context, command checkCommand, _ time.Duration) checkExecution {
+		if command.kind == checkTest {
+			return checkExecution{exitCode: 0, output: "?   \texample.com/app\t[no test files]\n"}
+		}
+		return checkExecution{exitCode: 0}
+	}
+	result := tool.Execute(testContext(), map[string]any{
+		"mode": "run", "checks": []any{"test", "build"},
+	})
+	if result.IsError {
+		t.Fatalf("incomplete suite was reported as an error: %s", result.Text)
+	}
+	if result.Verifies {
+		t.Fatalf("incomplete suite produced verification evidence:\n%s", result.Text)
+	}
+	if !strings.Contains(result.Text, "checks: INCOMPLETE") ||
+		!strings.Contains(result.Text, "suite incomplete") {
+		t.Fatalf("incomplete suite was not named:\n%s", result.Text)
+	}
+	details := checkDetails(t, result)
+	if details["status"] != "INCOMPLETE" {
+		t.Fatalf("status = %v, want INCOMPLETE", details["status"])
+	}
+}
+
 // Without explicit kinds, a Go module with no test files falls back to the
 // build/static tier instead of returning NOT_RUN while a build check exists.
 func TestCheckToolDefaultRunFallsBackWhenNoTestFilesExist(t *testing.T) {

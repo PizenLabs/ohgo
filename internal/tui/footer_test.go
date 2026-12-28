@@ -599,6 +599,22 @@ func TestVerifiedFooterCountsStructuredChecks(t *testing.T) {
 	}
 }
 
+// An INCOMPLETE check run is a check attempt, not a clean suite: the verified
+// footer must not print "all checks clean" beside it.
+func TestVerifiedFooterNamesIncompleteChecks(t *testing.T) {
+	turns := []agent.Turn{{Results: []agent.ToolOutcome{
+		{
+			ToolName: "check",
+			Args:     map[string]any{"mode": "run"},
+			Result:   agent.Result{Details: map[string]any{"mode": "run", "status": "INCOMPLETE"}},
+		},
+	}}}
+	footer := footerText(verifiedFooter(turns, "build"))
+	if !strings.Contains(footer, "checks incomplete") || strings.Contains(footer, "all checks clean") {
+		t.Fatalf("footer = %q, want checks incomplete", footer)
+	}
+}
+
 // The handoff snapshot names observed reads and counts check attempts, so a
 // failed baseline still reads as activity rather than an empty turn.
 func TestReviewHandoffSnapshotsObservedActivity(t *testing.T) {
