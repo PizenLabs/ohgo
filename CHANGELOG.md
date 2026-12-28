@@ -7,6 +7,12 @@ immutable.
 
 ### Added
 
+- Agent-tx staged shadow diffs now render as a `[tx-preview]` child block
+  directly beneath the bash tool row in the turn's timeline. The block is
+  auto-expanded independently of collapsed raw stdout, marks the transaction
+  `staged only (not applied to host)`, uses the standard syntax-highlighted
+  diff renderer without `[tx-shadow]` line prefixes, and keeps lockfiles/large
+  generated files as compact `bulk` stat rows that disclose on `ctrl+o`.
 - `/settings → Agent-TX` now cycles the task-selection policy `disabled` →
   `auto` → `enabled` and persists it as `agentTx.selection` (legacy
   `agentTx.enabled` remains readable). In `auto`, selection is evaluated once

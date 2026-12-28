@@ -876,7 +876,12 @@ native shell path with no runtime error and no doctor failure.
 - Receipts are the source of truth: `ohgo` parses the `schema_version: 1`
   receipt, reads the captured stdout/stderr logs from
   `.agent-tx/<tx_id>/receipts/`, and reports the receipt metadata in the bash
-  tool result. Read-only authority uses `--ephemeral`, so shadow writes are
+  tool result. Staged shadow changes in an active transaction render as a
+  `[tx-preview]` child block directly beneath that bash tool row in the TUI:
+  the header states `staged only (not applied to host)`, reviewable diffs use
+  the standard diff renderer, and lockfiles/large generated files stay compact
+  `bulk` stat rows that expand with `ctrl+o`. Raw bash stdout remains collapsed
+  by default. Read-only authority uses `--ephemeral`, so shadow writes are
   discarded. Conflict exit `3` preserves the host bytes, keeps the
   transaction active, and surfaces the exact conflicting paths via
   `tx commit --dry-run --json`. A failed command reports the discarded changed
