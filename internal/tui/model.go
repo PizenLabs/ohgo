@@ -5965,10 +5965,14 @@ func LookupCommand(name string) (CommandSpec, bool) {
 // opens the Command & Help Center instead, so the same registry is presented
 // as a navigable, filterable modal.
 func HelpText() string {
+	indent := strings.Repeat(" ", modalPadX)
 	var sb strings.Builder
-	sb.WriteString("Commands:\n")
-	for _, group := range []string{CommandGroupWorkspace, CommandGroupControl} {
-		sb.WriteString(group + "\n")
+	sb.WriteString(indent + "Commands:\n\n")
+	for i, group := range []string{CommandGroupWorkspace, CommandGroupControl} {
+		if i > 0 {
+			sb.WriteString("\n")
+		}
+		sb.WriteString(indent + group + "\n")
 		for _, spec := range Commands {
 			if spec.Hidden {
 				continue
@@ -5976,13 +5980,13 @@ func HelpText() string {
 			if groupOf(spec) != group {
 				continue
 			}
-			fmt.Fprintf(&sb, "  /%-22s %s\n", spec.Usage, spec.Description)
+			fmt.Fprintf(&sb, "%s  /%-22s %s\n", indent, spec.Usage, spec.Description)
 			for _, sub := range spec.Subcommands {
-				fmt.Fprintf(&sb, "    /%-20s %s\n", spec.Name+" "+sub.Usage, sub.Description)
+				fmt.Fprintf(&sb, "%s    /%-20s %s\n", indent, spec.Name+" "+sub.Usage, sub.Description)
 			}
 		}
 	}
-	sb.WriteString("\nAnything else is sent to the model.")
+	sb.WriteString("\n" + indent + "Anything else is sent to the model.")
 	return strings.TrimRight(sb.String(), "\n")
 }
 
