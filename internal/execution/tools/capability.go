@@ -934,6 +934,17 @@ func destructiveProgram(program string, args []string) bool {
 		case "clean", "reset", "push", "filter-branch", "gc", "prune", "rebase":
 			return true
 		}
+	case "tx", "agent-tx":
+		// Aborting or rolling back a transaction discards staged shadow work,
+		// and a forced gc removes stale pending transactions. These require
+		// explicit human approval even under adaptive autonomy, so a model
+		// cannot resolve a foreign pending transaction by discarding it.
+		switch firstNonFlag(args) {
+		case "abort", "rollback":
+			return true
+		case "gc":
+			return hasFlag(args, "--force")
+		}
 	}
 	return false
 }

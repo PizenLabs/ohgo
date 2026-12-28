@@ -447,11 +447,17 @@ func (p *Program) resolveAgentTxGuard(action string) (tea.Model, tea.Cmd) {
 	}
 	p.state.Apply(AgentTxGuardClosed{})
 	p.refreshAgentTxPending()
-	continuation := p.pendingTxContinuation
-	p.pendingTxContinuation = nil
 	if strings.TrimSpace(notice) != "" {
 		p.publish(Notice{Text: notice})
 	}
+	// A workspace can hold more than one pending shadow. Resolving the one
+	// shown must not start the deferred task while another staged transaction
+	// still blocks host edits; keep the continuation and surface the next id.
+	if p.openAgentTxGuard() {
+		return p, nil
+	}
+	continuation := p.pendingTxContinuation
+	p.pendingTxContinuation = nil
 	if continuation != nil {
 		return p, continuation()
 	}

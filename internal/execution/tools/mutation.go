@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -21,26 +22,56 @@ import (
 // outside this session's active pointer. Allowing the edit would split one
 // workspace across host and shadow and make file counts and verification
 // describe different states.
-func pendingTxMutationRefusal(toolName string, items []agenttx.PendingTransaction) agent.Result {
-	ids := make([]string, 0, len(items))
+func pendingTxMutationRefusal(toolName, workspaceRoot string, items []agenttx.PendingTransaction) agent.Result {
+	pending := make([]agenttx.PendingTransaction, 0, len(items))
 	for _, item := range items {
-		if id := strings.TrimSpace(item.TxID); id != "" {
-			ids = append(ids, id)
+		if strings.TrimSpace(item.TxID) != "" {
+			pending = append(pending, item)
 		}
 	}
-	sort.Strings(ids)
-	if len(ids) == 0 {
+	if len(pending) == 0 {
 		return agent.Result{}
 	}
-	commands := make([]string, 0, len(ids))
-	for _, id := range ids {
+	sort.Slice(pending, func(i, j int) bool {
+		return strings.TrimSpace(pending[i].TxID) < strings.TrimSpace(pending[j].TxID)
+	})
+	ids := make([]string, 0, len(pending))
+	commands := make([]string, 0, len(pending))
+	lines := make([]string, 0, len(pending)+4)
+	for _, item := range pending {
+		id := strings.TrimSpace(item.TxID)
+		ids = append(ids, id)
 		commands = append(commands, "tx commit "+id+" (apply) / tx abort "+id+" (discard)")
+		detail := fmt.Sprintf("- %s: state=pending, staged_files=%d", id, item.ChangedFiles)
+		if item.TypeChanges > 0 {
+			detail += fmt.Sprintf(", typechanges=%d", item.TypeChanges)
+		}
+		if item.ShadowRoot != "" {
+			detail += ", shadow=" + item.ShadowRoot
+		}
+		lines = append(lines, detail)
 	}
+	storePath := ""
+	if root := strings.TrimSpace(workspaceRoot); root != "" {
+		storePath = filepath.Join(root, ".agent-tx")
+	} else if pending[0].ShadowRoot != "" {
+		// ShadowRoot is <workspace>/.agent-tx/<id>/shadow; its grandparent is
+		// the transaction store, so the refusal still names the store when a
+		// caller has no workspace root.
+		storePath = filepath.Dir(filepath.Dir(pending[0].ShadowRoot))
+	}
+	if storePath != "" {
+		lines = append(lines,
+			fmt.Sprintf("store: %s (inspect from the workspace root with `tx list --json`)", storePath))
+	}
+	lines = append(lines,
+		"Resolve before retrying: "+strings.Join(commands, ";")+".",
+		"Aborting a transaction with staged changes discards work: ask the user which transaction to commit or discard and wait for explicit approval before running tx abort.")
 	return agent.Result{
 		Text: fmt.Sprintf(
-			"%s refused: pending agent-tx transaction(s) %s have staged changes not owned by this session; "+
-				"host edits and a transaction shadow cannot coexist. Resolve first: %s; then retry.",
-			toolName, strings.Join(ids, ", "), strings.Join(commands, "; ")),
+			"%s refused: pending agent-tx transaction(s) have staged changes not owned by this session; "+
+				"host edits and a transaction shadow cannot coexist.\n%s",
+			toolName, strings.Join(lines, "\n")),
 		IsError:       true,
 		Refused:       true,
 		FailureClass:  agent.ToolFailureAuthorization,
@@ -76,7 +107,7 @@ func foreignPendingMutationRefusal(ctx context.Context, session *agenttx.Session
 	if len(foreign) == 0 {
 		return nil
 	}
-	result := pendingTxMutationRefusal(toolName, foreign)
+	result := pendingTxMutationRefusal(toolName, session.Root(), foreign)
 	if !result.IsError {
 		return nil
 	}

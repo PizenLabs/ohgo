@@ -549,6 +549,29 @@ func TestGitDiscardsWorktree(t *testing.T) {
 	}
 }
 
+// Discarding a pending transaction destroys staged shadow work, so it is
+// classified destructive and requires explicit human approval even under
+// adaptive autonomy. Read-only transaction commands and ordinary commits stay
+// non-destructive.
+func TestCommandDestructiveIncludesTransactionDiscard(t *testing.T) {
+	cases := []struct {
+		command string
+		want    bool
+	}{
+		{"tx abort tx-1", true},
+		{"agent-tx rollback tx-1", true},
+		{"tx gc --force", true},
+		{"tx gc", false},
+		{"tx commit tx-1", false},
+		{"tx status tx-1 --json", false},
+	}
+	for _, test := range cases {
+		if got := CommandDestructive(test.command); got != test.want {
+			t.Errorf("CommandDestructive(%q) = %v, want %v", test.command, got, test.want)
+		}
+	}
+}
+
 func TestCommandMutatesInRootIgnoresTemporaryCleanup(t *testing.T) {
 	root := t.TempDir()
 	temporary := filepath.Join(os.TempDir(), "ohgo-probe.go")

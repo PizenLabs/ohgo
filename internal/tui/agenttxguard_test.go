@@ -101,6 +101,57 @@ func TestAgentTxGuardBeforeNewTurnAndSession(t *testing.T) {
 	}
 }
 
+// Resolving one pending transaction must not start the deferred task while a
+// second staged transaction still blocks host edits: the guard reopens for the
+// next id and runs the continuation only after every pending id is handled.
+func TestAgentTxGuardSurfacesEveryPendingTransaction(t *testing.T) {
+	p := NewProgram(nil, "test", 0)
+	p.state.Apply(TerminalResized{Width: 140, Height: 40})
+	pending := []string{"tx-2", "tx-1"}
+	var resolved []string
+	created := 0
+	p.SetAgentTxGuardHooks(AgentTxGuardHooks{
+		Pending: func() (AgentTxGuardInfo, bool) {
+			if len(pending) == 0 {
+				return AgentTxGuardInfo{}, false
+			}
+			return AgentTxGuardInfo{TxID: pending[0], ChangedFiles: 1}, true
+		},
+		Resolve: func(txID, action string) (string, error) {
+			resolved = append(resolved, txID+":"+action)
+			if len(pending) > 0 && pending[0] == txID {
+				pending = pending[1:]
+			}
+			return "agent-tx: transaction " + txID + " left pending", nil
+		},
+	})
+	p.sessionActions = SessionActions{
+		New: func() (*session.Session, OpenedSession, error) {
+			created++
+			return &session.Session{ID: 1, Title: "fresh"}, OpenedSession{}, nil
+		},
+	}
+	p.createNewSession("fresh")
+	if guard := p.state.AgentTxGuard; guard == nil || guard.TxID != "tx-2" {
+		t.Fatalf("first guard = %+v, want tx-2", guard)
+	}
+	keyPress(p, tea.KeyMsg{Type: tea.KeyEnter})
+	// The first detach must reopen the guard for tx-1, not run the continuation.
+	if guard := p.state.AgentTxGuard; guard == nil || guard.TxID != "tx-1" {
+		t.Fatalf("guard after first detach = %+v, want tx-1", guard)
+	}
+	if len(resolved) != 1 || resolved[0] != "tx-2:detach" || created != 0 {
+		t.Fatalf("resolved = %v created = %d, want only tx-2 detach before tx-1", resolved, created)
+	}
+	keyPress(p, tea.KeyMsg{Type: tea.KeyEnter})
+	if p.state.AgentTxGuard != nil {
+		t.Fatal("guard stayed open after all pending transactions were resolved")
+	}
+	if len(resolved) != 2 || resolved[1] != "tx-1:detach" || created != 1 {
+		t.Fatalf("resolved = %v created = %d, want both pending ids resolved before the continuation", resolved, created)
+	}
+}
+
 // The auto policy resolves once per run and publishes the choice in the
 // status/footer projection.
 func TestAgentTxRunChoiceSurfacedInStatusAndFooter(t *testing.T) {

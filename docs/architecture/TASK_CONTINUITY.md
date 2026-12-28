@@ -1230,9 +1230,16 @@ mutations: under an enabled non-auto-apply boundary the first direct
 write/edit/delete lazily begins the transaction and later commands execute in
 that shadow, so direct edits never land on the host beside a staged change.
 When a pending transaction on disk is not the session's active pointer, every
-mutating tool refuses host or new-shadow mutation with the pending ids and
-commit/abort remedies; `tx commit` and `tx abort` control verbs remain exempt
-so the transaction can be resolved. A session boundary (`/new`, session
+mutating tool refuses host or new-shadow mutation with each pending id, its
+staged-file count, the `.agent-tx` store path, and commit/abort remedies; the
+refusal also directs the model to ask the user before discarding staged work.
+`tx commit` and `tx abort` control verbs remain exempt from that mutation gate
+so the transaction can be resolved, but `tx abort`, `tx rollback`, and forced
+`tx gc` are classified destructive: they require explicit human approval and
+are never auto-approved by adaptive autonomy. The pending-task guard surfaces
+every staged pending transaction in turn before starting the deferred task,
+rather than continuing with additional shadows still unresolved. A session
+boundary (`/new`, session
 adoption, plain `/resume`, and headless startup) detaches the prior durable task
 and clears session-scoped transaction pointers/dismissals while preserving the
 task as resumable; a repeated objective does not auto-attach an archived

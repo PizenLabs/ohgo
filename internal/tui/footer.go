@@ -508,6 +508,8 @@ func verifiedFooterWithLimitation(turns []agent.Turn, authority, limitation stri
 	switch {
 	case authority == workspace.Ask.String():
 		parts = append(parts, "provenance clean")
+	case facts.checks == 0 && facts.checkCalls > 0:
+		parts = append(parts, "checks incomplete")
 	case facts.checks == 0:
 		parts = append(parts, "no checks run")
 	default:

@@ -346,16 +346,63 @@ func (t *CheckTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 	if mode == "discover" {
 		return checkDiscoveryResult(plan)
 	}
-	return t.runPlan(ctx, plan, timeout)
+	result := t.runPlan(ctx, plan, timeout)
+	if mode == "run" && !explicit && checkPlanTestOnly(plan) &&
+		checkResultStatus(result) == "NOT_RUN" {
+		// The test command ran but reported zero executed tests. Rust tests
+		// are usually inline in ordinary source files and invisible to a
+		// filename inventory, so a test tier that found nothing falls back to
+		// the static+build tier instead of ending at NOT_RUN.
+		fallback := buildCheckPlan(root, inventory, scope, map[checkKind]bool{
+			checkStatic: true, checkBuild: true,
+		})
+		fallback = t.applyBrokenScripts(fallback)
+		if len(fallback.Commands) > 0 {
+			fallback.Notes = append([]string{"test tier executed no tests; static and build checks selected"}, fallback.Notes...)
+			return t.runPlan(ctx, fallback, timeout)
+		}
+	}
+	return result
+}
+
+// checkPlanTestOnly reports whether a check plan contains only test commands.
+// It marks the default test-tier plan, which has a static+build fallback when
+// the test command executes no tests.
+func checkPlanTestOnly(plan checkPlan) bool {
+	if len(plan.Commands) == 0 {
+		return false
+	}
+	for _, command := range plan.Commands {
+		if command.kind != checkTest {
+			return false
+		}
+	}
+	return true
+}
+
+// checkResultStatus returns the overall status recorded in a check result's
+// structured details, or "" when the result carries none.
+func checkResultStatus(result agent.Result) string {
+	details, ok := result.Details.(map[string]any)
+	if !ok {
+		return ""
+	}
+	status, _ := details["status"].(string)
+	return strings.ToUpper(strings.TrimSpace(status))
 }
 
 // inventoryHasTestFile reports whether the inventory contains a conventional
 // test source file. It is used only for the default-check tier: an explicit
 // test request still reports NOT_RUN rather than guessing another tier.
+//
+// Rust test functions are commonly inline (#[test] mod tests) inside ordinary
+// .rs files, so every Rust source file is a potential test file; a cargo test
+// run that executes no tests gets the post-run static+build fallback.
 func inventoryHasTestFile(inventory ast.Inventory) bool {
 	for _, file := range inventory.Files {
 		base := strings.ToLower(path.Base(filepath.ToSlash(file.Path)))
-		if strings.HasSuffix(base, "_test.go") ||
+		if strings.HasSuffix(base, ".rs") ||
+			strings.HasSuffix(base, "_test.go") ||
 			strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") ||
 			strings.HasSuffix(base, "_test.py") ||
 			(strings.HasPrefix(base, "test_") && strings.HasSuffix(base, ".py")) {
@@ -1201,7 +1248,10 @@ func parseCheckCounts(kind checkKind, output string) checkCounts {
 	if kind != checkTest {
 		return checkCounts{}
 	}
-	if values, ok := regexCounts(output, cargoCounts, 3); ok {
+	if values, ok := regexCountsSum(output, cargoCounts, 3); ok {
+		// Cargo emits one "test result:" line per test binary, including
+		// crates or doc-test suites that ran zero tests. Summing every target
+		// prevents an empty first binary from hiding the tests that did run.
 		return checkCounts{Known: true, Passed: values[0], Failed: values[1], Skipped: values[2]}
 	}
 	passed := len(goTestPass.FindAllString(output, -1))
@@ -1244,18 +1294,26 @@ func parseCheckCounts(kind checkKind, output string) checkCounts {
 	return checkCounts{}
 }
 
-func regexCounts(output string, pattern *regexp.Regexp, want int) ([]int, bool) {
-	match := pattern.FindStringSubmatch(output)
-	if len(match) != want+1 {
+// regexCountsSum totals the captured counts from every match. Cargo prints one
+// result line per target; taking only the first would report zero tests when
+// an empty target runs before the suite that executed them.
+func regexCountsSum(output string, pattern *regexp.Regexp, want int) ([]int, bool) {
+	matches := pattern.FindAllStringSubmatch(output, -1)
+	if len(matches) == 0 {
 		return nil, false
 	}
-	out := make([]int, 0, want)
-	for _, value := range match[1:] {
-		number, err := strconv.Atoi(value)
-		if err != nil {
-			return nil, false
+	out := make([]int, want)
+	for _, match := range matches {
+		if len(match) != want+1 {
+			continue
 		}
-		out = append(out, number)
+		for i, value := range match[1:] {
+			number, err := strconv.Atoi(value)
+			if err != nil {
+				return nil, false
+			}
+			out[i] += number
+		}
 	}
 	return out, true
 }
@@ -1346,6 +1404,11 @@ func checkRunResult(plan checkPlan, results []checkResult, timeout time.Duration
 	switch {
 	case failed > 0:
 		overall = "FAIL"
+	case passed > 0 && (notRun > 0 || unavailable > 0 || skippedPrecondition > 0):
+		// Part of the requested suite passed and part did not run. Reporting
+		// PASS here would let a test tier that executed zero tests read as
+		// "all checks clean".
+		overall = "INCOMPLETE"
 	case passed > 0:
 		overall = "PASS"
 	case unavailable > 0:
@@ -1405,6 +1468,18 @@ func checkRunResult(plan checkPlan, results []checkResult, timeout time.Duration
 		if result.Status == "UNAVAILABLE" && result.Unavailable != "" {
 			fmt.Fprintf(&text, "  unavailable: %s\n", boundPrecondition(result.Unavailable))
 		}
+	}
+	if overall == "INCOMPLETE" {
+		notRunNames := make([]string, 0, len(results))
+		for _, result := range results {
+			if result.Status == "PASS" {
+				continue
+			}
+			notRunNames = append(notRunNames, fmt.Sprintf("%s %s (%s)",
+				result.Command.kind, result.Command.String(), result.Status))
+		}
+		fmt.Fprintf(&text, "note: suite incomplete: %s did not pass; do not report the checks as clean\n",
+			strings.Join(notRunNames, ", "))
 	}
 	for _, note := range plan.Notes {
 		fmt.Fprintf(&text, "note: %s\n", note)

@@ -25,7 +25,23 @@ immutable.
   staged changes (`changed_files > 0`) now raises a non-destructive warning
   naming the tx id and staged file count, and lets the user commit it
   (`tx commit`), abort it (`tx abort`), or continue detached leaving it
-  pending.
+  pending. When several pending transactions exist, the guard surfaces each
+  one in turn before the deferred task starts.
+
+### Fixed
+
+- `check` now sums Cargo's one-per-target `test result:` lines instead of
+  reading only the first, treats Rust source files as potential tests, and
+  falls back to static+build when `cargo test` executes zero tests. A mixed
+  suite with passing checks beside a `NOT_RUN`, `UNAVAILABLE`, or
+  `SKIPPED_PRECONDITION` entry now reports `INCOMPLETE` (and the footer says
+  `checks incomplete`) instead of `PASS` / `all checks clean`.
+- A mutation refused because a pending agent-tx transaction holds staged
+  changes now names each tx id, staged file count, the `.agent-tx` store path,
+  and the exact commit/abort commands, and directs the model to ask the user
+  before discarding staged work. `tx abort`, `tx rollback`, and forced `tx gc`
+  are classified destructive, so they require explicit human approval and are
+  never auto-approved by adaptive autonomy.
 
 ## [v0.1.12] - 2026-12-28
 

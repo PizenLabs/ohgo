@@ -1893,7 +1893,9 @@ inventory and the manifests it already observed; it starts no process.
    kinds it runs the test tier; when no test command is discovered or the
    inventory contains no conventional test source file it falls back to the
    static-plus-build tier (for example `tsc --noEmit` plus the build) instead
-   of reporting `NOT_RUN` while a supported check exists. A
+   of reporting `NOT_RUN` while a supported check exists. Rust source files
+   count as potential test files because tests can be inline; when `cargo test`
+   executes zero tests the default run also falls back to static+build. A
    TypeScript project plans the compiler check alongside a `lint` script,
    because lint and typecheck observe different failures. A package script the
    installed tool rejects as a broken command (an invalid subcommand or project
@@ -1904,8 +1906,12 @@ inventory and the manifests it already observed; it starts no process.
    passed to the package manager as an argument, so manifest text cannot inject
    shell syntax.
 4. Test counts are parsed from Go, pytest, Cargo, and common JS runner output.
-   `0 tests` becomes `NOT_RUN`, never `PASS`. A check that did not run is
-   distinct from a check that passed.
+   Cargo's one-line-per-target `test result:` output is summed across targets,
+   so an empty first binary cannot hide the tests that ran later. `0 tests`
+   becomes `NOT_RUN`, never `PASS`. A check that did not run is distinct from a
+   check that passed: a mixed run with at least one passing check and any
+   `NOT_RUN`, `UNAVAILABLE`, or `SKIPPED_PRECONDITION` entry reports
+   `INCOMPLETE` and does not claim verification.
 5. Go commands are scoped by `path` (`go test ./pkg/...`). Other ecosystems run
    at the manifest root and the result says the scope was not applied.
 6. Safety boundaries: the working directory must resolve inside the workspace;
