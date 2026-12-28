@@ -206,15 +206,19 @@ type MCPHooks struct {
 //
 // The view is deliberately table-like and monochrome-safe: a state marker, a
 // name column, provenance, the cached capability count, and a live-connected
-// claim only when one exists. Transport, commands, URLs, headers, and secrets
-// stay out of the management surface; /mcp inspect is the deliberate diagnostic
+// claim only when one exists. It uses the shared modal inner padding and
+// vertical section spacing; transport, commands, URLs, headers, and secrets
+// stay out of the management surface. /mcp inspect is the deliberate diagnostic
 // path that may name the transport.
 func RenderMCPServers(rows []MCPServerRow) string {
+	indent := strings.Repeat(" ", modalPadX)
 	if len(rows) == 0 {
-		return "MCP\n\nNo MCP servers are configured.\n\nAdd servers to your ohgo settings, then run /mcp again."
+		return indent + "MCP\n\n" +
+			indent + "No MCP servers are configured.\n\n" +
+			indent + "Add servers to your ohgo settings, then run /mcp again."
 	}
 	var b strings.Builder
-	b.WriteString("MCP SERVERS\n\n")
+	b.WriteString(indent + "MCP SERVERS\n\n")
 	for _, row := range rows {
 		marker, state := mcpRowState(row)
 		facts := []string{mcpTrust(row.Trust)}
@@ -228,11 +232,11 @@ func RenderMCPServers(rows []MCPServerRow) string {
 		if state != "" {
 			facts = append(facts, state)
 		}
-		fmt.Fprintf(&b, "%s %-12s %s\n",
-			marker, sanitizeInline(row.Name), strings.Join(facts, " · "))
+		fmt.Fprintf(&b, "%s%s %-12s %s\n",
+			indent, marker, sanitizeInline(row.Name), strings.Join(facts, " · "))
 	}
-	b.WriteString("\n● enabled  ○ disabled  ! error\n")
-	b.WriteString("Trust is provenance, not authority. /mcp inspect <server> discovers capabilities.")
+	b.WriteString("\n" + indent + "● enabled  ○ disabled  ! error\n\n")
+	b.WriteString(indent + "Trust is provenance, not authority. /mcp inspect <server> discovers capabilities.")
 	return strings.TrimRight(b.String(), "\n")
 }
 
@@ -276,11 +280,12 @@ func mcpCapabilityLabel(count int) string {
 // successful enable reports the connection result separately from the desired
 // configuration state.
 func RenderMCPApplyResults(results []MCPApplyResult) string {
+	indent := strings.Repeat(" ", modalPadX)
 	if len(results) == 0 {
-		return "no MCP changes"
+		return indent + "no MCP changes"
 	}
 	var b strings.Builder
-	b.WriteString("MCP\n\n")
+	b.WriteString(indent + "MCP\n\n")
 	for _, result := range results {
 		name := result.Name
 		if name == "" {
@@ -288,50 +293,57 @@ func RenderMCPApplyResults(results []MCPApplyResult) string {
 		}
 		name = sanitizeInline(name)
 		if result.Error != "" {
-			fmt.Fprintf(&b, "! %s · %s\n", name, sanitizeInline(result.Error))
+			fmt.Fprintf(&b, "%s! %s · %s\n", indent, name, sanitizeInline(result.Error))
 			continue
 		}
 		if !result.Enabled {
-			fmt.Fprintf(&b, "○ %s · disabled\n", name)
+			fmt.Fprintf(&b, "%s○ %s · disabled\n", indent, name)
 			continue
 		}
 		if result.Connected {
-			fmt.Fprintf(&b, "● %s · enabled · %s\n", name, mcpCapabilityLabel(result.Capabilities))
+			fmt.Fprintf(&b, "%s● %s · enabled · %s\n", indent, name, mcpCapabilityLabel(result.Capabilities))
 			continue
 		}
-		fmt.Fprintf(&b, "● %s · enabled · connect on first use\n", name)
+		fmt.Fprintf(&b, "%s● %s · enabled · connect on first use\n", indent, name)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
 
 // RenderMCPInspection renders one server's capabilities with their authority
-// class.
+// class. It follows the shared modal inner padding, section separation, and
+// aligned capability table while staying a plain, monochrome-safe text
+// surface for both the full-screen notice and the REPL.
 func RenderMCPInspection(view MCPInspection) string {
+	indent := strings.Repeat(" ", modalPadX)
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n", view.Server)
-	b.WriteString(strings.Repeat("-", min(28, max(8, len(view.Server)))) + "\n")
+	fmt.Fprintf(&b, "%s%s\n", indent, view.Server)
+	b.WriteString(indent + strings.Repeat("─", min(28, max(8, CellWidth(view.Server)))) + "\n")
+	metadata := make([]string, 0, 4)
 	if view.Transport != "" {
-		fmt.Fprintf(&b, "transport: %s\n", view.Transport)
+		metadata = append(metadata, fmt.Sprintf("transport: %s", view.Transport))
 	}
 	if view.Trust != "" {
-		fmt.Fprintf(&b, "trust: %s (provenance, not authority)\n", view.Trust)
+		metadata = append(metadata, fmt.Sprintf("trust: %s (provenance, not authority)", view.Trust))
 	}
 	if view.Cached {
-		b.WriteString("source: capability cache\n")
+		metadata = append(metadata, "source: capability cache")
 	}
 	if !view.DiscoveredAt.IsZero() {
-		fmt.Fprintf(&b, "discovered: %s\n", view.DiscoveredAt.Format(time.RFC3339))
+		metadata = append(metadata, fmt.Sprintf("discovered: %s", view.DiscoveredAt.Format(time.RFC3339)))
+	}
+	for _, line := range metadata {
+		b.WriteString(indent + line + "\n")
 	}
 	if view.Error != "" {
-		b.WriteString("\nfailed: " + view.Error)
+		b.WriteString("\n" + indent + "failed: " + view.Error)
 		return b.String()
 	}
 	if len(view.Capabilities) == 0 {
-		b.WriteString("\nNo capabilities advertised.")
+		b.WriteString("\n" + indent + "No capabilities advertised.")
 		return b.String()
 	}
 	if view.Truncated {
-		fmt.Fprintf(&b, "\ntruncated: true (%s)\n", view.Reason)
+		b.WriteString("\n" + indent + fmt.Sprintf("truncated: true (%s)\n", view.Reason))
 	}
 	b.WriteString("\n")
 	for _, capability := range view.Capabilities {
@@ -339,7 +351,7 @@ func RenderMCPInspection(view MCPInspection) string {
 		if authority == "" {
 			authority = strings.ToUpper(capability.Classification)
 		}
-		fmt.Fprintf(&b, "%-28s %-6s %s\n",
+		fmt.Fprintf(&b, "%s%-28s %-6s %s\n", indent,
 			truncateText(capability.Name, 28), capability.Kind, authority)
 	}
 	return strings.TrimRight(b.String(), "\n")
