@@ -1041,6 +1041,14 @@ func taskStatusBlockedEnvironment(status string) bool {
 	return strings.EqualFold(strings.TrimSpace(status), "BLOCKED_ENV")
 }
 
+// taskStatusReviewBoundary reports a durable task stopped before a clean
+// completion at either the evidence-review or environment-blocker boundary.
+// Repeating such a task's objective in a new session must not auto-attach its
+// old evidence or environment projection; explicit /task resume remains.
+func taskStatusReviewBoundary(status string) bool {
+	return taskStatusNeedsReview(status) || taskStatusBlockedEnvironment(status)
+}
+
 // objectiveContinuation reports whether this turn repeats the open task's own
 // objective with the same completion contract.
 //
@@ -1369,7 +1377,7 @@ func conflictRepairFollowUp(text string) bool {
 // decision the user makes explicitly (/task resume). An open task in the same
 // session keeps its ordinary continuation contract.
 func reviewedTaskRepeat(current TaskResume, next contract.IntentContract, active string) bool {
-	if !taskStatusNeedsReview(current.Status) {
+	if !taskStatusReviewBoundary(current.Status) {
 		return false
 	}
 	return roleContinuation(current, next, active) || objectiveContinuation(current, next)
@@ -1547,7 +1555,11 @@ func reviewedTaskNotice(current TaskResume) string {
 	} else {
 		name = "task " + name
 	}
-	return name + " ended needs review; this prompt starts a new task. Use /task resume to retry the reviewed task."
+	reason := "ended needs review"
+	if taskStatusBlockedEnvironment(current.Status) {
+		reason = "was blocked by the environment"
+	}
+	return name + " " + reason + "; this prompt starts a new task. Use /task resume to retry the reviewed task."
 }
 
 // reviewedTaskCandidate returns the resumable needs-review task whose identity
@@ -1569,7 +1581,7 @@ func (p *Program) reviewedTaskCandidate(text, active string) (TaskResume, bool) 
 	candidates := p.task.ListResumable()
 	for i := len(candidates) - 1; i >= 0; i-- {
 		candidate := candidates[i]
-		if candidate.ID == "" || candidate.ID != parkedID || !taskStatusNeedsReview(candidate.Status) {
+		if candidate.ID == "" || candidate.ID != parkedID || !taskStatusReviewBoundary(candidate.Status) {
 			continue
 		}
 		if reviewedTaskRepeat(candidate, next, active) {

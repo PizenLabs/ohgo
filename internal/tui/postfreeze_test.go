@@ -869,3 +869,107 @@ func TestTaskListNoticeIsBounded(t *testing.T) {
 		t.Fatalf("omitted count missing:\n%s", out)
 	}
 }
+
+// Adopting a different session clears session-scoped task and transaction
+// state: the old task becomes resumable, no parked review binding survives, an
+// open TUI guard is closed, and an on-disk pending tx is surfaced as foreign.
+func TestAdoptSessionDetachesTaskAndClearsTxState(t *testing.T) {
+	store, err := session.Open(t.TempDir() + "/sessions.db")
+	if err != nil {
+		t.Fatalf("session.Open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	first, err := store.CreateWith(session.CreateOptions{Cwd: t.TempDir(), Model: "p/m"})
+	if err != nil {
+		t.Fatalf("Create first: %v", err)
+	}
+	second, err := store.CreateWith(session.CreateOptions{Cwd: t.TempDir(), Model: "p/m"})
+	if err != nil {
+		t.Fatalf("Create second: %v", err)
+	}
+	root := t.TempDir()
+	p := NewProgram(postfreezeLoop(), "test", 0)
+	controller := wirePostfreezeController(t, p, root)
+	p.store = store
+	p.session = &first
+	p.history = []agent.Message{agent.UserMessage{Text: "old session"}}
+	begun, err := controller.Begin(postfreezeIntent("blocked metadata bump"), nil)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	p.lastParkedTaskID = begun.ID
+	p.state.Apply(AgentTxGuardOpened{TxID: "tx-old", ChangedFiles: 1})
+
+	resets := 0
+	p.SetAgentTxGuardHooks(AgentTxGuardHooks{
+		Current: func() (AgentTxGuardInfo, bool) {
+			return AgentTxGuardInfo{
+				TxID: "tx-stale", ChangedFiles: 2, Foreign: true,
+				OtherTxIDs: []string{"tx-older"},
+			}, true
+		},
+		Pending: func() (AgentTxGuardInfo, bool) {
+			return AgentTxGuardInfo{TxID: "tx-stale", ChangedFiles: 2}, true
+		},
+		Reset: func() { resets++ },
+	})
+
+	p.adoptSession(&second, OpenedSession{})
+	drainProgram(p)
+
+	if p.session == nil || p.session.ID != second.ID {
+		t.Fatalf("session = %+v, want %d", p.session, second.ID)
+	}
+	if resets != 1 {
+		t.Fatalf("tx reset calls = %d, want 1 at session switch", resets)
+	}
+	if p.parkedTaskID() != "" {
+		t.Fatalf("parked task id = %q, want cleared across session switch", p.parkedTaskID())
+	}
+	if _, ok := controller.Current(); ok {
+		t.Fatal("old session's task stayed attached into the adopted session")
+	}
+	resumable, err := controller.ListResumable()
+	if err != nil {
+		t.Fatalf("ListResumable: %v", err)
+	}
+	if len(resumable) != 1 || resumable[0].ID != begun.ID {
+		t.Fatalf("resumable = %+v, want original task preserved", resumable)
+	}
+	if p.state.AgentTxGuard != nil {
+		t.Fatalf("old pending guard survived session switch: %+v", p.state.AgentTxGuard)
+	}
+	if p.state.AgentTxPending == nil || !p.state.AgentTxPending.Foreign ||
+		!strings.Contains(p.state.AgentTxPending.Label(), "foreign") {
+		t.Fatalf("pending tx after switch = %+v, want visible foreign state", p.state.AgentTxPending)
+	}
+	if !p.newTaskBoundaryActive() {
+		t.Fatal("empty adopted session was not marked as a fresh task boundary")
+	}
+}
+
+// BLOCKED_ENV is a review boundary for repeat-intent auto-attachment: the old
+// environment projection and evidence must not silently reattach in a new
+// session, while explicit /task resume remains available.
+func TestBlockedEnvironmentTaskNotAutoAttachedOnRepeat(t *testing.T) {
+	contractNow := contract.IntentContract{
+		Objective: "Update the Cargo version metadata.",
+		Kind:      contract.ObjectiveMutation,
+	}
+	current := TaskResume{
+		ID: "task-blocked", Status: "BLOCKED_ENV",
+		Objective:   contractNow.Objective,
+		HasContract: true, Contract: contractNow,
+	}
+	if !taskStatusReviewBoundary(current.Status) {
+		t.Fatal("BLOCKED_ENV was not treated as a review boundary")
+	}
+	if !reviewedTaskRepeat(current, contractNow, "build") {
+		t.Fatal("repeating a BLOCKED_ENV objective was not classified as a reviewed repeat")
+	}
+	notice := reviewedTaskNotice(current)
+	if !strings.Contains(notice, "blocked by the environment") ||
+		!strings.Contains(notice, "/task resume") {
+		t.Fatalf("blocked-env notice = %q, want accurate boundary and explicit resume guidance", notice)
+	}
+}

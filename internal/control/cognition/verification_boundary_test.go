@@ -371,3 +371,76 @@ func TestTaskSpecificVerificationReceiptIsScopeAware(t *testing.T) {
 		}
 	})
 }
+
+func combinedReleaseBumpOutcome(paths ...string) agent.ToolOutcome {
+	outcome := taskSpecificReleaseOutcome()
+	outcome.Args = map[string]any{
+		"command": "make bump-version V=1.0.8 && bash scripts/release.sh check 1.0.8",
+	}
+	outcome.Result.StagedChanges = metadataStagedOutcome(paths...).Result.StagedChanges
+	return outcome
+}
+
+// A real `tx exec` receipt reports the cumulative staged metadata and the
+// task-specific release check in one outcome with the same sequence. That
+// outcome must satisfy metadata-only verification; a later full check failing
+// only on a pre-existing missing asset closes BLOCKED_ENV with commit/abort
+// guidance instead of collapsing to UNRESOLVED review.
+func TestSameOutcomeStagedMetadataAndTaskCheckBlocksEnv(t *testing.T) {
+	shape := BuildShape(contract.IntentContract{
+		Objective: "Update the Cargo version metadata.",
+		Kind:      contract.ObjectiveMutation,
+		Verification: []contract.VerificationRequirement{{
+			Kind: contract.VerifyAny,
+		}},
+	}, ShapeParams{Authority: "build"})
+	const missing = "crates/gry-core/assets/nomic/code_tokens.txt"
+	rustFailure := "error: couldn't read `crates/gry-core/src/../assets/nomic/code_tokens.txt`: No such file or directory (os error 2)\n" +
+		"  --> crates/gry-core/src/nomic.rs:20:27\n" +
+		"error: could not compile `gry-core` (lib) due to 1 previous error"
+
+	t.Run("metadata-only receipt", func(t *testing.T) {
+		evidence := NewEvidenceState()
+		evidence.ObserveOutcome(readOverviewOutcome())
+		evidence.ObserveOutcome(combinedReleaseBumpOutcome("Cargo.toml", "Cargo.lock", "CHANGELOG.md"))
+		evidence.ObserveOutcome(failedRustCheckOutcome("check-1", rustFailure))
+
+		for pass := 0; pass < 2; pass++ {
+			execution := ExecutionFromEvidence(evidence)
+			suff := EvaluateSufficiency(shape, evidence, execution, false)
+			if suff.State != Blocked || suff.Stage != StageBlocked || suff.Kind != BlockEnvironmentBlocker {
+				t.Fatalf("pass %d: sufficiency = %s/%s/%s, want BLOCKED_ENV/blocked: %+v",
+					pass, suff.State, suff.Stage, suff.Kind, suff)
+			}
+			if suff.Conclusion == nil || suff.Conclusion.Status != agent.ConclusionBlockedEnvironment {
+				t.Fatalf("pass %d: conclusion = %+v, want BLOCKED_ENV", pass, suff.Conclusion)
+			}
+			for _, want := range []string{
+				"BLOCKED_ENV", "tx commit tx-release", "tx abort tx-release", missing,
+				"scripts/release.sh check v1.0.8",
+			} {
+				if !strings.Contains(suff.Conclusion.Summary, want) {
+					t.Fatalf("pass %d: BLOCKED_ENV summary missing %q:\n%s",
+						pass, want, suff.Conclusion.Summary)
+				}
+			}
+			if strings.Contains(suff.Conclusion.Summary, "UNRESOLVED") {
+				t.Fatalf("pass %d: BLOCKED_ENV summary carries unresolved boilerplate:\n%s",
+					pass, suff.Conclusion.Summary)
+			}
+		}
+	})
+
+	t.Run("code edit in same receipt", func(t *testing.T) {
+		evidence := NewEvidenceState()
+		evidence.ObserveOutcome(readOverviewOutcome())
+		evidence.ObserveOutcome(combinedReleaseBumpOutcome("Cargo.toml", "src/lib.rs"))
+		evidence.ObserveOutcome(failedRustCheckOutcome("check-1", rustFailure))
+
+		execution := ExecutionFromEvidence(evidence)
+		suff := EvaluateSufficiency(shape, evidence, execution, false)
+		if suff.Kind == BlockEnvironmentBlocker || (suff.Conclusion != nil && suff.Conclusion.Status == agent.ConclusionBlockedEnvironment) {
+			t.Fatalf("code edit beside missing asset collapsed to BLOCKED_ENV: %+v / %+v", suff, suff.Conclusion)
+		}
+	})
+}

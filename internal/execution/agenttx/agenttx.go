@@ -196,6 +196,68 @@ func Exec(ctx context.Context, cfg Config, txID string, spec Spec) (Result, erro
 	return invoke(ctx, cfg, spec, txID)
 }
 
+// BeginInfo is the decoded `tx begin --json` document. Direct file tools use
+// it to create the same candidate workspace as a shell command before their
+// first write, so a run's edits do not split between the host and a later
+// transaction shadow.
+type BeginInfo struct {
+	TxID      string `json:"tx_id"`
+	Status    string `json:"status,omitempty"`
+	Backend   string `json:"backend"`
+	FileCount int    `json:"file_count,omitempty"`
+	Workspace string `json:"workspace,omitempty"`
+}
+
+// Begin creates an empty active transaction in root through `tx begin --json`.
+// It is the direct-file-tool counterpart of Run's implicit begin: the caller
+// receives the transaction id and shadow root, stages its writes there, and
+// later commands continue the same transaction through Exec.
+func Begin(ctx context.Context, cfg Config, root string) (BeginInfo, error) {
+	if !cfg.Enabled {
+		return BeginInfo{}, errors.New("agent-tx: integration is not enabled")
+	}
+	if strings.TrimSpace(root) == "" {
+		return BeginInfo{}, errors.New("agent-tx: workspace root is required")
+	}
+	binary, err := LookupBinary(cfg)
+	if err != nil {
+		return BeginInfo{}, err
+	}
+	args := []string{"begin", "--json"}
+	if policy := strings.TrimSpace(cfg.Policy); policy != "" {
+		args = append(args, "--policy", policy)
+	}
+	if backend := strings.TrimSpace(cfg.Backend); backend != "" {
+		args = append(args, "--backend", backend)
+	}
+	cmd := exec.CommandContext(ctx, binary, args...)
+	cmd.Dir = root
+	sandbox.Configure(cmd)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		detail := strings.TrimSpace(stderr.String())
+		if detail == "" {
+			detail = strings.TrimSpace(stdout.String())
+		}
+		if detail == "" {
+			detail = err.Error()
+		}
+		return BeginInfo{}, fmt.Errorf("agent-tx: begin: %s", bound(detail, 500))
+	}
+	var info BeginInfo
+	if err := json.Unmarshal(stdout.Bytes(), &info); err != nil {
+		return BeginInfo{}, fmt.Errorf("agent-tx: decode begin result: %w", err)
+	}
+	if err := validTxID(strings.TrimSpace(info.TxID)); err != nil {
+		return BeginInfo{}, err
+	}
+	info.TxID = strings.TrimSpace(info.TxID)
+	info.Status = strings.TrimSpace(info.Status)
+	return info, nil
+}
+
 func invoke(ctx context.Context, cfg Config, spec Spec, activeTxID string) (Result, error) {
 	result := Result{CliExitCode: -1}
 	if !cfg.Enabled {
@@ -412,6 +474,13 @@ type PendingTransaction struct {
 	// TypeChangePaths names those staged paths in deterministic order.
 	TypeChangePaths []string
 	ShadowRoot      string
+	// Foreign marks a pending transaction that is not the session's active
+	// pointer. It is host-projection metadata, set by the guard that compares
+	// the pointer with the on-disk pending set; PendingActive leaves it false.
+	Foreign bool
+	// OtherTxIDs names the other active pending transactions when more than
+	// one shadow exists. A single pending transaction leaves this empty.
+	OtherTxIDs []string
 }
 
 // IsTypeChangeOp reports whether a receipt or diff operation names a

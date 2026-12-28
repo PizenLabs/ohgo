@@ -2868,13 +2868,9 @@ func (p *Program) createNewSessionNow(title string) {
 		p.state.Apply(Notice{Text: "new session: " + err.Error()})
 		return
 	}
-	// /new starts a new task boundary from the host workspace: the pending
-	// guard already protected staged work, so detach the pointer now.
-	if p.agentTxGuard.Reset != nil {
-		p.agentTxGuard.Reset()
-	}
-	p.state.Apply(AgentTxRunSelected{})
-	p.detachTaskForNewSession()
+	// /new starts a new task boundary from the host workspace: adoptSession
+	// detaches the prior task binding and active transaction pointer, and the
+	// first intent in the session cannot auto-attach an archived task.
 	p.adoptSession(sess, opened)
 	if sess != nil {
 		p.mu.Lock()
@@ -4691,6 +4687,16 @@ func (p *Program) resumeSession(item PickerItem) tea.Cmd {
 // where it left off, and mixing in the current one would send a transcript
 // the model never saw.
 func (p *Program) resumeSessionByID(id int64) tea.Cmd {
+	if p.openAgentTxGuard() {
+		p.pendingTxContinuation = func() tea.Cmd {
+			return p.resumeSessionByIDNow(id)
+		}
+		return nil
+	}
+	return p.resumeSessionByIDNow(id)
+}
+
+func (p *Program) resumeSessionByIDNow(id int64) tea.Cmd {
 	sess, opened, err := p.openSession(id)
 	if err != nil {
 		p.state.Apply(Notice{Text: "sessions: " + err.Error()})
@@ -4720,6 +4726,7 @@ func (p *Program) adoptSession(sess *session.Session, opened OpenedSession) {
 	p.pendingEscape = ""
 	p.mu.Lock()
 	previous := p.session
+	sessionChanged := previous == nil || sess == nil || previous.ID != sess.ID
 	p.history = append([]agent.Message(nil), opened.History...)
 	// A resumed or new session is a fresh telemetry window: the prior
 	// session's token counts and clock never carry over.
@@ -4730,7 +4737,24 @@ func (p *Program) adoptSession(sess *session.Session, opened OpenedSession) {
 	// and a new session must determine its own.
 	p.proposal = nil
 	p.session = sess
+	if sessionChanged {
+		// Session-local task/review bindings and transaction state never cross
+		// a conversation boundary. Durable tasks remain resumable through
+		// /task list and the pending transaction stays visible as foreign.
+		p.lastParkedTaskID = ""
+		p.freshTaskBoundarySession = 0
+		p.pendingTxContinuation = nil
+	}
 	p.mu.Unlock()
+	if sessionChanged {
+		p.detachTaskForNewSession()
+		if p.agentTxGuard.Reset != nil {
+			p.agentTxGuard.Reset()
+		}
+		p.state.Apply(AgentTxGuardClosed{})
+		p.state.Apply(AgentTxRunSelected{})
+		p.state.Apply(AgentTxPendingUpdated{})
+	}
 	// Scratch belongs to one conversation. Closing or switching away from the
 	// old session removes its files before the new one starts; the durable
 	// prompt remains in history.
@@ -4778,6 +4802,41 @@ func (p *Program) adoptSession(sess *session.Session, opened OpenedSession) {
 	if opened.Notice != "" {
 		p.state.Apply(Notice{Text: opened.Notice})
 	}
+	if sessionChanged {
+		if sess != nil && len(opened.History) == 0 {
+			p.mu.Lock()
+			p.freshTaskBoundarySession = sess.ID
+			p.mu.Unlock()
+		}
+		if snapshot := p.agentTxPendingSnapshot(); snapshot != nil {
+			p.state.Apply(AgentTxPendingUpdated{
+				TxID:            snapshot.TxID,
+				ChangedFiles:    snapshot.ChangedFiles,
+				TypeChanges:     snapshot.TypeChanges,
+				TypeChangePaths: append([]string(nil), snapshot.TypeChangePaths...),
+				Foreign:         snapshot.Foreign,
+				OtherTxIDs:      append([]string(nil), snapshot.OtherTxIDs...),
+			})
+		}
+	}
+}
+
+// MarkFreshSessionBoundary marks the opened session as a clean task boundary:
+// durable tasks remain resumable through /task list, but the first intent
+// cannot silently reattach an archived task, mirroring /new.
+func (p *Program) MarkFreshSessionBoundary() {
+	if p == nil {
+		return
+	}
+	id := p.activeSessionID()
+	if id == 0 {
+		return
+	}
+	p.mu.Lock()
+	p.freshTaskBoundarySession = id
+	p.lastParkedTaskID = ""
+	p.mu.Unlock()
+	p.state.Apply(TaskCleared{})
 }
 
 // openJobsView lists background jobs. Choosing one shows its latest output;
@@ -7785,13 +7844,24 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	// becoming the runtime directive of an unrelated follow-up. The archive is
 	// the session's resumable set; /task resume or /retry attaches it again.
 	p.parkSettledTask(action)
+	// The terminal verdict is the single footer of the turn. The decision is
+	// derived from the runtime's own action, never from the model's closing
+	// sentence; a cancelled turn is closed by TurnCancelled in the same slot.
+	pendingTx := p.refreshAgentTxPending()
 	if loopErr != nil {
 		// A cancelled turn is an interruption, not a failure: reporting
 		// it as an error would read as though something broke. The single
 		// semantic cancellation already reached the transcript through
 		// TurnCancelled, so only real failures publish here.
 		if errors.Is(loopErr, context.Canceled) {
-			p.publishCritical(TurnCancelled{Seq: seq, At: time.Now()})
+			cancelled := TurnCancelled{Seq: seq, At: time.Now()}
+			if pendingTx != nil {
+				cancelled.PendingTx = pendingTx.Label()
+				cancelled.PendingTxID = pendingTx.TxID
+				cancelled.PendingTxIDs = pendingTx.IDs()
+				cancelled.PendingTxForeign = pendingTx.Foreign
+			}
+			p.publishCritical(cancelled)
 		} else if reviewNotice == "" {
 			// A review verdict already carries the reason in the single
 			// terminal footer; publishing the error above it would state the
@@ -7799,13 +7869,12 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 			p.publish(Notice{Text: "error: " + loopErr.Error()})
 		}
 	}
-	// The terminal verdict is the single footer of the turn. The decision is
-	// derived from the runtime's own action, never from the model's closing
-	// sentence; a cancelled turn is closed by TurnCancelled in the same slot.
-	pendingTx := p.refreshAgentTxPending()
 	footer := turnFooterForOutcomeWithTask(action, reason, reviewNotice, loopErr, turns, activeAuthority, proof, taskID)
 	if footer != nil && pendingTx != nil {
 		footer.PendingTx = pendingTx.Label()
+		footer.PendingTxID = pendingTx.TxID
+		footer.PendingTxIDs = pendingTx.IDs()
+		footer.PendingTxForeign = pendingTx.Foreign
 	} else if footer != nil && strings.TrimSpace(agentTxStatus) != "" {
 		footer.AgentTx = agentTxStatus
 	}
@@ -8517,6 +8586,7 @@ func (p *Program) AttachSession(store *session.Store, sess *session.Session, his
 	if len(history) == 0 {
 		if sess != nil {
 			p.reportRecoveryInspection(sess.ID)
+			p.MarkFreshSessionBoundary()
 		}
 		return
 	}

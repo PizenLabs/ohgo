@@ -1050,8 +1050,9 @@ type State struct {
 	// AgentTxGuard is the pending uncommitted transaction warning shown before
 	// a new task boundary detaches the active transaction pointer.
 	AgentTxGuard *AgentTxGuardState
-	// AgentTxPending is the distinct pending-transaction badge rendered in the
-	// header/status/footer. It is independent of needs_review.
+	// AgentTxPending is the distinct pending-transaction state. Its full count
+	// badge belongs to the footer/verified strip; top chrome renders only the
+	// compact active marker. It is independent of needs_review.
 	AgentTxPending *AgentTxPendingState
 	// AutoPruneEnabled and KeepRecentMax record the durable transcript
 	// cleanup preference. Pruning itself is owned by the host; these fields
@@ -1476,8 +1477,16 @@ func (s *State) Apply(event Event) {
 		// the turn has settled; until then another call may still join it.
 		s.bumpTailToolRun()
 		// The stream is settled now, so the turn's single terminal footer
-		// lands at the true tail of the output.
-		s.appendTurnFooter(e.Footer, e.At)
+		// lands at the true tail of the output. If cancellation already
+		// closed this turn, refresh that footer's pending transaction handoff
+		// instead of leaving stale or empty manual actions behind.
+		if s.footerEmitted {
+			if e.Footer != nil {
+				s.updateLastFooterPendingTx(e.Footer.PendingTx, e.Footer.PendingTxID, e.Footer.PendingTxIDs, e.Footer.PendingTxForeign)
+			}
+		} else {
+			s.appendTurnFooter(e.Footer, e.At)
+		}
 		s.resetTelemetryStatus()
 
 	case TurnCancelled:
@@ -1488,6 +1497,9 @@ func (s *State) Apply(event Event) {
 			return
 		}
 		if s.Cancelled {
+			if e.PendingTx != "" || e.PendingTxID != "" || len(e.PendingTxIDs) > 0 {
+				s.updateLastFooterPendingTx(e.PendingTx, e.PendingTxID, e.PendingTxIDs, e.PendingTxForeign)
+			}
 			return
 		}
 		s.Cancelled = true
@@ -1528,7 +1540,13 @@ func (s *State) Apply(event Event) {
 		}
 		s.runningTools = 0
 		s.bumpTailToolRun()
-		s.appendTurnFooter(&TurnFooter{Kind: FooterCancelled}, e.At)
+		s.appendTurnFooter(&TurnFooter{
+			Kind:             FooterCancelled,
+			PendingTx:        e.PendingTx,
+			PendingTxID:      e.PendingTxID,
+			PendingTxIDs:     append([]string(nil), e.PendingTxIDs...),
+			PendingTxForeign: e.PendingTxForeign,
+		}, e.At)
 		s.resetTelemetryStatus()
 
 	case BrowserSessionChanged:
@@ -2236,6 +2254,8 @@ func (s *State) Apply(event Event) {
 				ChangedFiles:    e.ChangedFiles,
 				TypeChanges:     e.TypeChanges,
 				TypeChangePaths: append([]string(nil), e.TypeChangePaths...),
+				Foreign:         e.Foreign,
+				OtherTxIDs:      append([]string(nil), e.OtherTxIDs...),
 			}
 		}
 
@@ -2245,6 +2265,8 @@ func (s *State) Apply(event Event) {
 			ChangedFiles:    e.ChangedFiles,
 			TypeChanges:     e.TypeChanges,
 			TypeChangePaths: append([]string(nil), e.TypeChangePaths...),
+			Foreign:         e.Foreign,
+			OtherTxIDs:      append([]string(nil), e.OtherTxIDs...),
 			Cursor:          len(agentTxGuardChoices) - 1,
 		}
 
@@ -3931,6 +3953,25 @@ func (s *State) appendTurnFooter(footer *TurnFooter, at time.Time) {
 	}
 }
 
+// updateLastFooterPendingTx refreshes the pending-transaction handoff on the
+// turn's terminal footer after a late cancellation/runtime update. It never
+// adds a second footer or indicator: the existing canonical badge and action
+// line are updated in place.
+func (s *State) updateLastFooterPendingTx(badge, id string, ids []string, foreign bool) {
+	for i := len(s.Entries) - 1; i >= 0; i-- {
+		entry := &s.Entries[i]
+		if entry.Kind != EntryFooter || entry.Footer == nil {
+			continue
+		}
+		entry.Footer.PendingTx = badge
+		entry.Footer.PendingTxID = id
+		entry.Footer.PendingTxIDs = append([]string(nil), ids...)
+		entry.Footer.PendingTxForeign = foreign
+		s.bumpEntry(i)
+		return
+	}
+}
+
 // insertBeforeTrailingFooter keeps the turn's footer terminal when a late
 // projection arrives after the turn boundary.
 //
@@ -4589,6 +4630,14 @@ type TurnCancelled struct {
 	Seq int
 	// At is when cancellation settled. Zero means unknown.
 	At time.Time
+	// PendingTx, PendingTxID, PendingTxIDs, and PendingTxForeign carry the
+	// uncommitted shadow state observed at cancellation so the cancelled
+	// footer keeps the same canonical indicator and manual resolution hint as
+	// every other turn outcome.
+	PendingTx        string
+	PendingTxID      string
+	PendingTxIDs     []string
+	PendingTxForeign bool
 }
 
 func (TurnCancelled) eventKind() string { return "turn_cancelled" }
@@ -5121,6 +5170,8 @@ type AgentTxPendingUpdated struct {
 	ChangedFiles    int
 	TypeChanges     int
 	TypeChangePaths []string
+	Foreign         bool
+	OtherTxIDs      []string
 }
 
 func (AgentTxPendingUpdated) eventKind() string { return "agent_tx_pending_updated" }
@@ -5132,6 +5183,8 @@ type AgentTxGuardOpened struct {
 	ChangedFiles    int
 	TypeChanges     int
 	TypeChangePaths []string
+	Foreign         bool
+	OtherTxIDs      []string
 }
 
 func (AgentTxGuardOpened) eventKind() string { return "agent_tx_guard_opened" }

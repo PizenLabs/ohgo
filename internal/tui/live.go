@@ -1042,8 +1042,8 @@ func liveStatusLine(s State, pal *Palette, layout Layout) string {
 	if runChoice := sanitizeInline(visibleAgentTxRun(s)); runChoice != "" {
 		parts = append(parts, runChoice)
 	}
-	if pending := s.AgentTxPending; pending != nil && pending.Label() != "" {
-		parts = append(parts, pending.Label())
+	if pending := agentTxPendingTopLabel(s); pending != "" {
+		parts = append(parts, pending)
 	}
 	// Token telemetry stays visible while streaming: the provider only
 	// reports measured usage at turn completion, so the footer would sit

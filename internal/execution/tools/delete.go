@@ -49,8 +49,13 @@ func (t *DeleteTool) Execute(ctx agent.Context, args map[string]any) agent.Resul
 	if err != nil {
 		return agent.ErrorResult("%v", err)
 	}
-	root := workspaceRoot(t.Root, t.Transactions)
-	active, inTx := activeTransaction(t.Transactions)
+	if err := validateLazyMutationPath(t.Root, raw, t.Transactions); err != nil {
+		return agent.ErrorResult("resolve path: %v", err)
+	}
+	root, active, inTx, refusal := prepareMutationWorkspace(ctx.Ctx, "delete", t.Root, t.Transactions)
+	if refusal != nil {
+		return *refusal
+	}
 	path, err := resolveWorkspacePath(t.Root, root, raw)
 	if err != nil {
 		return agent.ErrorResult("resolve path: %v", err)

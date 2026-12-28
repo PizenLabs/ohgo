@@ -64,6 +64,16 @@ type TurnFooter struct {
 	// "tx pending (4 files, 4 typechanges)". It is separate from both the
 	// run choice and a review verdict.
 	PendingTx string
+	// PendingTxID is the active transaction identifier paired with PendingTx.
+	// It names the manual commit/abort commands; when only the count badge is
+	// available the hint falls back safely.
+	PendingTxID string
+	// PendingTxIDs are all pending transaction ids (primary first). It lets
+	// one unresolved transaction list stay actionable when multiple shadows
+	// remain pending at turn end.
+	PendingTxIDs []string
+	// PendingTxForeign marks a pending shadow not owned by the current session.
+	PendingTxForeign bool
 }
 
 // turnFacts is the bounded, observed evidence a verified footer may state.
@@ -610,12 +620,30 @@ type footerRow struct {
 	role footerRowRole
 }
 
-// footerText renders the footer's logical one-line form.
+// footerText renders the footer's logical form.
 //
 // A review's logical form is its natural headline; the full handoff and the
-// technical Detail are separate surfaces. This keeps callers that need one
-// line from having to parse a multi-row card.
+// technical Detail are separate surfaces. A verified footer with a pending
+// transaction appends the manual commit/abort hint on the following logical
+// line so one-line callers still see the actionable commands.
 func footerText(footer *TurnFooter) string {
+	if footer == nil {
+		return ""
+	}
+	text := footerMainText(footer)
+	if hint := pendingTxActionHint(footer); hint != "" {
+		if text == "" {
+			return hint
+		}
+		return text + "\n  " + hint
+	}
+	return text
+}
+
+// footerMainText is the footer's primary status line without the secondary
+// pending-transaction action hint. Display rows render the hint separately so
+// it can wrap and style independently.
+func footerMainText(footer *TurnFooter) string {
 	if footer == nil {
 		return ""
 	}
@@ -627,7 +655,14 @@ func footerText(footer *TurnFooter) string {
 		}
 		return footerReviewGlyph + " " + sanitizeInline(headline)
 	case FooterCancelled:
-		return footerCancelledGlyph + " " + footerCancelledLabel
+		text := footerCancelledGlyph + " " + footerCancelledLabel
+		if pendingTx := strings.TrimSpace(sanitizeInline(footer.PendingTx)); pendingTx != "" {
+			text += " · " + pendingTx
+		}
+		if agentTx := visibleFooterAgentTx(footer); agentTx != "" {
+			text += " · " + agentTx
+		}
+		return text
 	default:
 		label := strings.TrimSpace(footer.Label)
 		if label == "" {
@@ -666,14 +701,18 @@ func footerRows(footer *TurnFooter, width int) []footerRow {
 		return nil
 	}
 	if footer.Kind != FooterReview {
-		line := footerText(footer)
-		if line == "" {
-			return nil
+		line := footerMainText(footer)
+		var rows []footerRow
+		if line != "" {
+			if width > 0 {
+				line = TruncateToWidth(line, width)
+			}
+			rows = append(rows, footerRow{text: line, role: footerRoleStatus})
 		}
-		if width > 0 {
-			line = TruncateToWidth(line, width)
+		if hint := pendingTxActionHint(footer); hint != "" {
+			rows = append(rows, hangingRows("  ", hint, width, 2, footerRoleAction)...)
 		}
-		return []footerRow{{text: line, role: footerRoleStatus}}
+		return rows
 	}
 	headline := strings.TrimSpace(footer.Headline)
 	if headline == "" {
@@ -699,11 +738,18 @@ func footerRows(footer *TurnFooter, width int) []footerRow {
 			rows = append(rows, pendingRows...)
 		}
 	}
+	var hintRows []footerRow
+	if hint := pendingTxActionHint(footer); hint != "" {
+		hintRows = hangingRows("  ", hint, width, 2, footerRoleAction)
+	}
 	if agentTx := visibleFooterAgentTx(footer); agentTx != "" {
 		txRows := hangingRows("  ", agentTx, width, 2, footerRoleEvidence)
-		if len(rows)+len(txRows)+len(actionRows) <= maxReviewRows {
+		if len(rows)+len(txRows)+len(actionRows)+len(hintRows) <= maxReviewRows {
 			rows = append(rows, txRows...)
 		}
+	}
+	if len(rows)+len(actionRows)+len(hintRows) <= maxReviewRows {
+		rows = append(rows, hintRows...)
 	}
 	rows = append(rows, actionRows...)
 	if len(rows) > maxReviewRows {
@@ -850,6 +896,58 @@ func wrapHanging(prefix, body string, width, indent int) []string {
 		return []string{strings.TrimRight(prefix, " ")}
 	}
 	return rows
+}
+
+// pendingTxActionHint names the manual transaction resolution commands for any
+// terminal footer whose shadow remains uncommitted. The footer's count badge
+// stays the primary transaction counter; this hint adds the transaction ids
+// when the host supplied them and a safe fallback note when only counts are
+// present. When the footer's own Next action already carries every command,
+// the hint is omitted so one instruction is not rendered twice.
+func pendingTxActionHint(footer *TurnFooter) string {
+	if footer == nil {
+		return ""
+	}
+	badge := strings.TrimSpace(sanitizeInline(footer.PendingTx))
+	id := strings.TrimSpace(sanitizeInline(footer.PendingTxID))
+	ids := make([]string, 0, 1+len(footer.PendingTxIDs))
+	seen := map[string]bool{}
+	for _, value := range append([]string{id}, footer.PendingTxIDs...) {
+		value = strings.TrimSpace(sanitizeInline(value))
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		ids = append(ids, value)
+	}
+	if badge == "" && len(ids) == 0 {
+		return ""
+	}
+	if len(ids) == 0 {
+		return "tx commit <id> (apply) / tx abort <id> (discard) — pending tx id unavailable"
+	}
+	if next := strings.TrimSpace(footer.Next); next != "" {
+		all := true
+		for _, value := range ids {
+			exact := "tx commit " + value + " (apply) / tx abort " + value + " (discard)"
+			if !strings.Contains(next, exact) {
+				all = false
+				break
+			}
+		}
+		if all {
+			return ""
+		}
+	}
+	actions := make([]string, 0, len(ids))
+	for _, value := range ids {
+		actions = append(actions, "tx commit "+value+" (apply) / tx abort "+value+" (discard)")
+	}
+	hint := strings.Join(actions, "; ")
+	if footer.PendingTxForeign {
+		hint = "foreign pending transaction · " + hint
+	}
+	return hint
 }
 
 // visibleFooterAgentTx returns the per-run choice unless the same footer

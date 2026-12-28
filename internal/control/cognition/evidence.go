@@ -1783,10 +1783,15 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 		}
 	case "bash", "check", "verify":
 		echoOnly := echoOnlyBashOutcome(outcome)
-		fact, changed = !echoOnly, s.addBash(outcome, details, seq)
-		if detailBool(details, "external_observation") && s.addExternal(outcome, details, seq) {
-			changed = true
-		}
+		fact = !echoOnly
+		// Transaction lifecycle transitions and staged/host mutations belong
+		// to this outcome before its verification record is evaluated. A
+		// receipt-bearing command that both stages and checks (for example
+		// `release.sh bump && release.sh check`, or any `tx exec` receipt that
+		// repeats the cumulative changed_files) must let verificationUsable
+		// see the metadata-only change it verifies. Recording verification
+		// first made that decision depend on whether an earlier outcome had
+		// already inserted the same mutation items.
 		switch outcome.Result.TransactionOutcome {
 		case agent.TransactionApplied:
 			// The commit retires the staged record before the host mutation
@@ -1829,6 +1834,12 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 			if s.addStagedMutations(outcome, seq) {
 				changed = true
 			}
+		}
+		if s.addBash(outcome, details, seq) {
+			changed = true
+		}
+		if detailBool(details, "external_observation") && s.addExternal(outcome, details, seq) {
+			changed = true
 		}
 	case "web_fetch", "search", "browser", "mcp_list", "mcp_read", "mcp_call":
 		fact, changed = true, s.addExternal(outcome, details, seq)

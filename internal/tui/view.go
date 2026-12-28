@@ -591,10 +591,7 @@ func renderHeader(state State, pal *Palette, layout Layout) string {
 	if notice != "" {
 		reserved = CellWidth(notice) + 2
 	}
-	pendingTx := ""
-	if pending := state.AgentTxPending; pending != nil {
-		pendingTx = sanitizeInline(pending.Label())
-	}
+	pendingTx := agentTxPendingTopLabel(state)
 
 	// The model segment shares one budget with its effort badge: the badge
 	// drops before the core id truncates, so narrowing sheds "◈ max" first

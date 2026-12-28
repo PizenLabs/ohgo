@@ -476,6 +476,7 @@ func runHeadlessTurnWithSettings(ctx context.Context, loop *agent.Loop, root str
 	}
 	if out != nil {
 		_, _ = fmt.Fprintln(out, outcome.line())
+		printPendingTxGuidance(ctx, out, loop.Tools())
 	}
 	recordDelegatedRunResult(outcome, turns, intent, err)
 	return outcome, turns

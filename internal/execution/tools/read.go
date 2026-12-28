@@ -298,8 +298,13 @@ func (t *WriteTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 		return argumentError("missing required argument %q", "content")
 	}
 
-	root := workspaceRoot(t.Root, t.Transactions)
-	active, inTx := activeTransaction(t.Transactions)
+	if err := validateLazyMutationPath(t.Root, raw, t.Transactions); err != nil {
+		return targetError("resolve path: %v", err)
+	}
+	root, active, inTx, refusal := prepareMutationWorkspace(ctx.Ctx, "write", t.Root, t.Transactions)
+	if refusal != nil {
+		return *refusal
+	}
 	path, err := resolveWorkspacePath(t.Root, root, raw)
 	if err != nil {
 		return targetError("resolve path: %v", err)

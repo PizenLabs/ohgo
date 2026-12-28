@@ -177,9 +177,85 @@ func TestAgentTxRunChoiceSurfacedInStatusAndFooter(t *testing.T) {
 	}
 }
 
-// The pending shadow badge is its own counter with a typechange total. It does
-// not force the resting phase to needs_review and renders in header, status,
-// live status, and footer surfaces.
+// A verified turn with a pending shadow propagates the host transaction id
+// into the footer hint; the full count badge stays in the footer while the top
+// chrome carries only the compact active marker.
+func TestVerifiedTurnPendingTxFooterGetsHostTxID(t *testing.T) {
+	const txID = "tx-20261228-11"
+	const badge = "tx pending (3 files, 0 typechanges)"
+	loop, err := agent.New(agent.Config{
+		Model: ai.Model{ID: "m", Provider: "p"},
+		Stream: func(context.Context, ai.Request) (*ai.Stream, error) {
+			return ai.NewCompletedStream(ai.AssistantMessage{
+				Content:    []ai.ContentBlock{ai.TextContent{Text: "Updated the release metadata."}},
+				StopReason: ai.StopEndTurn,
+			}), nil
+		},
+		Tools: []agent.Tool{&idleTool{}},
+		Project: func(agent.ProjectionRequest) agent.ProjectionResult {
+			return agent.ProjectionResult{
+				Tools:  []agent.Tool{},
+				Report: agent.ProjectionReport{Conversational: true, Stage: "answer"},
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	program := NewProgram(loop, "test", 0)
+	program.state.Apply(TerminalResized{Width: 160, Height: 40})
+	program.SetTaskHooks(TaskHooks{
+		LastProjection: func() (agent.ProjectionReport, bool) {
+			return agent.ProjectionReport{Conversational: true, Stage: "answer"}, true
+		},
+	})
+	program.SetAgentTxGuardHooks(AgentTxGuardHooks{
+		Current: func() (AgentTxGuardInfo, bool) {
+			return AgentTxGuardInfo{TxID: txID, ChangedFiles: 3, TypeChanges: 0}, true
+		},
+		Pending: func() (AgentTxGuardInfo, bool) {
+			return AgentTxGuardInfo{TxID: txID, ChangedFiles: 3, TypeChanges: 0}, true
+		},
+	})
+
+	program.runTurn("Explain this project.")
+	drainProgram(program)
+
+	var footer *TurnFooter
+	for _, entry := range program.state.Entries {
+		if entry.Kind == EntryFooter && entry.Footer != nil {
+			footer = entry.Footer
+		}
+	}
+	if footer == nil || footer.Kind != FooterVerified {
+		t.Fatalf("verified turn footer = %+v, want FooterVerified", footer)
+	}
+	if footer.PendingTx != badge || footer.PendingTxID != txID {
+		t.Fatalf("footer pending tx = %q/id %q, want %q/%q", footer.PendingTx, footer.PendingTxID, badge, txID)
+	}
+	rendered := strings.Join(footerLines(footer, 160), "\n")
+	for _, want := range []string{
+		badge,
+		"tx commit " + txID + " (apply) / tx abort " + txID + " (discard)",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("verified footer = %q, want %q", rendered, want)
+		}
+	}
+
+	frame := ansi.Strip(Render(program.state))
+	if got := strings.Count(frame, badge); got != 1 {
+		t.Fatalf("full badge count = %d, want 1 footer occurrence:\n%s", got, frame)
+	}
+	header := strings.Split(frame, "\n")[0]
+	if !strings.Contains(header, agentTxActiveLabel) || strings.Contains(header, badge) {
+		t.Fatalf("header = %q, want compact active marker without footer badge", header)
+	}
+}
+
+// A pending shadow badge is its own counter with a typechange total. The
+// footer/verified strip owns the full count badge; the top chrome renders only
+// the compact tx-active marker so one transaction is not counted twice.
 func TestAgentTxPendingBadgeIsDistinctFromReview(t *testing.T) {
 	forceTrueColor(t)
 	s := New()
@@ -193,17 +269,27 @@ func TestAgentTxPendingBadgeIsDistinctFromReview(t *testing.T) {
 	}
 	left, right := statusZones(s)
 	const badge = "tx pending (4 files, 4 typechanges)"
-	if !strings.Contains(left+" "+right, badge) {
-		t.Fatalf("status bar = %q/%q, want %q", left, right, badge)
+	status := left + " " + right
+	if !strings.Contains(status, agentTxActiveLabel) {
+		t.Fatalf("status bar = %q/%q, want compact %q", left, right, agentTxActiveLabel)
+	}
+	if strings.Contains(status, badge) {
+		t.Fatalf("status bar duplicated the footer badge: %q", status)
 	}
 	live := ansi.Strip(liveStatusLine(s, PaletteFor(s.Theme), ComputeLayout(s)))
-	if !strings.Contains(live, badge) {
-		t.Fatalf("live status = %q, want %q", live, badge)
+	if !strings.Contains(live, agentTxActiveLabel) {
+		t.Fatalf("live status = %q, want compact %q", live, agentTxActiveLabel)
+	}
+	if strings.Contains(live, badge) {
+		t.Fatalf("live status duplicated the footer badge: %q", live)
 	}
 	frame := ansi.Strip(Render(s))
 	header := strings.Split(frame, "\n")[0]
-	if !strings.Contains(header, badge) {
-		t.Fatalf("header = %q, want %q", header, badge)
+	if !strings.Contains(header, agentTxActiveLabel) {
+		t.Fatalf("header = %q, want compact %q", header, agentTxActiveLabel)
+	}
+	if strings.Contains(header, badge) {
+		t.Fatalf("header duplicated the footer badge: %q", header)
 	}
 	if strings.Contains(strings.ToLower(header), "needs review") {
 		t.Fatalf("header conflated pending tx with needs review: %q", header)
@@ -225,6 +311,9 @@ func TestAgentTxPendingBadgeIsDistinctFromReview(t *testing.T) {
 	verified := &TurnFooter{Kind: FooterVerified, Detail: "1 file changed · all checks clean", PendingTx: badge}
 	if got := footerText(verified); !strings.Contains(got, badge) {
 		t.Fatalf("verified footer = %q, want distinct pending badge", got)
+	}
+	if got := strings.Join(footerLines(verified, 140), "\n"); !strings.Contains(got, badge) {
+		t.Fatalf("verified footer rows = %q, want distinct pending badge", got)
 	}
 }
 
@@ -277,20 +366,22 @@ func TestPendingTxSuppressesRedundantAgentTxRunChoice(t *testing.T) {
 	}
 	left, right := statusZones(s)
 	status := ansi.Strip(left + " " + right)
-	if !strings.Contains(status, badge) {
-		t.Fatalf("status bar = %q, want canonical pending badge", status)
+	if !strings.Contains(status, agentTxActiveLabel) {
+		t.Fatalf("status bar = %q, want compact %q", status, agentTxActiveLabel)
 	}
-	if strings.Contains(status, runLabel) || strings.Contains(status, "agent-tx: shadow") {
-		t.Fatalf("status bar duplicated transaction state: %q", status)
+	if strings.Contains(status, badge) || strings.Contains(status, "agent-tx: shadow") {
+		t.Fatalf("status bar duplicated footer transaction state: %q", status)
 	}
 	live := ansi.Strip(liveStatusLine(s, PaletteFor(s.Theme), ComputeLayout(s)))
-	if !strings.Contains(live, badge) || strings.Contains(live, "agent-tx: shadow") {
+	if !strings.Contains(live, agentTxActiveLabel) || strings.Contains(live, badge) ||
+		strings.Contains(live, "agent-tx: shadow") {
 		t.Fatalf("live status duplicated or lost transaction state: %q", live)
 	}
 	frame := ansi.Strip(Render(s))
 	header := strings.Split(frame, "\n")[0]
-	if !strings.Contains(header, badge) || strings.Contains(header, "agent-tx: shadow") {
-		t.Fatalf("header transaction state = %q, want only canonical badge", header)
+	if !strings.Contains(header, agentTxActiveLabel) || strings.Contains(header, badge) ||
+		strings.Contains(header, "agent-tx: shadow") {
+		t.Fatalf("header transaction state = %q, want only compact indicator", header)
 	}
 
 	footer := &TurnFooter{
@@ -313,5 +404,94 @@ func TestPendingTxSuppressesRedundantAgentTxRunChoice(t *testing.T) {
 	verified := &TurnFooter{Kind: FooterVerified, Detail: "1 file changed", PendingTx: badge, AgentTx: runLabel}
 	if got := footerText(verified); !strings.Contains(got, badge) || strings.Contains(got, "agent-tx: shadow") {
 		t.Fatalf("verified footer text duplicated transaction state: %q", got)
+	}
+}
+
+// A foreign or multiple pending transactions remain visibly distinct from the
+// session's own single active transaction in badge, compact top marker, guard
+// card, and pending resolution hint.
+func TestAgentTxForeignAndMultiplePendingSurfaced(t *testing.T) {
+	forceTrueColor(t)
+	s := New()
+	s.Apply(TerminalResized{Width: 160, Height: 40})
+	s.Apply(AgentTxPendingUpdated{
+		TxID: "tx-20261228-14", ChangedFiles: 2, TypeChanges: 0,
+		Foreign: true, OtherTxIDs: []string{"tx-20261228-13"},
+	})
+	pending := s.AgentTxPending
+	if pending == nil {
+		t.Fatal("foreign pending transaction not stored")
+	}
+	if got := pending.Label(); !strings.Contains(got, "foreign") || !strings.Contains(got, "+1 more") {
+		t.Fatalf("badge label = %q, want foreign and +1 more", got)
+	}
+	if got := agentTxPendingTopLabel(s); got != agentTxForeignLabel {
+		t.Fatalf("top label = %q, want %q", got, agentTxForeignLabel)
+	}
+	s.Apply(AgentTxGuardOpened{
+		TxID: "tx-20261228-14", ChangedFiles: 2, Foreign: true,
+		OtherTxIDs: []string{"tx-20261228-13"},
+	})
+	out := ansi.Strip(Render(s))
+	for _, want := range []string{
+		"foreign to the current session",
+		"tx-20261228-13",
+		"resolve them with tx commit",
+		"abort too",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("guard card missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// Cancellation carries pending transaction guidance and a late settle refreshes
+// the already-emitted cancelled footer in place rather than dropping it or
+// emitting a duplicate terminal footer.
+func TestCancelledFooterCarriesAndRefreshesPendingTx(t *testing.T) {
+	s := New()
+	s.Apply(TerminalResized{Width: 160, Height: 40})
+	const badge = "tx pending (2 files, 0 typechanges)"
+	s.Apply(TurnCancelled{
+		At: time.Now(), PendingTx: badge, PendingTxID: "tx-20261228-20",
+		PendingTxIDs: []string{"tx-20261228-20"},
+	})
+	var footer *TurnFooter
+	for _, entry := range s.Entries {
+		if entry.Kind == EntryFooter && entry.Footer != nil {
+			footer = entry.Footer
+		}
+	}
+	if footer == nil || footer.Kind != FooterCancelled || footer.PendingTxID != "tx-20261228-20" {
+		t.Fatalf("cancelled footer = %+v, want pending tx-20261228-20", footer)
+	}
+
+	s.Apply(AssistantDone{
+		At: time.Now(),
+		Footer: &TurnFooter{
+			Kind: FooterVerified, Detail: "2 files changed",
+			PendingTx: badge, PendingTxID: "tx-20261228-21",
+			PendingTxIDs:     []string{"tx-20261228-21"},
+			PendingTxForeign: true,
+		},
+	})
+	count := 0
+	for _, entry := range s.Entries {
+		if entry.Kind == EntryFooter && entry.Footer != nil {
+			count++
+			footer = entry.Footer
+		}
+	}
+	if count != 1 {
+		t.Fatalf("footer count = %d, want single cancelled footer", count)
+	}
+	if footer.Kind != FooterCancelled || footer.PendingTxID != "tx-20261228-21" || !footer.PendingTxForeign {
+		t.Fatalf("late settle footer = %+v, want cancelled footer refreshed to tx-20261228-21 foreign", footer)
+	}
+	rows := strings.Join(footerLines(footer, 180), "\n")
+	for _, want := range []string{badge, "tx commit tx-20261228-21", "tx abort tx-20261228-21"} {
+		if !strings.Contains(rows, want) {
+			t.Fatalf("cancelled footer rows missing %q:\n%s", want, rows)
+		}
 	}
 }

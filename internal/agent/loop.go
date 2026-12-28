@@ -425,6 +425,11 @@ type Config struct {
 	CorrectionToolCalls int
 	// Tools are offered to the model.
 	Tools []Tool
+	// PreserveRunState skips the per-run tool state reset at Run start. It is
+	// set by a child loop that shares its parent's tool instances so a
+	// delegated turn cannot clear the parent's active workspace transaction
+	// pointer mid-run.
+	PreserveRunState bool
 	// MaxTokens caps each completion. Zero means "use the model's own output
 	// ceiling": the loop must not substitute a flat budget, because a
 	// reasoning model can spend a small one on hidden reasoning and stop
@@ -1501,9 +1506,11 @@ func (l *Loop) SystemBlocks() []ai.SystemPromptBlock {
 // attempted even after cancellation: the mutation already happened, so its
 // recovery point must not be dropped merely because the turn stopped early.
 func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runErr error) {
-	for _, tool := range l.cfg.Tools {
-		if resetter, ok := tool.(RunStateResetter); ok {
-			resetter.ResetRunState()
+	if !l.cfg.PreserveRunState {
+		for _, tool := range l.cfg.Tools {
+			if resetter, ok := tool.(RunStateResetter); ok {
+				resetter.ResetRunState()
+			}
 		}
 	}
 	l.mutationMu.Lock()

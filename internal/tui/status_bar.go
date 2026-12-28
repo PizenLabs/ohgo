@@ -220,12 +220,12 @@ func projectStatusBarFor(state State, surface statusSurface) statusBarProjection
 	if runChoice := sanitizeInline(visibleAgentTxRun(state)); runChoice != "" {
 		add(newStatusItem(statusKindAgentTx, runChoice, statusPriorityWorkspace, statusToneNeutral))
 	}
-	if pending := state.AgentTxPending; pending != nil && pending.Label() != "" {
+	if pending := state.AgentTxPending; pending != nil && strings.TrimSpace(agentTxPendingTopLabel(state)) != "" {
 		tone := statusToneNeutral
 		if pending.TypeChanges > 0 {
 			tone = statusToneWarning
 		}
-		add(newStatusItem(statusKindTxPending, pending.Label(), statusPriorityWorkspace, tone))
+		add(newStatusItem(statusKindTxPending, agentTxPendingTopLabel(state), statusPriorityWorkspace, tone))
 	}
 	if item := browserStatusItem(state); item.visible {
 		add(item)

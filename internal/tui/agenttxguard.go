@@ -40,6 +40,11 @@ type AgentTxGuardInfo struct {
 	ChangedFiles    int
 	TypeChanges     int
 	TypeChangePaths []string
+	// Foreign marks a pending transaction not owned by the current session's
+	// active pointer (for example left pending when switching sessions).
+	Foreign bool
+	// OtherTxIDs names additional pending transactions on disk.
+	OtherTxIDs []string
 }
 
 // AgentTxGuardHooks installs the host seams behind the pending-transaction
@@ -54,7 +59,9 @@ type AgentTxGuardHooks struct {
 	Reset   func()
 }
 
-// AgentTxPendingState is the distinct pending-transaction badge. It is shown
+// AgentTxPendingState is the distinct pending-transaction counter. The footer
+// and verified strip carry the count badge; the top chrome shows a compact
+// active marker so one transaction state is not rendered twice. It is shown
 // separately from needs_review so a verified staged task can be complete while
 // its shadow state remains visible.
 type AgentTxPendingState struct {
@@ -62,16 +69,41 @@ type AgentTxPendingState struct {
 	ChangedFiles    int
 	TypeChanges     int
 	TypeChangePaths []string
+	Foreign         bool
+	OtherTxIDs      []string
 }
 
 // Label renders the badge's exact count form. Typechanges are surfaced
 // beside files so a symlink materialization cannot hide inside a generic
-// pending count.
+// pending count. A foreign or additional pending transaction is appended so
+// one badge never hides distinct shadow state.
 func (p AgentTxPendingState) Label() string {
 	if p.TxID == "" && p.ChangedFiles == 0 && p.TypeChanges == 0 {
 		return ""
 	}
-	return fmt.Sprintf("tx pending (%d files, %d typechanges)", p.ChangedFiles, p.TypeChanges)
+	label := fmt.Sprintf("tx pending (%d files, %d typechanges)", p.ChangedFiles, p.TypeChanges)
+	if p.Foreign {
+		label += " · foreign"
+	}
+	if len(p.OtherTxIDs) > 0 {
+		label += fmt.Sprintf(" · +%d more", len(p.OtherTxIDs))
+	}
+	return label
+}
+
+// IDs returns the primary and additional pending transaction ids in stable
+// order for manual resolution guidance.
+func (p AgentTxPendingState) IDs() []string {
+	ids := make([]string, 0, 1+len(p.OtherTxIDs))
+	if strings.TrimSpace(p.TxID) != "" {
+		ids = append(ids, strings.TrimSpace(p.TxID))
+	}
+	for _, id := range p.OtherTxIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // AgentTxGuardState is the open pending-transaction warning. Cursor defaults
@@ -82,6 +114,8 @@ type AgentTxGuardState struct {
 	ChangedFiles    int
 	TypeChanges     int
 	TypeChangePaths []string
+	Foreign         bool
+	OtherTxIDs      []string
 	Cursor          int
 	Notice          string
 }
@@ -136,18 +170,24 @@ func agentTxGuardCardForTheme(guard *AgentTxGuardState, cardW int, theme string)
 		Render("Agent-TX transaction pending")
 	question := lipgloss.NewStyle().
 		Foreground(lipgloss.Color(t.TextPrimary)).
-		Render(fmt.Sprintf("Transaction %s has %s (%d typechanges).",
+		Render(fmt.Sprintf("Tx %s has %s, %d typechanges.",
 			guard.TxID, agentTxGuardFileLabel(guard.ChangedFiles), guard.TypeChanges))
 	detailText := "A new run detaches the active transaction pointer. Choose how to handle it:"
+	if guard.Foreign {
+		detailText = "This transaction is foreign to the current session (not the active pointer). " + detailText
+	}
+	if len(guard.OtherTxIDs) > 0 {
+		detailText = fmt.Sprintf("%s Also pending on disk: %s; resolve them with tx commit/tx abort too.",
+			detailText, strings.Join(guard.OtherTxIDs, ", "))
+	}
 	if guard.TypeChanges > 0 {
 		paths := strings.Join(guard.TypeChangePaths, ", ")
 		if paths == "" {
 			paths = fmt.Sprintf("%d staged paths", guard.TypeChanges)
 		}
 		detailText = fmt.Sprintf(
-			"Symlink/file typechange staged on %s. Discard or restore the symlinks before commit (tx abort %s). "+
-				"A new run detaches the active transaction pointer. Choose how to handle it:",
-			paths, guard.TxID)
+			"Symlink/file typechange staged on %s. Discard or restore the symlinks before commit (tx abort %s). %s",
+			paths, guard.TxID, detailText)
 	}
 	detail := lipgloss.NewStyle().
 		Foreground(lipgloss.Color(t.TextSecondary)).
@@ -241,6 +281,27 @@ func (p *Program) SetAgentTxRunStartHandler(handler func(workspace.IntentContrac
 	p.onAgentTxRunStart = handler
 }
 
+const (
+	// agentTxActiveLabel is the compact top-surface reference. The footer's
+	// count badge is the primary counter; the top chrome must not repeat it.
+	agentTxActiveLabel  = "tx-active"
+	agentTxForeignLabel = "tx-foreign"
+)
+
+// agentTxPendingTopLabel returns the compact top-chrome indicator for an
+// active pending transaction. Counts and typechange totals stay in the
+// footer/verified strip rather than being rendered twice; a foreign shadow
+// stays visibly distinct in the compact marker.
+func agentTxPendingTopLabel(s State) string {
+	if s.AgentTxPending == nil || strings.TrimSpace(s.AgentTxPending.Label()) == "" {
+		return ""
+	}
+	if s.AgentTxPending.Foreign {
+		return agentTxForeignLabel
+	}
+	return agentTxActiveLabel
+}
+
 // agentTxPendingLabel returns the canonical pending-transaction badge, or ""
 // when no pending shadow exists.
 func agentTxPendingLabel(s State) string {
@@ -284,6 +345,8 @@ func (p *Program) agentTxPendingSnapshot() *AgentTxPendingState {
 		ChangedFiles:    info.ChangedFiles,
 		TypeChanges:     info.TypeChanges,
 		TypeChangePaths: append([]string(nil), info.TypeChangePaths...),
+		Foreign:         info.Foreign,
+		OtherTxIDs:      append([]string(nil), info.OtherTxIDs...),
 	}
 }
 
@@ -303,6 +366,8 @@ func (p *Program) refreshAgentTxPending() *AgentTxPendingState {
 		ChangedFiles:    snapshot.ChangedFiles,
 		TypeChanges:     snapshot.TypeChanges,
 		TypeChangePaths: append([]string(nil), snapshot.TypeChangePaths...),
+		Foreign:         snapshot.Foreign,
+		OtherTxIDs:      append([]string(nil), snapshot.OtherTxIDs...),
 	})
 	return snapshot
 }
@@ -318,8 +383,22 @@ func (p *Program) openAgentTxGuard() bool {
 	if !ok || strings.TrimSpace(info.TxID) == "" {
 		return false
 	}
-	p.state.Apply(AgentTxGuardOpened(info))
-	p.state.Apply(AgentTxPendingUpdated(info))
+	p.state.Apply(AgentTxGuardOpened{
+		TxID:            info.TxID,
+		ChangedFiles:    info.ChangedFiles,
+		TypeChanges:     info.TypeChanges,
+		TypeChangePaths: append([]string(nil), info.TypeChangePaths...),
+		Foreign:         info.Foreign,
+		OtherTxIDs:      append([]string(nil), info.OtherTxIDs...),
+	})
+	p.state.Apply(AgentTxPendingUpdated{
+		TxID:            info.TxID,
+		ChangedFiles:    info.ChangedFiles,
+		TypeChanges:     info.TypeChanges,
+		TypeChangePaths: append([]string(nil), info.TypeChangePaths...),
+		Foreign:         info.Foreign,
+		OtherTxIDs:      append([]string(nil), info.OtherTxIDs...),
+	})
 	return true
 }
 

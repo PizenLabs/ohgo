@@ -1215,9 +1215,30 @@ required checks (named explicitly in the reason), scope drift, staged symlink
 `typechange` (which names the exact paths and the discard/restore
 remediation), stale or unverified active `agent-tx` shadow state, and answer
 audits. Pending shadow state is also rendered as its own canonical
-`tx pending (<N> files, <M> typechanges)` badge in the header, status bar, and
-footer, independent of the review flag; while it is present, the redundant
-per-run `agent-tx: shadow (...)` label is suppressed on those surfaces. The
+`tx pending (<N> files, <M> typechanges)` badge in the footer/verified strip
+and in headless terminal output, independent of the review flag; while it is
+present, the redundant per-run `agent-tx: shadow (...)` label is suppressed and
+the top header/status chrome carries only the compact `tx-active` marker
+instead of repeating the counter. A pending transaction not owned by the
+session's active pointer is marked `foreign` and additional pending shadows are
+counted (`+N more`) rather than hidden; each pending id gets exact
+`tx commit <id>` (apply) / `tx abort <id>` (discard) guidance on every terminal
+footer kind and headless outcome, falling back to a safe note only when the
+host supplied counts without an id.
+Direct file mutations participate in the same candidate workspace as shell
+mutations: under an enabled non-auto-apply boundary the first direct
+write/edit/delete lazily begins the transaction and later commands execute in
+that shadow, so direct edits never land on the host beside a staged change.
+When a pending transaction on disk is not the session's active pointer, every
+mutating tool refuses host or new-shadow mutation with the pending ids and
+commit/abort remedies; `tx commit` and `tx abort` control verbs remain exempt
+so the transaction can be resolved. A session boundary (`/new`, session
+adoption, plain `/resume`, and headless startup) detaches the prior durable task
+and clears session-scoped transaction pointers/dismissals while preserving the
+task as resumable; a repeated objective does not auto-attach an archived
+`NEEDS_REVIEW` or `BLOCKED_ENV` task, which stays available through explicit
+`/task resume`. A shared subagent inherits the parent's transaction pointer and
+does not reset parent tool run state. The
 verification boundary itself has a strict turn budget (default 3, configurable
 through `ProjectorOptions.VerificationTurns` / `verificationBoundaryTurns`).
 Repeated failures naming the same pre-existing missing path outside the active
@@ -1225,7 +1246,10 @@ change close the boundary early with an actionable environment-blocker
 remediation, and a task-specific repository check-script receipt (for example
 `scripts/release.sh check`) satisfies verification for metadata-only
 manifest/documentation changes while code or asset edits keep the strict
-recognized-check requirement. A metadata-only transaction with that receipt
+recognized-check requirement. A cumulative `tx exec` receipt that reports the
+staged metadata paths and that task-specific check in one outcome is ordered as
+mutation-then-verification, so the same receipt establishes metadata-only
+verification instead of appearing stale. A metadata-only transaction with that receipt
 whose full workspace check fails solely on a pre-existing out-of-scope blocker
 records the distinct resumable `BLOCKED_ENV` status and clean summary rather
 than `NEEDS_REVIEW` as a failed edit. When the stage has already blocked tool

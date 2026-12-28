@@ -1,6 +1,7 @@
 package agenttx
 
 import (
+	"context"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -44,6 +45,15 @@ type Session struct {
 	mu     sync.Mutex
 	root   string
 	active *ActiveTransaction
+	// boundary is the effective agent-tx configuration for this run when the
+	// shadow boundary is selected. Direct file tools use it to begin the same
+	// transaction a shell command would create, so a run cannot split edits
+	// between host and shadow. Nil means the native host path.
+	boundary *Config
+	// pendingProbe discovers active transactions on disk without mutating
+	// them. The host supplies it with its resolved probe config; nil disables
+	// the foreign-transaction guard for embedders that own no tx binary.
+	pendingProbe func(context.Context) ([]PendingTransaction, error)
 }
 
 // NewSession returns a transaction session bound to workspace root.
@@ -143,6 +153,68 @@ func (s *Session) Clear() {
 	s.mu.Lock()
 	s.active = nil
 	s.mu.Unlock()
+}
+
+// SetBoundaryConfig records the effective agent-tx configuration for this
+// run. Nil (or a disabled config) restores the native host path. Direct file
+// tools use an enabled, non-auto-apply boundary to begin the candidate
+// transaction before their first edit; auto-apply runs commit through the
+// shell tool and keep direct edits on the host.
+func (s *Session) SetBoundaryConfig(cfg *Config) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cfg == nil || !cfg.Enabled {
+		s.boundary = nil
+		return
+	}
+	copied := *cfg
+	s.boundary = &copied
+}
+
+// BoundaryConfig returns the configured boundary for this run, when one is
+// selected.
+func (s *Session) BoundaryConfig() (Config, bool) {
+	if s == nil {
+		return Config{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.boundary == nil || !s.boundary.Enabled {
+		return Config{}, false
+	}
+	return *s.boundary, true
+}
+
+// SetPendingProbe installs the host's read-only discovery of active
+// transactions on disk. It never grants authority and is optional: nil keeps
+// the native non-tx path exactly as before.
+func (s *Session) SetPendingProbe(probe func(context.Context) ([]PendingTransaction, error)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.pendingProbe = probe
+	s.mu.Unlock()
+}
+
+// PendingTransactions lists active transactions with staged changes on disk.
+// The result is the session's foreign/pending view: callers compare each id
+// with Active to distinguish the owned candidate workspace from a transaction
+// left pending in another session or an earlier run.
+func (s *Session) PendingTransactions(ctx context.Context) ([]PendingTransaction, error) {
+	if s == nil {
+		return nil, nil
+	}
+	s.mu.Lock()
+	probe := s.pendingProbe
+	s.mu.Unlock()
+	if probe == nil {
+		return nil, nil
+	}
+	return probe(ctx)
 }
 
 func (a *ActiveTransaction) clone() ActiveTransaction {

@@ -654,6 +654,14 @@ func newHeadlessTaskHost(root string, toolSet []agent.Tool, role func() workspac
 	if role != nil {
 		controller.SetRoleSource(role)
 	}
+	// A checkpoint in the live slot belongs to a prior process. Startup makes
+	// it resumable history so a fresh invocation never inherits an old task's
+	// review, environment blocker, or objective binding.
+	if _, found, err := controller.Restore(); err == nil && found {
+		if _, _, detachErr := controller.Detach(); detachErr != nil {
+			fmt.Fprintf(os.Stderr, "ohgo: could not detach recovered task: %v\n", detachErr)
+		}
+	}
 	return &headlessTaskHost{
 		controller: controller,
 		artifacts:  attachArtifactSink(toolSet, controller),

@@ -440,6 +440,11 @@ type metadataTransaction struct {
 // current mutation is staged metadata inside it, no path is a typechange, and
 // no host/unattributed edit or out-of-scope path exists. A task-specific check
 // recorded after the latest staged change also supplies the receipt command.
+// Verification recorded by the same outcome as the staged mutation is ordered
+// after it: the outcome's receipt names both the change and the check it ran.
+// Requiring a strictly larger sequence excluded every same-outcome receipt, so
+// a metadata-only release script followed by a failing full workspace check
+// alternated between verified and UNRESOLVED instead of BLOCKED_ENV.
 func (s *EvidenceState) metadataOnlyTransaction() (metadataTransaction, bool) {
 	var result metadataTransaction
 	if s == nil {
@@ -478,7 +483,7 @@ func (s *EvidenceState) metadataOnlyTransaction() (metadataTransaction, bool) {
 	result.Paths = paths
 	for _, item := range s.Items {
 		if item.Status != StatusKnown || !isVerificationEvidenceItem(item) ||
-			!item.Source.TaskSpecific || !item.Executed || item.Seq <= result.LastSeq ||
+			!item.Source.TaskSpecific || !item.Executed || item.Seq < result.LastSeq ||
 			strings.TrimSpace(item.Source.TransactionID) != result.TxID {
 			continue
 		}

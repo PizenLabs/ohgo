@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,11 +95,32 @@ func setAgentTxEnabled(settings *config.Settings, enabled bool) {
 // shell tool so toggling /settings applies to the next command without
 // rebuilding the loop.
 func applyAgentTxConfigToTools(toolSet []agent.Tool, cfg agenttx.Config) {
+	boundary := agentTxPointer(cfg)
 	for _, tool := range toolSet {
 		if bash, ok := tool.(*tools.BashTool); ok {
-			bash.SetAgentTxConfig(agentTxPointer(cfg))
+			bash.SetAgentTxConfig(boundary)
+			if bash.Transactions != nil {
+				bash.Transactions.SetBoundaryConfig(boundary)
+			}
 		}
 	}
+}
+
+// installAgentTxPendingProbe wires read-only on-disk pending transaction
+// discovery into the shared session. It runs even when task selection is
+// disabled so a pending shadow from an earlier session surfaces as foreign
+// instead of silently coexisting with host edits.
+func installAgentTxPendingProbe(toolSet []agent.Tool, opts *options) {
+	if opts == nil {
+		return
+	}
+	session := toolSetTransactionSession(toolSet)
+	if session == nil {
+		return
+	}
+	session.SetPendingProbe(func(ctx context.Context) ([]agenttx.PendingTransaction, error) {
+		return agenttx.PendingActive(ctx, agentTxProbeConfig(opts.root, opts.settings), opts.root)
+	})
 }
 
 // applyAgentTxRuntime pushes the resolved setting into the live shell tool.
@@ -509,6 +531,15 @@ func (g *agentTxGuardState) undismiss(txID string) {
 	g.mu.Unlock()
 }
 
+// reset clears session-scoped dismissals at a session boundary so a pending
+// transaction left in an earlier session surfaces again as foreign rather
+// than staying hidden by the old session's "continue detached" choice.
+func (g *agentTxGuardState) reset() {
+	g.mu.Lock()
+	g.dismissed = map[string]bool{}
+	g.mu.Unlock()
+}
+
 // pending reports one active transaction with staged changes, preferring the
 // session's active pointer and then scanning .agent-tx so a transaction left
 // pending across a restart is still surfaced before a new task starts.
@@ -533,8 +564,9 @@ func (g *agentTxGuardState) probePending(root string, settings config.Settings, 
 	if session != nil {
 		active, hasActive = session.Active()
 	}
+	cfg := agentTxProbeConfig(root, settings)
+	var primary *agenttx.PendingTransaction
 	if hasActive && (!respectDismissed || !g.isDismissed(active.TxID)) {
-		cfg := agentTxProbeConfig(root, settings)
 		if item, ok, err := agenttx.ReadPending(ctx, cfg, root, active.TxID); err == nil && ok {
 			if item.ShadowRoot == "" {
 				item.ShadowRoot = active.ShadowRoot
@@ -543,24 +575,39 @@ func (g *agentTxGuardState) probePending(root string, settings config.Settings, 
 				item.ChangedFiles = len(active.Changes)
 			}
 			if item.ChangedFiles > 0 {
-				return item, true
+				copied := item
+				primary = &copied
 			}
 		}
 	}
-	list, err := agenttx.PendingActive(ctx, agentTxProbeConfig(root, settings), root)
+	list, err := agenttx.PendingActive(ctx, cfg, root)
 	if err != nil {
-		return agenttx.PendingTransaction{}, false
+		list = nil
 	}
-	for _, item := range list {
+	var others []string
+	for i := range list {
+		item := list[i]
 		if respectDismissed && g.isDismissed(item.TxID) {
 			continue
 		}
-		if hasActive && item.TxID == active.TxID && respectDismissed {
+		if primary != nil && item.TxID == primary.TxID {
 			continue
 		}
-		return item, true
+		if primary == nil {
+			copied := item
+			primary = &copied
+			continue
+		}
+		if item.TxID != "" {
+			others = append(others, item.TxID)
+		}
 	}
-	return agenttx.PendingTransaction{}, false
+	if primary == nil {
+		return agenttx.PendingTransaction{}, false
+	}
+	primary.Foreign = !hasActive || active.TxID != primary.TxID
+	primary.OtherTxIDs = append([]string(nil), others...)
+	return *primary, true
 }
 
 // resolve performs the human's chosen handling for one pending transaction.
@@ -569,11 +616,17 @@ func (g *agentTxGuardState) probePending(root string, settings config.Settings, 
 // on disk.
 func (g *agentTxGuardState) resolve(root string, settings *config.Settings, toolSet []agent.Tool, txID, action string) (string, error) {
 	session := toolSetTransactionSession(toolSet)
-	switch action {
-	case tui.AgentTxGuardDetach:
-		if session != nil {
+	clearOwned := func() {
+		if session == nil {
+			return
+		}
+		if active, ok := session.Active(); ok && strings.TrimSpace(active.TxID) == strings.TrimSpace(txID) {
 			session.Clear()
 		}
+	}
+	switch action {
+	case tui.AgentTxGuardDetach:
+		clearOwned()
 		g.dismiss(txID)
 		return fmt.Sprintf("agent-tx: transaction %s left pending", txID), nil
 	case tui.AgentTxGuardCommit, tui.AgentTxGuardAbort:
@@ -592,9 +645,7 @@ func (g *agentTxGuardState) resolve(root string, settings *config.Settings, tool
 		if err != nil {
 			return "", err
 		}
-		if session != nil {
-			session.Clear()
-		}
+		clearOwned()
 		g.undismiss(txID)
 		if action == tui.AgentTxGuardCommit {
 			return fmt.Sprintf("agent-tx: committed transaction %s", txID), nil
@@ -622,6 +673,8 @@ func agentTxGuardInfo(pending agenttx.PendingTransaction) tui.AgentTxGuardInfo {
 		ChangedFiles:    pending.ChangedFiles,
 		TypeChanges:     pending.TypeChanges,
 		TypeChangePaths: append([]string(nil), pending.TypeChangePaths...),
+		Foreign:         pending.Foreign,
+		OtherTxIDs:      append([]string(nil), pending.OtherTxIDs...),
 	}
 }
 
@@ -649,8 +702,101 @@ func installAgentTxGuard(program *tui.Program, opts *options, loop *agent.Loop) 
 		Resolve: func(txID, action string) (string, error) {
 			return guard.resolve(opts.root, &opts.settings, loop.Tools(), txID, action)
 		},
-		Reset: func() { resetAgentTxSession(loop.Tools()) },
+		Reset: func() {
+			resetAgentTxSession(loop.Tools())
+			guard.reset()
+		},
 	})
+}
+
+// pendingTxGuidanceLines renders the canonical unresolved-transaction badge
+// and exact manual resolve commands for every terminal outcome. The session's
+// active pointer marks ownership; remaining shadows are named foreign and all
+// pending ids receive an explicit commit/abort line.
+func pendingTxGuidanceLines(session *agenttx.Session, items []agenttx.PendingTransaction) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	activeID := ""
+	if session != nil {
+		if active, ok := session.Active(); ok {
+			activeID = strings.TrimSpace(active.TxID)
+		}
+	}
+	primaryIndex := 0
+	owned := false
+	if activeID != "" {
+		for i, item := range items {
+			if strings.TrimSpace(item.TxID) == activeID {
+				primaryIndex = i
+				owned = true
+				break
+			}
+		}
+	}
+	primary := items[primaryIndex]
+	others := make([]string, 0, len(items))
+	for i, item := range items {
+		if i == primaryIndex {
+			continue
+		}
+		if id := strings.TrimSpace(item.TxID); id != "" {
+			others = append(others, id)
+		}
+	}
+	badge := fmt.Sprintf("tx pending (%d files, %d typechanges)", primary.ChangedFiles, primary.TypeChanges)
+	if !owned {
+		badge += " · foreign"
+	}
+	if len(others) > 0 {
+		badge += fmt.Sprintf(" · +%d more", len(others))
+	}
+	lines := []string{badge}
+	ids := make([]string, 0, len(items))
+	if id := strings.TrimSpace(primary.TxID); id != "" {
+		ids = append(ids, id)
+	}
+	ids = append(ids, others...)
+	if len(ids) == 0 {
+		lines = append(lines, "tx commit <id> (apply) / tx abort <id> (discard) — pending tx id unavailable")
+		return lines
+	}
+	for _, id := range ids {
+		lines = append(lines, "  tx commit "+id+" (apply) / tx abort "+id+" (discard)")
+	}
+	return lines
+}
+
+// pendingTxGuidanceForSession probes the installed pending transaction seam.
+func pendingTxGuidanceForSession(ctx context.Context, toolSet []agent.Tool) []string {
+	session := toolSetTransactionSession(toolSet)
+	if session == nil {
+		return nil
+	}
+	base := ctx
+	if base == nil || base.Err() != nil {
+		// The run context may already be cancelled when the terminal outcome
+		// is CANCELLED; reporting remaining uncommitted work must still probe.
+		base = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(base, 5*time.Second)
+	defer cancel()
+	items, err := session.PendingTransactions(probeCtx)
+	if err != nil || len(items) == 0 {
+		return nil
+	}
+	return pendingTxGuidanceLines(session, items)
+}
+
+// printPendingTxGuidance writes the canonical unresolved-transaction lines on
+// terminal outcomes that do not carry the TUI footer.
+func printPendingTxGuidance(ctx context.Context, out io.Writer, toolSet []agent.Tool) {
+	if out == nil {
+		return
+	}
+	for _, line := range pendingTxGuidanceForSession(ctx, toolSet) {
+		_, _ = fmt.Fprintln(out, line)
+	}
 }
 
 // installAgentTxRunSelection wires the per-run auto policy into the TUI.

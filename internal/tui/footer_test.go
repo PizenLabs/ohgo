@@ -521,6 +521,58 @@ func TestFooterIsNotPartOfBlockCopy(t *testing.T) {
 	}
 }
 
+// A verified pending transaction names the exact manual resolution commands,
+// with a safe fallback when the host could only report the count badge.
+func TestVerifiedFooterRendersPendingTxCommitAbortHint(t *testing.T) {
+	const txID = "tx-20261228-10"
+	const badge = "tx pending (3 files, 0 typechanges)"
+	footer := &TurnFooter{
+		Kind:        FooterVerified,
+		Detail:      "3 files changed · all checks clean",
+		PendingTx:   badge,
+		PendingTxID: txID,
+	}
+	got := footerText(footer)
+	wantHint := "tx commit " + txID + " (apply) / tx abort " + txID + " (discard)"
+	for _, want := range []string{badge, wantHint} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("footer text = %q, want %q", got, want)
+		}
+	}
+	rows := footerLines(footer, 160)
+	if len(rows) != 2 {
+		t.Fatalf("footer rows = %q, want verified line plus hint line", rows)
+	}
+	if !strings.Contains(rows[0], badge) || !strings.Contains(rows[1], wantHint) {
+		t.Fatalf("footer rows = %q, want badge then hint", rows)
+	}
+
+	fallback := &TurnFooter{Kind: FooterVerified, Detail: "3 files changed", PendingTx: badge}
+	fallbackText := footerText(fallback)
+	for _, want := range []string{
+		"tx commit <id> (apply) / tx abort <id> (discard)",
+		"pending tx id unavailable",
+	} {
+		if !strings.Contains(fallbackText, want) {
+			t.Fatalf("fallback footer = %q, want %q", fallbackText, want)
+		}
+	}
+}
+
+// A verified turn with no pending transaction keeps its single-line footer
+// and never advertises transaction commands.
+func TestVerifiedFooterWithoutPendingTxHasNoTxHint(t *testing.T) {
+	footer := &TurnFooter{Kind: FooterVerified, Detail: "3 files changed · all checks clean"}
+	rows := footerLines(footer, 160)
+	if len(rows) != 1 {
+		t.Fatalf("footer rows = %q, want one unchanged verified line", rows)
+	}
+	if text := footerText(footer); strings.Contains(text, "tx commit") || strings.Contains(text, "tx abort") ||
+		strings.Contains(text, "tx pending") {
+		t.Fatalf("non-tx verified footer invented transaction guidance: %q", text)
+	}
+}
+
 // The structured check and verify tools are checks. The footer previously
 // counted only shell commands whose text looked like a check, so a passing
 // `check` run still printed "no checks run" beside it.
@@ -584,6 +636,58 @@ func TestReviewProgressCountsObservationsAndSkipsRefusedChecks(t *testing.T) {
 	for _, want := range []string{"0 files (2 observation(s))", "Checks: 1", "Edits: 0"} {
 		if !strings.Contains(progress, want) {
 			t.Fatalf("progress = %q, want %q", progress, want)
+		}
+	}
+}
+
+// Pending transaction guidance is not limited to verified turns: review and
+// cancelled footers carry the same canonical badge and exact manual commands.
+func TestReviewAndCancelledFootersCarryPendingTxHint(t *testing.T) {
+	const txID = "tx-20261228-12"
+	const badge = "tx pending (2 files, 1 typechanges)"
+	for _, footer := range []*TurnFooter{
+		{
+			Kind: FooterReview, Headline: "Blocked — environment defect", Detail: "BLOCKED_ENV",
+			PendingTx: badge, PendingTxID: txID,
+		},
+		{
+			Kind: FooterCancelled, PendingTx: badge, PendingTxID: txID,
+		},
+	} {
+		if footer.Kind == FooterReview {
+			footer.Progress = "Edits: 2 files · staged in tx"
+			footer.Next = "Fix the environment blocker and rerun the check."
+		}
+		hint := "tx commit " + txID + " (apply) / tx abort " + txID + " (discard)"
+		text := footerText(footer)
+		if !strings.Contains(text, hint) {
+			t.Fatalf("kind %s footer text = %q, want %q", footer.Kind, text, hint)
+		}
+		rows := strings.Join(footerLines(footer, 160), "\n")
+		if !strings.Contains(rows, badge) || !strings.Contains(rows, hint) {
+			t.Fatalf("kind %s rows = %q, want badge and hint", footer.Kind, rows)
+		}
+	}
+}
+
+// Multiple and foreign pending transactions are all named with exact manual
+// commands; none are hidden behind one badge or single id.
+func TestFooterNamesAllPendingTransactionsAndForeignState(t *testing.T) {
+	footer := &TurnFooter{
+		Kind:             FooterCancelled,
+		PendingTx:        "tx pending (2 files, 0 typechanges) · foreign · +1 more",
+		PendingTxID:      "tx-20261228-14",
+		PendingTxIDs:     []string{"tx-20261228-14", "tx-20261228-13"},
+		PendingTxForeign: true,
+	}
+	rows := strings.Join(footerLines(footer, 200), "\n")
+	for _, want := range []string{
+		"foreign pending transaction",
+		"tx commit tx-20261228-14 (apply) / tx abort tx-20261228-14 (discard)",
+		"tx commit tx-20261228-13 (apply) / tx abort tx-20261228-13 (discard)",
+	} {
+		if !strings.Contains(rows, want) {
+			t.Fatalf("footer rows missing %q:\n%s", want, rows)
 		}
 	}
 }

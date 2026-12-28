@@ -548,6 +548,11 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		if control, ok := parseTxControlCommand(command); ok {
 			return t.executeTxControl(ctx, control, command, dir, timeout, runCtx, baseEnv, mutates, mutationAttempt, affectedPaths)
 		}
+		if !ctx.ReadOnly && (mutates || mutationAttempt) {
+			if refusal := foreignPendingMutationRefusal(ctx.Ctx, t.txSession(), "bash"); refusal != nil {
+				return *refusal
+			}
+		}
 		session := t.txSession()
 		if !ctx.ReadOnly {
 			if active, ok := session.Active(); ok {
@@ -725,6 +730,13 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			txCommitted = true
 		}
 	} else {
+		if !ctx.ReadOnly && (mutates || mutationAttempt) {
+			if _, isControl := parseTxControlCommand(command); !isControl {
+				if refusal := foreignPendingMutationRefusal(ctx.Ctx, t.txSession(), "bash"); refusal != nil {
+					return *refusal
+				}
+			}
+		}
 		cmd, err := sandbox.Command(runCtx, sandbox.Spec{
 			Argv:             []string{"sh", "-c", command},
 			Dir:              dir,
@@ -1071,6 +1083,13 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 		hostMutates = false
 	}
 	session := t.txSession()
+	if !readOnly && mutates {
+		if _, isControl := parseTxControlCommand(command); !isControl {
+			if refusal := foreignPendingMutationRefusal(ctx.Ctx, session, "bash"); refusal != nil {
+				return *refusal
+			}
+		}
+	}
 	activeTx, hasActiveTx := agenttx.ActiveTransaction{}, false
 	if useTx && !readOnly {
 		activeTx, hasActiveTx = session.Active()

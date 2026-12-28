@@ -212,6 +212,7 @@ func runOnce(cmd *cobra.Command, text string) error {
 		return err
 	}
 	defer tools.StopToolProcesses(loop.Tools())
+	installAgentTxPendingProbe(loop.Tools(), &opts)
 	loop.SetUsageLog(usage)
 	// One-shot turns attach the shared durable task controller; the request
 	// contract and the run's budget remain the demand evidence. The setting is
@@ -422,6 +423,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 	}
 	defer opts.closeMCP()
 	defer tools.StopToolProcesses(loop.Tools())
+	installAgentTxPendingProbe(loop.Tools(), &opts)
 
 	// One ephemeral surface serves both interfaces. It is created here, not in
 	// buildLoop, because it owns its own SUP-role runtime and is deliberately
