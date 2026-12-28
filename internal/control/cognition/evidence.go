@@ -1430,6 +1430,24 @@ func (s *EvidenceState) targetStateKnown(path string) bool {
 	if item, ok := s.Find("mutation:" + path); ok {
 		return item.Status == StatusKnown
 	}
+	// A bare filename in the request ("update changelog.json") names the only
+	// observed mutation with that basename. Transaction receipts carry the
+	// repository path ("internal/update/changelog.json"), so without this
+	// bridge a verified release transaction still stalled on target_state.
+	if !strings.Contains(path, "/") {
+		var observed []string
+		for _, item := range s.Items {
+			if !strings.HasPrefix(item.ID, "mutation:") || item.Status != StatusKnown {
+				continue
+			}
+			if observedPath := cleanPath(item.Source.Path); observedPath != "" {
+				observed = append(observed, observedPath)
+			}
+		}
+		if _, ok := resolveTargetPath(path, observed); ok {
+			return true
+		}
+	}
 	// A complete listing of the target itself proves it exists. Without this,
 	// "inspect order/checkout" could never establish target_state from its own
 	// listing, only from a parent directory listing.
