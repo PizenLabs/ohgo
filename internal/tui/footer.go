@@ -84,6 +84,17 @@ func collectTurnFacts(turns []agent.Turn) turnFacts {
 		for _, outcome := range turn.Results {
 			facts.calls++
 			name := strings.ToLower(strings.TrimSpace(outcome.ToolName))
+			if !outcome.Refused() {
+				// A transaction receipt records real edits in the shadow even
+				// when Mutates is false because the host is unchanged. Counting
+				// only AffectedPaths made a six-file staged release report
+				// "Edits: 0" in the boundary handoff.
+				for _, change := range outcome.Result.StagedChanges {
+					if path := strings.TrimSpace(change.Path); path != "" {
+						facts.changed = appendUnique(facts.changed, path)
+					}
+				}
+			}
 			if name == "bash" {
 				if outcome.Refused() {
 					continue
