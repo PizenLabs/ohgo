@@ -297,6 +297,38 @@ func TestReleaseMovesNotesIntoADatedSection(t *testing.T) {
 	}
 }
 
+// A large release keeps every Unreleased bullet in changelog.json. --check
+// validates schema, key, order, and canonical formatting, not a six-item card
+// limit; the card itself is what truncates the visible list.
+func TestReleaseWithMoreThanCardNotesPassesCheck(t *testing.T) {
+	dir := fixtures(t)
+	var notes strings.Builder
+	notes.WriteString("# Changelog\n\n## [Unreleased]\n\n### Added\n\n")
+	for i := range 8 {
+		notes.WriteString("- Generated bullet " + string(rune('a'+i)) + ": user-visible detail.\n")
+	}
+	notes.WriteString("\n## [v0.0.2] - 2026-10-28\n\n### Fixed\n\n- An old thing.\n")
+	writeFile(t, dir, "CHANGELOG.md", notes.String())
+
+	if code, _, stderr := runScript(t, dir, "--release", "--date", "2026-10-29"); code != 0 {
+		t.Fatalf("release exit %d: %s", code, stderr)
+	}
+	if code, _, stderr := runScript(t, dir, "--check"); code != 0 {
+		t.Fatalf("--check rejected generated full notes: exit %d: %s", code, stderr)
+	}
+	doc, err := update.ParseChangelog([]byte(readFile(t, dir, "internal/update/changelog.json")))
+	if err != nil {
+		t.Fatalf("generated notes are invalid: %v", err)
+	}
+	release, ok := doc.Release("v0.0.3")
+	if !ok {
+		t.Fatal("generated notes have no v0.0.3 entry")
+	}
+	if len(release.Changes) != 8 {
+		t.Fatalf("changes = %d, want all 8 generated bullets preserved", len(release.Changes))
+	}
+}
+
 func TestReleaseRefusesAnAlreadyReleasedVersion(t *testing.T) {
 	dir := fixtures(t)
 	writeFile(t, dir, "VERSION", "0.0.2\n")
