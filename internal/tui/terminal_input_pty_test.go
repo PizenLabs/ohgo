@@ -72,7 +72,7 @@ func TestAltScreenMouseReportDoesNotReachComposerUnderPTY(t *testing.T) {
 			if strings.Contains(stripANSI(capture()), needle) {
 				return
 			}
-			time.Sleep(25 * time.Millisecond)
+			time.Sleep(5 * time.Millisecond)
 		}
 		t.Fatalf("timed out waiting for %q:\n%s", needle, tail(stripANSI(capture())))
 	}

@@ -681,21 +681,14 @@ func TestCompactUsesProjectionAndConciseResult(t *testing.T) {
 	}
 	cmd()
 	var notices []string
-	timeout := time.After(2 * time.Second)
-	for {
-		select {
-		case event := <-p.events:
-			if n, ok := event.(Notice); ok {
-				notices = append(notices, n.Text)
-			}
-		case <-timeout:
-			if len(notices) == 0 {
-				t.Fatal("no compaction result published")
-			}
-			goto checked
+	for _, event := range drainPublishedEvents(p) {
+		if n, ok := event.(Notice); ok {
+			notices = append(notices, n.Text)
 		}
 	}
-checked:
+	if len(notices) == 0 {
+		t.Fatal("no compaction result published")
+	}
 	if len(notices) != 1 {
 		t.Fatalf("notices = %v, want one coherent result", notices)
 	}
@@ -786,26 +779,19 @@ func TestCompactFallsBackWithoutProjection(t *testing.T) {
 	cmd()
 	var notices []string
 	activitySeen := false
-	timeout := time.After(2 * time.Second)
-	for {
-		select {
-		case event := <-p.events:
-			switch event := event.(type) {
-			case CompactionChanged:
-				if event.Phase == CompactionRunning {
-					activitySeen = true
-				}
-			case Notice:
-				notices = append(notices, event.Text)
+	for _, event := range drainPublishedEvents(p) {
+		switch event := event.(type) {
+		case CompactionChanged:
+			if event.Phase == CompactionRunning {
+				activitySeen = true
 			}
-		case <-timeout:
-			if len(notices) == 0 {
-				t.Fatalf("notices = %v, want a result", notices)
-			}
-			goto checked
+		case Notice:
+			notices = append(notices, event.Text)
 		}
 	}
-checked:
+	if len(notices) == 0 {
+		t.Fatalf("notices = %v, want a result", notices)
+	}
 	if !activitySeen {
 		t.Fatal("no compaction activity was published")
 	}
