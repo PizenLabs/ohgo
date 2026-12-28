@@ -69,7 +69,11 @@ func (t *CheckTool) workspace() (root, txID string) {
 
 // Check bounds.
 const (
-	CheckDefaultTimeout = 2 * time.Minute
+	// CheckDefaultTimeout accommodates a cold full-suite go test ./... run on a
+	// normal repository without leaving a five-minute hang window. The previous
+	// two-minute default killed a release check at 2m0s and forced a second,
+	// warmed retry; three minutes covers the observed 1m34s suite with margin.
+	CheckDefaultTimeout = 3 * time.Minute
 	CheckMaxTimeout     = 5 * time.Minute
 	CheckMaxCommands    = 4
 	CheckMaxOutputBytes = 64 << 10
@@ -196,10 +200,11 @@ func NewCheckTool(source *StructuralSource) *CheckTool {
 					"description": "Optional repository-relative file or directory. Applied to Go commands; other ecosystems report that the scope was not applied.",
 				},
 				"timeout_ms": map[string]any{
-					"type":        "integer",
-					"minimum":     1000.0,
-					"maximum":     float64(CheckMaxTimeout.Milliseconds()),
-					"description": "Per-check timeout. Defaults to 120000 ms.",
+					"type":    "integer",
+					"minimum": 1000.0,
+					"maximum": float64(CheckMaxTimeout.Milliseconds()),
+					"description": fmt.Sprintf("Per-check timeout. Defaults to %d ms (max %d ms).",
+						CheckDefaultTimeout.Milliseconds(), CheckMaxTimeout.Milliseconds()),
 				},
 			},
 		},
@@ -1139,7 +1144,7 @@ func (t *CheckTool) runPlan(ctx agent.Context, plan checkPlan, timeout time.Dura
 		}
 		results = append(results, result)
 	}
-	res := checkRunResult(plan, results)
+	res := checkRunResult(plan, results, timeout)
 	if txID != "" {
 		res.TransactionID = txID
 		if res.Verification != nil {
@@ -1321,7 +1326,7 @@ func strongestFailedCheckDiagnosis(results []checkResult) *agent.VerificationEvi
 	return best
 }
 
-func checkRunResult(plan checkPlan, results []checkResult) agent.Result {
+func checkRunResult(plan checkPlan, results []checkResult, timeout time.Duration) agent.Result {
 	passed, failed, notRun, skippedPrecondition, unavailable := 0, 0, 0, 0, 0
 	for _, result := range results {
 		switch {
@@ -1359,6 +1364,7 @@ func checkRunResult(plan checkPlan, results []checkResult) agent.Result {
 		}
 	}
 	var text strings.Builder
+	timedOut := false
 	fmt.Fprintf(&text, "checks: %s (%d checks", overall, len(results))
 	if len(plan.Ecosystems) > 0 {
 		fmt.Fprintf(&text, " · %s", strings.Join(plan.Ecosystems, ", "))
@@ -1373,6 +1379,7 @@ func checkRunResult(plan checkPlan, results []checkResult) agent.Result {
 			fmt.Fprintf(&text, " (exit %d)", result.ExitCode)
 		}
 		if result.TimedOut {
+			timedOut = true
 			text.WriteString(" (timed out)")
 		}
 		if result.Counts.Known {
@@ -1401,6 +1408,10 @@ func checkRunResult(plan checkPlan, results []checkResult) agent.Result {
 	}
 	for _, note := range plan.Notes {
 		fmt.Fprintf(&text, "note: %s\n", note)
+	}
+	if timedOut {
+		fmt.Fprintf(&text, "note: check timed out after %s; retry with timeout_ms up to %d if it is expected to run longer\n",
+			timeout.Round(time.Second), CheckMaxTimeout.Milliseconds())
 	}
 	details := map[string]any{
 		"status":               overall,

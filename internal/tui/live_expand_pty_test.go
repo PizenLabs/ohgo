@@ -149,7 +149,7 @@ func TestLiveExpandUnderARealPTY(t *testing.T) {
 			if strings.Contains(plain(), needle) {
 				return
 			}
-			time.Sleep(40 * time.Millisecond)
+			time.Sleep(5 * time.Millisecond)
 		}
 		raw := plain()
 		path := filepath.Join(os.TempDir(), "ohgo-expand-pty-capture.txt")

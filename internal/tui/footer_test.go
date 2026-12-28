@@ -101,6 +101,42 @@ func TestFooterCountsJournalAttributedShellChanges(t *testing.T) {
 	}
 }
 
+// A staged transaction receipt is a real shadow edit even though Mutates is
+// false. The handoff and clean footer must count its paths instead of claiming
+// Edits: 0 for a six-file release mutation.
+func TestFooterCountsStagedTransactionChanges(t *testing.T) {
+	changes := make([]agent.StagedChange, 0, 6)
+	for _, path := range []string{
+		".github/ISSUE_TEMPLATE/bug_report.yml",
+		"CHANGELOG.md",
+		"VERSION",
+		"cmd/ohgo/main.go",
+		"internal/tui/infoview.go",
+		"internal/update/changelog.json",
+	} {
+		changes = append(changes, agent.StagedChange{
+			Path: path, Op: "modify", TransactionID: "tx-release",
+		})
+	}
+	turns := []agent.Turn{{Results: []agent.ToolOutcome{{
+		ToolName: "bash",
+		Args:     map[string]any{"command": "./scripts/update-version.sh 0.1.12 --release"},
+		Result: agent.Result{
+			Text: "staged", Executes: true, Finished: true,
+			StagedChanges: changes, TransactionID: "tx-release",
+			TransactionOutcome: agent.TransactionActive,
+		},
+	}}}}
+	footer := reviewFooter("an active agent-tx transaction holds staged changes", turns, "")
+	if !strings.Contains(footer.Progress, "Edits: 6 files") {
+		t.Fatalf("progress = %q, want six staged files", footer.Progress)
+	}
+	clean := verifiedFooter(turns, "build")
+	if !strings.Contains(clean.Detail, "6 files changed") {
+		t.Fatalf("footer = %q, want six staged files changed", clean.Detail)
+	}
+}
+
 // A refused edit is not a verification gap. The handoff must name the change
 // failure and the recovery action, while the counts stay factual.
 func TestReviewFooterNamesARefusedEditAndItsRecovery(t *testing.T) {

@@ -27,6 +27,33 @@ func TestBarePathTargetResolvesToUniqueObservedFile(t *testing.T) {
 	}
 }
 
+// A staged transaction mutation is a runtime observation of the only file
+// carrying the bare target's basename, even when the request did not read it
+// through the file tool first.
+func TestBarePathTargetResolvesToUniqueStagedMutation(t *testing.T) {
+	shape := bareFileShape()
+	state := NewEvidenceState()
+	state.ObserveTurns(shape, []agent.Turn{{Results: []agent.ToolOutcome{{
+		CallID: "staged-1", ToolName: "bash",
+		Args: map[string]any{"command": "./scripts/update-version.sh 0.1.12 --release"},
+		Result: agent.Result{
+			Text: "staged", Executes: true, Finished: true,
+			TransactionID:      "tx-release",
+			TransactionOutcome: agent.TransactionActive,
+			StagedChanges: []agent.StagedChange{{
+				Path:          "internal/update/changelog.json",
+				Op:            "modify",
+				TransactionID: "tx-release",
+				ShadowRoot:    "/shadow/tx-release",
+			}},
+		},
+	}}}})
+	execution := ExecutionFromEvidence(state)
+	if missingRequirement(state, execution, "target_state:changelog.json") {
+		t.Fatalf("a staged mutation did not establish target_state: %+v", state.Items)
+	}
+}
+
 // Two files with the same basename are not a name to guess between. A bare
 // target stays unresolved until the request names a directory.
 func TestBarePathTargetStaysUnresolvedWhenAmbiguous(t *testing.T) {

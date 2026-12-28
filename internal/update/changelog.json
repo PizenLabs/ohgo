@@ -2933,6 +2933,47 @@
           "description": "N`, `truncated: true`) instead of repeating the page length as the total."
         }
       ]
+    },
+    "v0.1.12": {
+      "title": "What's new in v0.1.12",
+      "changes": [
+        {
+          "id": "project-card-orientation",
+          "type": "added",
+          "title": "Project Card orientation at session start",
+          "description": "New sessions open with a cached, provenance-tagged Project Card covering the project's purpose, languages, manifests, entry points, and build/test signals, explicitly marked as orientation rather than proof."
+        },
+        {
+          "id": "agent-tx-transaction-workspace",
+          "type": "added",
+          "title": "Agent-TX transaction workspace",
+          "description": "Opt-in `agentTx` routes shell commands, background jobs, and shell escapes through `agent-tx`, with auto/strict modes and a `/settings` toggle. Active transactions keep staged bytes in one coherent shadow workspace observed by read, edit, search, check, verify, retrieval, symbols, graph, refs, and structure tools until explicit `tx commit` or `tx abort`."
+        },
+        {
+          "id": "transaction-shadow-diagnostics",
+          "type": "fixed",
+          "title": "Transaction shadow diagnostics and completion",
+          "description": "Shadow mutations report staged edit counts, bounded per-file diff hunks and stats that separate marker or code edits from bulk `changelog.json` insertions, and bind a bare file target to its unique staged path so a verified release turn completes without a false evidence pause."
+        },
+        {
+          "id": "transaction-verification-lifecycle",
+          "type": "fixed",
+          "title": "Transaction verification lifecycle",
+          "description": "Checks bound to a shadow satisfy staged work, later staged edits invalidate them, commits require host verification, and conflicts mark receipts STALE until re-verified or aborted; commit, abort, and conflict retire non-staged shadow evidence."
+        },
+        {
+          "id": "reliable-answer-and-check-evidence",
+          "type": "fixed",
+          "title": "Reliable answer and check evidence",
+          "description": "Completion rejects control echoes, unopened source citations, secret markers, unverified browser interactions, label-only answers, and stale transaction receipts; compound shell checks retain verification, repeated pure checks and inspections replay, and `check` falls back to static/build tiers without test files. The default check timeout is three minutes with explicit retry guidance."
+        },
+        {
+          "id": "resumable-infrastructure-pauses",
+          "type": "added",
+          "title": "Resumable infrastructure pauses",
+          "description": "Provider environment failures before model work are classified as `FAILED_INFRASTRUCTURE`, pausing the durable task so its checkpoint and evidence remain resumable instead of failing the run."
+        }
+      ]
     }
   }
 }

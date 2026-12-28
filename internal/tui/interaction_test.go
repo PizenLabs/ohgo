@@ -526,21 +526,14 @@ func TestCancelledStreamReportsInterruption(t *testing.T) {
 	}
 	cancelled := 0
 	var notices []string
-	timeout := time.After(2 * time.Second)
-drain:
-	for {
-		select {
-		case event := <-p.events:
-			switch e := event.(type) {
-			case Notice:
-				notices = append(notices, e.Text)
-			case TurnCancelled:
-				cancelled++
-			case AssistantDone:
-				// Terminal close; idempotent after cancellation.
-			}
-		case <-timeout:
-			break drain
+	for _, event := range drainPublishedEvents(p) {
+		switch e := event.(type) {
+		case Notice:
+			notices = append(notices, e.Text)
+		case TurnCancelled:
+			cancelled++
+		case AssistantDone:
+			// Terminal close; idempotent after cancellation.
 		}
 	}
 	for _, notice := range notices {

@@ -84,7 +84,7 @@ func TestLiveModelFlowUnderAPTY(t *testing.T) {
 			if strings.Contains(stripANSI(got), needle) {
 				return
 			}
-			time.Sleep(40 * time.Millisecond)
+			time.Sleep(5 * time.Millisecond)
 		}
 		mu.Lock()
 		raw := seen.String()

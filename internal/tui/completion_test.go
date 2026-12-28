@@ -3,10 +3,13 @@ package tui
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/control/cognition"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
@@ -77,6 +80,85 @@ func TestTurnTaskOutcomeRejectsUnobservedMutation(t *testing.T) {
 	action, reason, _ := turnTaskOutcome(nil, []agent.Turn{stopTurn()}, workspace.BuildIntentContract("Update note.txt."), nil, nil)
 	if action != taskActionReview {
 		t.Fatalf("action = %v, want review (reason %q)", action, reason)
+	}
+}
+
+// A release transaction that staged the changelog in its shadow, verified it
+// with a transaction-bound check, and produced no conflict completes even
+// though the request named the bare file "changelog.json". The evidence
+// boundary must bridge the bare target to the unique staged repository path.
+func TestStagedReleaseTransactionWithBareTargetCompletes(t *testing.T) {
+	root := t.TempDir()
+	rel := filepath.Join("internal", "update", "changelog.json")
+	if err := os.MkdirAll(filepath.Join(root, filepath.Dir(rel)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, rel), []byte("{\n  \"schema\": 1\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	shadow := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(shadow, filepath.Dir(rel)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(shadow, rel), []byte("{\n  \"schema\": 1,\n  \"v0.1.12\": true\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	prompt := "update new version to v0.1.12 and update changelog.json"
+	intent := workspace.BuildIntentContract(prompt)
+	if intent.Kind != contract.ObjectiveMutation {
+		t.Fatalf("intent = %+v, want mutation", intent)
+	}
+	facts := cognition.RepositoryFacts{Go: true}
+	shape := cognition.BuildShape(intent, cognition.ShapeParams{Authority: "build", Facts: facts})
+	evidence := cognition.NewEvidenceState()
+	projector := cognition.NewProjector(shape, evidence, facts)
+
+	staged := agent.ToolOutcome{
+		CallID: "staged-1", ToolName: "bash",
+		Args: map[string]any{"command": "./scripts/update-version.sh 0.1.12 --release"},
+		Result: agent.Result{
+			Text: "staged", Executes: true, Finished: true,
+			TransactionID: "tx-release", TransactionOutcome: agent.TransactionActive,
+			StagedChanges: []agent.StagedChange{{
+				Path: "internal/update/changelog.json", Op: "modify",
+				TransactionID: "tx-release", ShadowRoot: shadow,
+			}},
+		},
+	}
+	checked := agent.ToolOutcome{
+		CallID: "check-1", ToolName: "check", Args: map[string]any{"mode": "run"},
+		Result: agent.Result{
+			Text: "checks: PASS", Executes: true, Finished: true, Verifies: true,
+			Verification: &agent.VerificationEvidence{
+				Command: "go test ./...", Check: contract.CheckTest,
+				TransactionID: "tx-release",
+			},
+			TransactionID: "tx-release",
+		},
+	}
+	observed := []agent.Turn{
+		{Results: []agent.ToolOutcome{staged}},
+		{Results: []agent.ToolOutcome{checked}},
+	}
+	projected := projector.Project(agent.ProjectionRequest{
+		Messages: []agent.Message{agent.UserMessage{Text: prompt}},
+		Turns:    observed,
+	})
+	if review := projected.Report.EvidenceReview(); review != "" {
+		t.Fatalf("verified release transaction stalled on the evidence boundary: %s", review)
+	}
+	answer := agent.Turn{Assistant: ai.AssistantMessage{
+		Content:    []ai.ContentBlock{ai.TextContent{Text: "Updated VERSION, CHANGELOG.md, and internal/update/changelog.json for v0.1.12."}},
+		StopReason: ai.StopEndTurn,
+	}}
+	turns := append(append([]agent.Turn(nil), observed...), answer)
+	snapshot := agent.CaptureTargets(root, intent, nil)
+	action, reason, _ := turnTaskOutcomeForAuthority(nil, turns, intent, snapshot, nil,
+		projected.Report.EvidenceReview(), false, agent.EvidenceProvenance{},
+		agent.MutationProvenance{}, "build", projectionLimit{})
+	if action != taskActionComplete {
+		t.Fatalf("action = %v (%s), want complete", action, reason)
 	}
 }
 

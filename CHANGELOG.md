@@ -5,6 +5,8 @@ immutable.
 
 ## [Unreleased]
 
+## [v0.1.12] - 2026-12-28
+
 ### Added
 
 - The session opens with a compact Project Card orientation — project name,
@@ -257,6 +259,12 @@ immutable.
 - `check` discovery wording is scoped to the scanned workspace, and a
   discovery result with a qualifier ("no supported project test ... command")
   stays a runtime limitation rather than a repository absence claim.
+- `agent-tx` shadow mutations now count staged edits in completion telemetry,
+  bind a bare target to the unique staged path, and attach bounded per-file
+  diff hunks and stats that separate marker/code edits from bulk
+  `changelog.json` insertions. The default `check` timeout is three minutes and
+  timed-out checks name the `timeout_ms` retry path instead of masking hangs
+  behind a five-minute window.
 
 ## [v0.1.11] - 2026-12-23
 

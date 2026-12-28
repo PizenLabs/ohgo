@@ -753,16 +753,9 @@ func TestFailedTurnReportsError(t *testing.T) {
 		t.Fatal("the failed turn never returned: cleanup missing on the error path")
 	}
 	found := false
-	timeout := time.After(2 * time.Second)
-drain:
-	for {
-		select {
-		case event := <-p.events:
-			if notice, ok := event.(Notice); ok && strings.HasPrefix(notice.Text, "error: ") {
-				found = true
-			}
-		case <-timeout:
-			break drain
+	for _, event := range drainPublishedEvents(p) {
+		if notice, ok := event.(Notice); ok && strings.HasPrefix(notice.Text, "error: ") {
+			found = true
 		}
 	}
 	if !found {

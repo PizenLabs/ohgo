@@ -650,3 +650,47 @@ func TestCheckToolDefaultRunFallsBackToStaticAndBuildTier(t *testing.T) {
 		t.Fatalf("tier fallback was not disclosed:\n%s", result.Text)
 	}
 }
+
+// A cold full-suite go test ./... run must not inherit the old two-minute
+// cliff. The default call uses the raised budget; a timed-out call stays
+// recoverable, and an explicit retry timeout is honored.
+func TestCheckDefaultTimeoutAndExplicitRetry(t *testing.T) {
+	root := structureFixture(t, map[string]string{
+		"pkg/a.go":      "package pkg\n\nfunc A() {}\n",
+		"pkg/a_test.go": "package pkg\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) { A() }\n",
+	})
+	if CheckDefaultTimeout != 3*time.Minute {
+		t.Fatalf("CheckDefaultTimeout = %s, want 3m above the old two-minute cliff and below a 5m hang window", CheckDefaultTimeout)
+	}
+	tool := NewCheckTool(NewStructuralSource(root))
+	var timeouts []time.Duration
+	calls := 0
+	tool.run = func(_ context.Context, _ checkCommand, timeout time.Duration) checkExecution {
+		calls++
+		timeouts = append(timeouts, timeout)
+		if calls == 1 {
+			return checkExecution{exitCode: -1, err: context.DeadlineExceeded}
+		}
+		return checkExecution{
+			exitCode: 0,
+			output:   "=== RUN   TestA\n--- PASS: TestA (0.00s)\nPASS\nok  \texample.com/app/pkg\t0.01s\n",
+		}
+	}
+	first := tool.Execute(testContext(), map[string]any{"mode": "run", "checks": []any{"test"}})
+	if !first.IsError || !strings.Contains(first.Text, "timed out") ||
+		!strings.Contains(first.Text, "retry with timeout_ms up to 300000") {
+		t.Fatalf("first run = error:%v text:%s, want a timeout with retry guidance", first.IsError, first.Text)
+	}
+	if len(timeouts) != 1 || timeouts[0] != CheckDefaultTimeout {
+		t.Fatalf("default timeout = %v, want %s", timeouts, CheckDefaultTimeout)
+	}
+	retry := tool.Execute(testContext(), map[string]any{
+		"mode": "run", "checks": []any{"test"}, "timeout_ms": float64(240000),
+	})
+	if retry.IsError || !retry.Verifies {
+		t.Fatalf("explicit retry did not verify: error=%v text=%s", retry.IsError, retry.Text)
+	}
+	if len(timeouts) != 2 || timeouts[1] != 240*time.Second {
+		t.Fatalf("retry timeout = %v, want 240s", timeouts)
+	}
+}

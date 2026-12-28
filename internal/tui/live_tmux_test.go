@@ -103,7 +103,7 @@ func TestLiveSessionInsideTmux(t *testing.T) {
 			if strings.Contains(pane(80), needle) {
 				return
 			}
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond)
 		}
 		t.Fatalf("timed out waiting for %q in the tmux pane:\n%s", needle, pane(80))
 	}
@@ -113,7 +113,7 @@ func TestLiveSessionInsideTmux(t *testing.T) {
 			if footerLandedAfter(pane(80), marker) {
 				return
 			}
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond)
 		}
 		t.Fatalf("the turn after %q never settled (no footer):\n%s", marker, pane(80))
 	}
@@ -198,7 +198,7 @@ func TestLiveSessionInsideTmux(t *testing.T) {
 			// The session is gone: the child exited, so tmux shut the pane.
 			return
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond)
 	}
 	t.Errorf("the live session did not exit inside tmux after ctrl+d")
 }
