@@ -160,8 +160,13 @@ Rules:
   change if it is mentioned again in later notes.
 - Allowed `type` values: `added`, `improved`, `fixed`, `changed`.
 - `title` is required. `description` is optional.
-- Keep the list short. The card shows at most six titles; the full record stays
-  in the binary and repository.
+- `--release` generates one change per `CHANGELOG.md` bullet, so a large release
+  may produce a long generated list. The card shows at most six titles and
+  appends a hidden-count note; the full list stays in the binary and repository.
+  Keeping the list short is a curation choice, not a schema or `--check`
+  requirement: `--check` validates the release key, ordering, and canonical
+  formatting, not the number of entries. Do not truncate ids or drop bullets
+  merely to satisfy a count.
 - Do not add a Markdown parser, remote release-note lookup, or a new dependency
   for this file. The What's New path must remain local and offline.
 
