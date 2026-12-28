@@ -124,30 +124,41 @@ func RenderInformationModal(view InformationView, pal *Palette, width, height in
 	return RenderInfoModal(view, pal, width, height)
 }
 
-// infoModalContent builds the card body: Documentation then Changelog.
+// infoModalContent builds the card body: Documentation, Changelog, and the
+// optional version block, separated by the shared spaced inset dividers.
 func infoModalContent(view InfoView, pal *Palette, interior int) []string {
-	var rows []string
-	rows = append(rows, statusSectionHeader("Documentation", interior))
+	docs := []string{statusSectionHeader("Documentation", interior)}
 	for _, line := range strings.Split(view.infoDocumentationText(), "\n") {
-		rows = append(rows, padInfoLine(line, interior))
+		docs = append(docs, infoModalLine(line, pal, interior))
 	}
-	rows = append(rows, statusRule(pal, interior))
-	rows = append(rows, statusSectionHeader("Changelog", interior))
+	changelog := []string{statusSectionHeader("Changelog", interior)}
 	for _, line := range strings.Split(view.infoChangelogText(), "\n") {
-		rows = append(rows, padInfoLine(line, interior))
+		changelog = append(changelog, infoModalLine(line, pal, interior))
 	}
+	blocks := [][]string{docs, changelog}
 	if strings.TrimSpace(view.Version) != "" {
-		rows = append(rows, statusRule(pal, interior))
-		rows = append(rows, statusField("Version", view.Version, pal, interior)...)
+		blocks = append(blocks, statusField("Version", view.Version, pal, interior))
 	}
-	return rows
+	return modalJoinSections(pal, interior, blocks)
 }
 
-func padInfoLine(line string, interior int) string {
-	if line == "" {
+// infoModalLine renders one documentation/changelog line inside the shared
+// horizontal padding. Unindented headings ending in a colon are emphasized;
+// indented examples use the secondary ink so commands read apart from prose.
+func infoModalLine(line string, pal *Palette, interior int) string {
+	if strings.TrimSpace(line) == "" {
 		return ""
 	}
-	return TruncateToWidth(line, interior)
+	text := TruncateToWidth(line, modalBodyWidth(interior))
+	style := pal.Choice
+	trimmed := strings.TrimSpace(line)
+	switch {
+	case strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t"):
+		style = pal.Secondary
+	case strings.HasSuffix(trimmed, ":"):
+		style = pal.Choice.Bold(true)
+	}
+	return strings.Repeat(" ", modalPadX) + style.Render(text)
 }
 
 // renderInfoArea draws the /info page centered over the workbench.

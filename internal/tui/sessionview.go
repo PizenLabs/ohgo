@@ -45,7 +45,7 @@ const (
 // remains; the optional columns drop at narrow interiors so the table never
 // collapses into overlapping text.
 const (
-	sessionColCursor = 2
+	sessionColCursor = modalGutter
 	sessionColStatus = 6
 	sessionColSlot   = 6
 	sessionColDirty  = 6
@@ -275,9 +275,9 @@ func sessionManagerVisibleRows(state State) int {
 		avail -= approvalLines(state.Pending, layout)
 	}
 	// Frame (top/bottom border, footer rule, footer bar) plus the fixed
-	// content: SESSIONS header, column header, an overflow/rule row, the
-	// DETAILS header, and up to five detail fields.
-	const overhead = 4 + 1 + 1 + 1 + 1 + 5
+	// content: SESSIONS header, column header, an overflow row, the spaced
+	// section divider, the DETAILS header, and up to five detail fields.
+	const overhead = 4 + 1 + 1 + 1 + 3 + 1 + 5
 	rows := avail - overhead
 	if rows < 1 {
 		rows = 1
@@ -329,8 +329,8 @@ func sessionCell(value string, width int) string {
 	return padRight(TruncateToWidth(value, width), width)
 }
 
-// sessionTableHeader renders the muted column header row.
-func sessionTableHeader(cols sessionTableColumns, pal *Palette, interior int) string {
+// sessionTableHeader renders the muted column header row at the body width.
+func sessionTableHeader(cols sessionTableColumns, pal *Palette, width int) string {
 	cell := func(text string, width int) string {
 		return sessionCell(pal.Muted.Render(TruncateToWidth(text, width)), width)
 	}
@@ -352,7 +352,7 @@ func sessionTableHeader(cols sessionTableColumns, pal *Palette, interior int) st
 		b.WriteString(strings.Repeat(" ", sessionColGap))
 		b.WriteString(cell("LAST ACTIVE", sessionColLast))
 	}
-	return TruncateToWidth(b.String(), interior)
+	return TruncateToWidth(b.String(), width)
 }
 
 // sessionStatusCell renders the STATUS column: a filled marker for the loaded
@@ -422,74 +422,47 @@ func sessionDisplayTitle(item SessionItem) string {
 	return "(untitled)"
 }
 
-// renderSessionTableRow renders one roster row. The highlighted row carries a
-// green cursor and a faint background so the selection is unmistakable; the
-// loaded session carries the filled STATUS marker independently.
-func renderSessionTableRow(cols sessionTableColumns, view SessionManagerState, item SessionItem, index int, pal *Palette, interior int) string {
+// renderSessionTableRow renders one roster row at the body width. The
+// highlighted row uses the shared focus gutter, bold label ink, and UserBG
+// surface tint so focus never depends on one glyph; the loaded session keeps
+// its own green status marker independently.
+func renderSessionTableRow(cols sessionTableColumns, view SessionManagerState, item SessionItem, index int, pal *Palette, width int) string {
 	selected := index == view.Cursor
-	marker := "  "
-	markerStyle := pal.Muted
-	if selected {
-		marker = "> "
-		markerStyle = pal.Selected
+	styles := modalFocusStyles(selected, pal)
+	status, _ := sessionStatusCell(item, pal)
+	statusStyle := styles.mutedStyle
+	if item.Active {
+		statusStyle = styles.successStyle
 	}
-	status, statusStyle := sessionStatusCell(item, pal)
+	dirty, _ := sessionDirtyCell(item, pal)
+	dirtyStyle := styles.mutedStyle
+	if item.DirtyKnown && item.Dirty {
+		dirtyStyle = styles.warningStyle
+	}
 	title := sessionDisplayTitle(item)
 	slot := fmt.Sprintf("#%d", item.ID)
 	last := statusValueOr(sanitizeInline(item.Updated), "—")
-	dirty, dirtyStyle := sessionDirtyCell(item, pal)
-
-	if selected {
-		// The whole row shares one background, so the cells are built plain
-		// and the line is styled once.
-		plain := sessionRowPlain(cols, marker, status, slot, title, dirty, last)
-		return pal.UserBG.Render(padRight(plain, interior))
-	}
+	gap := styles.fillStyle.Render(strings.Repeat(" ", sessionColGap))
 
 	var b strings.Builder
-	b.WriteString(sessionCell(markerStyle.Render(marker), sessionColCursor))
-	b.WriteString(strings.Repeat(" ", sessionColGap))
-	b.WriteString(sessionCell(statusStyle.Render(status), sessionColStatus))
+	b.WriteString(styles.markerStyle.Render(sessionCell(styles.marker, sessionColCursor)))
+	b.WriteString(gap)
+	b.WriteString(statusStyle.Render(sessionCell(status, sessionColStatus)))
 	if cols.slot {
-		b.WriteString(strings.Repeat(" ", sessionColGap))
-		b.WriteString(sessionCell(pal.Choice.Render(TruncateToWidth(slot, sessionColSlot)), sessionColSlot))
+		b.WriteString(gap)
+		b.WriteString(styles.labelStyle.Render(sessionCell(slot, sessionColSlot)))
 	}
-	b.WriteString(strings.Repeat(" ", sessionColGap))
-	b.WriteString(sessionCell(pal.Choice.Render(TruncateToWidth(title, cols.title)), cols.title))
+	b.WriteString(gap)
+	b.WriteString(styles.labelStyle.Render(sessionCell(TruncateToWidth(title, cols.title), cols.title)))
 	if cols.dirty {
-		b.WriteString(strings.Repeat(" ", sessionColGap))
-		b.WriteString(sessionCell(dirtyStyle.Render(TruncateToWidth(dirty, sessionColDirty)), sessionColDirty))
+		b.WriteString(gap)
+		b.WriteString(dirtyStyle.Render(sessionCell(TruncateToWidth(dirty, sessionColDirty), sessionColDirty)))
 	}
 	if cols.last {
-		b.WriteString(strings.Repeat(" ", sessionColGap))
-		b.WriteString(sessionCell(pal.Muted.Render(TruncateToWidth(last, sessionColLast)), sessionColLast))
+		b.WriteString(gap)
+		b.WriteString(styles.mutedStyle.Render(sessionCell(TruncateToWidth(last, sessionColLast), sessionColLast)))
 	}
-	return TruncateToWidth(b.String(), interior)
-}
-
-// sessionRowPlain builds the unstyled row text at exact column widths. It is
-// the backing text for the selected row, whose background cannot survive
-// nested style resets.
-func sessionRowPlain(cols sessionTableColumns, marker, status, slot, title, dirty, last string) string {
-	var b strings.Builder
-	b.WriteString(sessionCell(marker, sessionColCursor))
-	b.WriteString(strings.Repeat(" ", sessionColGap))
-	b.WriteString(sessionCell(status, sessionColStatus))
-	if cols.slot {
-		b.WriteString(strings.Repeat(" ", sessionColGap))
-		b.WriteString(sessionCell(slot, sessionColSlot))
-	}
-	b.WriteString(strings.Repeat(" ", sessionColGap))
-	b.WriteString(sessionCell(title, cols.title))
-	if cols.dirty {
-		b.WriteString(strings.Repeat(" ", sessionColGap))
-		b.WriteString(sessionCell(dirty, sessionColDirty))
-	}
-	if cols.last {
-		b.WriteString(strings.Repeat(" ", sessionColGap))
-		b.WriteString(sessionCell(last, sessionColLast))
-	}
-	return b.String()
+	return TruncateToWidth(b.String(), width)
 }
 
 // sessionTokenLine renders the detail token row. An unmeasured count stays
@@ -523,10 +496,12 @@ func sessionDetails(view SessionManagerState, pal *Palette, interior int) []stri
 	case SessionConfirm:
 		return sessionConfirmBlock(view, pal, interior)
 	}
+	bodyWidth := modalBodyWidth(interior)
 	rows := []string{statusSectionHeader("DETAILS", interior)}
 	item, ok := view.Selected()
 	if !ok {
-		return append(rows, strings.Repeat(" ", statusFieldIndent)+pal.Muted.Render("nothing selected"))
+		return append(rows, strings.Repeat(" ", modalPadX)+
+			pal.Muted.Render(TruncateToWidth("nothing selected", bodyWidth)))
 	}
 	field := func(label, value string) []string {
 		return modalField(label, value, pal, interior, 0, detailFieldLabelWidth)
@@ -542,71 +517,86 @@ func sessionDetails(view SessionManagerState, pal *Palette, interior int) []stri
 // sessionRenameBlock renders the inline rename editor: the live buffer with a
 // block cursor and the keys that commit or abandon it.
 func sessionRenameBlock(view SessionManagerState, pal *Palette, interior int) []string {
+	bodyWidth := modalBodyWidth(interior)
 	rows := []string{statusSectionHeader("RENAME SESSION", interior)}
 	buffer := sanitizeInline(view.Rename)
-	line := strings.Repeat(" ", statusFieldIndent) + pal.Muted.Render(padModalLabel("Title", detailFieldLabelWidth)) +
+	line := strings.Repeat(" ", modalPadX) +
+		pal.Secondary.Render(padModalLabel("Title", detailFieldLabelWidth)) +
 		pal.Choice.Render(buffer) + pal.Cursor.Render(" ")
-	rows = append(rows, TruncateToWidth(line, interior))
-	rows = append(rows, strings.Repeat(" ", statusFieldIndent)+pal.Muted.Render("type a new title · ↵ confirm · Esc cancel"))
+	rows = append(rows, TruncateToWidth(line, maxInt(interior-modalPadX, 1)))
+	rows = append(rows, strings.Repeat(" ", modalPadX)+
+		pal.Muted.Render(TruncateToWidth("type a new title · ↵ confirm · Esc cancel", bodyWidth)))
 	return rows
 }
 
 // sessionConfirmBlock renders the destructive-action confirmation in place of
 // the details, so the target and the consequence stay on screen together.
 func sessionConfirmBlock(view SessionManagerState, pal *Palette, interior int) []string {
+	bodyWidth := modalBodyWidth(interior)
 	rows := []string{statusSectionHeader("CONFIRM", interior)}
 	label := statusValueOr(sanitizeInline(view.Confirm), "this session")
-	rows = append(rows, strings.Repeat(" ", statusFieldIndent)+pal.ToolRun.Render(TruncateToWidth(label, interior-statusFieldIndent)))
-	rows = append(rows, strings.Repeat(" ", statusFieldIndent)+pal.Muted.Render("this cannot be undone · y confirm · n cancel"))
+	rows = append(rows, strings.Repeat(" ", modalPadX)+
+		pal.ToolRun.Render(TruncateToWidth(label, bodyWidth)))
+	rows = append(rows, strings.Repeat(" ", modalPadX)+
+		pal.Muted.Render(TruncateToWidth("this cannot be undone · y confirm · n cancel", bodyWidth)))
 	return rows
 }
 
-// sessionManagerContent builds the dialog body: the roster table, a full-width
-// rule, then the details (or the mode's editor).
+// sessionManagerContent builds the dialog body: the roster table and the
+// details (or the mode's editor), separated by the shared spaced inset rule.
 func sessionManagerContent(view SessionManagerState, pal *Palette, interior int) []string {
-	cols := sessionColumnsFor(interior)
-	rows := []string{statusSectionHeader("SESSIONS", interior)}
-	rows = append(rows, sessionTableHeader(cols, pal, interior))
+	bodyWidth := modalBodyWidth(interior)
+	cols := sessionColumnsFor(bodyWidth)
+	pad := strings.Repeat(" ", modalPadX)
+	sessions := []string{statusSectionHeader("SESSIONS", interior)}
+	sessions = append(sessions, pad+sessionTableHeader(cols, pal, bodyWidth))
 	window := view.Window()
 	if len(window) == 0 {
-		rows = append(rows, strings.Repeat(" ", statusFieldIndent)+pal.Muted.Render("no saved sessions"))
+		sessions = append(sessions, pad+pal.Muted.Render(TruncateToWidth("no saved sessions", bodyWidth)))
 	} else {
 		for i, item := range window {
-			rows = append(rows, renderSessionTableRow(cols, view, item, view.Offset+i, pal, interior))
+			sessions = append(sessions, pad+renderSessionTableRow(cols, view, item, view.Offset+i, pal, bodyWidth))
 		}
 		if hidden := len(view.Items) - view.Offset - len(window); hidden > 0 {
-			rows = append(rows, strings.Repeat(" ", statusFieldIndent)+pal.Muted.Render(fmt.Sprintf("… %d more", hidden)))
+			sessions = append(sessions, pad+pal.Muted.Render(TruncateToWidth(fmt.Sprintf("… %d more", hidden), bodyWidth)))
 		}
 	}
-	rows = append(rows, statusRule(pal, interior))
-	rows = append(rows, sessionDetails(view, pal, interior)...)
+	rows := modalJoinSections(pal, interior, [][]string{
+		sessions,
+		sessionDetails(view, pal, interior),
+	})
 	if view.Notice != "" {
-		rows = append(rows, strings.Repeat(" ", statusFieldIndent)+pal.ToolRun.Render(TruncateToWidth(sanitizeInline(view.Notice), interior-statusFieldIndent)))
+		rows = append(rows, pad+pal.ToolRun.Render(TruncateToWidth(sanitizeInline(view.Notice), bodyWidth)))
 	}
 	return rows
 }
 
 // sessionFooterBar is the structured action line. It follows the mode so it
-// always names the keys that actually work right now.
+// always names the keys that actually work right now, inside the shared modal
+// footer padding.
 func sessionFooterBar(view SessionManagerState, pal *Palette, interior int) string {
-	line := strings.Repeat(" ", statusFieldIndent)
 	switch view.Mode {
 	case SessionRename:
-		line += pal.Bold.Render("↵") + pal.Muted.Render(" confirm  ·  ") +
-			pal.Bold.Render("Esc") + pal.Muted.Render(" cancel rename")
+		return modalFooterBar(pal, interior,
+			modalBinding{key: "↵", label: "confirm"},
+			modalBinding{key: "Esc", label: "cancel rename"},
+		)
 	case SessionConfirm:
-		line += pal.Bold.Render("y") + pal.Muted.Render(" confirm  ·  ") +
-			pal.Bold.Render("n") + pal.Muted.Render(" / ") + pal.Bold.Render("Esc") + pal.Muted.Render(" cancel")
+		return modalFooterBar(pal, interior,
+			modalBinding{key: "y", label: "confirm"},
+			modalBinding{key: "n / Esc", label: "cancel"},
+		)
 	default:
-		line += pal.Bold.Render("↵") + pal.Muted.Render(" resume  ·  ") +
-			pal.Bold.Render("n") + pal.Muted.Render(" new  ·  ") +
-			pal.Bold.Render("r") + pal.Muted.Render(" rename  ·  ") +
-			pal.Bold.Render("t") + pal.Muted.Render(" tag  ·  ") +
-			pal.Bold.Render("a") + pal.Muted.Render(" archive  ·  ") +
-			pal.Bold.Render("d") + pal.Muted.Render(" delete  ·  ") +
-			pal.Bold.Render("Esc/q") + pal.Muted.Render(" close")
+		return modalFooterBar(pal, interior,
+			modalBinding{key: "↵", label: "resume"},
+			modalBinding{key: "n", label: "new"},
+			modalBinding{key: "r", label: "rename"},
+			modalBinding{key: "t", label: "tag"},
+			modalBinding{key: "a", label: "archive"},
+			modalBinding{key: "d", label: "delete"},
+			modalBinding{key: "Esc/q", label: "close"},
+		)
 	}
-	return TruncateToWidth(line, interior)
 }
 
 // RenderSessionManager composes the Session Manager as an ANSI string.

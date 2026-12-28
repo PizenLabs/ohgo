@@ -74,11 +74,11 @@ func TestRenderConnectModalShowsRosterAndConfig(t *testing.T) {
 		t.Errorf("title is not embedded in the top border: %q", lines[0])
 	}
 
-	// The highlighted row carries the cursor independently of the credential
-	// state.
+	// The highlighted row carries the shared gutter cursor independently of
+	// the credential state.
 	selectedRow := ""
 	for _, line := range lines {
-		if strings.HasPrefix(line, "│> ") {
+		if strings.HasPrefix(line, "│  "+modalActiveMarker) {
 			selectedRow = line
 			break
 		}
@@ -102,7 +102,7 @@ func TestConnectSelectedRowUsesGreenCursorAndTint(t *testing.T) {
 	pal := DarkPalette()
 	bg := pal.UserBG.GetBackground()
 	out := RenderConnectModal(connectViewFixture(), pal, 92, 0)
-	if !strings.Contains(out, pal.Selected.Background(bg).Render("> ")) {
+	if !strings.Contains(out, pal.Selected.Background(bg).Render(connectCell(modalActiveMarker, connectColCursor))) {
 		t.Error("selected row does not carry the green cursor with the row tint")
 	}
 	if !strings.Contains(out, pal.ToolDone.Background(bg).Render(connectCell("[✓]", connectColStatus))) {
@@ -145,6 +145,79 @@ func TestRenderConnectModalKeepsFooterWhenShort(t *testing.T) {
 	}
 	if strings.Contains(out, "CONFIGURATION") {
 		t.Errorf("configuration should yield before the footer on a short viewport:\n%s", out)
+	}
+}
+
+// The Provider Manager follows the shared modal contract: two-cell inner
+// padding, a spaced inset divider between sections, and the fixed focus gutter.
+func TestConnectModalUsesSharedPaddingSpacingAndGutter(t *testing.T) {
+	useTrueColor(t)
+	pal := DarkPalette()
+	lines := strings.Split(stripANSI(RenderConnectModal(connectViewFixture(), pal, 92, 0)), "\n")
+	for i, line := range lines[1 : len(lines)-1] {
+		if !strings.HasPrefix(line, "│  ") || !strings.HasSuffix(line, "  │") {
+			t.Errorf("row %d lacks two-cell inner padding: %q", i+1, line)
+		}
+	}
+	inner := func(line string) string {
+		return strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "│"), "│"))
+	}
+	bodyEnd := len(lines) - 3 // footer rule, footer bar, bottom border
+	for i := 1; i < bodyEnd; i++ {
+		value := inner(lines[i])
+		if value == "" || strings.Trim(value, "─") != "" {
+			continue
+		}
+		if inner(lines[i-1]) != "" || inner(lines[i+1]) != "" {
+			t.Errorf("section rule at row %d lacks blank space above and below:\n%s", i, strings.Join(lines, "\n"))
+		}
+	}
+	selected, unselected := false, false
+	for _, line := range lines {
+		if strings.HasPrefix(line, "│  "+modalActiveMarker) && strings.Contains(line, "Anthropic") {
+			selected = true
+		}
+		if strings.HasPrefix(line, "│      [✓]") && strings.Contains(line, "Ollama") {
+			unselected = true
+		}
+	}
+	if !selected {
+		t.Errorf("selected provider lacks the shared focus gutter:\n%s", strings.Join(lines, "\n"))
+	}
+	if !unselected {
+		t.Errorf("inactive provider is not aligned on the shared gutter:\n%s", strings.Join(lines, "\n"))
+	}
+	out := RenderConnectModal(connectViewFixture(), pal, 92, 0)
+	bg := pal.UserBG.GetBackground()
+	cols := connectColumnsFor(modalBodyWidth(90))
+	if !strings.Contains(out, pal.Choice.Bold(true).Background(bg).Render(connectCell("Anthropic", cols.provider))) {
+		t.Error("focused provider label lacks crisp highlighted contrast")
+	}
+}
+
+// The API-key modal shares the Provider Manager's inner padding and spaced
+// section divider while keeping the credential masked.
+func TestConnectKeyModalUsesSharedPaddingAndSpacing(t *testing.T) {
+	view := connectKeyFixture()
+	view.Key = "sk-test"
+	lines := strings.Split(stripANSI(RenderConnectKeyModal(view, DarkPalette(), 92, 0)), "\n")
+	for i, line := range lines[1 : len(lines)-1] {
+		if !strings.HasPrefix(line, "│  ") || !strings.HasSuffix(line, "  │") {
+			t.Errorf("row %d lacks two-cell inner padding: %q", i+1, line)
+		}
+	}
+	inner := func(line string) string {
+		return strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "│"), "│"))
+	}
+	bodyEnd := len(lines) - 3
+	for i := 1; i < bodyEnd; i++ {
+		value := inner(lines[i])
+		if value == "" || strings.Trim(value, "─") != "" {
+			continue
+		}
+		if inner(lines[i-1]) != "" || inner(lines[i+1]) != "" {
+			t.Errorf("section rule at row %d lacks blank space above and below:\n%s", i, strings.Join(lines, "\n"))
+		}
 	}
 }
 

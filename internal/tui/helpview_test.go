@@ -282,14 +282,14 @@ func TestHelpCenterHighlightedRowIsTinted(t *testing.T) {
 	unselectedView.Command.Cursor = 1
 	unselected := renderHelpRow(rows[1], unselectedView, pal, 80, catW)
 
-	if !strings.HasPrefix(ansi.Strip(selected), "> ") {
-		t.Errorf("selected row = %q, want the \"> \" cursor", ansi.Strip(selected))
+	if !strings.HasPrefix(ansi.Strip(selected), strings.Repeat(" ", modalPadX)+modalActiveMarker) {
+		t.Errorf("selected row = %q, want the shared gutter cursor", ansi.Strip(selected))
 	}
-	if strings.HasPrefix(ansi.Strip(unselected), "> ") {
+	if strings.Contains(ansi.Strip(unselected), modalActiveMarker) {
 		t.Errorf("unselected row carries the cursor: %q", ansi.Strip(unselected))
 	}
-	if got := CellWidth(selected); got != 80 {
-		t.Errorf("selected row width = %d, want the full interior 80 so the tint spans it", got)
+	if got := CellWidth(selected); got != 80-modalPadX {
+		t.Errorf("selected row width = %d, want the padded body column %d so the tint spans it", got, 80-modalPadX)
 	}
 	if unselected == selected {
 		t.Error("the highlighted row rendered identically to its neighbour")
@@ -309,6 +309,63 @@ func TestHelpCategoryAccentsDiffer(t *testing.T) {
 		if helpCategoryAccent(pair[0], ThemeDark) == helpCategoryAccent(pair[1], ThemeDark) {
 			t.Errorf("categories %q and %q share a badge accent", pair[0], pair[1])
 		}
+	}
+}
+
+// The Help Center follows the shared modal contract: two-cell inner padding,
+// spaced inset section dividers, the fixed focus gutter and tint, and a padded
+// binding footer.
+func TestHelpCenterUsesSharedPaddingSpacingAndFocus(t *testing.T) {
+	useTrueColor(t)
+	pal := DarkPalette()
+	view := NewHelpCenter(filterCommands(""))
+	out := RenderHelpCenter(view, pal, 96, 80)
+	lines := strings.Split(ansi.Strip(out), "\n")
+	for i, line := range lines[1 : len(lines)-1] {
+		if !strings.HasPrefix(line, "│  ") || !strings.HasSuffix(line, "  │") {
+			t.Errorf("row %d lacks two-cell inner padding: %q", i+1, line)
+		}
+	}
+	inner := func(line string) string {
+		return strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "│"), "│"))
+	}
+	bodyEnd := len(lines) - 3
+	rules := 0
+	for i := 1; i < bodyEnd; i++ {
+		value := inner(lines[i])
+		if value == "" || strings.Trim(value, "─") != "" {
+			continue
+		}
+		rules++
+		if inner(lines[i-1]) != "" || inner(lines[i+1]) != "" {
+			t.Errorf("section rule at row %d lacks blank space above and below:\n%s", i, strings.Join(lines, "\n"))
+		}
+	}
+	if rules != 2 {
+		t.Fatalf("help center has %d section rules, want two separated sections:\n%s", rules, ansi.Strip(out))
+	}
+	selected := false
+	for _, line := range lines {
+		if strings.HasPrefix(line, "│  "+modalActiveMarker) && strings.Contains(line, "/ask") {
+			selected = true
+			break
+		}
+	}
+	if !selected {
+		t.Errorf("focused help row lacks the shared gutter marker:\n%s", ansi.Strip(out))
+	}
+	bg := pal.UserBG.GetBackground()
+	if !strings.Contains(out, pal.Selected.Background(bg).Render(helpCell(modalActiveMarker, helpColCursor))) {
+		t.Error("focused help row lacks the shared marker highlight")
+	}
+	foot := ansi.Strip(helpFooterBar(pal, 96))
+	for _, want := range []string{"⇥ tab view", "↑↓ navigate", "type to filter", "Esc/q close"} {
+		if !strings.Contains(foot, want) {
+			t.Errorf("help footer = %q, want %q", foot, want)
+		}
+	}
+	if !strings.HasPrefix(foot, strings.Repeat(" ", modalPadX)) {
+		t.Errorf("help footer lacks inner padding: %q", foot)
 	}
 }
 

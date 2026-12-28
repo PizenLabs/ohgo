@@ -44,7 +44,7 @@ const (
 // remains; the optional TYPE and DETAILS columns drop at narrow interiors so
 // the table never collapses into overlapping text.
 const (
-	connectColCursor   = 2
+	connectColCursor   = modalGutter
 	connectColStatus   = 6
 	connectColDriver   = 18
 	connectColDetails  = 22
@@ -247,9 +247,9 @@ func connectVisibleRows(state State) int {
 		avail -= approvalLines(state.Pending, layout)
 	}
 	// Frame (top/bottom border, footer rule, footer bar), the PROVIDERS
-	// header, the column header, an overflow/rule row, the CONFIGURATION
-	// header, and up to six detail fields.
-	const overhead = 4 + 1 + 1 + 1 + 1 + 6
+	// header, the column header, an overflow row, the spaced section divider,
+	// the CONFIGURATION header, and up to six detail fields.
+	const overhead = 4 + 1 + 1 + 1 + 3 + 1 + 6
 	rows := avail - overhead
 	if rows < 1 {
 		rows = 1
@@ -303,12 +303,13 @@ func connectCell(value string, width int) string {
 
 // connectStatusCell renders the STATUS column: a check for a resolved
 // credential, a cross otherwise. The glyph carries the state so a monochrome
-// terminal loses nothing.
+// terminal loses nothing; configured rows use the shared green success accent
+// while an unresolved credential stays muted rather than competing with it.
 func connectStatusCell(row ProviderRow, pal *Palette) (string, lipgloss.Style) {
 	if row.Configured {
 		return "[✓]", pal.ToolDone
 	}
-	return "[×]", pal.ToolError
+	return "[×]", pal.Muted
 }
 
 // connectProviderName resolves the provider column's display text, falling
@@ -344,8 +345,8 @@ func connectDetailText(row ProviderRow) string {
 	return detail
 }
 
-// connectTableHeader renders the muted column header row.
-func connectTableHeader(cols connectTableColumns, pal *Palette, interior int) string {
+// connectTableHeader renders the muted column header row at the body width.
+func connectTableHeader(cols connectTableColumns, pal *Palette, width int) string {
 	cell := func(text string, width int) string {
 		return connectCell(pal.Muted.Render(TruncateToWidth(text, width)), width)
 	}
@@ -363,50 +364,38 @@ func connectTableHeader(cols connectTableColumns, pal *Palette, interior int) st
 		b.WriteString(strings.Repeat(" ", connectColGap))
 		b.WriteString(cell("DETAILS", connectColDetails))
 	}
-	return TruncateToWidth(b.String(), interior)
+	return TruncateToWidth(b.String(), width)
 }
 
-// renderConnectTableRow renders one roster row. The highlighted row carries a
-// green cursor and a faint background so the selection is unmistakable; the
-// credential state keeps its own coloured glyph independently.
-//
-// Every cell and the gaps between them take the tint background, derived from
-// the UserBG token rather than a second literal, so the highlighted row reads
-// as one selected line instead of a cursor beside an unrelated highlight.
-func renderConnectTableRow(cols connectTableColumns, view ConnectView, row ProviderRow, index int, pal *Palette, interior int) string {
+// renderConnectTableRow renders one roster row at the body width. The
+// highlighted row uses the shared focus gutter, bold label ink, and UserBG
+// surface tint so focus never depends on one glyph; the credential state keeps
+// its own green/muted glyph independently.
+func renderConnectTableRow(cols connectTableColumns, view ConnectView, row ProviderRow, index int, pal *Palette, width int) string {
 	selected := index == view.Cursor
-	marker := "  "
-	markerStyle := pal.Muted
-	nameStyle := pal.Choice
-	metaStyle := pal.Muted
-	gapStyle := lipgloss.NewStyle()
-	status, statusStyle := connectStatusCell(row, pal)
-	if selected {
-		marker = "> "
-		bg := pal.UserBG.GetBackground()
-		markerStyle = pal.Selected.Background(bg)
-		statusStyle = statusStyle.Background(bg)
-		nameStyle = pal.Choice.Background(bg)
-		metaStyle = pal.Muted.Background(bg)
-		gapStyle = pal.UserBG
+	styles := modalFocusStyles(selected, pal)
+	status, _ := connectStatusCell(row, pal)
+	statusStyle := styles.errorStyle
+	if row.Configured {
+		statusStyle = styles.successStyle
 	}
 
-	gap := gapStyle.Render(strings.Repeat(" ", connectColGap))
+	gap := styles.fillStyle.Render(strings.Repeat(" ", connectColGap))
 	var b strings.Builder
-	b.WriteString(markerStyle.Render(connectCell(marker, connectColCursor)))
+	b.WriteString(styles.markerStyle.Render(connectCell(styles.marker, connectColCursor)))
 	b.WriteString(gap)
 	b.WriteString(statusStyle.Render(connectCell(status, connectColStatus)))
 	b.WriteString(gap)
-	b.WriteString(nameStyle.Render(connectCell(connectProviderName(row), cols.provider)))
+	b.WriteString(styles.labelStyle.Render(connectCell(connectProviderName(row), cols.provider)))
 	if cols.driver {
 		b.WriteString(gap)
-		b.WriteString(metaStyle.Render(connectCell(connectDriverText(row), connectColDriver)))
+		b.WriteString(styles.mutedStyle.Render(connectCell(connectDriverText(row), connectColDriver)))
 	}
 	if cols.details {
 		b.WriteString(gap)
-		b.WriteString(metaStyle.Render(connectCell(connectDetailText(row), connectColDetails)))
+		b.WriteString(styles.mutedStyle.Render(connectCell(connectDetailText(row), connectColDetails)))
 	}
-	return TruncateToWidth(b.String(), interior)
+	return TruncateToWidth(b.String(), width)
 }
 
 // connectProviderPair renders a provider as "Name (id)", collapsing to one
@@ -468,50 +457,57 @@ func connectDetails(view ConnectView, pal *Palette, interior int) []string {
 	rows := []string{statusSectionHeader("CONFIGURATION", interior)}
 	row, ok := view.Selected()
 	if !ok {
-		return append(rows, strings.Repeat(" ", statusFieldIndent)+pal.Muted.Render("nothing selected"))
+		return append(rows, strings.Repeat(" ", modalPadX)+
+			pal.Muted.Render(TruncateToWidth("nothing selected", modalBodyWidth(interior))))
 	}
 	field := func(label, value string) []string {
 		return modalField(label, value, pal, interior, 0, connectLabelWidth)
 	}
+	statusStyle := pal.Muted
+	if row.Configured {
+		statusStyle = pal.ToolDone
+	}
 	rows = append(rows, field("Provider", connectProviderPair(row))...)
 	rows = append(rows, field("Driver", connectDriverText(row))...)
-	rows = append(rows, field("Status", connectStatusLine(row))...)
+	rows = append(rows, modalFieldStyled("Status", connectStatusLine(row), statusStyle, pal, interior, 0, connectLabelWidth)...)
 	rows = append(rows, field("Models", connectModelsLine(row))...)
 	rows = append(rows, field("Credential", connectDetailText(row))...)
 	rows = append(rows, field("Setup", connectSetupHint(row))...)
 	return rows
 }
 
-// connectModalContent builds the dialog body: the provider table, a full-width
-// rule, then the configuration block.
+// connectModalContent builds the dialog body: the provider table and the
+// configuration block, separated by the shared spaced inset divider.
 func connectModalContent(view ConnectView, pal *Palette, interior int) []string {
-	cols := connectColumnsFor(interior)
-	rows := []string{statusSectionHeader("PROVIDERS", interior)}
-	rows = append(rows, connectTableHeader(cols, pal, interior))
+	bodyWidth := modalBodyWidth(interior)
+	cols := connectColumnsFor(bodyWidth)
+	pad := strings.Repeat(" ", modalPadX)
+	providers := []string{statusSectionHeader("PROVIDERS", interior)}
+	providers = append(providers, pad+connectTableHeader(cols, pal, bodyWidth))
 	window := view.Window()
 	if len(window) == 0 {
-		rows = append(rows, strings.Repeat(" ", statusFieldIndent)+pal.Muted.Render("no providers known"))
+		providers = append(providers, pad+pal.Muted.Render(TruncateToWidth("no providers known", bodyWidth)))
 	} else {
 		for i, row := range window {
-			rows = append(rows, renderConnectTableRow(cols, view, row, view.Offset+i, pal, interior))
+			providers = append(providers, pad+renderConnectTableRow(cols, view, row, view.Offset+i, pal, bodyWidth))
 		}
 		if hidden := len(view.Providers) - view.Offset - len(window); hidden > 0 {
-			rows = append(rows, strings.Repeat(" ", statusFieldIndent)+pal.Muted.Render(fmt.Sprintf("… %d more", hidden)))
+			providers = append(providers, pad+pal.Muted.Render(TruncateToWidth(fmt.Sprintf("… %d more", hidden), bodyWidth)))
 		}
 	}
-	rows = append(rows, statusRule(pal, interior))
-	rows = append(rows, connectDetails(view, pal, interior)...)
-	return rows
+	return modalJoinSections(pal, interior, [][]string{
+		providers,
+		connectDetails(view, pal, interior),
+	})
 }
 
 // connectFooterBar is the structured action line: the connect key first, then
-// the dismiss keys, matching the modal family's footer treatment.
+// the dismiss keys, inside the shared modal footer padding.
 func connectFooterBar(pal *Palette, interior int) string {
-	line := strings.Repeat(" ", statusFieldIndent) +
-		pal.Bold.Render("↵") + pal.Muted.Render(" connect  ·  ") +
-		pal.Bold.Render("Esc") + pal.Muted.Render(" / ") + pal.Bold.Render("q") +
-		pal.Muted.Render("  close modal")
-	return TruncateToWidth(line, interior)
+	return modalFooterBar(pal, interior,
+		modalBinding{key: "↵", label: "connect"},
+		modalBinding{key: "Esc / q", label: "close modal"},
+	)
 }
 
 // RenderConnectModal composes the /connect Provider Manager as an ANSI string.

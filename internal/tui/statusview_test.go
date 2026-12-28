@@ -66,10 +66,10 @@ func TestRenderStatusModalShowsSections(t *testing.T) {
 	if !strings.HasPrefix(lines[0], "┌") || !strings.HasSuffix(lines[0], "┐") || !strings.Contains(lines[0], "SYSTEM STATUS") {
 		t.Errorf("title is not embedded in the top border: %q", lines[0])
 	}
-	// Every block is separated by a full-width rule between two borders.
+	// Every block is separated by an inset rule between two borders.
 	rules := 0
 	for _, line := range lines[1 : len(lines)-1] {
-		inner := strings.TrimSuffix(strings.TrimPrefix(line, "│"), "│")
+		inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "│"), "│"))
 		if inner != "" && strings.Trim(inner, "─") == "" {
 			rules++
 		}
@@ -94,6 +94,32 @@ func TestRenderStatusModalFrameAlignment(t *testing.T) {
 	for _, want := range []string{"  Path    · ", "  Git     · ", "  Slot    · ", "  Model   · "} {
 		if !strings.Contains(strings.Join(lines, "\n"), want) {
 			t.Errorf("label column not padded to the shared axis: %q", want)
+		}
+	}
+}
+
+// Every body line keeps the shared two-cell inner margin, and section rules
+// sit between uniform blank rows instead of touching the frame.
+func TestStatusModalUsesInnerPaddingAndSectionSpacing(t *testing.T) {
+	view := statusViewFixture()
+	view.Engine = &StatusEngine{Indexed: true, Symbols: 4200, ASTReady: true}
+	lines := cardLines(view, 80, 0)
+	for i, line := range lines[1 : len(lines)-1] {
+		if !strings.HasPrefix(line, "│  ") || !strings.HasSuffix(line, "  │") {
+			t.Errorf("row %d lacks two-cell inner padding: %q", i+1, line)
+		}
+	}
+	inner := func(line string) string {
+		return strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "│"), "│"))
+	}
+	bodyEnd := len(lines) - 3 // exclude footer rule, footer bar, bottom border
+	for i := 1; i < bodyEnd; i++ {
+		value := inner(lines[i])
+		if value == "" || strings.Trim(value, "─") != "" {
+			continue
+		}
+		if inner(lines[i-1]) != "" || inner(lines[i+1]) != "" {
+			t.Errorf("section rule at row %d lacks blank space above and below:\n%s", i, strings.Join(lines, "\n"))
 		}
 	}
 }

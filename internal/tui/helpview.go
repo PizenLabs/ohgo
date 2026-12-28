@@ -46,7 +46,7 @@ const (
 	// helpColCursor is the fixed selection gutter. It keeps the green cursor
 	// visible without colour alone and keeps the first column aligned across
 	// active and inactive rows.
-	helpColCursor = 2
+	helpColCursor = modalGutter
 	// helpColName is the preferred first column. It is padded to a fixed width
 	// so the category and description columns never jitter. It carries command
 	// names for the Commands tab and key bindings for the Shortcuts tab.
@@ -63,9 +63,12 @@ const (
 	helpDescMin = 10
 	// helpOverhead is the fixed content the roster window does not own: the
 	// frame (top border, footer rule, footer bar, bottom border), the tab strip,
-	// the search line, two rules, the column header, and the three-row action
-	// hint.
-	helpOverhead = 12
+	// the search line, two spaced inset rules, the column header, and the
+	// three-row action hint.
+	helpOverhead = 16
+	// helpCenterFixedRows is helpOverhead without the four frame rows: the
+	// non-list body content retained when the roster window absorbs a budget.
+	helpCenterFixedRows = helpOverhead - 4
 )
 
 // HelpView names the active tab.
@@ -698,8 +701,9 @@ func helpCell(value string, width int) string {
 
 // helpRowText lays a roster row out at exact column widths. The plain and
 // background-tinted variants share this layout through the caller's styles, so
-// they cannot drift.
-func helpRowText(width int, name, category, desc string, catW int, nameStyle, catStyle, descStyle lipgloss.Style) string {
+// they cannot drift; the fillStyle covers the inter-column gaps so a selected
+// row reads as one continuous surface.
+func helpRowText(width int, name, category, desc string, catW int, nameStyle, catStyle, descStyle, fillStyle lipgloss.Style) string {
 	nameW, showCategory := helpColumnsFor(width, catW)
 	used := nameW + helpColGap
 	if showCategory {
@@ -709,49 +713,45 @@ func helpRowText(width int, name, category, desc string, catW int, nameStyle, ca
 	if descW < 0 {
 		descW = 0
 	}
+	gap := fillStyle.Render(strings.Repeat(" ", helpColGap))
 	var b strings.Builder
 	b.WriteString(nameStyle.Render(helpCell(name, nameW)))
 	if showCategory {
-		b.WriteString(strings.Repeat(" ", helpColGap))
+		b.WriteString(gap)
 		b.WriteString(catStyle.Render(helpCell(category, catW)))
 	}
-	b.WriteString(strings.Repeat(" ", helpColGap))
+	b.WriteString(gap)
 	b.WriteString(descStyle.Render(helpCell(desc, descW)))
 	return b.String()
 }
 
 // renderHelpRow renders one roster row. A group header is a section label; a
-// row carries the green cursor and a faint background when highlighted, so the
-// selection is unmistakable even without colour.
+// row uses the shared focus gutter and subtle surface tint when highlighted,
+// so the selection is unmistakable even without colour. The returned row
+// starts inside the modal's horizontal padding and spans the body column.
 func renderHelpRow(row helpRow, view HelpCenterState, pal *Palette, interior, catW int) string {
 	if row.Header != "" {
 		return statusSectionHeader(row.Header, interior)
 	}
 	item := row.Item
 	category := item.Category
-	lineW := interior - helpColCursor - helpColGap
+	bodyWidth := modalBodyWidth(interior)
+	lineW := bodyWidth - helpColCursor - helpColGap
 	if lineW < 1 {
 		lineW = 1
 	}
 
-	marker := "  "
-	markerStyle := pal.Muted
-	nameStyle := pal.Choice
+	selected := row.Index == view.ActiveCursor()
+	styles := modalFocusStyles(selected, pal)
 	catStyle := fg(helpCategoryAccent(category, pal.Theme)).Bold(true)
-	descStyle := pal.Muted
-	if row.Index == view.ActiveCursor() {
-		// The tint and the green cursor share one background, derived from the
-		// UserBG token rather than a second literal, so the row reads as one
-		// selected line instead of two adjacent fragments.
-		marker = "> "
-		bg := pal.UserBG.GetBackground()
-		markerStyle = pal.Selected.Background(bg)
-		nameStyle = pal.Choice.Background(bg)
-		catStyle = fg(helpCategoryAccent(category, pal.Theme)).Bold(true).Background(bg)
-		descStyle = pal.Muted.Background(bg)
+	if selected {
+		catStyle = catStyle.Background(pal.UserBG.GetBackground())
 	}
-	body := helpRowText(lineW, helpCommandForm(item), category, item.Description, catW, nameStyle, catStyle, descStyle)
-	return markerStyle.Render(marker) + strings.Repeat(" ", helpColGap) + body
+	body := helpRowText(lineW, helpCommandForm(item), category, item.Description, catW,
+		styles.labelStyle, catStyle, styles.mutedStyle, styles.fillStyle)
+	marker := styles.markerStyle.Render(helpCell(styles.marker, helpColCursor))
+	gap := styles.fillStyle.Render(strings.Repeat(" ", helpColGap))
+	return strings.Repeat(" ", modalPadX) + marker + gap + body
 }
 
 // helpCommandForm renders one command row's full invocation: "/new [name]" for
@@ -787,8 +787,8 @@ func helpTabStrip(view HelpCenterState, pal *Palette, interior int) string {
 		}
 		parts = append(parts, pal.Muted.Render("○ "+tab.label))
 	}
-	line := strings.Repeat(" ", statusFieldIndent) + strings.Join(parts, pal.Muted.Render("   "))
-	return TruncateToWidth(line, interior)
+	line := strings.Join(parts, pal.Muted.Render("   "))
+	return strings.Repeat(" ", modalPadX) + TruncateToWidth(line, modalBodyWidth(interior))
 }
 
 // helpSearchLine draws the live query with a text cursor and the match count.
@@ -817,7 +817,8 @@ func helpSearchLine(view HelpCenterState, pal *Palette, interior int) string {
 	if first > 0 || last < total-1 {
 		count = fmt.Sprintf("  [%d–%d/%d]", first+1, last+1, total)
 	}
-	return TruncateToWidth(helpSearchLabel(view.View)+query+pal.Muted.Render(count), interior)
+	return strings.Repeat(" ", modalPadX) +
+		TruncateToWidth(helpSearchLabel(view.View)+query+pal.Muted.Render(count), modalBodyWidth(interior))
 }
 
 // helpSearchLabel names the active tab in the search box.
@@ -846,9 +847,10 @@ func helpFirstColumn(view HelpView) string {
 }
 
 // helpTableHeader renders the muted column header, aligned with the rows by the
-// shared column resolver.
+// shared column resolver and inset inside the modal padding.
 func helpTableHeader(view HelpCenterState, pal *Palette, interior, catW int) string {
-	lineW := interior - helpColCursor - helpColGap
+	bodyWidth := modalBodyWidth(interior)
+	lineW := bodyWidth - helpColCursor - helpColGap
 	if lineW < 1 {
 		lineW = 1
 	}
@@ -870,48 +872,54 @@ func helpTableHeader(view HelpCenterState, pal *Palette, interior, catW int) str
 	}
 	b.WriteString(strings.Repeat(" ", helpColGap))
 	b.WriteString(pal.Muted.Render(helpCell("DESCRIPTION", descW)))
-	return TruncateToWidth(b.String(), interior)
+	return strings.Repeat(" ", modalPadX) + TruncateToWidth(b.String(), bodyWidth)
 }
 
 // helpSelectedBlock renders the detail for the highlighted row: its binding or
 // usage, its description, and what choosing it does. A command runs; a shortcut
 // is inert and says so instead of promising an action.
 func helpSelectedBlock(view HelpCenterState, pal *Palette, interior int) []string {
+	bodyWidth := modalBodyWidth(interior)
 	rows := []string{statusSectionHeader("SELECTED", interior)}
 	item, ok := view.Selected()
 	if !ok {
-		return append(rows, strings.Repeat(" ", statusFieldIndent)+pal.Muted.Render(helpEmptyLabel(view.View)))
+		return append(rows, strings.Repeat(" ", modalPadX)+
+			pal.Muted.Render(TruncateToWidth(helpEmptyLabel(view.View), bodyWidth)))
 	}
-	line := strings.Repeat(" ", statusFieldIndent) + pal.Choice.Render(sanitizeInline(helpCommandForm(item)))
+	line := pal.Choice.Render(sanitizeInline(helpCommandForm(item)))
 	if item.Description != "" {
 		line += "  " + pal.Muted.Render("· "+sanitizeInline(item.Description))
 	}
-	rows = append(rows, TruncateToWidth(line, interior))
+	rows = append(rows, strings.Repeat(" ", modalPadX)+TruncateToWidth(line, bodyWidth))
 	hint := "↵ runs the command · type the command to pass arguments"
 	if item.Command == "" {
 		hint = "shortcuts work in the surface they belong to"
 	}
-	rows = append(rows, strings.Repeat(" ", statusFieldIndent)+pal.Muted.Render(hint))
+	rows = append(rows, strings.Repeat(" ", modalPadX)+
+		pal.Muted.Render(TruncateToWidth(hint, bodyWidth)))
 	return rows
 }
 
 // helpCenterContent builds the dialog body: the tab strip, the search bar, the
-// column header, the categorized roster, and the highlighted row's detail.
+// column header, the categorized roster, and the highlighted row's detail,
+// with the shared spaced inset dividers between sections.
 func helpCenterContent(view HelpCenterState, pal *Palette, interior int) []string {
+	bodyWidth := modalBodyWidth(interior)
 	catW := helpCategoryWidth(allActiveItems(view))
 	rows := []string{helpTabStrip(view, pal, interior)}
 	rows = append(rows, helpSearchLine(view, pal, interior))
-	rows = append(rows, statusRule(pal, interior))
+	rows = append(rows, "", statusRule(pal, interior), "")
 	rows = append(rows, helpTableHeader(view, pal, interior, catW))
 	shown := view.window()
 	if len(shown) == 0 {
-		rows = append(rows, strings.Repeat(" ", statusFieldIndent)+pal.Muted.Render(helpEmptyLabel(view.View)))
+		rows = append(rows, strings.Repeat(" ", modalPadX)+
+			pal.Muted.Render(TruncateToWidth(helpEmptyLabel(view.View), bodyWidth)))
 	} else {
 		for _, row := range shown {
 			rows = append(rows, renderHelpRow(row, view, pal, interior, catW))
 		}
 	}
-	rows = append(rows, statusRule(pal, interior))
+	rows = append(rows, "", statusRule(pal, interior), "")
 	rows = append(rows, helpSelectedBlock(view, pal, interior)...)
 	return rows
 }
@@ -926,23 +934,24 @@ func allActiveItems(view HelpCenterState) []helpItem {
 }
 
 // helpFooterBar is the structured action line: the keys in bold, their meaning
-// muted, so it names exactly what works right now. It advertises the tab
-// switch, since that is the one binding unique to this surface.
+// muted, inside the shared modal footer padding. It advertises the tab switch,
+// since that is the one binding unique to this surface.
 func helpFooterBar(pal *Palette, interior int) string {
-	sep := pal.Muted.Render("  ·  ")
-	line := strings.Repeat(" ", statusFieldIndent) +
-		pal.Bold.Render("⇥") + pal.Muted.Render(" tab view") + sep +
-		pal.Bold.Render("↑↓") + pal.Muted.Render(" navigate") + sep +
-		pal.Muted.Render("type to filter") + sep +
-		pal.Bold.Render("Esc/q") + pal.Muted.Render(" close")
-	return TruncateToWidth(line, interior)
+	return modalFooterBar(pal, interior,
+		modalBinding{key: "⇥", label: "tab view"},
+		modalBinding{key: "↑↓", label: "navigate"},
+		modalBinding{key: "type", label: "to filter"},
+		modalBinding{key: "Esc/q", label: "close"},
+	)
 }
 
 // RenderHelpCenter composes the Command & Help Center as an ANSI string.
 //
 // width is the total rendered width, border included; height, when positive,
 // bounds the total rendered height so the dialog never overflows a short
-// viewport. The caller centers the returned block in the terminal.
+// viewport. The caller centers the returned block in the terminal. When the
+// caller has not pre-sized the roster window, a known height derives it so the
+// selected-detail block is not trimmed away by an unfiltered list.
 func RenderHelpCenter(view HelpCenterState, pal *Palette, width, height int) string {
 	if pal == nil {
 		pal = DarkPalette()
@@ -953,6 +962,13 @@ func RenderHelpCenter(view HelpCenterState, pal *Palette, width, height int) str
 	interior := width - 2
 	if interior < statusMinContent {
 		interior = statusMinContent
+	}
+	if height > 0 && view.VisibleRows <= 0 {
+		listBudget := (height - 4) - helpCenterFixedRows
+		if listBudget < 1 {
+			listBudget = 1
+		}
+		view.VisibleRows = listBudget
 	}
 	content := helpCenterContent(view, pal, interior)
 	// The title border, the footer rule, the footer bar, and the bottom

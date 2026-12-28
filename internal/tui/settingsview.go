@@ -38,6 +38,18 @@ const (
 	// settingsSectionCleanup groups transcript retention preferences.
 	settingsSectionCleanup = "CLEANUP"
 
+	// settingsPadX and settingsGutter alias the shared modal contract so the
+	// preferences surface cannot drift from the other modals.
+	settingsPadX = modalPadX
+
+	settingsGutter = modalGutter
+
+	settingsActiveMarker = modalActiveMarker
+
+	// settingsMinGap keeps at least two cells between a row label and its
+	// right-aligned value badge.
+	settingsMinGap = 2
+
 	// settingsTaskRailLabel and its descriptions name the trigger and the
 	// fallback so the toggle never needs a second explanatory row.
 	settingsTaskRailLabel = "Task rail"
@@ -57,7 +69,7 @@ const (
 	// a control panel, not a document.
 	settingsAutonomyLabel    = "Mode"
 	settingsAutonomyManual   = "Every approval asks; /permissions owns authority."
-	settingsAutonomyAdaptive = "Eligible local checks and bounded writes run unprompted; authority unchanged."
+	settingsAutonomyAdaptive = "Checks and bounded writes run unprompted; authority unchanged."
 	// Agent-TX is one optional execution-boundary row. Its value is the
 	// task-selection policy (disabled, auto, or enabled); the note names the
 	// per-run rule or why the runtime fell back.
@@ -66,7 +78,7 @@ const (
 	settingsAgentTxAutoNote = "Auto: shadow only for multi-file or scripted edits."
 	settingsAgentTxFallback = "tx is unavailable; using native shell."
 	settingsExperienceLabel = "Lessons"
-	settingsExperienceNote  = "Validated lessons apply automatically; raw observations stay internal."
+	settingsExperienceNote  = "Validated lessons; raw notes hidden."
 
 	// Cleanup rows and their values. Labels are words, never bare glyphs.
 	settingsAutoPruneLabel   = "Auto-Prune Sessions"
@@ -179,7 +191,7 @@ func RenderSettingsModal(view SettingsState, taskRailEnabled bool, pal *Palette,
 // than being embedded here.
 func settingsContent(view SettingsState, taskRailEnabled bool, pal *Palette, interior int) []string {
 	mode := normalizeAutonomyLabel(view.Autonomy)
-	rows := []string{statusSectionHeader(settingsSectionInterface, interior)}
+	rows := []string{settingsSectionHeader(settingsSectionInterface, interior)}
 	rows = append(rows, settingsToggleRow(view.Cursor == settingsRowTaskRail, settingsTaskRailLabel, taskRailEnabled, pal, interior))
 	description := settingsTaskRailOn
 	if !taskRailEnabled {
@@ -187,14 +199,25 @@ func settingsContent(view SettingsState, taskRailEnabled bool, pal *Palette, int
 	}
 	rows = append(rows, settingsDescription(description, pal, interior)...)
 	suggestionMode := config.NormalizeSuggestionMode(view.SuggestionMode)
+	suggestionStyle := pal.Muted
+	switch suggestionMode {
+	case config.SuggestionAuto:
+		suggestionStyle = pal.Cyan
+	case config.SuggestionAlways:
+		suggestionStyle = pal.ToolDone
+	}
 	rows = append(rows, settingsValueRow(view.Cursor == settingsRowSuggestion, settingsSuggestionLabel,
-		suggestionMode, pal.Choice, pal, interior))
+		suggestionMode, suggestionStyle, pal, interior))
 	rows = append(rows, settingsDescription(settingsSuggestionNote(suggestionMode), pal, interior)...)
 
 	rows = append(rows, "")
-	rows = append(rows, statusSectionHeader(settingsSectionAutonomy, interior))
+	rows = append(rows, settingsSectionHeader(settingsSectionAutonomy, interior))
+	modeStyle := pal.Choice
+	if mode == "adaptive" {
+		modeStyle = pal.Cyan
+	}
 	rows = append(rows, settingsValueRow(view.Cursor == settingsRowAutonomy, settingsAutonomyLabel,
-		mode, pal.Choice, pal, interior))
+		mode, modeStyle, pal, interior))
 	autonomyNote := settingsAutonomyManual
 	if mode == "adaptive" {
 		autonomyNote = settingsAutonomyAdaptive
@@ -210,7 +233,7 @@ func settingsContent(view SettingsState, taskRailEnabled bool, pal *Palette, int
 	case agentTxPolicyEnabled:
 		agentTxStyle = pal.ToolDone
 	case agentTxPolicyAuto:
-		agentTxStyle = pal.Choice
+		agentTxStyle = pal.Cyan
 	}
 	if agentTxStatus == agentTxStatusFallback || agentTxStatus == agentTxStatusEnvOverride {
 		agentTxStyle = pal.Warning
@@ -223,22 +246,24 @@ func settingsContent(view SettingsState, taskRailEnabled bool, pal *Palette, int
 	}
 
 	rows = append(rows, "")
-	rows = append(rows, statusSectionHeader(settingsSectionExperience, interior))
+	rows = append(rows, settingsSectionHeader(settingsSectionExperience, interior))
 	experienceValue := fmt.Sprintf("%d useful · %d review", view.ExperienceUseful, view.ExperienceReview)
 	rows = append(rows, settingsValueRow(view.Cursor == settingsRowExperience, settingsExperienceLabel,
-		experienceValue, pal.ToolDone, pal, interior))
+		experienceValue, pal.Choice, pal, interior))
 	rows = append(rows, settingsDescription(settingsExperienceNote, pal, interior)...)
 
-	rows = append(rows, statusSectionHeader(settingsSectionCleanup, interior))
+	rows = append(rows, "")
+	rows = append(rows, settingsSectionHeader(settingsSectionCleanup, interior))
 	rows = append(rows, settingsToggleRow(view.Cursor == settingsRowAutoPrune, settingsAutoPruneLabel, view.AutoPrune, pal, interior))
 	rows = append(rows, settingsValueRow(view.Cursor == settingsRowKeepRecent, settingsKeepRecentLabel,
-		fmt.Sprintf("%d", normalizeKeepRecent(view.KeepRecent)), pal.ToolDone, pal, interior))
+		fmt.Sprintf("%d", normalizeKeepRecent(view.KeepRecent)), pal.Choice, pal, interior))
 	rows = append(rows, settingsValueRow(view.Cursor == settingsRowManualClean, settingsManualCleanLabel,
-		settingsManualCleanValue, pal.Choice, pal, interior))
+		settingsManualCleanValue, pal.Muted, pal, interior))
 	rows = append(rows, settingsDescription(settingsCleanupNote, pal, interior)...)
 	if view.Notice != "" {
-		rows = append(rows, strings.Repeat(" ", statusFieldIndent)+
-			pal.ToolRun.Render(TruncateToWidth(sanitizeInline(view.Notice), maxInt(interior-statusFieldIndent, 1))))
+		indent := settingsPadX + settingsGutter
+		rows = append(rows, strings.Repeat(" ", indent)+
+			pal.ToolRun.Render(TruncateToWidth(sanitizeInline(view.Notice), settingsNoteWidth(interior))))
 	}
 	return rows
 }
@@ -331,16 +356,31 @@ func normalizeAutonomyLabel(mode string) string {
 	return "manual"
 }
 
-// settingsDescription renders a muted explanatory paragraph at the dialog's
-// standard interior indent.
+// settingsBodyWidth is the content column inside the uniform horizontal
+// padding. Every body line stays within it so nothing hugs the frame border.
+func settingsBodyWidth(interior int) int {
+	return modalBodyWidth(interior)
+}
+
+// settingsNoteWidth is the wrapped width for explanatory notes: they align
+// with row labels after the reserved gutter and keep the right padding.
+func settingsNoteWidth(interior int) int {
+	return maxInt(settingsBodyWidth(interior)-settingsGutter, 8)
+}
+
+// settingsSectionHeader renders a section heading at the dialog's inner
+// padding so it shares the same left inset as the rows below it.
+func settingsSectionHeader(title string, interior int) string {
+	return statusSectionHeader(title, interior)
+}
+
+// settingsDescription renders a muted explanatory paragraph on the label axis
+// inside the dialog's horizontal padding.
 func settingsDescription(text string, pal *Palette, interior int) []string {
-	descWidth := interior - statusFieldIndent*2
-	if descWidth < 8 {
-		descWidth = 8
-	}
+	indent := settingsPadX + settingsGutter
 	out := make([]string, 0, 2)
-	for _, line := range WrapToWidth(text, descWidth) {
-		out = append(out, strings.Repeat(" ", statusFieldIndent)+pal.Muted.Render(line))
+	for _, line := range WrapToWidth(text, settingsNoteWidth(interior)) {
+		out = append(out, strings.Repeat(" ", indent)+pal.Muted.Render(line))
 	}
 	return out
 }
@@ -359,23 +399,40 @@ func settingsToggleRow(selected bool, label string, enabled bool, pal *Palette, 
 }
 
 // settingsValueRow renders one preference row with an arbitrary text value.
+// The marker lives in a fixed gutter and the badge sits at the right edge of
+// the body column, so labels stay on one vertical axis while focus moves. A
+// selected row carries a surface tint across the full body column, with the
+// label in crisp primary ink; inactive rows keep neutral labels and muted
+// descriptions.
 func settingsValueRow(selected bool, label, value string, valueStyle lipgloss.Style, pal *Palette, interior int) string {
-	marker := "  "
-	if selected {
-		marker = "› "
-	}
+	rowWidth := settingsBodyWidth(interior)
 	badge := "[" + value + "]"
-	labelText := TruncateToWidth(label, maxInt(interior-CellWidth(marker)-CellWidth(badge)-2, 1))
-	gap := interior - CellWidth(marker) - CellWidth(labelText) - CellWidth(badge)
-	if gap < 1 {
-		gap = 1
+	badgeWidth := CellWidth(badge)
+	labelWidth := maxInt(rowWidth-settingsGutter-badgeWidth-settingsMinGap, 1)
+	labelText := TruncateToWidth(label, labelWidth)
+	gap := rowWidth - settingsGutter - CellWidth(labelText) - badgeWidth
+	if gap < settingsMinGap {
+		gap = settingsMinGap
 	}
+
+	marker := strings.Repeat(" ", settingsGutter)
 	markerStyle := pal.Muted
+	labelStyle := pal.Choice
+	gapText := strings.Repeat(" ", gap)
+	gapStyle := lipgloss.NewStyle()
 	if selected {
-		markerStyle = pal.Choice
+		marker = settingsActiveMarker
+		bg := pal.UserBG.GetBackground()
+		markerStyle = pal.Selected.Background(bg)
+		labelStyle = pal.Choice.Bold(true).Background(bg)
+		valueStyle = valueStyle.Background(bg)
+		gapStyle = pal.UserBG
 	}
-	return markerStyle.Render(marker) + pal.Bold.Render(labelText) +
-		strings.Repeat(" ", gap) + valueStyle.Render(badge)
+	row := markerStyle.Render(marker) +
+		labelStyle.Render(labelText) +
+		gapStyle.Render(gapText) +
+		valueStyle.Render(badge)
+	return strings.Repeat(" ", settingsPadX) + row
 }
 
 // normalizeKeepRecent bounds a host-supplied retention count to a usable
@@ -391,13 +448,13 @@ func normalizeKeepRecent(value int) int {
 // enter/space toggles the highlighted row or runs the manual clean, and the
 // left/right pair adjusts the numeric retention value.
 func settingsFooterBar(pal *Palette, interior int) string {
-	sep := pal.Muted.Render("  ·  ")
-	line := strings.Repeat(" ", statusFieldIndent) +
+	sep := pal.Muted.Render(" · ")
+	line := strings.Repeat(" ", settingsPadX) +
 		pal.Bold.Render("↑↓") + pal.Muted.Render(" move") + sep +
 		pal.Bold.Render("enter / space") + pal.Muted.Render(" toggle / run") + sep +
 		pal.Bold.Render("←→") + pal.Muted.Render(" adjust") + sep +
 		pal.Bold.Render("Esc / q") + pal.Muted.Render(" close")
-	return TruncateToWidth(line, interior)
+	return TruncateToWidth(line, maxInt(interior-settingsPadX, 1))
 }
 
 // renderSettingsArea draws /settings centered over the workbench. The

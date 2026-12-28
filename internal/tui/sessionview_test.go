@@ -80,7 +80,7 @@ func TestRenderSessionManagerShowsTableAndDetails(t *testing.T) {
 		if strings.Contains(line, "#12") {
 			activeRow = line
 		}
-		if strings.HasPrefix(line, "│> ") {
+		if strings.HasPrefix(line, "│  "+modalActiveMarker) {
 			selectedRow = line
 		}
 	}
@@ -89,6 +89,79 @@ func TestRenderSessionManagerShowsTableAndDetails(t *testing.T) {
 	}
 	if !strings.Contains(selectedRow, "Fix parser") {
 		t.Errorf("cursor is not on the selected row: %q", selectedRow)
+	}
+}
+
+// The Session Manager follows the shared modal contract: two-cell inner
+// padding, a spaced inset divider between sections, a fixed focus gutter, and
+// subtle focus highlighting.
+func TestRenderSessionManagerUsesSharedPaddingSpacingAndFocus(t *testing.T) {
+	useTrueColor(t)
+	pal := DarkPalette()
+	view := sessionManagerFixture()
+	out := RenderSessionManager(view, pal, 90, 0)
+	lines := strings.Split(stripANSI(out), "\n")
+	for i, line := range lines[1 : len(lines)-1] {
+		if !strings.HasPrefix(line, "│  ") || !strings.HasSuffix(line, "  │") {
+			t.Errorf("row %d lacks two-cell inner padding: %q", i+1, line)
+		}
+	}
+	inner := func(line string) string {
+		return strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "│"), "│"))
+	}
+	bodyEnd := len(lines) - 3
+	for i := 1; i < bodyEnd; i++ {
+		value := inner(lines[i])
+		if value == "" || strings.Trim(value, "─") != "" {
+			continue
+		}
+		if inner(lines[i-1]) != "" || inner(lines[i+1]) != "" {
+			t.Errorf("section rule at row %d lacks blank space above and below:\n%s", i, strings.Join(lines, "\n"))
+		}
+	}
+	selected, aligned := false, false
+	for _, line := range lines {
+		if strings.HasPrefix(line, "│  "+modalActiveMarker) && strings.Contains(line, "Fix parser") {
+			selected = true
+		}
+		if strings.HasPrefix(line, "│    ") && strings.Contains(line, "Refactor the session modal") {
+			aligned = true
+		}
+	}
+	if !selected {
+		t.Errorf("selected session lacks the shared focus gutter:\n%s", strings.Join(lines, "\n"))
+	}
+	if !aligned {
+		t.Errorf("inactive session row is not gutter-aligned:\n%s", strings.Join(lines, "\n"))
+	}
+	bg := pal.UserBG.GetBackground()
+	if !strings.Contains(out, pal.Selected.Background(bg).Render(sessionCell(modalActiveMarker, sessionColCursor))) {
+		t.Error("focused session row lacks the shared marker highlight")
+	}
+	if !strings.Contains(out, pal.Choice.Bold(true).Background(bg).Render(sessionCell("Fix parser", sessionColumnsFor(modalBodyWidth(88)).title))) {
+		t.Error("focused session row lacks crisp label contrast")
+	}
+}
+
+// Rename and confirm modes share the padded footer contract while naming only
+// the keys that work in that mode.
+func TestSessionManagerModeFootersAndBlocks(t *testing.T) {
+	view := sessionManagerFixture()
+	view.Mode = SessionRename
+	view.Rename = "renamed title"
+	rename := sessionManagerCard(view, 90, 0)
+	for _, want := range []string{"│  RENAME SESSION", "│  Title", "confirm", "cancel rename"} {
+		if !strings.Contains(rename, want) {
+			t.Errorf("rename modal missing %q:\n%s", want, rename)
+		}
+	}
+	view.Mode = SessionConfirm
+	view.Confirm = "delete session #10?"
+	confirm := sessionManagerCard(view, 90, 0)
+	for _, want := range []string{"│  CONFIRM", "delete session #10?", "y", "n / Esc", "cancel"} {
+		if !strings.Contains(confirm, want) {
+			t.Errorf("confirm modal missing %q:\n%s", want, confirm)
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/PizenLabs/ohgo/internal/config"
 	"github.com/PizenLabs/ohgo/internal/continuity/session"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -78,6 +79,143 @@ func TestSettingsModalFitsWidthAndStatesValue(t *testing.T) {
 			if !strings.Contains(plain, want) {
 				t.Errorf("width %d: settings surface missing %q:\n%s", width, want, plain)
 			}
+		}
+	}
+}
+
+// The settings dialog keeps a uniform inner margin, a reserved focus gutter,
+// blank lines before every section, and one-line descriptions at the standard
+// modal width.
+func TestSettingsModalLayoutAndHierarchy(t *testing.T) {
+	pal := DarkPalette()
+	view := SettingsState{
+		Cursor:         settingsRowSuggestion,
+		SuggestionMode: config.SuggestionAuto,
+	}
+	out := RenderSettingsModal(view, true, pal, 74, 0)
+	plain := ansi.Strip(out)
+	lines := strings.Split(plain, "\n")
+	if len(lines) < 3 {
+		t.Fatalf("settings modal rendered %d lines:\n%s", len(lines), plain)
+	}
+
+	// Every body and footer line keeps at least two cells of inner padding on
+	// both sides; the footer rule's inset rule is the only exception.
+	for _, line := range lines[1 : len(lines)-1] {
+		if strings.Contains(line, "──") {
+			continue
+		}
+		if !strings.HasPrefix(line, "│  ") || !strings.HasSuffix(line, "  │") {
+			t.Errorf("line lacks horizontal padding: %q", line)
+		}
+	}
+
+	inner := make([]string, 0, len(lines))
+	for _, line := range lines[1 : len(lines)-1] {
+		inner = append(inner, strings.TrimSpace(strings.Trim(line, "│")))
+	}
+	headers := []string{settingsSectionInterface, settingsSectionAutonomy, settingsSectionExperience, settingsSectionCleanup}
+	for _, header := range headers {
+		idx := -1
+		for i, line := range inner {
+			if line == header {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			t.Fatalf("section header %q missing:\n%s", header, plain)
+		}
+		if idx > 0 && inner[idx-1] != "" {
+			t.Errorf("section header %q is not preceded by a blank line:\n%s", header, plain)
+		}
+	}
+
+	labelCol := func(line, label string) int {
+		at := strings.Index(line, label)
+		if at < 0 {
+			return -1
+		}
+		return CellWidth(line[:at])
+	}
+	var railLine, suggestionLine string
+	for _, line := range lines {
+		if strings.Contains(line, settingsTaskRailLabel) {
+			railLine = line
+		}
+		if strings.Contains(line, settingsSuggestionLabel) {
+			suggestionLine = line
+		}
+	}
+	if railLine == "" || suggestionLine == "" {
+		t.Fatalf("settings rows missing:\n%s", plain)
+	}
+	railCol, suggestionCol := labelCol(railLine, settingsTaskRailLabel), labelCol(suggestionLine, settingsSuggestionLabel)
+	if railCol != suggestionCol {
+		t.Fatalf("label columns differ: %d vs %d", railCol, suggestionCol)
+	}
+	if !strings.Contains(suggestionLine, "│  "+settingsActiveMarker) {
+		t.Errorf("focused row missing the reserved gutter marker: %q", suggestionLine)
+	}
+	if !strings.Contains(railLine, "│    "+settingsTaskRailLabel) {
+		t.Errorf("inactive row label is not gutter-aligned: %q", railLine)
+	}
+
+	// Focus moves without shifting the labels.
+	view.Cursor = settingsRowTaskRail
+	plain = ansi.Strip(RenderSettingsModal(view, true, pal, 74, 0))
+	for _, line := range strings.Split(plain, "\n") {
+		if strings.Contains(line, settingsTaskRailLabel) {
+			if labelCol(line, settingsTaskRailLabel) != railCol {
+				t.Fatalf("task rail label moved on focus: %q", line)
+			}
+			if !strings.Contains(line, "│  "+settingsActiveMarker) {
+				t.Errorf("focused row missing the reserved gutter marker: %q", line)
+			}
+		}
+	}
+
+	// Lessons note stays on one clean line at the standard modal width.
+	view.Cursor = settingsRowExperience
+	plain = ansi.Strip(RenderSettingsModal(view, true, pal, 74, 0))
+	noteLines := 0
+	for _, line := range strings.Split(plain, "\n") {
+		if strings.Contains(line, settingsExperienceNote) {
+			noteLines++
+		}
+	}
+	if noteLines != 1 {
+		t.Fatalf("lessons note rendered on %d lines, want one:\n%s", noteLines, plain)
+	}
+
+	// Focused row carries the surface highlight; state values use the
+	// on=green, auto=teal/cyan, off/disabled/action=muted hierarchy.
+	out = RenderSettingsModal(view, true, pal, 74, 0)
+	for _, want := range []string{
+		pal.ToolDone.Render("[on]"),
+		pal.Cyan.Render("[auto]"),
+		pal.Muted.Render("[off]"),
+		pal.Muted.Render("[disabled]"),
+		pal.Muted.Render("[press Enter]"),
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("settings hierarchy missing style %q:\n%s", want, out)
+		}
+	}
+	bg := pal.UserBG.GetBackground()
+	if marker := pal.Selected.Background(bg).Render(settingsActiveMarker); !strings.Contains(out, "  "+marker) {
+		t.Errorf("focused row missing highlighted marker: %q", marker)
+	}
+	if label := pal.Choice.Bold(true).Background(bg).Render(settingsExperienceLabel); !strings.Contains(out, label) {
+		t.Errorf("focused row label missing crisp highlight: %q", label)
+	}
+
+	// Footer hints survive at the standard width.
+	for _, want := range []string{
+		"↑↓ move · enter / space toggle / run · ←→ adjust · Esc / q close",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("settings footer missing %q:\n%s", want, plain)
 		}
 	}
 }
