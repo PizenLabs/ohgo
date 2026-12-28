@@ -169,7 +169,8 @@ func renderStickyTaskRow(state State, pal *Palette, layout Layout) string {
 	if width := columnWidth(state, layout); width > 0 {
 		line = truncateWordsToWidth(line, width)
 	}
-	if strings.EqualFold(strings.TrimSpace(task.Status), "NEEDS_REVIEW") {
+	if strings.EqualFold(strings.TrimSpace(task.Status), "NEEDS_REVIEW") ||
+		taskStatusBlockedEnvironment(task.Status) {
 		return pal.Warning.Render(line)
 	}
 	return pal.Notice.Render(line)
@@ -275,7 +276,8 @@ func sidebarTaskRegion(frame *sidebarFrame, state State, task *TaskProjection, p
 
 	addRow(" " + pal.Notice.Bold(true).Render(fitSidebarText("TASK", inner)))
 	summaryStyle := pal.Status
-	if strings.EqualFold(strings.TrimSpace(task.Status), "NEEDS_REVIEW") {
+	if strings.EqualFold(strings.TrimSpace(task.Status), "NEEDS_REVIEW") ||
+		taskStatusBlockedEnvironment(task.Status) {
 		summaryStyle = pal.Warning
 	}
 	addRow(" " + summaryStyle.Render(fitSidebarText(sidebarTaskSummary(task), inner)))
@@ -423,7 +425,8 @@ func sidebarTaskRegion(frame *sidebarFrame, state State, task *TaskProjection, p
 		addRow(" " + pal.Muted.Render(fitSidebarText(fmt.Sprintf("… +%d more", overflowCount), inner)))
 	}
 
-	currentReview := task.ReviewReason != "" && strings.EqualFold(strings.TrimSpace(task.Status), "NEEDS_REVIEW")
+	currentReview := task.ReviewReason != "" &&
+		(strings.EqualFold(strings.TrimSpace(task.Status), "NEEDS_REVIEW") || taskStatusBlockedEnvironment(task.Status))
 	if len(items) == 0 && !currentReview {
 		addRow(" " + pal.Muted.Render(fitSidebarText("◻ no todos", inner)))
 	}
@@ -603,12 +606,17 @@ func taskExpansionContextLines(task *TaskProjection) []string {
 		return nil
 	}
 	var out []string
+	blockedEnv := taskStatusBlockedEnvironment(task.Status)
 	if review := strings.TrimSpace(task.ReviewReason); review != "" &&
-		strings.EqualFold(strings.TrimSpace(task.Status), "NEEDS_REVIEW") {
-		out = append(out, "review: "+review)
+		(strings.EqualFold(strings.TrimSpace(task.Status), "NEEDS_REVIEW") || blockedEnv) {
+		if blockedEnv {
+			out = append(out, "blocked environment: "+review)
+		} else {
+			out = append(out, "review: "+review)
+		}
 	}
 	if conclusion := task.Conclusion; conclusion != nil &&
-		strings.EqualFold(strings.TrimSpace(task.Status), "NEEDS_REVIEW") {
+		(strings.EqualFold(strings.TrimSpace(task.Status), "NEEDS_REVIEW") || blockedEnv) {
 		text := "conclusion: " + conclusion.Label()
 		if summary := strings.TrimSpace(conclusion.Summary); summary != "" {
 			text += " — " + summary
@@ -641,7 +649,7 @@ func taskRetryActionable(task *TaskProjection, busy bool) bool {
 		return false
 	}
 	switch strings.ToUpper(strings.TrimSpace(task.Status)) {
-	case "NEEDS_REVIEW", "PAUSED", "FAILED", "BLOCKED", "STALLED":
+	case "NEEDS_REVIEW", "BLOCKED_ENV", "PAUSED", "FAILED", "BLOCKED", "STALLED":
 		return true
 	case "RUNNING":
 		return !busy
@@ -782,9 +790,16 @@ func sidebarInsights(task *TaskProjection) []string {
 		return nil
 	}
 	var out []string
+	if advisory := strings.TrimSpace(task.SpecAdvisory); advisory != "" {
+		out = append(out, "spec advisory: "+sanitizeInline(advisory))
+	}
 	if review := strings.TrimSpace(task.ReviewReason); review != "" &&
-		strings.EqualFold(strings.TrimSpace(task.Status), "NEEDS_REVIEW") {
-		out = append(out, "review: "+sanitizeInline(review))
+		(strings.EqualFold(strings.TrimSpace(task.Status), "NEEDS_REVIEW") || taskStatusBlockedEnvironment(task.Status)) {
+		if taskStatusBlockedEnvironment(task.Status) {
+			out = append(out, "environment: "+sanitizeInline(review))
+		} else {
+			out = append(out, "review: "+sanitizeInline(review))
+		}
 	}
 	if recovery := strings.TrimSpace(task.Recovery); recovery != "" {
 		out = append(out, "recovery: "+sanitizeInline(recovery))

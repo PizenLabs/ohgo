@@ -49,8 +49,13 @@ func (t *DeleteTool) Execute(ctx agent.Context, args map[string]any) agent.Resul
 	if err != nil {
 		return agent.ErrorResult("%v", err)
 	}
-	root := workspaceRoot(t.Root, t.Transactions)
-	active, inTx := activeTransaction(t.Transactions)
+	if err := validateLazyMutationPath(t.Root, raw, t.Transactions); err != nil {
+		return agent.ErrorResult("resolve path: %v", err)
+	}
+	root, active, inTx, refusal := prepareMutationWorkspace(ctx.Ctx, "delete", t.Root, t.Transactions)
+	if refusal != nil {
+		return *refusal
+	}
 	path, err := resolveWorkspacePath(t.Root, root, raw)
 	if err != nil {
 		return agent.ErrorResult("resolve path: %v", err)
@@ -64,7 +69,7 @@ func (t *DeleteTool) Execute(ctx agent.Context, args map[string]any) agent.Resul
 		return agent.ErrorResult("delete %q: %v", raw, err)
 	}
 	relPath := repositoryPath(root, path, raw)
-	mutates, staged, txID, txOutcome := stagedMutationResultFields(t.Transactions, active, inTx, root, relPath, agent.MutationDelete)
+	mutates, staged, txID, txOutcome := stagedMutationResultFields(t.Transactions, active, inTx, t.Root, root, relPath, agent.MutationDelete)
 	text := fmt.Sprintf("Deleted %s.", raw)
 	if inTx {
 		text += fmt.Sprintf(" Staged in transaction %s (not applied to host).", active.TxID)

@@ -8,6 +8,40 @@ import (
 
 // A successful check is evidence only for the packages it named. Misreporting
 // the scope would let "go test ./ast" stand in for a broken "tools" change.
+func TestTaskSpecificScriptCheckIsRecognizedWithoutClaimingCodeCoverage(t *testing.T) {
+	for _, command := range []string{
+		"scripts/release.sh check v1.0.8",
+		"./scripts/release.sh check v1.0.8",
+		"bash scripts/release.sh check v1.0.8",
+	} {
+		evidence := VerificationFor(command)
+		if evidence == nil || !evidence.TaskSpecific || evidence.EffectiveCheck() != "any" {
+			t.Fatalf("VerificationFor(%q) = %+v, want a task-specific receipt", command, evidence)
+		}
+	}
+	for _, command := range []string{
+		"scripts/release.sh bump 1.0.8",
+		"bash scripts/release.sh bump 1.0.8",
+		"bash scripts/release.sh check v1.0.8 | tail -n 2",
+		"/tmp/release.sh check",
+		"bash scripts/release.sh check v1.0.8; bash scripts/release.sh bump 1.0.8",
+		"bash scripts/release.sh check v1.0.8; bash scripts/release.sh notes 1.0.8 | tail -n 2",
+	} {
+		if evidence := VerificationFor(command); evidence != nil {
+			t.Fatalf("VerificationFor(%q) = %+v, want no verification for a non-check or masked script", command, evidence)
+		}
+	}
+	for _, command := range []string{
+		"bash scripts/release.sh check v1.0.8; bash scripts/release.sh notes 1.0.8",
+		"sed -n '13,31p' Cargo.toml; sed -n '1,18p' CHANGELOG.md; bash scripts/release.sh check; bash scripts/release.sh notes 1.0.8",
+	} {
+		evidence := VerificationFor(command)
+		if evidence == nil || !evidence.TaskSpecific {
+			t.Fatalf("VerificationFor(%q) = %+v, want the release check receipt followed by notes", command, evidence)
+		}
+	}
+}
+
 func TestVerificationEvidenceRecordsCommandScope(t *testing.T) {
 	cases := []struct {
 		command   string

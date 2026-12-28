@@ -76,6 +76,7 @@ func buildTools(opts options, registry *ai.Registry) []agent.Tool {
 	bash.SandboxIsolation = opts.settings.SandboxIsolation
 	if cfg := agentTxConfig(opts.root, opts.settings); cfg.Enabled {
 		bash.AgentTx = &cfg
+		txSession.SetBoundaryConfig(&cfg)
 	}
 	if ref := strings.TrimSpace(opts.model.Ref()); ref != "" {
 		bash.DelegationModel = ref
@@ -182,6 +183,7 @@ func buildTools(opts options, registry *ai.Registry) []agent.Tool {
 	}
 	toolSet = append(toolSet, externalTools(opts.settings, opts.root, opts.mcpRuntime, effectiveRoot)...)
 	attachWorkspaceTransactions(toolSet, txSession)
+	installAgentTxPendingProbe(toolSet, &opts)
 
 	// The task tool is added last and gets a spawner that stands up a sibling
 	// with the same capabilities. It is omitted entirely for a read-only
@@ -459,6 +461,7 @@ func newSubagentSpawner(opts options, registry *ai.Registry, parentTools []agent
 			Snapshot:  spec.Snapshot,
 		})
 		childProjector := cognition.NewProjector(shape, cognition.NewEvidenceState(), facts)
+		childProjector.Options = projectorOptions(opts.settings.VerificationBoundaryTurns)
 		spec.Project = childProjector.Project
 		var lastReport agent.ProjectionReport
 		haveReport := false
@@ -608,6 +611,7 @@ func buildLoop(opts options, registry *ai.Registry, out io.Writer, store *sessio
 	}
 
 	toolSet := buildTools(opts, registry)
+	installAgentTxPendingProbe(toolSet, &opts)
 	if session := toolSetTransactionSession(toolSet); session != nil && opts.security != nil {
 		opts.security.SetPreviewRoot(func() string {
 			if active, ok := session.Active(); ok && active.ShadowRoot != "" {

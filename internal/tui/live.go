@@ -1027,7 +1027,7 @@ func liveStatusLine(s State, pal *Palette, layout Layout) string {
 	// telemetry row claims: the turn is already settled, so the footer keeps
 	// the phase word. A review must not read as an idle footer after its turn
 	// footer has scrolled away.
-	if runtime := DeriveRuntime(s); runtime == RuntimeShuttingDown || runtime == RuntimeReview {
+	if runtime := DeriveRuntime(s); runtime == RuntimeShuttingDown || runtime == RuntimeReview || runtime == RuntimeBlockedEnvironment {
 		parts = append(parts, RuntimeMarker(runtime)+" "+string(runtime))
 	}
 	if s.Status.Model != "" {
@@ -1039,8 +1039,11 @@ func liveStatusLine(s State, pal *Palette, layout Layout) string {
 	if advisory := sanitizeInline(strings.TrimSpace(s.Status.Advisory)); advisory != "" {
 		parts = append(parts, advisory)
 	}
-	if runChoice := sanitizeInline(strings.TrimSpace(s.AgentTxRun)); runChoice != "" {
+	if runChoice := sanitizeInline(visibleAgentTxRun(s)); runChoice != "" {
 		parts = append(parts, runChoice)
+	}
+	if pending := agentTxPendingTopLabel(s); pending != "" {
+		parts = append(parts, pending)
 	}
 	// Token telemetry stays visible while streaming: the provider only
 	// reports measured usage at turn completion, so the footer would sit

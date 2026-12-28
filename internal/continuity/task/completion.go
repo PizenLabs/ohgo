@@ -38,6 +38,9 @@ const (
 	// ObjectiveBlocked means an unrecoverable failure or a task that cannot
 	// complete without an explicit human decision.
 	ObjectiveBlocked ObjectiveState = "BLOCKED"
+	// ObjectiveBlockedEnvironment means the staged task work is verified but a
+	// pre-existing environment defect blocks full workspace verification.
+	ObjectiveBlockedEnvironment ObjectiveState = "BLOCKED_ENV"
 	// ObjectiveProven means the objective's required conditions were checked
 	// against current evidence and the observed result supports completion.
 	ObjectiveProven ObjectiveState = "PROVEN"
@@ -63,7 +66,7 @@ const (
 func (s ObjectiveState) Valid() bool {
 	switch s {
 	case ObjectiveActive, ObjectiveInterrupted, ObjectiveNeedsReview,
-		ObjectiveBlocked, ObjectiveProven, ObjectiveCompletedUnproven,
+		ObjectiveBlocked, ObjectiveBlockedEnvironment, ObjectiveProven, ObjectiveCompletedUnproven,
 		ObjectiveCompletedLimited, ObjectiveCancelled, ObjectiveUndone:
 		return true
 	default:
@@ -204,6 +207,8 @@ func (t Task) ObjectiveState() ObjectiveState {
 			return ObjectiveBlocked
 		}
 		return ObjectiveNeedsReview
+	case StatusBlockedEnvironment:
+		return ObjectiveBlockedEnvironment
 	case StatusFailed:
 		return ObjectiveBlocked
 	case StatusCancelled:
@@ -408,6 +413,8 @@ func (t Task) CompletionSummary() string {
 			return "blocked: the task has no completion contract; it can be cancelled or replaced, not completed"
 		}
 		return "blocked: the task failed and cannot be resumed in place"
+	case ObjectiveBlockedEnvironment:
+		return "blocked by a pre-existing environment defect outside the staged change; staged edits are ready to commit pending the environment fix"
 	case ObjectiveUndone:
 		return "workspace changes were undone; the task is closed and not resumable"
 	default:

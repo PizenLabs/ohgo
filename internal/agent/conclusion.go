@@ -18,8 +18,8 @@ var ErrInvalidConclusion = errors.New("agent: invalid run conclusion")
 // separate: NEEDS_REVIEW is non-terminal and resumable, while an unresolved
 // conclusion records that this run could not establish the objective's
 // missing evidence. Completion and failure keep owning PASS and FAIL through
-// the task lifecycle and its proof, so only the unresolved outcome needs its
-// own record here.
+// the task lifecycle and its proof, so only the unresolved and
+// environment-blocked outcomes need their own record here.
 type ConclusionStatus string
 
 // ConclusionUnresolved means the objective was not established and no further
@@ -27,10 +27,20 @@ type ConclusionStatus string
 // and its observed evidence remain resumable.
 const ConclusionUnresolved ConclusionStatus = "UNRESOLVED"
 
+// ConclusionBlockedEnvironment means the objective's staged change is complete
+// and verified at the task-specific scope, while the full workspace check is
+// blocked by a pre-existing environment defect outside the change. It is a
+// distinct clean outcome, not an unresolved failed edit.
+const ConclusionBlockedEnvironment ConclusionStatus = "BLOCKED_ENV"
+
 // Conclusion reason codes. They are machine-readable vocabulary, not prose: a
 // host must not have to parse the human explanation to learn why the runtime
 // stopped.
 const (
+	// ConclusionEnvironmentBlocked means full-workspace verification is blocked
+	// by a missing pre-existing prerequisite outside the current metadata-only
+	// transaction; the staged changes are ready to commit once it is repaired.
+	ConclusionEnvironmentBlocked = "environment_blocked"
 	// ConclusionVerificationNotEstablished means a change waited for its check
 	// past the runtime's bounded observation window. Another read or repeat of
 	// the same check cannot close the gap.
@@ -93,7 +103,7 @@ type RunConclusion struct {
 // Validate reports whether the conclusion carries the vocabulary a persisted
 // record requires.
 func (c RunConclusion) Validate() error {
-	if c.Status != ConclusionUnresolved {
+	if c.Status != ConclusionUnresolved && c.Status != ConclusionBlockedEnvironment {
 		return ErrInvalidConclusion
 	}
 	if strings.TrimSpace(c.Reason) == "" {

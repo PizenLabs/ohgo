@@ -423,14 +423,6 @@ func absolutePathWithinHost(hostRoot, raw string) bool {
 	return withinRoot(resolvedRoot, cleaned)
 }
 
-// activeTransaction reports the open transaction session state, when any.
-func activeTransaction(session *agenttx.Session) (agenttx.ActiveTransaction, bool) {
-	if session == nil {
-		return agenttx.ActiveTransaction{}, false
-	}
-	return session.Active()
-}
-
 func resolvePath(root, path string) (string, error) {
 	resolvedRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {

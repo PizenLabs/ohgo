@@ -112,10 +112,10 @@ func TestAcceptanceLedgerMapsInteractionEvidenceToTheRemainingAssertion(t *testi
 	}
 }
 
-// A passing behavioral check must not resolve an ambiguous acceptance
-// contract: the request never named what completion means, so the runtime
-// asks the human instead of inventing a scope and self-certifying it.
-func TestAcceptanceLedgerKeepsAmbiguousContractPendingAfterEvidence(t *testing.T) {
+// An ambiguous acceptance contract is a non-blocking advisory, not a pending
+// proof obligation. A verified in-scope change clears its remaining next-step
+// hint without inventing acceptance criteria.
+func TestAcceptanceLedgerDowngradesAmbiguousContractToAdvisory(t *testing.T) {
 	shape := BuildShape(workspace.BuildIntentContract("support search function"), ShapeParams{Authority: "build"})
 	if shape.Kind != contract.ObjectiveMutation || !shape.ContractAmbiguous {
 		t.Fatalf("shape = kind %s ambiguous %v, want an ambiguous mutation request", shape.Kind, shape.ContractAmbiguous)
@@ -138,8 +138,18 @@ func TestAcceptanceLedgerKeepsAmbiguousContractPendingAfterEvidence(t *testing.T
 	if !ok {
 		t.Fatalf("ambiguous contract missing its acceptance criterion: %+v", ledger)
 	}
-	if criterion.Status != ProofPending || !strings.Contains(criterion.Next, "ask the user") {
-		t.Fatalf("ambiguous acceptance criterion = %+v, want pending human clarification", criterion)
+	if criterion.Status != ProofAdvisory {
+		t.Fatalf("ambiguous acceptance criterion = %+v, want ADVISORY", criterion)
+	}
+	if criterion.Next == "" || !strings.Contains(criterion.Line(), "[i]") {
+		t.Fatalf("ambiguous advisory = %+v, want the pending hint rendered non-blocking", criterion)
+	}
+
+	execution.VerifiedAfterMutation = true
+	cleared := AcceptanceLedger(shape, execution, NewEvidenceState())
+	clearedCriterion, _ := criterionByKey(cleared, "acceptance_contract")
+	if clearedCriterion.Status != ProofAdvisory || clearedCriterion.Next != "" {
+		t.Fatalf("verified in-scope change did not clear the advisory hint: %+v", clearedCriterion)
 	}
 }
 

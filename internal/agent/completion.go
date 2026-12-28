@@ -228,6 +228,10 @@ type Completion struct {
 	// observation carries a behavior proof and names visual appearance as
 	// missing; that is a limitation to report, not a failed fix.
 	Proof Proof
+	// Advisory is a non-blocking task-creation hint (for example a request
+	// that named no verifiable acceptance criteria) carried only when the run
+	// completed or completed with a limitation. It is never a review reason.
+	Advisory string
 }
 
 // Complete reports whether the verdict is a terminal completion.
@@ -280,7 +284,7 @@ func EvaluateCompletion(turns []Turn, mutationIntent bool) Completion {
 	evidence := scanCompletionEvidence(turns, mutationIntent, false)
 	if len(evidence.pendingFailures) > 0 {
 		return needsReview("a tool call failed and no later success or verification recovered it: %s",
-			pendingFailureNames(evidence.pendingFailures, evidence.pendingFailureClasses))
+			pendingFailureNames(evidence.pendingFailures, evidence.pendingFailureClasses, evidence.pendingFailureLabels))
 	}
 	// Rejected invocations are not pending failures, but a run made only of
 	// them observed nothing and answered nothing. Certifying it complete
@@ -296,6 +300,9 @@ func EvaluateCompletion(turns []Turn, mutationIntent bool) Completion {
 		// after the run changed the repository. The workspace may have
 		// authorized the call, but the objective did not.
 		return needsReview("the request did not ask for a repository change but a change was observed")
+	}
+	if reason := stagedTypeChangeReason(evidence); reason != "" {
+		return needsReview("%s", reason)
 	}
 	if evidence.stagedUnverified > 0 {
 		return needsReview("%s", stagedUnverifiedReason(evidence))
@@ -381,6 +388,20 @@ type completionEvidence struct {
 	lastVerification      int
 	pendingFailures       map[string]int
 	pendingFailureClasses map[string]string
+	// pendingFailureLabels carries the concrete failed check command/name so
+	// a review reason cites it instead of only the tool capability.
+	pendingFailureLabels map[string]string
+	// unmetChecks names required checks skipped or failed without a recovery.
+	unmetChecks []string
+	// stagedTypeChanges maps an active transaction id to the exact staged
+	// paths whose filesystem kind changed (symlink <-> regular).
+	stagedTypeChanges map[string][]string
+	// hostMutationPaths records attributed host changes so a task-specific
+	// receipt can be gated by whether the changed paths are metadata-only.
+	hostMutationPaths map[string]bool
+	// mutationUnattributed records a host change whose path could not be named.
+	// Such a change is never metadata-only.
+	mutationUnattributed bool
 	// terminalConclusion records a successful FINAL conclusion. A defect
 	// investigation's deliverable is the conclusion; its failing check is the
 	// observation, not an unmet post-change verification.
@@ -483,6 +504,9 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 		lastRuntime:            -1,
 		pendingFailures:        map[string]int{},
 		pendingFailureClasses:  map[string]string{},
+		pendingFailureLabels:   map[string]string{},
+		stagedTypeChanges:      map[string][]string{},
+		hostMutationPaths:      map[string]bool{},
 		transactions:           map[string]*transactionEvidence{},
 	}
 	position := 0
@@ -570,6 +594,15 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 					if class := strings.TrimSpace(outcome.Result.FailureClass); class != "" {
 						evidence.pendingFailureClasses[outcome.ToolName] = class
 					}
+					if label := failedCheckLabel(outcome); label != "" {
+						evidence.pendingFailureLabels[outcome.ToolName] = label
+					} else if details, ok := outcome.Result.Details.(map[string]any); ok {
+						if command := detailString(details, "command"); command != "" &&
+							outcome.Result.FailureClass == ToolFailureVerification {
+							evidence.pendingFailureLabels[outcome.ToolName] = command
+						}
+					}
+					evidence.recordUnmetChecks(outcome)
 				} else {
 					evidence.observed = true
 				}
@@ -577,6 +610,7 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 				continue
 			}
 			evidence.observed = true
+			evidence.recordUnmetChecks(outcome)
 			if outcome.ToolName == "conclude" && !outcome.Result.IsError && !outcome.Refused() &&
 				strings.EqualFold(detailString(outcome.Result.Details, "status"), "FINAL") {
 				evidence.terminalConclusion = true
@@ -595,8 +629,36 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 				if evidence.firstMutation < 0 {
 					evidence.firstMutation = position
 				}
+				paths := make([]string, 0, len(outcome.Result.AffectedPaths)+1)
+				for _, path := range outcome.Result.AffectedPaths {
+					if cleaned := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(path)), "./"); cleaned != "" {
+						paths = append(paths, cleaned)
+					}
+				}
+				if len(paths) == 0 {
+					if path := outcomePath(outcome); path != "" {
+						paths = append(paths, path)
+					}
+				}
+				if len(paths) == 0 {
+					evidence.mutationUnattributed = true
+				} else {
+					for _, path := range paths {
+						evidence.hostMutationPaths[path] = true
+					}
+				}
+			}
+			verificationAccepted := outcome.Result.Verifies
+			if verificationAccepted && outcome.Result.Verification != nil &&
+				outcome.Result.Verification.TaskSpecific && !evidence.metadataOnlyMutation() {
+				// A repository check script only proves metadata-only work. A
+				// code or asset edit still requires a standard recognized check.
+				verificationAccepted = false
+			}
+			if definite {
+				// The mutation block above already recorded the change.
 			} else if mutationIntent && outcome.Result.Executes && !outcome.ReadOnly() &&
-				!outcome.Result.Observation && !outcome.Result.Verifies &&
+				!outcome.Result.Observation && !verificationAccepted &&
 				txOutcome == "" && len(outcome.Result.StagedChanges) == 0 {
 				// Without a captured journal the runtime cannot prove this
 				// process did not change the repository, so a mutation
@@ -626,7 +688,7 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 				evidence.lastRuntime = position
 				evidence.executed = true
 			}
-			if outcome.Result.Verifies {
+			if verificationAccepted {
 				// A successful check proves a process ran and completed even
 				// when the tool cannot report an Executes/Finished pair (a
 				// delegated child, for example).
@@ -663,6 +725,8 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 				// is sound, so earlier failures no longer block completion.
 				evidence.pendingFailures = map[string]int{}
 				evidence.pendingFailureClasses = map[string]string{}
+				evidence.pendingFailureLabels = map[string]string{}
+				evidence.unmetChecks = nil
 			}
 			if evidence.pendingFailures[outcome.ToolName] > 0 {
 				// Any later success of the same capability supersedes its
@@ -671,6 +735,7 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 				// recovered once would still be reported as unrecovered.
 				delete(evidence.pendingFailures, outcome.ToolName)
 				delete(evidence.pendingFailureClasses, outcome.ToolName)
+				delete(evidence.pendingFailureLabels, outcome.ToolName)
 			}
 			position++
 		}
@@ -679,12 +744,20 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 	// candidate workspace. If its changed bytes were not verified after the
 	// latest change, it remains one review boundary; if they were, the normal
 	// scalar ordering (lastVerification >= lastPotentialMutation) holds.
-	for _, tx := range evidence.transactions {
+	for id, tx := range evidence.transactions {
 		if len(tx.changes) == 0 {
 			continue
 		}
 		if tx.verified < tx.lastChange {
 			evidence.stagedUnverified++
+		}
+		for path, change := range tx.changes {
+			if change.IsTypeChange() {
+				evidence.stagedTypeChanges[id] = append(evidence.stagedTypeChanges[id], path)
+			}
+		}
+		if paths := evidence.stagedTypeChanges[id]; len(paths) > 0 {
+			evidence.stagedTypeChanges[id] = uniqueSorted(paths)
 		}
 		evidence.mutated = true
 		if tx.lastChange > evidence.lastPotentialMutation {
@@ -694,7 +767,32 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 			evidence.firstMutation = tx.lastChange
 		}
 	}
+	if len(evidence.stagedTypeChanges) == 0 {
+		evidence.stagedTypeChanges = nil
+	}
 	return evidence
+}
+
+// metadataOnlyMutation reports whether every currently active change is
+// release/documentation metadata. Active transaction paths are read from the
+// live transaction map so an abort retires them before the decision.
+func (e completionEvidence) metadataOnlyMutation() bool {
+	if e.mutationUnattributed {
+		return false
+	}
+	paths := make([]string, 0, len(e.hostMutationPaths)+2)
+	for path := range e.hostMutationPaths {
+		paths = append(paths, path)
+	}
+	for _, tx := range e.transactions {
+		if tx == nil {
+			continue
+		}
+		for path := range tx.changes {
+			paths = append(paths, path)
+		}
+	}
+	return MetadataOnlyPaths(paths)
 }
 
 // transaction returns the evidence record for id, creating it on first use.
@@ -714,12 +812,79 @@ func (e *completionEvidence) transaction(id string) *transactionEvidence {
 // completion. A commit conflict explicitly reports the stale receipt; every
 // other case is the ordinary unverified shadow.
 func stagedUnverifiedReason(e completionEvidence) string {
-	for _, tx := range e.transactions {
+	ids := make([]string, 0, len(e.transactions))
+	for id := range e.transactions {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		tx := e.transactions[id]
 		if tx != nil && tx.stale {
-			return "an agent-tx verification receipt is STALE after a commit conflict; the transaction remains active and must be re-verified in its shadow or aborted"
+			return fmt.Sprintf("agent-tx transaction %s verification receipt is STALE after a commit conflict; the transaction remains active and must be re-verified in its shadow or aborted (tx abort %s)", id, id)
 		}
 	}
+	for _, id := range ids {
+		tx := e.transactions[id]
+		if tx == nil || tx.verified >= tx.lastChange || len(tx.changes) == 0 {
+			continue
+		}
+		paths := make([]string, 0, len(tx.changes))
+		for path := range tx.changes {
+			paths = append(paths, path)
+		}
+		sort.Strings(paths)
+		return fmt.Sprintf("agent-tx transaction %s holds staged changes not verified inside the transaction: %s; verify the staged changes in its shadow or abort before commit (tx abort %s)",
+			id, strings.Join(paths, ", "), id)
+	}
 	return "an active agent-tx transaction holds staged changes that were not verified inside the transaction; verify the staged changes in its shadow or commit it and re-check the host"
+}
+
+// stagedTypeChangeReason names every active transaction whose staged files
+// include a symlink/file typechange, with the exact paths and remediation.
+func stagedTypeChangeReason(e completionEvidence) string {
+	if len(e.stagedTypeChanges) == 0 {
+		return ""
+	}
+	ids := make([]string, 0, len(e.stagedTypeChanges))
+	for id := range e.stagedTypeChanges {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		paths := e.stagedTypeChanges[id]
+		if len(paths) == 0 {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf(
+			"agent-tx transaction %s staged typechange on %s: symlink materialized as a regular file; discard or restore the symlinks before commit (tx abort %s)",
+			id, strings.Join(paths, ", "), id))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// stagedTransactionForPath returns the active transaction holding a staged
+// path, or "" when the path is not a current shadow change.
+func stagedTransactionForPath(e completionEvidence, path string) string {
+	path = strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(path)), "./")
+	if path == "" {
+		return ""
+	}
+	ids := make([]string, 0, len(e.transactions))
+	for id := range e.transactions {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		tx := e.transactions[id]
+		if tx == nil {
+			continue
+		}
+		if _, ok := tx.changes[path]; ok {
+			return id
+		}
+	}
+	return ""
 }
 
 // observedExecutionEvidence reports whether the run observed a process
@@ -981,6 +1146,26 @@ func needsReviewIssues(issues []contract.GroundingIssue, format string, args ...
 	return Completion{State: CompletionNeedsReview, Reason: fmt.Sprintf(format, args...), Issues: issues}
 }
 
+// SpecAdvisoryMissingAcceptance is the default non-blocking task-creation
+// advisory for a mutation request that names no verifiable target or check.
+const SpecAdvisoryMissingAcceptance = "the request does not name a verifiable target or behavioural check"
+
+// SpecAdvisory returns the task-creation advisory for a contract, or "" when
+// the request already names a verifiable target or behavioural check. It is a
+// non-blocking hint: once a passing check follows an in-scope change the task
+// completes and the advisory never drives a NEEDS_REVIEW boundary.
+func SpecAdvisory(intent contract.IntentContract) string {
+	if intent.Kind != contract.ObjectiveMutation || !intent.Ambiguous {
+		return ""
+	}
+	for _, issue := range intent.Issues {
+		if trimmed := strings.TrimSpace(issue); trimmed != "" {
+			return trimmed
+		}
+	}
+	return SpecAdvisoryMissingAcceptance
+}
+
 // unpublishedAnswerReason states why a non-empty turn is not an answer.
 //
 // It names the publication decision, not the model's prose: a rejected
@@ -1220,11 +1405,19 @@ type BehavioralEvidence struct {
 }
 
 // pendingFailureNames renders the tools with unrecovered failures so the
-// review reason names the capability instead of saying only "a tool call".
-func pendingFailureNames(failures map[string]int, classes map[string]string) string {
+// review reason names the capability and, when known, the exact failed check
+// command or name instead of saying only "a tool call".
+func pendingFailureNames(failures map[string]int, classes, labels map[string]string) string {
 	names := make([]string, 0, len(failures))
 	for name, count := range failures {
 		label := name
+		if detail := strings.TrimSpace(labels[name]); detail != "" {
+			if !strings.Contains(detail, name) {
+				label += " (" + detail + ")"
+			} else {
+				label = detail
+			}
+		}
 		if class := strings.TrimSpace(classes[name]); class != "" {
 			label += " [" + class + "]"
 		}
@@ -1235,6 +1428,117 @@ func pendingFailureNames(failures map[string]int, classes map[string]string) str
 	}
 	sort.Strings(names)
 	return strings.Join(names, ", ")
+}
+
+// failedCheckLabel extracts the concrete failed check command or name from a
+// tool outcome when the producer recorded one.
+func failedCheckLabel(outcome ToolOutcome) string {
+	if outcome.Result.Diagnosis != nil {
+		if command := strings.TrimSpace(outcome.Result.Diagnosis.Command); command != "" {
+			return command
+		}
+	}
+	details, ok := outcome.Result.Details.(map[string]any)
+	if !ok {
+		return ""
+	}
+	if outcome.ToolName == "check" || outcome.ToolName == "verify" {
+		if names := checkDetailNames(details, true); len(names) > 0 {
+			return strings.Join(names, ", ")
+		}
+		if verification, ok := details["verification"].(map[string]any); ok {
+			if names := checkDetailNames(verification, true); len(names) > 0 {
+				return strings.Join(names, ", ")
+			}
+		}
+	}
+	if command := detailString(details, "command"); command != "" {
+		return command
+	}
+	return ""
+}
+
+// recordUnmetChecks records concrete check names whose status is skipped,
+// unavailable, or failed so a required-check review can cite them.
+func (e *completionEvidence) recordUnmetChecks(outcome ToolOutcome) {
+	if outcome.ToolName != "check" && outcome.ToolName != "verify" {
+		return
+	}
+	details, ok := outcome.Result.Details.(map[string]any)
+	if !ok {
+		return
+	}
+	names := checkDetailNames(details, false)
+	if len(names) == 0 {
+		if verification, ok := details["verification"].(map[string]any); ok {
+			names = checkDetailNames(verification, false)
+		}
+	}
+	if len(names) == 0 {
+		if status := strings.ToUpper(strings.TrimSpace(detailString(details, "status"))); status != "" &&
+			status != "PASS" && status != "PASSED" && status != "OK" {
+			if command := detailString(details, "command"); command != "" {
+				names = append(names, command)
+			} else if outcome.ToolName != "" {
+				names = append(names, outcome.ToolName)
+			}
+		}
+	}
+	for _, name := range names {
+		e.unmetChecks = appendUniqueString(e.unmetChecks, name)
+	}
+}
+
+// checkDetailNames extracts the commands/names of checks whose status is not
+// PASS. failedOnly narrows the result to explicit FAIL entries for the failure
+// reason; otherwise skipped/skipped-precondition/unavailable/NOT_RUN entries
+// are included too.
+func checkDetailNames(details map[string]any, failedOnly bool) []string {
+	raw, ok := details["checks"]
+	if !ok {
+		raw = details["evidence"]
+	}
+	var names []string
+	switch raw.(type) {
+	case []map[string]any, []any:
+	default:
+		return nil
+	}
+	add := func(item map[string]any) {
+		status := strings.ToUpper(strings.TrimSpace(detailString(item, "status")))
+		if status == "" || status == "PASS" || status == "PASSED" || status == "OK" {
+			return
+		}
+		if failedOnly && status != "FAIL" && status != "FAILED" {
+			return
+		}
+		label := detailString(item, "command")
+		if label == "" {
+			label = detailString(item, "name")
+		}
+		if label == "" {
+			label = detailString(item, "target")
+		}
+		if label == "" {
+			label = detailString(item, "kind")
+		}
+		if label != "" {
+			names = append(names, label)
+		}
+	}
+	switch list := raw.(type) {
+	case []map[string]any:
+		for _, item := range list {
+			add(item)
+		}
+	case []any:
+		for _, entry := range list {
+			if item, ok := entry.(map[string]any); ok {
+				add(item)
+			}
+		}
+	}
+	return names
 }
 
 // EvaluateTaskCompletion derives a completion verdict from a task contract and
@@ -1287,8 +1591,14 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 			suppressedUnrelatedFailure = true
 		} else if pendingFailureVetoes(evidence, input.EvidenceReview, input.Contract) {
 			return needsReview("a tool call failed and no later success or verification recovered it: %s",
-				pendingFailureNames(evidence.pendingFailures, evidence.pendingFailureClasses))
+				pendingFailureNames(evidence.pendingFailures, evidence.pendingFailureClasses, evidence.pendingFailureLabels))
 		}
+	}
+	// A symlink/materialization typechange in an active transaction shadow is
+	// an objective side-effect hazard independent of contract ambiguity. It
+	// drives a concrete review reason with the exact paths and remediation.
+	if reason := stagedTypeChangeReason(evidence); reason != "" {
+		return needsReview("%s", reason)
 	}
 	// A conditional mutation starts in the investigation phase. Until a change
 	// is actually observed (or a durable prior change exists), the turn is
@@ -1301,6 +1611,7 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	if deferredPhase {
 		effective = intent.InformationalPhase()
 	}
+	specAdvisory := SpecAdvisory(effective)
 	delegatedRun := contract.DelegatedExecutionRequested(effective.Objective)
 	if delegatedRun {
 		switch {
@@ -1404,6 +1715,9 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 			limited = verificationLimitation(input.Turns, after)
 		}
 		if limited == "" {
+			if len(evidence.unmetChecks) > 0 {
+				return needsReview("required check did not pass: %s", strings.Join(evidence.unmetChecks, ", "))
+			}
 			return needsReview("the repository change or execution was not followed by a successful verification")
 		}
 		// "No supported check command" is a property of the workspace's test
@@ -1512,8 +1826,18 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 		}
 	}
 	if len(structural.Unexpected) > 0 && !groundedExecutionMutation {
+		unexpected := make([]string, 0, len(structural.Unexpected))
+		for _, path := range structural.Unexpected {
+			if txID := stagedTransactionForPath(evidence, path); txID != "" {
+				unexpected = append(unexpected, fmt.Sprintf(
+					"%s (staged in agent-tx %s; discard or restore before commit, tx abort %s)",
+					path, txID, txID))
+				continue
+			}
+			unexpected = append(unexpected, path)
+		}
 		reasons = append(reasons, "observed change outside the requested scope: "+
-			strings.Join(structural.Unexpected, ", "))
+			strings.Join(unexpected, ", "))
 	}
 	if len(structural.Unattributed) > 0 {
 		reasons = append(reasons, "observed change could not be attributed to a path: "+
@@ -1530,13 +1854,6 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	}
 	if interactionIssue != "" {
 		reasons = append(reasons, interactionIssue)
-	}
-	if effective.Ambiguous && limited == "" {
-		detail := "the request does not name a verifiable target or behavioural check"
-		if len(effective.Issues) > 0 {
-			detail = effective.Issues[0]
-		}
-		reasons = append(reasons, detail)
 	}
 	if assessment.Alignment == AlignmentUncertain || assessment.Alignment == AlignmentMisaligned {
 		reasons = append(reasons, assessment.Rationale)
@@ -1675,9 +1992,10 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 			State:      CompletionCompletedLimited,
 			Limitation: strings.Join(limitations, "; "),
 			Proof:      proof,
+			Advisory:   specAdvisory,
 		}
 	}
-	return Completion{State: CompletionComplete, Proof: proof}
+	return Completion{State: CompletionComplete, Proof: proof, Advisory: specAdvisory}
 }
 
 // verificationLimitation reports the control plane's "no supported check"
@@ -2518,8 +2836,21 @@ func AssessAlignment(intent contract.IntentContract, structural StructuralEviden
 		return assessment
 	}
 	if intent.Ambiguous {
-		assessment.Alignment = AlignmentUncertain
-		assessment.Rationale = "the request does not name a verifiable target or behavioural check"
+		if !behavioral.Satisfied {
+			assessment.Alignment = AlignmentUncertain
+			assessment.Rationale = firstNonEmptyString(behavioral.Detail,
+				"the successful verification required for an ambiguous request was not observed")
+			if len(behavioral.MissingScopes) > 0 {
+				add("missing verification scope: " + strings.Join(behavioral.MissingScopes, ", "))
+			}
+			return assessment
+		}
+		// The missing acceptance criteria are a non-blocking task-creation
+		// advisory. Once a change is followed by a passing check and no
+		// structural drift is observed, the advisory does not downgrade
+		// completion to review.
+		assessment.Alignment = AlignmentAligned
+		assessment.Rationale = "the request named no target, but the observed change was verified and within workspace scope"
 		return assessment
 	}
 	if len(intent.Targets) == 0 && !intent.BehavioralObjective {

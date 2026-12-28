@@ -1,9 +1,13 @@
 package tools
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
@@ -11,6 +15,144 @@ import (
 	"github.com/PizenLabs/ohgo/internal/edit"
 	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 )
+
+// pendingTxMutationRefusal is the explicit boundary error for a host mutation
+// attempted while a transaction shadow with staged changes is already pending
+// outside this session's active pointer. Allowing the edit would split one
+// workspace across host and shadow and make file counts and verification
+// describe different states.
+func pendingTxMutationRefusal(toolName string, items []agenttx.PendingTransaction) agent.Result {
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		if id := strings.TrimSpace(item.TxID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	if len(ids) == 0 {
+		return agent.Result{}
+	}
+	commands := make([]string, 0, len(ids))
+	for _, id := range ids {
+		commands = append(commands, "tx commit "+id+" (apply) / tx abort "+id+" (discard)")
+	}
+	return agent.Result{
+		Text: fmt.Sprintf(
+			"%s refused: pending agent-tx transaction(s) %s have staged changes not owned by this session; "+
+				"host edits and a transaction shadow cannot coexist. Resolve first: %s; then retry.",
+			toolName, strings.Join(ids, ", "), strings.Join(commands, "; ")),
+		IsError:       true,
+		Refused:       true,
+		FailureClass:  agent.ToolFailureAuthorization,
+		TransactionID: ids[0],
+	}
+}
+
+// foreignPendingMutationRefusal reports an active on-disk transaction that the
+// session does not own while a tool is about to mutate the host or start a
+// second shadow. The active pointer is always allowed to continue its own
+// transaction; every other pending shadow must be explicitly resolved first.
+func foreignPendingMutationRefusal(ctx context.Context, session *agenttx.Session, toolName string) *agent.Result {
+	if session == nil {
+		return nil
+	}
+	active, hasActive := session.Active()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	items, err := session.PendingTransactions(probeCtx)
+	if err != nil {
+		return nil
+	}
+	foreign := make([]agenttx.PendingTransaction, 0, len(items))
+	for _, item := range items {
+		if hasActive && strings.TrimSpace(active.TxID) == strings.TrimSpace(item.TxID) {
+			continue
+		}
+		foreign = append(foreign, item)
+	}
+	if len(foreign) == 0 {
+		return nil
+	}
+	result := pendingTxMutationRefusal(toolName, foreign)
+	if !result.IsError {
+		return nil
+	}
+	return &result
+}
+
+// validateLazyMutationPath rejects an invalid target before a direct file
+// tool starts a shadow transaction, so a refused path never leaves an empty
+// active transaction pointer behind.
+func validateLazyMutationPath(hostRoot, raw string, session *agenttx.Session) error {
+	if session == nil {
+		return nil
+	}
+	if _, ok := session.Active(); ok {
+		return nil
+	}
+	cfg, ok := session.BoundaryConfig()
+	if !ok || !cfg.Enabled || cfg.AutoApply {
+		return nil
+	}
+	_, err := resolveWorkspacePath(hostRoot, hostRoot, raw)
+	return err
+}
+
+// prepareMutationWorkspace resolves the one workspace a direct file mutation
+// owns. When a transaction shadow is active the edit is staged there. When no
+// shadow is active but the run selected the non-auto-apply transaction
+// boundary, the transaction is begun lazily so direct edits and a later bash
+// script share one candidate workspace instead of splitting between host and
+// shadow. A foreign pending transaction is refused explicitly rather than
+// silently coexisting with host edits.
+func prepareMutationWorkspace(ctx context.Context, toolName, hostRoot string, session *agenttx.Session) (root string, active agenttx.ActiveTransaction, inTx bool, refusal *agent.Result) {
+	if session == nil {
+		return hostRoot, agenttx.ActiveTransaction{}, false, nil
+	}
+	if current, ok := session.Active(); ok && current.ShadowRoot != "" {
+		return current.ShadowRoot, current, true, nil
+	}
+	if refusal := foreignPendingMutationRefusal(ctx, session, toolName); refusal != nil {
+		return "", agenttx.ActiveTransaction{}, false, refusal
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cfg, ok := session.BoundaryConfig()
+	if !ok || !cfg.Enabled || cfg.AutoApply {
+		return hostRoot, agenttx.ActiveTransaction{}, false, nil
+	}
+	info, err := agenttx.Begin(ctx, cfg, hostRoot)
+	if err != nil {
+		class := agent.ToolFailureRuntime
+		if errors.Is(err, agenttx.ErrBinaryUnavailable) {
+			class = agent.ToolFailureCapabilityUnavailable
+		}
+		result := agent.Result{
+			Text:         fmt.Sprintf("%s refused: cannot start agent-tx transaction: %v", toolName, err),
+			IsError:      true,
+			Refused:      true,
+			FailureClass: class,
+		}
+		return "", agenttx.ActiveTransaction{}, false, &result
+	}
+	shadowRoot := agenttx.ShadowRootFor(hostRoot, info.TxID)
+	session.SetActive(info.TxID, shadowRoot, nil)
+	current, ok := session.Active()
+	if !ok {
+		result := agent.Result{
+			Text:         fmt.Sprintf("%s refused: agent-tx transaction %s did not become active", toolName, info.TxID),
+			IsError:      true,
+			Refused:      true,
+			FailureClass: agent.ToolFailureRuntime,
+		}
+		return "", agenttx.ActiveTransaction{}, false, &result
+	}
+	return shadowRoot, current, true, nil
+}
 
 // Mutation preview helpers used by the execution layer and the security gate.
 // They never execute; they only describe what would change.
@@ -88,7 +230,7 @@ func stagedMutationResultFields(
 	session *agenttx.Session,
 	active agenttx.ActiveTransaction,
 	inTx bool,
-	shadowRoot, relPath string,
+	hostRoot, shadowRoot, relPath string,
 	op agent.MutationOp,
 ) (mutates bool, staged []agent.StagedChange, txID string, outcome agent.TransactionOutcome) {
 	if !inTx {
@@ -109,6 +251,7 @@ func stagedMutationResultFields(
 		Op:            opName,
 		TransactionID: active.TxID,
 		ShadowRoot:    shadowRoot,
+		TypeChange:    agenttx.PathTypeChanged(hostRoot, shadowRoot, relPath, opName, false),
 	}}, active.TxID, agent.TransactionActive
 }
 

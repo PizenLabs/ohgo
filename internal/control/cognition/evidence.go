@@ -117,7 +117,9 @@ const (
 	// re-read after trim does not count as new evidence again. Older records
 	// stay readable because every new field is optional and additive.
 	// Version 14 adds Source.TransactionID for staged transaction evidence.
-	EvidenceVersion = 14
+	// Version 15 adds Source.TypeChange for staged typechange classification
+	// and Source.Command for task-specific check receipts.
+	EvidenceVersion = 15
 )
 
 // Source records where one observation came from.
@@ -191,6 +193,16 @@ type Source struct {
 	// or transaction-bound verification belongs to. Empty means the host
 	// workspace.
 	TransactionID string `json:"transactionId,omitempty"`
+	// TaskSpecific marks a repository check-script receipt that is valid only
+	// for metadata-only mutations.
+	TaskSpecific bool `json:"taskSpecific,omitempty"`
+	// Command names the verification command a check receipt ran. It lets a
+	// clean summary cite the exact task-specific check that passed.
+	Command string `json:"command,omitempty"`
+	// TypeChange marks staged mutation evidence whose filesystem kind changed
+	// relative to the host. It keeps metadata-only transaction classification
+	// from accepting a symlink materialization as an ordinary metadata edit.
+	TypeChange bool `json:"typeChange,omitempty"`
 }
 
 // EvidenceItem is one durable fact.
@@ -690,6 +702,11 @@ type EvidenceState struct {
 	// observation, not a pending requirement: another turn cannot discover a
 	// command the check capability already reported missing.
 	VerificationGap string `json:"verificationGap,omitempty"`
+	// EnvironmentBlocker records a repeated verification failure caused by a
+	// pre-existing missing file outside the current mutation scope. It is
+	// durable so a resumed run does not rediscover the same environment defect
+	// through another full workspace check.
+	EnvironmentBlocker *EnvironmentBlocker `json:"environmentBlocker,omitempty"`
 	// VerificationConflict records a user-reported behavior that disputes the
 	// last successful verification. It is explicit state, not a model note:
 	// the next projection must investigate the reported behavior before
@@ -789,6 +806,11 @@ func (s *EvidenceState) Clone() *EvidenceState {
 	if s.VerificationConflict != nil {
 		conflict := *s.VerificationConflict
 		out.VerificationConflict = &conflict
+	}
+	if s.EnvironmentBlocker != nil {
+		blocker := *s.EnvironmentBlocker
+		blocker.MissingPaths = append([]string(nil), s.EnvironmentBlocker.MissingPaths...)
+		out.EnvironmentBlocker = &blocker
 	}
 	if s.Rework != nil {
 		rework := *s.Rework
@@ -1687,6 +1709,9 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 		if !outcome.Result.NegativeObservation() && outcome.Result.Exhausted == nil {
 			s.recordFailure(outcome, seq)
 		}
+		if isVerificationFailureOutcome(outcome) {
+			s.observeEnvironmentBlocker(outcome, details, seq)
+		}
 		changed := s.recordDelegationOutcome(outcome, details, seq)
 		if s.addError(outcome, path, seq) {
 			changed = true
@@ -1700,16 +1725,19 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 	// observes has changed, so a failed test must be retryable after the fix.
 	if outcome.Result.Mutates || (outcome.Authorization != nil && outcome.Authorization.Mutates) {
 		s.resolveNonFatalFailures()
+		s.EnvironmentBlocker = nil
 	}
 	s.resolveFailure(outcome)
 	delegationChanged := s.recordDelegationOutcome(outcome, details, seq)
-	if outcome.Result.Verifies {
+	verificationUsable := s.verificationUsable(outcome)
+	if outcome.Result.Verifies && verificationUsable {
 		// A successful check proves the final state is sound, so every earlier
 		// failure is recovered even when the retry used a different capability
 		// or coordinate. The live execution summary already applies this rule;
 		// the durable ledger must agree or a resumed task reports a failure the
 		// run already closed.
 		s.resolveFailuresBefore(seq)
+		s.EnvironmentBlocker = nil
 	}
 
 	switch tool {
@@ -1755,10 +1783,15 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 		}
 	case "bash", "check", "verify":
 		echoOnly := echoOnlyBashOutcome(outcome)
-		fact, changed = !echoOnly, s.addBash(outcome, details, seq)
-		if detailBool(details, "external_observation") && s.addExternal(outcome, details, seq) {
-			changed = true
-		}
+		fact = !echoOnly
+		// Transaction lifecycle transitions and staged/host mutations belong
+		// to this outcome before its verification record is evaluated. A
+		// receipt-bearing command that both stages and checks (for example
+		// `release.sh bump && release.sh check`, or any `tx exec` receipt that
+		// repeats the cumulative changed_files) must let verificationUsable
+		// see the metadata-only change it verifies. Recording verification
+		// first made that decision depend on whether an earlier outcome had
+		// already inserted the same mutation items.
 		switch outcome.Result.TransactionOutcome {
 		case agent.TransactionApplied:
 			// The commit retires the staged record before the host mutation
@@ -1801,6 +1834,12 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 			if s.addStagedMutations(outcome, seq) {
 				changed = true
 			}
+		}
+		if s.addBash(outcome, details, seq) {
+			changed = true
+		}
+		if detailBool(details, "external_observation") && s.addExternal(outcome, details, seq) {
+			changed = true
 		}
 	case "web_fetch", "search", "browser", "mcp_list", "mcp_read", "mcp_call":
 		fact, changed = true, s.addExternal(outcome, details, seq)
@@ -3599,7 +3638,7 @@ func (s *EvidenceState) addStagedMutations(outcome agent.ToolOutcome, seq int) b
 			Value:      value,
 			Digest:     digest(value),
 			Source: Source{Tool: outcome.ToolName, CallID: outcome.CallID, Path: path,
-				TransactionID: strings.TrimSpace(change.TransactionID)},
+				TransactionID: strings.TrimSpace(change.TransactionID), TypeChange: change.IsTypeChange()},
 			Seq: seq,
 		}) {
 			changed = true
@@ -3988,7 +4027,7 @@ func (s *EvidenceState) addBash(outcome agent.ToolOutcome, details map[string]an
 			changed = true
 		}
 	}
-	if outcome.Result.Verifies {
+	if outcome.Result.Verifies && s.verificationUsable(outcome) {
 		if s.addVerificationEvidence(outcome, seq, idKey, summary, runtime) {
 			changed = true
 		}
@@ -4220,6 +4259,7 @@ func (s *EvidenceState) addVerificationEvidence(outcome agent.ToolOutcome, seq i
 	candidate := ""
 	reference := ""
 	txID := ""
+	command := ""
 	if outcome.Result.Verification != nil {
 		check = string(outcome.Result.Verification.EffectiveCheck())
 		class = string(outcome.Result.Verification.Class.EffectiveClass())
@@ -4227,6 +4267,7 @@ func (s *EvidenceState) addVerificationEvidence(outcome agent.ToolOutcome, seq i
 		candidate = outcome.Result.Verification.CandidateID
 		reference = outcome.Result.Verification.Reference
 		txID = outcome.Result.Verification.TransactionID
+		command = strings.TrimSpace(outcome.Result.Verification.Command)
 		for _, s := range outcome.Result.Verification.Scopes {
 			if s.All {
 				scope = "*"
@@ -4251,7 +4292,8 @@ func (s *EvidenceState) addVerificationEvidence(outcome agent.ToolOutcome, seq i
 		Digest:     digest(text),
 		Source: Source{Tool: outcome.ToolName, CallID: outcome.CallID, Check: check,
 			Class: class, Scope: scope, Target: target, CandidateID: candidate, Reference: reference,
-			TransactionID: txID},
+			TransactionID: txID, Command: command,
+			TaskSpecific: outcome.Result.Verification != nil && outcome.Result.Verification.TaskSpecific},
 		Seq:      seq,
 		Executed: true,
 		Runtime:  runtime,

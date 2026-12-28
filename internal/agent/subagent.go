@@ -236,11 +236,16 @@ func RunSubagent(ctx context.Context, parent Config, spec SubagentSpec) (Subagen
 	}
 
 	child := Config{
-		Model:                       parent.Model,
-		ModelFn:                     parent.ModelFn,
-		Stream:                      parent.Stream,
-		System:                      spec.System,
-		Tools:                       tools,
+		Model:   parent.Model,
+		ModelFn: parent.ModelFn,
+		Stream:  parent.Stream,
+		System:  spec.System,
+		Tools:   tools,
+		// A child that inherited the parent's tool instances must not reset
+		// the parent's run state: the active transaction pointer belongs to the
+		// enclosing run, and a child direct edit would otherwise land on the
+		// host while the parent's shadow transaction stayed open.
+		PreserveRunState:            len(spec.Tools) == 0,
 		MaxTokens:                   maxTokens,
 		NoProgressRequest:           parent.NoProgressRequest,
 		AnswerRequest:               parent.AnswerRequest,

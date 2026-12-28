@@ -305,7 +305,7 @@ func sanitizeArchived(file *archivedFile) archiveRepairs {
 	// A conclusion is current state only at an open review boundary. Any
 	// other archived status, or a conclusion that no longer validates, is
 	// historical timeline material and is dropped from the live projection.
-	if file.Task.Status != StatusNeedsReview ||
+	if (file.Task.Status != StatusNeedsReview && file.Task.Status != StatusBlockedEnvironment) ||
 		(file.Task.Conclusion != nil && file.Task.Conclusion.Validate() != nil) {
 		file.Task.Conclusion = nil
 		file.Progress.Conclusion = nil
@@ -439,7 +439,7 @@ func (s *Store) ClearActive() error {
 // active in the current session, which is the attached half of resumable.
 func IsResumable(status Status) bool {
 	switch status {
-	case StatusPending, StatusRunning, StatusPaused, StatusNeedsReview:
+	case StatusPending, StatusRunning, StatusPaused, StatusNeedsReview, StatusBlockedEnvironment:
 		return true
 	default:
 		return false

@@ -548,6 +548,11 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		if control, ok := parseTxControlCommand(command); ok {
 			return t.executeTxControl(ctx, control, command, dir, timeout, runCtx, baseEnv, mutates, mutationAttempt, affectedPaths)
 		}
+		if !ctx.ReadOnly && (mutates || mutationAttempt) {
+			if refusal := foreignPendingMutationRefusal(ctx.Ctx, t.txSession(), "bash"); refusal != nil {
+				return *refusal
+			}
+		}
 		session := t.txSession()
 		if !ctx.ReadOnly {
 			if active, ok := session.Active(); ok {
@@ -653,6 +658,8 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 					Op:            change.Op,
 					TransactionID: receipt.TxID,
 					ShadowRoot:    shadowRoot,
+					TypeChange: agenttx.PathTypeChanged(t.Root, shadowRoot, change.Path,
+						change.Op, change.TypeChange),
 				})
 			}
 		}
@@ -723,6 +730,13 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			txCommitted = true
 		}
 	} else {
+		if !ctx.ReadOnly && (mutates || mutationAttempt) {
+			if _, isControl := parseTxControlCommand(command); !isControl {
+				if refusal := foreignPendingMutationRefusal(ctx.Ctx, t.txSession(), "bash"); refusal != nil {
+					return *refusal
+				}
+			}
+		}
 		cmd, err := sandbox.Command(runCtx, sandbox.Spec{
 			Argv:             []string{"sh", "-c", command},
 			Dir:              dir,
@@ -1069,6 +1083,13 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 		hostMutates = false
 	}
 	session := t.txSession()
+	if !readOnly && mutates {
+		if _, isControl := parseTxControlCommand(command); !isControl {
+			if refusal := foreignPendingMutationRefusal(ctx.Ctx, session, "bash"); refusal != nil {
+				return *refusal
+			}
+		}
+	}
 	activeTx, hasActiveTx := agenttx.ActiveTransaction{}, false
 	if useTx && !readOnly {
 		activeTx, hasActiveTx = session.Active()
@@ -1163,7 +1184,7 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 					paths, receipt.TxID)))
 				if !readOnly && len(receipt.ChangedFiles) > 0 {
 					session.SetActive(receipt.TxID, shadowRoot, receipt.ChangedFiles)
-					stagedChanges = stagedChangesFor(receipt.TxID, shadowRoot, receipt.ChangedFiles)
+					stagedChanges = stagedChangesFor(t.Root, receipt.TxID, shadowRoot, receipt.ChangedFiles)
 				}
 				jobs.recordTransaction(id, receipt.TxID, txOutcome, stagedChanges, nil, false)
 				jobs.finish(id, agenttx.ExitConflict, false)
@@ -1176,7 +1197,7 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 					} else if !cfg.AutoApply {
 						session.SetActive(receipt.TxID, shadowRoot, receipt.ChangedFiles)
 					}
-					stagedChanges = stagedChangesFor(receipt.TxID, shadowRoot, receipt.ChangedFiles)
+					stagedChanges = stagedChangesFor(t.Root, receipt.TxID, shadowRoot, receipt.ChangedFiles)
 				}
 				jobs.append(id, []byte(fmt.Sprintf(
 					"[agent-tx] changes held in transaction %s (not applied to host): %s; run `tx commit %s` to apply\n",
@@ -1439,6 +1460,9 @@ type txShadowFileStat struct {
 	Added   int
 	Removed int
 	Bulk    bool
+	// TypeChange marks a host/shadow filesystem kind change (symlink <->
+	// regular file).
+	TypeChange bool
 	// Note names why counts are unavailable (binary or unreadable); empty for
 	// a computed text diff.
 	Note string
@@ -1460,13 +1484,14 @@ func txShadowPreview(txID, hostRoot, shadowRoot string, changes []agenttx.FileCh
 	preview := &agent.TxPreview{TxID: txID, Files: make([]agent.TxPreviewFile, 0, len(stats))}
 	for _, stat := range stats {
 		preview.Files = append(preview.Files, agent.TxPreviewFile{
-			Path:    stat.Path,
-			Op:      stat.Op,
-			Added:   stat.Added,
-			Removed: stat.Removed,
-			Note:    stat.Note,
-			Diff:    stat.Diff,
-			Bulk:    stat.Bulk,
+			Path:       stat.Path,
+			Op:         stat.Op,
+			Added:      stat.Added,
+			Removed:    stat.Removed,
+			Note:       stat.Note,
+			Diff:       stat.Diff,
+			Bulk:       stat.Bulk,
+			TypeChange: stat.TypeChange,
 		})
 	}
 	return preview
@@ -1487,9 +1512,14 @@ func txShadowSummary(preview *agent.TxPreview) string {
 			totalRemoved += file.Removed
 		}
 		entry := file.Path
-		if file.Note != "" {
+		switch {
+		case file.TypeChange && file.Note != "":
+			entry += " (typechange: " + file.Note + ")"
+		case file.TypeChange:
+			entry += fmt.Sprintf(" (typechange) +%d/-%d", file.Added, file.Removed)
+		case file.Note != "":
 			entry += " (" + file.Note + ")"
-		} else {
+		default:
 			entry += fmt.Sprintf(" +%d/-%d", file.Added, file.Removed)
 		}
 		if file.Bulk {
@@ -1540,6 +1570,7 @@ func txShadowFileStats(hostRoot, shadowRoot string, changes []agenttx.FileChange
 	for _, rel := range paths {
 		change := byPath[rel]
 		stat := txShadowFileStat{Path: rel, Op: txShadowNormalizeOp(change.Op)}
+		stat.TypeChange = agenttx.PathTypeChanged(hostRoot, shadowRoot, rel, change.Op, change.TypeChange)
 		before, beforeOK := txShadowStatText(hostRoot, rel)
 		after, afterOK := txShadowStatText(shadowRoot, rel)
 		switch strings.ToLower(strings.TrimSpace(change.Op)) {
@@ -1582,6 +1613,8 @@ func txShadowNormalizeOp(op string) string {
 		return "add"
 	case "delete", "remove":
 		return "delete"
+	case "typechange", "type_change", "type-change", "symlink":
+		return "typechange"
 	default:
 		return "modify"
 	}
@@ -1645,8 +1678,9 @@ func boundedShadowEntries(entries []string) string {
 }
 
 // stagedChangesFor converts receipt changes into staged transition evidence
-// bound to one transaction shadow.
-func stagedChangesFor(txID, shadowRoot string, changes []agenttx.FileChange) []agent.StagedChange {
+// bound to one transaction shadow, deriving symlink/file type changes from the
+// host and shadow trees.
+func stagedChangesFor(hostRoot, txID, shadowRoot string, changes []agenttx.FileChange) []agent.StagedChange {
 	out := make([]agent.StagedChange, 0, len(changes))
 	for _, change := range changes {
 		if change.Path == "" {
@@ -1655,6 +1689,8 @@ func stagedChangesFor(txID, shadowRoot string, changes []agenttx.FileChange) []a
 		out = append(out, agent.StagedChange{
 			Path: change.Path, Op: change.Op,
 			TransactionID: txID, ShadowRoot: shadowRoot,
+			TypeChange: agenttx.PathTypeChanged(hostRoot, shadowRoot, change.Path,
+				change.Op, change.TypeChange),
 		})
 	}
 	return out

@@ -519,6 +519,14 @@ func TestAgentTxActiveTransactionSatisfiesVerifiedStagedTarget(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "src", "staged.go")); err == nil {
 		t.Fatal("completion applied the staged file to the host")
 	}
+	// A second independent tool session must not silently start a second
+	// shadow beside a pending transaction on disk; resolve the first candidate
+	// before exercising the separate unverified session below.
+	if abort := bash.Execute(agent.Context{Ctx: context.Background()}, map[string]any{
+		"command": "tx abort " + result.TransactionID,
+	}); abort.IsError {
+		t.Fatalf("abort pending transaction before independent session: %s", abort.Text)
+	}
 
 	// A staged change with no in-transaction check must stay reviewable: a
 	// later host check cannot prove bytes that exist only in the shadow.

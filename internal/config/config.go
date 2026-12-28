@@ -155,6 +155,11 @@ type Settings struct {
 	Endpoints map[string]Endpoint `json:"endpoints,omitempty"`
 	// MaxTokens caps each completion.
 	MaxTokens int `json:"maxTokens,omitempty"`
+	// VerificationBoundaryTurns caps turns spent waiting for a required check
+	// after a change. Zero uses the built-in default (3 turns). A smaller bound
+	// stops an environment-blocked verification loop sooner; a larger bound
+	// gives an expensive check more attempts.
+	VerificationBoundaryTurns int `json:"verificationBoundaryTurns,omitempty"`
 	// Reasoning enables extended thinking by default.
 	Reasoning bool `json:"reasoning,omitempty"`
 	// ReasoningEffort is the default effort level.

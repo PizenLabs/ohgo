@@ -21,6 +21,10 @@ const (
 	// ProofUnmeasurable means the requested property cannot be produced by a
 	// current capability. It is reported as a limitation, not a failed check.
 	ProofUnmeasurable ProofStatus = "UNMEASURABLE"
+	// ProofAdvisory marks a non-blocking task-creation hint. An ambiguous
+	// contract that named no verifiable acceptance criteria is advisory, not a
+	// proof obligation: a verified in-scope change clears it.
+	ProofAdvisory ProofStatus = "ADVISORY"
 )
 
 // ProofCriterion is one acceptance condition of the task's completion
@@ -53,6 +57,8 @@ func (c ProofCriterion) Line() string {
 		marker = "[x]"
 	case ProofUnmeasurable:
 		marker = "[~]"
+	case ProofAdvisory:
+		marker = "[i]"
 	}
 	line := marker + " " + bound(c.Requirement, 180)
 	if evidence := strings.TrimSpace(c.Evidence); evidence != "" {
@@ -85,14 +91,19 @@ func AcceptanceLedger(shape TaskShape, execution ExecutionState, evidence *Evide
 				break
 			}
 		}
-		criteria = append(criteria, ProofCriterion{
+		criterion := ProofCriterion{
 			Key:         "acceptance_contract",
-			Requirement: "an acceptance contract is established",
-			Status:      ProofPending,
+			Requirement: "no explicit acceptance criterion (spec advisory)",
+			Status:      ProofAdvisory,
 			Evidence:    issue,
-			Next: "ask the user to name the observable behavior that proves this request is complete " +
-				"(or give a concrete target/check); do not invent acceptance criteria or widen scope",
-		})
+			Next: "make the smallest in-scope change and run a passing check; " +
+				"ask the user only if the scope is genuinely ambiguous, and do not invent acceptance criteria or widen scope",
+		}
+		if execution.Mutated && (execution.VerifiedAfterMutation || execution.VerifiedAfterExecution) {
+			criterion.Evidence = issue + " (verified in-scope change with a passing check)"
+			criterion.Next = ""
+		}
+		criteria = append(criteria, criterion)
 	}
 	switch shape.Kind {
 	case contract.ObjectiveMutation:

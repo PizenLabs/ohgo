@@ -358,6 +358,9 @@ const (
 	// unqualified idle: the next settled state is a review, and the header is
 	// the only surface that outlives a scrolled transcript.
 	RuntimeReview RuntimeState = "needs review"
+	// RuntimeBlockedEnvironment means the task's own staged work is verified
+	// while a pre-existing workspace defect blocks full verification.
+	RuntimeBlockedEnvironment RuntimeState = "BLOCKED_ENV"
 	// RuntimeStreaming means the model is producing text.
 	RuntimeStreaming RuntimeState = "streaming"
 	// RuntimeRunningTool means a tool is executing.
@@ -407,8 +410,11 @@ func DeriveRuntime(s State) RuntimeState {
 		return RuntimeWorking
 	}
 	// A settled turn is not necessarily idle. The durable task decides: an
-	// open review is waiting on a human decision, and naming it here keeps the
-	// header from reporting a stop as readiness.
+	// open review or environment-blocked task is waiting on a human decision,
+	// and naming it here keeps the header from reporting a stop as readiness.
+	if taskBlockedEnvironment(s) {
+		return RuntimeBlockedEnvironment
+	}
 	if taskAwaitingReview(s) {
 		return RuntimeReview
 	}
@@ -446,7 +452,7 @@ func RuntimeMarker(r RuntimeState) string {
 	switch r {
 	case RuntimeIdle:
 		return "○"
-	case RuntimeReview:
+	case RuntimeReview, RuntimeBlockedEnvironment:
 		return "⚠"
 	case RuntimeStreaming, RuntimeWorking, RuntimeRunningTool, RuntimeCommitting, RuntimeCompacting:
 		return "●"

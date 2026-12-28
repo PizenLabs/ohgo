@@ -72,6 +72,7 @@ const (
 	statusKindWorkspace statusKind = "workspace"
 	statusKindAutonomy  statusKind = "autonomy"
 	statusKindAgentTx   statusKind = "agent_tx"
+	statusKindTxPending statusKind = "tx_pending"
 	statusKindBrowser   statusKind = "browser"
 	statusKindAction    statusKind = "action"
 	statusKindNotice    statusKind = "notice"
@@ -216,8 +217,15 @@ func projectStatusBarFor(state State, surface statusSurface) statusBarProjection
 	if strings.EqualFold(strings.TrimSpace(state.Status.Autonomy), "adaptive") {
 		add(newStatusItem(statusKindAutonomy, "adaptive", statusPriorityWorkspace, statusToneNeutral))
 	}
-	if runChoice := sanitizeInline(strings.TrimSpace(state.AgentTxRun)); runChoice != "" {
+	if runChoice := sanitizeInline(visibleAgentTxRun(state)); runChoice != "" {
 		add(newStatusItem(statusKindAgentTx, runChoice, statusPriorityWorkspace, statusToneNeutral))
+	}
+	if pending := state.AgentTxPending; pending != nil && strings.TrimSpace(agentTxPendingTopLabel(state)) != "" {
+		tone := statusToneNeutral
+		if pending.TypeChanges > 0 {
+			tone = statusToneWarning
+		}
+		add(newStatusItem(statusKindTxPending, agentTxPendingTopLabel(state), statusPriorityWorkspace, tone))
 	}
 	if item := browserStatusItem(state); item.visible {
 		add(item)

@@ -432,6 +432,8 @@ func failingCheck(id string) agent.Turn {
 func TestVerificationWindowRestartsOnANewChange(t *testing.T) {
 	shape := BuildShape(readContract("Fix the failing check in README.md."), ShapeParams{Authority: "build"})
 	projector := NewProjector(shape, NewEvidenceState(), RepositoryFacts{Go: true})
+	waitLimit := 8
+	projector.Options.VerificationTurns = waitLimit
 	tools := workingTools()
 
 	var turns []agent.Turn
@@ -472,7 +474,7 @@ func TestVerificationWindowRestartsOnANewChange(t *testing.T) {
 	// Waiting without changing or checking still closes: the window is finite.
 	terminal := false
 	var report agent.ProjectionReport
-	for read := 0; read <= MaxVerifyObservationTurns+2; read++ {
+	for read := 0; read <= waitLimit+2; read++ {
 		turns = append(turns, readTurnWindow(
 			"wait-"+itoa(read), "README.md", "# wait "+itoa(read)+"\n", read*10+1, 10, 400))
 		report = project()
@@ -494,6 +496,8 @@ func TestVerificationWindowRestartsOnANewChange(t *testing.T) {
 func TestVerificationWaitIsBoundedByItsOwnWindow(t *testing.T) {
 	shape := BuildShape(readContract("Update README.md."), ShapeParams{Authority: "build"})
 	projector := NewProjector(shape, NewEvidenceState(), RepositoryFacts{Go: true})
+	waitLimit := MaxConsecutiveNoProgress * 2
+	projector.Options.VerificationTurns = waitLimit
 	tools := workingTools()
 
 	turns := []agent.Turn{readTurnWindow("read-0", "README.md", "# original\n", 1, 1, 2)}
@@ -534,7 +538,7 @@ func TestVerificationWaitIsBoundedByItsOwnWindow(t *testing.T) {
 	}
 
 	terminal := false
-	for read := range MaxVerifyObservationTurns + 1 {
+	for read := range waitLimit + 1 {
 		turns = append(turns, readTurnWindow(
 			"close-"+itoa(read), "README.md", "# close "+itoa(read)+"\n", read+1, 1, 100))
 		projected = projector.Project(agent.ProjectionRequest{Turns: turns, Tools: tools})
@@ -574,6 +578,8 @@ func TestVerificationWaitIsBoundedByItsOwnWindow(t *testing.T) {
 func TestProviderProtocolFailureDoesNotConsumeVerificationWindow(t *testing.T) {
 	shape := BuildShape(readContract("Update README.md."), ShapeParams{Authority: "build"})
 	projector := NewProjector(shape, NewEvidenceState(), RepositoryFacts{Go: true})
+	waitLimit := MaxConsecutiveNoProgress * 2
+	projector.Options.VerificationTurns = waitLimit
 	tools := workingTools()
 
 	turns := []agent.Turn{readTurnWindow("read-0", "README.md", "# original\n", 1, 1, 2)}
@@ -584,8 +590,8 @@ func TestProviderProtocolFailureDoesNotConsumeVerificationWindow(t *testing.T) {
 		t.Fatalf("stage after the change = %q, want %q: %s",
 			projected.Report.Stage, StageVerify, projected.Report.StopReason)
 	}
-	// The change projection itself opens the window.
-	for read := range MaxVerifyObservationTurns - 1 {
+	// The change projection itself opens the window; stop one turn short.
+	for read := range waitLimit - 2 {
 		turns = append(turns, readTurnWindow(
 			"wait-"+itoa(read), "README.md", "# wait "+itoa(read)+"\n", read+1, 1, 100))
 		projected = projector.Project(agent.ProjectionRequest{Turns: turns, Tools: tools})
@@ -593,9 +599,9 @@ func TestProviderProtocolFailureDoesNotConsumeVerificationWindow(t *testing.T) {
 	if projected.Report.Terminal {
 		t.Fatalf("the verification window closed before its bound: %s", projected.Report.StopReason)
 	}
-	if projected.Report.VerificationTurns != MaxVerifyObservationTurns {
+	if projected.Report.VerificationTurns != waitLimit-1 {
 		t.Fatalf("verification turns = %d, want %d",
-			projected.Report.VerificationTurns, MaxVerifyObservationTurns)
+			projected.Report.VerificationTurns, waitLimit-1)
 	}
 
 	turns = append(turns, agent.Turn{Assistant: ai.AssistantMessage{
@@ -610,9 +616,9 @@ func TestProviderProtocolFailureDoesNotConsumeVerificationWindow(t *testing.T) {
 		t.Fatalf("a provider protocol failure closed the verification window: %s",
 			projected.Report.StopReason)
 	}
-	if projected.Report.VerificationTurns != MaxVerifyObservationTurns {
+	if projected.Report.VerificationTurns != waitLimit-1 {
 		t.Fatalf("protocol failure consumed the window: verification turns = %d, want %d",
-			projected.Report.VerificationTurns, MaxVerifyObservationTurns)
+			projected.Report.VerificationTurns, waitLimit-1)
 	}
 
 	// The window still closes on the next real wait.

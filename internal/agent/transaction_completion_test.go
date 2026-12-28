@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
 
@@ -216,5 +217,94 @@ func TestReVerificationAfterConflictClearsStaleReceipt(t *testing.T) {
 	verdict := EvaluateCompletion(turns, true)
 	if !verdict.Complete() {
 		t.Fatalf("a re-verified transaction after conflict did not recover: %s", verdict.Reason)
+	}
+}
+
+// A staged symlink materialization is a hard post-execution risk even when the
+// transaction's shadow check passed. The reason names the exact paths, the
+// typechange, the transaction id, and the remediation.
+func TestStagedTypeChangeDrivesConcreteReviewReason(t *testing.T) {
+	const txID = "tx-20261228-05"
+	const path = "crates/gry-core/assets/nomic/foo.json"
+	staged := StagedChange{
+		Path: path, Op: "modify", TransactionID: txID, ShadowRoot: "/shadow/" + txID,
+		TypeChange: true,
+	}
+	turns := []Turn{
+		txTurn(ToolOutcome{
+			CallID: "staged-typechange", ToolName: "bash",
+			Result: Result{
+				Text: "staged and checked", Executes: true, Finished: true, Verifies: true,
+				Verification: &VerificationEvidence{
+					Command: "./scripts/release.sh check", Check: "test", TransactionID: txID,
+				},
+				StagedChanges: []StagedChange{staged},
+				TransactionID: txID, TransactionOutcome: TransactionActive,
+			},
+		}),
+		txAnswerTurn("Done."),
+	}
+	intent := contract.IntentContract{
+		Objective: "Update the code to be more robust.",
+		Kind:      contract.ObjectiveMutation,
+		Ambiguous: true,
+		Issues:    []string{SpecAdvisoryMissingAcceptance},
+		Verification: []contract.VerificationRequirement{{
+			Kind: contract.VerifyAny,
+		}},
+	}
+	verdict := EvaluateTaskCompletion(CompletionInput{
+		Turns: turns, Contract: intent,
+	})
+	if verdict.Complete() {
+		t.Fatal("a staged symlink typechange was reported complete")
+	}
+	for _, want := range []string{path, "typechange", txID, "discard", "restore", "tx abort " + txID} {
+		if !strings.Contains(verdict.Reason, want) {
+			t.Fatalf("reason = %q, want %q", verdict.Reason, want)
+		}
+	}
+	if verdict.Advisory != "" {
+		t.Fatalf("advisory = %q, want cleared while a hard review reason is active", verdict.Advisory)
+	}
+}
+
+// A staged change outside the requested allowlist drifts scope in the shadow
+// and names the path plus the transaction remediation instead of a vague spec
+// reason.
+func TestStagedScopeDriftNamesPathAndTransaction(t *testing.T) {
+	const txID = "tx-20261228-06"
+	turns := []Turn{
+		txTurn(ToolOutcome{
+			CallID: "staged-drift", ToolName: "bash",
+			Result: Result{
+				Text: "staged and checked", Executes: true, Finished: true, Verifies: true,
+				Verification: &VerificationEvidence{
+					Command: "go test ./...", Check: "test", TransactionID: txID,
+				},
+				StagedChanges: []StagedChange{{
+					Path: "stray.txt", Op: "add", TransactionID: txID,
+				}},
+				TransactionID: txID, TransactionOutcome: TransactionActive,
+			},
+		}),
+		txAnswerTurn("Done."),
+	}
+	intent := contract.IntentContract{
+		Objective: "Update allowed.go",
+		Kind:      contract.ObjectiveMutation,
+		MutationScope: contract.MutationScope{
+			Kind: contract.MutationScopePaths, Files: []string{"allowed.go"},
+		},
+		Verification: []contract.VerificationRequirement{{Kind: contract.VerifyAny}},
+	}
+	verdict := EvaluateTaskCompletion(CompletionInput{Turns: turns, Contract: intent})
+	if verdict.Complete() {
+		t.Fatal("an out-of-scope staged path was reported complete")
+	}
+	for _, want := range []string{"stray.txt", "outside the requested scope", txID, "discard or restore"} {
+		if !strings.Contains(verdict.Reason, want) {
+			t.Fatalf("reason = %q, want %q", verdict.Reason, want)
+		}
 	}
 }

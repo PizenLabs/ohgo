@@ -343,6 +343,11 @@ type VerificationEvidence struct {
 	// check proves the staged bytes and never silently stands in for a host
 	// mutation applied later.
 	TransactionID string `json:"transactionId,omitempty"`
+	// TaskSpecific marks a repository-local check script receipt (for example
+	// scripts/release.sh check). It satisfies verification only when the
+	// changed paths are metadata-only; code and asset edits require a standard
+	// recognized check.
+	TaskSpecific bool `json:"taskSpecific,omitempty"`
 }
 
 // EffectiveClass returns Class, or VerificationStatic when the field is unset.

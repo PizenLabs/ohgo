@@ -126,7 +126,8 @@ func ContextFor(t Task, role workspace.Workspace, lastAction string) []string {
 	// non-intact recovery.
 	if state := t.ObjectiveState(); state == ObjectiveProven || state == ObjectiveCompletedUnproven ||
 		state == ObjectiveCompletedLimited || state == ObjectiveBlocked ||
-		state == ObjectiveCancelled || state == ObjectiveUndone || t.Completion != nil {
+		state == ObjectiveBlockedEnvironment || state == ObjectiveCancelled ||
+		state == ObjectiveUndone || t.Completion != nil {
 		b.addBlock("Objective state", t.CompletionSummary())
 	}
 	if !t.Recovery.Empty() {
@@ -148,7 +149,7 @@ func ContextFor(t Task, role workspace.Workspace, lastAction string) []string {
 	// The reason is current state only while the review is open. After a
 	// resume it remains durable history (and appears in the timeline), but
 	// presenting it as current would make resolved uncertainty look live.
-	if t.Status == StatusNeedsReview {
+	if t.Status == StatusNeedsReview || t.Status == StatusBlockedEnvironment {
 		b.addBlock("Review reason", t.ReviewReason)
 		if t.Conclusion != nil {
 			conclusion := t.Conclusion.Label()

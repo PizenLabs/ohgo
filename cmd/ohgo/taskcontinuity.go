@@ -401,6 +401,7 @@ func taskResume(recorded task.Task) tui.TaskResume {
 		ID:           recorded.ID,
 		Status:       string(recorded.Status),
 		Objective:    recorded.Objective,
+		SpecAdvisory: recorded.SpecAdvisory,
 		ReviewReason: recorded.ReviewReason,
 		WorkSummary:  recorded.ReviewWorkSummary(),
 		Role:         string(recorded.LastRole()),
@@ -464,6 +465,7 @@ func taskProjection(recorded task.Task, err error) tui.TaskProjection {
 		ID:             recorded.ID,
 		Status:         string(recorded.Status),
 		Objective:      recorded.Objective,
+		SpecAdvisory:   recorded.SpecAdvisory,
 		ReviewReason:   recorded.ReviewReason,
 		ReviewIssues:   recorded.ReviewIssues,
 		ObjectiveState: string(recorded.ObjectiveState()),
@@ -652,6 +654,14 @@ func newHeadlessTaskHost(root string, toolSet []agent.Tool, role func() workspac
 	if role != nil {
 		controller.SetRoleSource(role)
 	}
+	// A checkpoint in the live slot belongs to a prior process. Startup makes
+	// it resumable history so a fresh invocation never inherits an old task's
+	// review, environment blocker, or objective binding.
+	if _, found, err := controller.Restore(); err == nil && found {
+		if _, _, detachErr := controller.Detach(); detachErr != nil {
+			fmt.Fprintf(os.Stderr, "ohgo: could not detach recovered task: %v\n", detachErr)
+		}
+	}
 	return &headlessTaskHost{
 		controller: controller,
 		artifacts:  attachArtifactSink(toolSet, controller),
@@ -815,7 +825,7 @@ func (h *headlessTaskHost) finish(outcome runOutcome, turns []agent.Turn, mutati
 			Answered:               answered,
 			VerificationLimitation: strings.TrimSpace(outcome.Reason),
 		})
-	case runNeedsReview:
+	case runNeedsReview, runBlockedEnvironment:
 		if outcome.Conclusion != nil {
 			_, err = h.controller.ReviewUnresolved(outcome.Reason, *outcome.Conclusion)
 		} else {

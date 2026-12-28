@@ -260,6 +260,9 @@ func TestProjectorStopsAfterVerificationWindowWithoutAChange(t *testing.T) {
 	evidence := NewEvidenceState()
 	evidence.ObserveOutcome(writeEvidence("write-1", "README.md"))
 	projector := NewProjector(shape, evidence, RepositoryFacts{Go: true})
+	// Keep the dedicated window larger than the generic four-turn bound so
+	// this test proves the generic counter does not prematurely close it.
+	projector.Options.VerificationTurns = MaxConsecutiveNoProgress * 2
 	tools := []agent.Tool{
 		testTool{name: "read", tier: agent.TierRead},
 		testTool{name: "write", tier: agent.TierWrite},
@@ -304,7 +307,7 @@ func TestProjectorStopsAfterVerificationWindowWithoutAChange(t *testing.T) {
 	}
 
 	terminal := false
-	for turn := range MaxVerifyObservationTurns {
+	for turn := range projector.Options.VerificationTurns + 2 {
 		turns = append(turns, readTurn("wait-"+itoa(turn), "README.md", "1\t# Project"))
 		projected = request(turns)
 		if projected.Report.Terminal {
@@ -321,9 +324,9 @@ func TestProjectorStopsAfterVerificationWindowWithoutAChange(t *testing.T) {
 	if !strings.Contains(projected.Report.StopReason, "verification") {
 		t.Fatalf("stop reason = %q, want the verification window", projected.Report.StopReason)
 	}
-	if projected.Report.VerificationTurns <= MaxVerifyObservationTurns {
-		t.Fatalf("verification turns = %d, want more than %d",
-			projected.Report.VerificationTurns, MaxVerifyObservationTurns)
+	if projected.Report.VerificationTurns != projector.Options.VerificationTurns {
+		t.Fatalf("verification turns = %d, want %d",
+			projected.Report.VerificationTurns, projector.Options.VerificationTurns)
 	}
 }
 
@@ -481,8 +484,8 @@ func TestRefusedVerificationPlanDoesNotConsumeTheVerificationWindow(t *testing.T
 	if !terminal {
 		t.Fatalf("the verification window stopped bounding real turns: %+v", projected.Report)
 	}
-	if projected.Report.VerificationTurns <= MaxVerifyObservationTurns {
-		t.Fatalf("verification turns = %d, want more than %d",
+	if projected.Report.VerificationTurns < MaxVerifyObservationTurns {
+		t.Fatalf("verification turns = %d, want the configured budget %d reached",
 			projected.Report.VerificationTurns, MaxVerifyObservationTurns)
 	}
 }

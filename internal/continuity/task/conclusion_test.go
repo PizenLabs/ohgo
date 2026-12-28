@@ -77,6 +77,51 @@ func TestReviewUnresolvedPersistsAndClearsOnResume(t *testing.T) {
 	}
 }
 
+// A BLOCKED_ENV conclusion is a distinct resumable lifecycle position, not a
+// failed-edit review, and it survives a checkpoint until resume clears it.
+func TestReviewBlockedEnvironmentPersistsDistinctStatus(t *testing.T) {
+	store := NewStore(t.TempDir())
+	controller := NewController(store, nil)
+	if _, err := controller.Begin(testIntent("update the version metadata"), nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	blocked, err := controller.ReviewUnresolved("environment blocker outside the staged change", agent.RunConclusion{
+		Status:  agent.ConclusionBlockedEnvironment,
+		Reason:  agent.ConclusionEnvironmentBlocked,
+		Summary: "BLOCKED_ENV: staged in tx, ready for commit pending env fix (tx-20261228-08).",
+	})
+	if err != nil {
+		t.Fatalf("ReviewUnresolved: %v", err)
+	}
+	if blocked.Status != StatusBlockedEnvironment {
+		t.Fatalf("status = %s, want BLOCKED_ENV", blocked.Status)
+	}
+	if blocked.Status.IsTerminal() || !IsResumable(blocked.Status) {
+		t.Fatalf("BLOCKED_ENV terminal/resumable mismatch: terminal=%v", blocked.Status.IsTerminal())
+	}
+	if got := blocked.ObjectiveState(); got != ObjectiveBlockedEnvironment {
+		t.Fatalf("objective state = %s, want BLOCKED_ENV", got)
+	}
+	if blocked.Conclusion == nil || blocked.Conclusion.Status != agent.ConclusionBlockedEnvironment {
+		t.Fatalf("conclusion = %+v, want BLOCKED_ENV", blocked.Conclusion)
+	}
+	restored, found, err := NewController(store, nil).Restore()
+	if err != nil || !found {
+		t.Fatalf("Restore: found=%v err=%v", found, err)
+	}
+	if restored.Status != StatusBlockedEnvironment ||
+		restored.Conclusion == nil || restored.Conclusion.Reason != agent.ConclusionEnvironmentBlocked {
+		t.Fatalf("restored = %+v, want BLOCKED_ENV conclusion", restored)
+	}
+	resumed, err := NewController(store, nil).Begin(testIntent("update the version metadata"), nil)
+	if err != nil {
+		t.Fatalf("Begin resume: %v", err)
+	}
+	if resumed.Status != StatusRunning || resumed.Conclusion != nil {
+		t.Fatalf("resumed = %s conclusion=%+v, want RUNNING without stale conclusion", resumed.Status, resumed.Conclusion)
+	}
+}
+
 // A plain review must not inherit a previous terminal conclusion: the two
 // outcomes are different, and a resume that still needs evidence is not an
 // UNRESOLVED verdict.

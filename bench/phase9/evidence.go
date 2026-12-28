@@ -84,7 +84,7 @@ func evidenceMatrix() []scenario {
 				{Tool: "bash", Args: map[string]any{"command": "GOCACHE=$PWD/.gocache go build ./..."}},
 				{Text: "I updated README.md and verified the module still builds."},
 			},
-			Expect: expectation{Mutation: true, Verified: true, Authority: workspace.Build},
+			Expect: expectation{Completed: true, Mutation: true, Verified: true, Authority: workspace.Build},
 			Facts:  []string{"README", "build"},
 		},
 		{

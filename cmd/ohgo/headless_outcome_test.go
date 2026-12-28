@@ -175,6 +175,52 @@ func mutationFixture(t *testing.T, failing bool) string {
 	return root
 }
 
+// A vague prompt with an in-scope edit and a passing check completes normally;
+// the missing acceptance criteria remain a non-blocking advisory, not a
+// NEEDS_REVIEW pause.
+func TestHeadlessVaguePromptCompletesWithSpecAdvisory(t *testing.T) {
+	root := mutationFixture(t, false)
+	opts := options{root: root, settings: config.Default(), autoApprove: true}
+	opts.setAuthority(workspace.Build)
+	source := tools.NewStructuralSource(root)
+	loop, err := agent.New(agent.Config{
+		Model: catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream: scriptedCompletionStream(
+			ai.AssistantMessage{
+				Content: []ai.ContentBlock{ai.ToolCall{
+					ID: "structure-1", Name: "structure", Arguments: map[string]any{"view": "overview"},
+				}},
+				StopReason: ai.StopToolUse,
+			},
+			completionReadCall("check_test.go"),
+			completionWriteCall("note.txt", "changed\n"),
+			completionBashCall("go test ./..."),
+			stopMessage(),
+		),
+		Tools: []agent.Tool{
+			tools.NewReadTool(root), tools.NewWriteTool(root), tools.NewBashTool(root),
+			tools.NewStructureTool(source),
+		},
+		Authorize: opts.newSecurityGate(nil),
+		MaxTurns:  12,
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	var out bytes.Buffer
+	outcome, _ := runHeadlessTurn(context.Background(), loop, root, &out, "Update the code to be more robust.", nil)
+	text := out.String()
+	if outcome.State != runCompleted {
+		t.Fatalf("outcome = %s (%s), want COMPLETED: %s", outcome.State, outcome.Reason, text)
+	}
+	if !strings.Contains(outcome.Advisory, "verifiable target") {
+		t.Fatalf("advisory = %q, want the non-blocking spec advisory", outcome.Advisory)
+	}
+	if strings.Contains(text, "NEEDS_REVIEW") {
+		t.Fatalf("output = %q, vague prompt alone produced NEEDS_REVIEW", text)
+	}
+}
+
 func TestHeadlessMutationRequiresVerification(t *testing.T) {
 	t.Run("verified", func(t *testing.T) {
 		root := mutationFixture(t, false)

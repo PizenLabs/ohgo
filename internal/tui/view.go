@@ -591,17 +591,18 @@ func renderHeader(state State, pal *Palette, layout Layout) string {
 	if notice != "" {
 		reserved = CellWidth(notice) + 2
 	}
+	pendingTx := agentTxPendingTopLabel(state)
 
 	// The model segment shares one budget with its effort badge: the badge
 	// drops before the core id truncates, so narrowing sheds "◈ max" first
 	// and only then shortens the leaf.
-	modelShown, effortShown := FitHeaderModelWithEffort(baseModel, effectiveEffort, width-headerChromeOverhead(marker, phase, conn, showConn, version, updateHint)-reserved)
+	modelShown, effortShown := FitHeaderModelWithEffort(baseModel, effectiveEffort, width-headerChromeOverhead(marker, phase, conn, showConn, version, updateHint, pendingTx)-reserved)
 
 	// The header only ever names a resting phase (see HeaderPhase), so it
 	// stays on the resting chrome role; an open review takes the warning role
 	// because it waits on a human decision, not on the next prompt.
 	phaseStyle := chrome.Idle
-	if runtime == RuntimeReview {
+	if runtime == RuntimeReview || runtime == RuntimeBlockedEnvironment {
 		phaseStyle = ExtrasFor(state.Theme).Warning
 	}
 	var sb strings.Builder
@@ -629,6 +630,14 @@ func renderHeader(state State, pal *Palette, layout Layout) string {
 		// activity surface below owns the word, so this segment stays absent.
 		sb.WriteString(chrome.Separator.Render(" · "))
 		sb.WriteString(phaseStyle.Render(phase))
+	}
+	if pendingTx != "" {
+		sb.WriteString(chrome.Separator.Render(" · "))
+		pendingStyle := chrome.Context
+		if state.AgentTxPending != nil && state.AgentTxPending.TypeChanges > 0 {
+			pendingStyle = ExtrasFor(state.Theme).Warning
+		}
+		sb.WriteString(pendingStyle.Render(pendingTx))
 	}
 	if showConn {
 		connStyle := chrome.Check
@@ -765,7 +774,7 @@ func headerUpdateHint(state State, tier string) string {
 
 // headerChromeOverhead counts every header cell except the model itself, so
 // the model receives exactly the remaining budget.
-func headerChromeOverhead(marker, phase, conn string, showConn bool, version, updateHint string) int {
+func headerChromeOverhead(marker, phase, conn string, showConn bool, version, updateHint, pendingTx string) int {
 	n := CellWidth("ohgo")
 	if version != "" {
 		n += CellWidth(" " + version)
@@ -775,6 +784,9 @@ func headerChromeOverhead(marker, phase, conn string, showConn bool, version, up
 	}
 	if phase != "" {
 		n += CellWidth(" · " + phase)
+	}
+	if pendingTx != "" {
+		n += CellWidth(" · " + pendingTx)
 	}
 	if showConn {
 		n += CellWidth(" · " + conn)

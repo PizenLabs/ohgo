@@ -162,9 +162,11 @@ func TestResumedMutationStopsAtTheVerificationWindow(t *testing.T) {
 		t.Fatalf("the final explanation is not before the review footer:\n%s", frame)
 	}
 	results := resuming.toolResults()
-	if len(results) != cognition.MaxVerifyObservationTurns {
-		t.Fatalf("executed %d observations, want the verification window %d",
-			len(results), cognition.MaxVerifyObservationTurns)
+	// The resumed run's first projection already spends the first boundary
+	// turn, so the remaining window executes Max-1 tool turns before closing.
+	if len(results) != cognition.MaxVerifyObservationTurns-1 {
+		t.Fatalf("executed %d observations, want %d before the verification window closes",
+			len(results), cognition.MaxVerifyObservationTurns-1)
 	}
 	if len(results) >= 16 {
 		t.Fatalf("the run reached the fixture's turn cap (%d observations)", len(results))

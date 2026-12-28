@@ -375,6 +375,7 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 				}
 				if h.loop != nil {
 					resetAgentTxSession(h.loop.Tools())
+					txGuard.reset()
 				}
 				if h.tasks != nil {
 					if err := h.tasks.detach(); err != nil {
@@ -396,10 +397,36 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 					_, _ = fmt.Fprintf(out, "invalid session id %q\n", command.Args[0])
 					continue
 				}
+				if h.loop != nil && h.settings != nil {
+					if pendingTx, ok := txGuard.pending(h.root, *h.settings, h.loop.Tools()); ok {
+						action, confirmed := promptAgentTxGuard(reader, out, pendingTx)
+						if !confirmed {
+							_, _ = fmt.Fprintln(out, "resume cancelled; agent-tx transaction left pending")
+							continue
+						}
+						notice, err := txGuard.resolve(h.root, h.settings, h.loop.Tools(), pendingTx.TxID, action)
+						if err != nil {
+							_, _ = fmt.Fprintf(out, "agent-tx: %v\n", err)
+							continue
+						}
+						if notice != "" {
+							_, _ = fmt.Fprintln(out, notice)
+						}
+					}
+				}
 				relayed, notice, err := h.ResumeSession(id)
 				if err != nil {
 					_, _ = fmt.Fprintf(out, "resume: %v\n", err)
 					continue
+				}
+				if h.loop != nil {
+					resetAgentTxSession(h.loop.Tools())
+					txGuard.reset()
+				}
+				if h.tasks != nil {
+					if err := h.tasks.detach(); err != nil {
+						_, _ = fmt.Fprintf(out, "task detach: %v\n", err)
+					}
 				}
 				history = relayed
 				lastEditDiff = ""
@@ -587,7 +614,11 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 		// session this turn belongs to and cleared afterwards.
 		h.loop.SetJournal(h.journal())
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		_, turns := runHeadlessTurnWithTask(ctx, h.loop, h.root, out, text, history, authority, h.tasks)
+		verificationTurns := 0
+		if h.settings != nil {
+			verificationTurns = h.settings.VerificationBoundaryTurns
+		}
+		_, turns := runHeadlessTurnWithSettings(ctx, h.loop, h.root, out, text, history, authority, h.tasks, verificationTurns)
 		h.loop.SetReasoningPolicy(nil)
 		h.loop.SetJournal(nil)
 		stop()

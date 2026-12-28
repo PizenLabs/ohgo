@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/control/contract"
@@ -153,25 +154,77 @@ func TestEvaluateTaskCompletionRejectsUnattributedMutation(t *testing.T) {
 	}
 }
 
-// An unbounded mutation objective is uncertain even with a change and a check.
-func TestEvaluateTaskCompletionRejectsAmbiguousObjective(t *testing.T) {
+// A vague mutation prompt is a non-blocking task-creation advisory. Once an
+// in-scope change is followed by a passing check, the task completes and the
+// advisory is carried separately so it never appears as a review boundary.
+func TestEvaluateTaskCompletionCompletesAmbiguousObjectiveWithAdvisory(t *testing.T) {
 	root := t.TempDir()
 	writeTarget(t, root, "note.txt", "old\n")
 	intent := contract.IntentContract{
 		Objective:    "update the code",
 		Kind:         contract.ObjectiveMutation,
 		Ambiguous:    true,
+		Issues:       []string{SpecAdvisoryMissingAcceptance},
 		Verification: []contract.VerificationRequirement{{Kind: contract.VerifyAny}},
 	}
 	writeTarget(t, root, "note.txt", "new\n")
-
-	verdict := evaluate(root, intent, nil, nil, []Turn{
+	turns := []Turn{
 		{Results: []ToolOutcome{mutationOutcome(root, "note.txt")}},
 		{Results: []ToolOutcome{verificationOutcome(VerificationScope{All: true})}},
 		cleanStop(),
+	}
+
+	verdict := evaluate(root, intent, nil, nil, turns)
+	if !verdict.Complete() {
+		t.Fatalf("verified ambiguous objective was not complete: %s", verdict.Reason)
+	}
+	if !strings.Contains(verdict.Advisory, "verifiable target") {
+		t.Fatalf("advisory = %q, want the missing acceptance criteria hint", verdict.Advisory)
+	}
+	if strings.Contains(verdict.Reason, "verifiable target") {
+		t.Fatalf("completion reason conflated the advisory with review: %q", verdict.Reason)
+	}
+	classified := ClassifyRunOutcome(nil, CompletionInput{
+		Turns: turns, Contract: intent, Root: root,
+	}, false)
+	if classified.Verdict != RunCompleted {
+		t.Fatalf("classified verdict = %s (%s), want COMPLETED", classified.Verdict, classified.Reason)
+	}
+	if classified.Advisory == "" {
+		t.Fatal("run classification dropped the non-blocking spec advisory")
+	}
+}
+
+// A failed check must surface the exact check command, not only the tool name.
+func TestEvaluateTaskCompletionNamesFailedCheck(t *testing.T) {
+	root := t.TempDir()
+	writeTarget(t, root, "note.txt", "old\n")
+	intent := pathContract("note.txt", contract.ChangeModify,
+		contract.VerificationRequirement{Kind: contract.VerifyAny})
+	snapshot := CaptureTargets(root, intent, nil)
+	writeTarget(t, root, "note.txt", "new\n")
+	failed := ToolOutcome{
+		ToolName: "bash",
+		Result: Result{
+			Text:         "FAIL\tgo test ./...",
+			IsError:      true,
+			FailureClass: ToolFailureVerification,
+			Executes:     true,
+			Finished:     true,
+			Diagnosis:    &VerificationEvidence{Command: "go test ./...", Check: contract.CheckTest},
+			Details:      map[string]any{"command": "go test ./..."},
+		},
+	}
+	verdict := evaluate(root, intent, nil, snapshot, []Turn{
+		{Results: []ToolOutcome{mutationOutcome(root, "note.txt")}},
+		{Results: []ToolOutcome{failed}},
+		cleanStop(),
 	})
 	if verdict.Complete() {
-		t.Fatal("an ambiguous mutation objective was reported complete")
+		t.Fatal("a failed required check was reported complete")
+	}
+	if !strings.Contains(verdict.Reason, "go test ./...") {
+		t.Fatalf("reason = %q, want the failed check command named", verdict.Reason)
 	}
 }
 

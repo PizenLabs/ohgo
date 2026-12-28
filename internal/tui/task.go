@@ -44,6 +44,10 @@ type TaskProjection struct {
 	Status string
 	// Objective is what the task is trying to accomplish.
 	Objective string
+	// SpecAdvisory is a non-blocking task-creation hint when the request named
+	// no verifiable acceptance criteria. It never marks review status and is
+	// cleared once a verified in-scope change completes the task.
+	SpecAdvisory string
 	// ReviewReason explains a NEEDS_REVIEW transition in evidence terms. It is
 	// the durable reviewer-facing reason, not a model claim. Empty means the
 	// mode has no review boundary or the projection does not carry one.
@@ -84,6 +88,7 @@ type TaskResume struct {
 	ID           string
 	Status       string
 	Objective    string
+	SpecAdvisory string
 	ReviewReason string
 	// WorkSummary describes what the work established at the last review
 	// boundary, in observed terms. It is separate from ReviewReason: a review
@@ -734,21 +739,31 @@ func taskStatusText(task TaskResume, includeID bool) string {
 	var sb strings.Builder
 	sb.WriteString("task ")
 	sb.WriteString(task.Status)
-	if task.ObjectiveState != "" && task.ObjectiveState != "ACTIVE" {
+	if task.ObjectiveState != "" && task.ObjectiveState != "ACTIVE" &&
+		!strings.EqualFold(task.ObjectiveState, task.Status) {
 		sb.WriteString(" · ")
 		sb.WriteString(strings.ToUpper(task.ObjectiveState))
 	}
 	sb.WriteString(": ")
 	sb.WriteString(task.Objective)
-	if task.ReviewReason != "" && strings.EqualFold(task.Status, "NEEDS_REVIEW") {
-		sb.WriteString("\nneeds review: ")
+	blockedEnv := strings.EqualFold(strings.TrimSpace(task.Status), "BLOCKED_ENV")
+	if advisory := strings.TrimSpace(task.SpecAdvisory); advisory != "" {
+		sb.WriteString("\nspec advisory: ")
+		sb.WriteString(advisory)
+	}
+	if task.ReviewReason != "" && (strings.EqualFold(task.Status, "NEEDS_REVIEW") || blockedEnv) {
+		if blockedEnv {
+			sb.WriteString("\nblocked environment: ")
+		} else {
+			sb.WriteString("\nneeds review: ")
+		}
 		sb.WriteString(task.ReviewReason)
 	}
 	if task.WorkSummary != "" && strings.EqualFold(task.Status, "NEEDS_REVIEW") {
 		sb.WriteString("\nwork: ")
 		sb.WriteString(task.WorkSummary)
 	}
-	if task.Conclusion != nil && strings.EqualFold(task.Status, "NEEDS_REVIEW") {
+	if task.Conclusion != nil && (strings.EqualFold(task.Status, "NEEDS_REVIEW") || blockedEnv) {
 		sb.WriteString("\nconclusion: ")
 		sb.WriteString(task.Conclusion.Label())
 		if summary := strings.TrimSpace(task.Conclusion.Summary); summary != "" {
@@ -788,6 +803,10 @@ func taskStatusText(task TaskResume, includeID bool) string {
 func conclusionAnswerText(conclusion agent.RunConclusion) string {
 	text := strings.TrimSpace(conclusion.Label())
 	if summary := strings.TrimSpace(conclusion.Summary); summary != "" {
+		if conclusion.Status == agent.ConclusionBlockedEnvironment &&
+			strings.Contains(strings.ToUpper(summary), "BLOCKED_ENV") {
+			return summary
+		}
 		text += "\n\n" + summary
 	}
 	return text
@@ -1014,6 +1033,20 @@ func taskStatusTerminal(status string) bool {
 // taskStatusNeedsReview reports a durable task stopped at a review boundary.
 func taskStatusNeedsReview(status string) bool {
 	return strings.EqualFold(strings.TrimSpace(status), "NEEDS_REVIEW")
+}
+
+// taskStatusBlockedEnvironment reports a task whose own staged check passed
+// while a pre-existing workspace defect blocks the full check.
+func taskStatusBlockedEnvironment(status string) bool {
+	return strings.EqualFold(strings.TrimSpace(status), "BLOCKED_ENV")
+}
+
+// taskStatusReviewBoundary reports a durable task stopped before a clean
+// completion at either the evidence-review or environment-blocker boundary.
+// Repeating such a task's objective in a new session must not auto-attach its
+// old evidence or environment projection; explicit /task resume remains.
+func taskStatusReviewBoundary(status string) bool {
+	return taskStatusNeedsReview(status) || taskStatusBlockedEnvironment(status)
 }
 
 // objectiveContinuation reports whether this turn repeats the open task's own
@@ -1344,7 +1377,7 @@ func conflictRepairFollowUp(text string) bool {
 // decision the user makes explicitly (/task resume). An open task in the same
 // session keeps its ordinary continuation contract.
 func reviewedTaskRepeat(current TaskResume, next contract.IntentContract, active string) bool {
-	if !taskStatusNeedsReview(current.Status) {
+	if !taskStatusReviewBoundary(current.Status) {
 		return false
 	}
 	return roleContinuation(current, next, active) || objectiveContinuation(current, next)
@@ -1522,7 +1555,11 @@ func reviewedTaskNotice(current TaskResume) string {
 	} else {
 		name = "task " + name
 	}
-	return name + " ended needs review; this prompt starts a new task. Use /task resume to retry the reviewed task."
+	reason := "ended needs review"
+	if taskStatusBlockedEnvironment(current.Status) {
+		reason = "was blocked by the environment"
+	}
+	return name + " " + reason + "; this prompt starts a new task. Use /task resume to retry the reviewed task."
 }
 
 // reviewedTaskCandidate returns the resumable needs-review task whose identity
@@ -1544,7 +1581,7 @@ func (p *Program) reviewedTaskCandidate(text, active string) (TaskResume, bool) 
 	candidates := p.task.ListResumable()
 	for i := len(candidates) - 1; i >= 0; i-- {
 		candidate := candidates[i]
-		if candidate.ID == "" || candidate.ID != parkedID || !taskStatusNeedsReview(candidate.Status) {
+		if candidate.ID == "" || candidate.ID != parkedID || !taskStatusReviewBoundary(candidate.Status) {
 			continue
 		}
 		if reviewedTaskRepeat(candidate, next, active) {
@@ -1740,6 +1777,17 @@ func latestTaskProjection(s *State) *TaskProjection {
 // still carries the historical reason cannot keep claiming a review. The
 // helper takes State by value and only scans when the cache is cold, so the
 // per-frame render path does not walk the transcript.
+func taskBlockedEnvironment(s State) bool {
+	task := s.task
+	if task == nil && !s.taskKnown {
+		task = latestTaskProjection(&s)
+	}
+	if task == nil || taskStatusTerminal(task.Status) {
+		return false
+	}
+	return taskStatusBlockedEnvironment(task.Status)
+}
+
 func taskAwaitingReview(s State) bool {
 	task := s.task
 	if task == nil && !s.taskKnown {
@@ -1954,12 +2002,13 @@ func taskLines(projection *TaskProjection, pal *Palette, layout Layout) []string
 		state == "COMPLETED_UNPROVEN" || state == "COMPLETED_LIMITED_VERIFICATION" {
 		header += "  · " + strings.ToLower(state)
 	}
-	// A review is a stop that needs a human: the header and its reason take
-	// the warning role so the row cannot hide among muted telemetry. Every
-	// other task state stays in the quiet notice role.
+	blockedEnv := taskStatusBlockedEnvironment(projection.Status)
+	// A review or environment-blocked task is a stop that needs a human: the
+	// header and its reason take the warning role so the row cannot hide among
+	// muted telemetry. Every other task state stays in the quiet notice role.
 	headerStyle := pal.Notice
 	needsReview := strings.EqualFold(projection.Status, "needs_review")
-	if needsReview {
+	if needsReview || blockedEnv {
 		headerStyle = pal.Warning
 	}
 	lines := []string{headerStyle.Render(fit(header))}
@@ -1996,7 +2045,7 @@ func taskLines(projection *TaskProjection, pal *Palette, layout Layout) []string
 		}
 	}
 	review := strings.TrimSpace(projection.ReviewReason)
-	if review != "" && needsReview {
+	if review != "" && (needsReview || blockedEnv) {
 		appendReviewRow(review)
 		// The durable claim list is what the resumed turn will repair. One
 		// row per claim names the category, the required evidence class, and
@@ -2014,14 +2063,14 @@ func taskLines(projection *TaskProjection, pal *Palette, layout Layout) []string
 	// The conclusion is the run's terminal semantic outcome, separate from
 	// the review reason. It stays visible even when the model produced no
 	// closing answer, so the turn cannot end with only a status line.
-	if conclusion := projection.Conclusion; conclusion != nil && needsReview {
+	if conclusion := projection.Conclusion; conclusion != nil && (needsReview || blockedEnv) {
 		text := "conclusion: " + conclusion.Label()
 		if summary := strings.TrimSpace(conclusion.Summary); summary != "" {
 			text += " — " + summary
 		}
 		appendReviewRow(text)
 	}
-	if (review == "" || !needsReview) && len(projection.Items) == 0 {
+	if (review == "" || (!needsReview && !blockedEnv)) && len(projection.Items) == 0 {
 		lines = append(lines, pal.Status.Render(fit("  ◻ no todos")))
 	}
 	for i, item := range projection.Items {

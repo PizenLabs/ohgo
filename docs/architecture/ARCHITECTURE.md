@@ -1158,9 +1158,16 @@ the model said. Two properties keep the loop honest and small:
   does not also count those turns, or four reads could close a run that is still
   implementing its change before the dedicated window ends. Reaching either
   window closes the surface with a report boundary rather than walking the turn
-  grant. A filesystem walk is therefore bounded by task semantics, not only by a
-  wall-clock limit, and a legitimate first pass over a multi-file project is not
-  cut short before its change.
+  grant. The default verification window is `MaxVerifyObservationTurns = 3`
+  (configurable through `ProjectorOptions.VerificationTurns` and the settings
+  field `verificationBoundaryTurns`); a new change or a recorded task artifact
+  resets the wait. A filesystem walk is therefore bounded by task semantics,
+  not only by a wall-clock limit, and a legitimate first pass over a
+  multi-file project is not cut short before its change. A task-specific
+  repository check-script receipt (for example `scripts/release.sh check`)
+  satisfies verification only when every changed path is metadata
+  (manifest/documentation and no asset); code or asset edits still require a
+  standard recognized check.
 - **A heuristic target has an acquisition budget.** A symbol or package the
   wording implies is a hypothesis. A definitive `not_found` from a structural
   lookup is a positive observation of absence, so the requirement is recorded
@@ -1194,7 +1201,22 @@ the model said. Two properties keep the loop honest and small:
   failing call at a time. Discovery tools must never report absence for a read
   that never happened: `glob` returns an `execution_failed` result naming the
   cause rather than `No files matched`, and `ls` classifies an unreadable
-  directory the same way.
+  directory the same way. A different, verification-time environment blocker
+  is recorded when failed checks name the same missing pre-existing path
+  outside the current mutation scope (for example an untouched deleted symlink
+  asset): rustc `include_str!`/`include_bytes!` failures normalize
+  crate-source-relative `../assets/...` paths against the diagnostic source
+  path, and only failures whose error diagnostics are solely missing-path
+  errors qualify. After two attempts the projection closes the boundary with
+  `BlockEnvironmentBlocker`, names the path and failed check, and tells the
+  run to restore the prerequisite rather than repeat the full workspace check.
+  When the active transaction's files are all metadata-only (manifests,
+  lockfiles, changelog), a task-specific check passed inside that transaction,
+  there is no typechange or out-of-scope edit, and the workspace check fails
+  solely on this pre-existing blocker, the boundary emits `BLOCKED_ENV` with a
+  clean summary naming the staged files, passed check, missing paths, and
+  `tx commit`/`tx abort` commands. A path the current change itself touched is
+  never classified as that pre-existing blocker.
 - **A turn that only narrates keeps the surface.** A new offered capability keeps
   the normal path because the text may be narration before real work. A message
   that only announces an action keeps the bounded recovery, and a
@@ -1425,11 +1447,13 @@ the model said. Two properties keep the loop honest and small:
   generic browser workflow. The ledger is briefing evidence only: completion
   still evaluates the immutable observations and remains the authority.
   `TaskShape.ContractAmbiguous` carries the contract's acceptance gap into the
-  ledger as an explicit `acceptance_contract` criterion, so an ambiguous
-  request such as a feature request that names no target or check tells the
-  model to ask the user for the observable acceptance condition instead of
-  inventing scope; no mutation or passing check marks that criterion
-  satisfied. A well-defined mutation that supplies a concrete artifact but
+  ledger as an advisory `acceptance_contract` criterion, not a pending proof
+  obligation: an ambiguous request such as a feature request that names no
+  target or check tells the model not to invent scope, while a verified
+  in-scope change completes and clears the advisory. Prompt vagueness alone no
+  longer enters `NEEDS_REVIEW`; failed or skipped checks, scope drift, and
+  staged symlink `typechange` in an `agent-tx` shadow do. A well-defined
+  mutation that supplies a concrete artifact but
   names no file target or behavioural check does not enter that gap:
   `workspace.BuildIntentContract` infers a minimal
   `IntentContract.Acceptance` condition (for example the exact link URL in
