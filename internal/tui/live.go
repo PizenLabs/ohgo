@@ -734,6 +734,8 @@ func liveOverlay(s State, pal *Palette, layout Layout) []string {
 		return livePostUpdateLines(s, pal, layout)
 	case s.Transition != nil:
 		return liveTransitionLines(s)
+	case s.AgentTxGuard != nil:
+		return liveAgentTxGuardLines(s, layout)
 	case s.Gym != nil:
 		return liveGymLines(s)
 	case s.QuitConfirm != nil:
@@ -1025,6 +1027,9 @@ func liveStatusLine(s State, pal *Palette, layout Layout) string {
 	if advisory := sanitizeInline(strings.TrimSpace(s.Status.Advisory)); advisory != "" {
 		parts = append(parts, advisory)
 	}
+	if runChoice := sanitizeInline(strings.TrimSpace(s.AgentTxRun)); runChoice != "" {
+		parts = append(parts, runChoice)
+	}
 	// Token telemetry stays visible while streaming: the provider only
 	// reports measured usage at turn completion, so the footer would sit
 	// stale for the whole Responding phase without the in-flight estimate.
@@ -1087,7 +1092,7 @@ func liveComposerWidth(s State, layout Layout) int {
 // is simply the last thing on screen, which is where the terminal already
 // puts it.
 func liveComposerLines(s State, pal *Palette, layout Layout) []string {
-	if s.ConnectKey != nil || s.Picker != nil || s.HelpModal != nil || s.SettingsModal != nil || s.StatusModal != nil || s.UsageModal != nil || s.InfoModal != nil || s.InformationModal != nil || s.Pending != nil || s.QuitConfirm != nil || s.Transition != nil || s.Gym != nil || s.UpdateRestart != nil || s.PostUpdate != nil {
+	if s.ConnectKey != nil || s.Picker != nil || s.HelpModal != nil || s.SettingsModal != nil || s.StatusModal != nil || s.UsageModal != nil || s.InfoModal != nil || s.InformationModal != nil || s.Pending != nil || s.QuitConfirm != nil || s.Transition != nil || s.AgentTxGuard != nil || s.Gym != nil || s.UpdateRestart != nil || s.PostUpdate != nil {
 		return nil
 	}
 	clean, cleanCursor := sanitizeWithCursor(s.Input, s.Cursor)

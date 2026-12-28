@@ -5,6 +5,22 @@ immutable.
 
 ## [Unreleased]
 
+### Added
+
+- `/settings → Agent-TX` now cycles the task-selection policy `disabled` →
+  `auto` → `enabled` and persists it as `agentTx.selection` (legacy
+  `agentTx.enabled` remains readable). In `auto`, selection is evaluated once
+  at run start: read-only/explanation turns and narrow single-file edits stay
+  on the native shell, while multi-file refactors and script-driven batch
+  mutations run in a shadow transaction; the resolved choice is surfaced in
+  the run/footer status. `agentTx.mode` remains the independent
+  missing/broken-binary contract.
+- Starting a new run or `/new` with an active agent-tx transaction that has
+  staged changes (`changed_files > 0`) now raises a non-destructive warning
+  naming the tx id and staged file count, and lets the user commit it
+  (`tx commit`), abort it (`tx abort`), or continue detached leaving it
+  pending.
+
 ## [v0.1.12] - 2026-12-28
 
 ### Added

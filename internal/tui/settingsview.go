@@ -58,10 +58,13 @@ const (
 	settingsAutonomyLabel    = "Mode"
 	settingsAutonomyManual   = "Every approval asks; /permissions owns authority."
 	settingsAutonomyAdaptive = "Eligible local checks and bounded writes run unprompted; authority unchanged."
-	// Agent-TX is one optional execution-boundary row. Its value is one of
-	// enabled, disabled, env override, or fallback; the note names why.
+	// Agent-TX is one optional execution-boundary row. Its value is the
+	// task-selection policy (disabled, auto, or enabled); the note names the
+	// per-run rule or why the runtime fell back.
 	settingsAgentTxLabel    = "Agent-TX"
-	settingsAgentTxNote     = "Shell edits via agent-tx; writes agentTx.enabled."
+	settingsAgentTxNote     = "Shell edits via agent-tx; writes agentTx.selection."
+	settingsAgentTxAutoNote = "Auto: shadow only for multi-file or scripted edits."
+	settingsAgentTxFallback = "tx is unavailable; using native shell."
 	settingsExperienceLabel = "Lessons"
 	settingsExperienceNote  = "Validated lessons apply automatically; raw observations stay internal."
 
@@ -102,10 +105,12 @@ type SettingsState struct {
 	// an in-place toggle. It is a projection of the gate's policy, never a
 	// second copy the settings screen may write on its own.
 	Autonomy string
-	// AgentTxStatus is the effective optional execution boundary:
-	// "enabled", "disabled", "env override", or "fallback". AgentTxLocked
-	// means an active transaction owns the workspace so the toggle is refused
-	// until it is committed or aborted.
+	// AgentTxPolicy is the stored task-selection policy: "disabled", "auto",
+	// or "enabled". AgentTxStatus is the effective runtime boundary:
+	// "enabled", "disabled", "auto", "env override", or "fallback".
+	// AgentTxLocked means an active transaction owns the workspace so the
+	// toggle is refused until it is committed or aborted.
+	AgentTxPolicy string
 	AgentTxStatus string
 	AgentTxLocked bool
 	// SuggestionMode is the projected adaptive-suggestion policy. The host
@@ -195,17 +200,25 @@ func settingsContent(view SettingsState, taskRailEnabled bool, pal *Palette, int
 		autonomyNote = settingsAutonomyAdaptive
 	}
 	rows = append(rows, settingsDescription(autonomyNote, pal, interior)...)
+	agentTxPolicy := normalizeAgentTxPolicy(view.AgentTxPolicy)
+	if strings.TrimSpace(view.AgentTxPolicy) == "" {
+		agentTxPolicy = normalizeAgentTxPolicy(view.AgentTxStatus)
+	}
 	agentTxStatus := normalizeAgentTxStatus(view.AgentTxStatus)
 	agentTxStyle := pal.Muted
-	switch agentTxStatus {
-	case agentTxStatusEnabled:
+	switch agentTxPolicy {
+	case agentTxPolicyEnabled:
 		agentTxStyle = pal.ToolDone
-	case agentTxStatusEnvOverride, agentTxStatusFallback:
+	case agentTxPolicyAuto:
+		agentTxStyle = pal.Choice
+	}
+	if agentTxStatus == agentTxStatusFallback || agentTxStatus == agentTxStatusEnvOverride {
 		agentTxStyle = pal.Warning
 	}
 	rows = append(rows, settingsValueRow(view.Cursor == settingsRowAgentTx, settingsAgentTxLabel,
-		agentTxStatus, agentTxStyle, pal, interior))
-	if agentTxStatus != agentTxStatusDisabled || view.AgentTxLocked {
+		agentTxPolicy, agentTxStyle, pal, interior))
+	if agentTxPolicy != agentTxPolicyDisabled || agentTxStatus == agentTxStatusFallback ||
+		agentTxStatus == agentTxStatusEnvOverride || view.AgentTxLocked {
 		rows = append(rows, settingsDescription(settingsAgentTxStatusNote(view), pal, interior)...)
 	}
 
@@ -242,14 +255,33 @@ func settingsSuggestionNote(mode string) string {
 	}
 }
 
-// Agent-tx status vocabulary. The values are the words the settings screen
-// renders; the host resolves them from settings plus the optional capability.
+// Agent-tx policy and status vocabulary. The policy values are the words the
+// settings row cycles; the status adds the effective runtime causes.
 const (
+	agentTxPolicyDisabled = "disabled"
+	agentTxPolicyAuto     = "auto"
+	agentTxPolicyEnabled  = "enabled"
+
 	agentTxStatusEnabled     = "enabled"
 	agentTxStatusDisabled    = "disabled"
+	agentTxStatusAuto        = "auto"
 	agentTxStatusEnvOverride = "env override"
 	agentTxStatusFallback    = "fallback"
 )
+
+// normalizeAgentTxPolicy clamps an unknown or empty policy to disabled so the
+// settings row never renders an invented state. A legacy fallback status maps
+// to the enabled policy that requested the boundary.
+func normalizeAgentTxPolicy(policy string) string {
+	switch strings.ToLower(strings.TrimSpace(policy)) {
+	case agentTxPolicyAuto:
+		return agentTxPolicyAuto
+	case agentTxPolicyEnabled, agentTxStatusFallback:
+		return agentTxPolicyEnabled
+	default:
+		return agentTxPolicyDisabled
+	}
+}
 
 // normalizeAgentTxStatus clamps an unknown or empty status to disabled so the
 // settings row never renders an invented state.
@@ -257,6 +289,8 @@ func normalizeAgentTxStatus(status string) string {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case agentTxStatusEnabled:
 		return agentTxStatusEnabled
+	case agentTxStatusAuto:
+		return agentTxStatusAuto
 	case agentTxStatusEnvOverride:
 		return agentTxStatusEnvOverride
 	case agentTxStatusFallback:
@@ -271,14 +305,21 @@ func settingsAgentTxStatusNote(view SettingsState) string {
 	if view.AgentTxLocked {
 		return "Active transaction; commit or abort before toggling."
 	}
-	switch normalizeAgentTxStatus(view.AgentTxStatus) {
+	status := normalizeAgentTxStatus(view.AgentTxStatus)
+	switch status {
 	case agentTxStatusEnvOverride:
 		return "OHGO_AGENT_TX overrides settings."
 	case agentTxStatusFallback:
-		return "tx is unavailable; using native shell."
-	default:
-		return settingsAgentTxNote
+		return settingsAgentTxFallback
 	}
+	policy := normalizeAgentTxPolicy(view.AgentTxPolicy)
+	if strings.TrimSpace(view.AgentTxPolicy) == "" {
+		policy = normalizeAgentTxPolicy(view.AgentTxStatus)
+	}
+	if policy == agentTxPolicyAuto {
+		return settingsAgentTxAutoNote
+	}
+	return settingsAgentTxNote
 }
 
 // normalizeAutonomyLabel clamps an unknown value to the safe default, so the
@@ -398,10 +439,15 @@ func (p *Program) refreshSettingsSnapshot() {
 	useful, review, _ := p.experienceCounts()
 	view.ExperienceUseful, view.ExperienceReview = useful, review
 	view.SuggestionMode = config.NormalizeSuggestionMode(p.state.SuggestionMode)
-	if p.agentTxState != nil {
+	if p.agentTxPolicyState != nil {
+		policy, status, locked := p.agentTxPolicyState()
+		view.AgentTxPolicy, view.AgentTxStatus, view.AgentTxLocked = policy, status, locked
+		p.state.AgentTxPolicy, p.state.AgentTxStatus, p.state.AgentTxLocked = policy, status, locked
+	} else if p.agentTxState != nil {
 		status, locked := p.agentTxState()
+		view.AgentTxPolicy = normalizeAgentTxPolicy(status)
 		view.AgentTxStatus, view.AgentTxLocked = status, locked
-		p.state.AgentTxStatus, p.state.AgentTxLocked = status, locked
+		p.state.AgentTxPolicy, p.state.AgentTxStatus, p.state.AgentTxLocked = view.AgentTxPolicy, status, locked
 	}
 }
 
@@ -476,7 +522,8 @@ func (p *Program) experienceList() []ExperienceView {
 	return p.experience.List()
 }
 
-// toggleAgentTx flips the durable agent-tx opt-in through the host seam.
+// toggleAgentTx cycles the durable task-selection policy disabled -> auto ->
+// enabled -> disabled through the host seam.
 //
 // An active transaction owns the shadow workspace, so the toggle is refused
 // until it is committed or aborted. An environment override is authoritative
@@ -491,29 +538,74 @@ func (p *Program) toggleAgentTx() {
 		p.state.Apply(SettingsNoticed{Text: "active transaction in progress; commit or abort it before toggling agent-tx"})
 		return
 	}
-	status := normalizeAgentTxStatus(view.AgentTxStatus)
-	if status == agentTxStatusEnvOverride {
-		p.state.Apply(SettingsNoticed{Text: "OHGO_AGENT_TX overrides agentTx.enabled"})
+	if normalizeAgentTxStatus(view.AgentTxStatus) == agentTxStatusEnvOverride {
+		p.state.Apply(SettingsNoticed{Text: "OHGO_AGENT_TX overrides agentTx.selection"})
+		return
+	}
+	policy := normalizeAgentTxPolicy(view.AgentTxPolicy)
+	if strings.TrimSpace(view.AgentTxPolicy) == "" {
+		policy = normalizeAgentTxPolicy(view.AgentTxStatus)
+	}
+	nextPolicy := agentTxPolicyAuto
+	switch policy {
+	case agentTxPolicyDisabled:
+		nextPolicy = agentTxPolicyAuto
+	case agentTxPolicyAuto:
+		nextPolicy = agentTxPolicyEnabled
+	default:
+		nextPolicy = agentTxPolicyDisabled
+	}
+	if p.onAgentTxPolicyChanged != nil {
+		next, status, locked, err := p.onAgentTxPolicyChanged(nextPolicy)
+		if err != nil {
+			p.state.Apply(SettingsNoticed{Text: "agent-tx: " + err.Error()})
+			return
+		}
+		p.state.Apply(AgentTxChanged{Policy: next, Status: status, Locked: locked})
+		view.Notice = ""
 		return
 	}
 	if p.onAgentTxChanged == nil {
 		p.state.Apply(SettingsNoticed{Text: "agent-tx control is unavailable in this session"})
 		return
 	}
-	enabled := status == agentTxStatusDisabled
-	next, locked, err := p.onAgentTxChanged(enabled)
+	if nextPolicy == agentTxPolicyAuto {
+		p.state.Apply(SettingsNoticed{Text: "agent-tx auto policy requires host support"})
+		return
+	}
+	enabled := nextPolicy == agentTxPolicyEnabled
+	status, locked, err := p.onAgentTxChanged(enabled)
 	if err != nil {
 		p.state.Apply(SettingsNoticed{Text: "agent-tx: " + err.Error()})
 		return
 	}
-	p.state.Apply(AgentTxChanged{Status: next, Locked: locked})
+	p.state.Apply(AgentTxChanged{Policy: nextPolicy, Status: status, Locked: locked})
 	view.Notice = ""
 }
 
+// SetAgentTxPolicyState publishes the task-selection policy and effective
+// runtime status without writing the setting back.
+func (p *Program) SetAgentTxPolicyState(policy, status string, locked bool) {
+	p.state.Apply(AgentTxChanged{Policy: policy, Status: status, Locked: locked})
+}
+
+// SetAgentTxPolicyStateProvider projects policy plus runtime status whenever
+// settings opens, so an active transaction or binary availability is observed
+// at open time.
+func (p *Program) SetAgentTxPolicyStateProvider(provider func() (policy, status string, locked bool)) {
+	p.agentTxPolicyState = provider
+}
+
+// SetAgentTxPolicyChangedHandler installs the persistence and runtime-apply
+// seam behind the Agent-TX row policy cycle.
+func (p *Program) SetAgentTxPolicyChangedHandler(onChange func(policy string) (nextPolicy, status string, locked bool, err error)) {
+	p.onAgentTxPolicyChanged = onChange
+}
+
 // SetAgentTxState publishes the effective agent-tx status without writing the
-// setting back. It is used at startup and after the host applies a toggle.
+// setting back. It is kept for hosts that only project the binary boundary.
 func (p *Program) SetAgentTxState(status string, locked bool) {
-	p.state.Apply(AgentTxChanged{Status: status, Locked: locked})
+	p.state.Apply(AgentTxChanged{Policy: normalizeAgentTxPolicy(status), Status: status, Locked: locked})
 }
 
 // SetAgentTxStateProvider projects the current status whenever settings opens,
@@ -522,8 +614,8 @@ func (p *Program) SetAgentTxStateProvider(provider func() (status string, locked
 	p.agentTxState = provider
 }
 
-// SetAgentTxChangedHandler installs the persistence and runtime-apply seam
-// behind the Agent-TX row. It returns the effective status after the attempt.
+// SetAgentTxChangedHandler installs the legacy enabled/disabled persistence
+// seam behind the Agent-TX row.
 func (p *Program) SetAgentTxChangedHandler(onChange func(enabled bool) (status string, locked bool, err error)) {
 	p.onAgentTxChanged = onChange
 }

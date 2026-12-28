@@ -252,6 +252,8 @@ func runSessionWizard(cmd *cobra.Command, opts options, registry *ai.Registry, o
 		}
 	})
 	installAgentTxSettings(program, &opts, loop)
+	installAgentTxGuard(program, &opts, loop)
+	installAgentTxRunSelection(program, &opts, loop)
 	program.SetCleanupSettings(opts.settings.AutoPruneEnabled(), opts.settings.KeepRecentSessions())
 	program.SetCleanupChangedHandler(func(autoPrune bool, keepRecent int) {
 		opts.settings.SetCleanup(autoPrune, keepRecent)

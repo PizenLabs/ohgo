@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -341,32 +342,168 @@ func execStatus(result Result) string {
 	}
 }
 
+// StatusInfo is the decoded `tx status --json` document. ChangedFiles counts
+// the staged files still present in the transaction shadow, so an active
+// transaction with a non-zero count is uncommitted work that a new task
+// boundary must not silently forget.
+type StatusInfo struct {
+	TxID         string `json:"tx_id"`
+	Status       string `json:"status"`
+	Backend      string `json:"backend"`
+	ChangedFiles int    `json:"changed_files"`
+}
+
+// ReadStatus reports the full lifecycle status of one transaction id without
+// changing it.
+func ReadStatus(ctx context.Context, cfg Config, root, txID string) (StatusInfo, error) {
+	if err := validTxID(txID); err != nil {
+		return StatusInfo{}, err
+	}
+	binary, err := LookupBinary(cfg)
+	if err != nil {
+		return StatusInfo{}, err
+	}
+	return readStatusWithBinary(ctx, binary, root, txID)
+}
+
 // Status reports the lifecycle status of one transaction id (active,
 // committed, aborted, …) without changing it. Callers use it to reject a
 // cached active id that a human or another process already applied or
 // discarded.
 func Status(ctx context.Context, cfg Config, root, txID string) (string, error) {
-	if err := validTxID(txID); err != nil {
-		return "", err
-	}
-	binary, err := LookupBinary(cfg)
+	info, err := ReadStatus(ctx, cfg, root, txID)
 	if err != nil {
 		return "", err
 	}
+	return info.Status, nil
+}
+
+func readStatusWithBinary(ctx context.Context, binary, root, txID string) (StatusInfo, error) {
 	cmd := exec.CommandContext(ctx, binary, "status", txID, "--json")
 	cmd.Dir = root
 	sandbox.Configure(cmd)
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("agent-tx: status %s: %w", txID, err)
+		return StatusInfo{}, fmt.Errorf("agent-tx: status %s: %w", txID, err)
+	}
+	var doc StatusInfo
+	if err := json.Unmarshal(out, &doc); err != nil {
+		return StatusInfo{}, fmt.Errorf("agent-tx: decode status: %w", err)
+	}
+	doc.Status = strings.TrimSpace(doc.Status)
+	return doc, nil
+}
+
+// PendingTransaction is one active agent-tx transaction with staged changes.
+type PendingTransaction struct {
+	TxID         string
+	ChangedFiles int
+	ShadowRoot   string
+}
+
+// PendingActive discovers active transactions with staged changes
+// (`changed_files > 0`) under root/.agent-tx without mutating them.
+//
+// Only transaction directories that still carry a shadow workspace are
+// candidates; committed and aborted transactions leave their metadata behind
+// but remove the shadow. The documented `tx status --json` contract remains
+// the source of truth for lifecycle status and the staged file count.
+func PendingActive(ctx context.Context, cfg Config, root string) ([]PendingTransaction, error) {
+	txRoot := filepath.Join(root, ".agent-tx")
+	entries, err := os.ReadDir(txRoot)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("agent-tx: read transactions: %w", err)
+	}
+	binary, err := LookupBinary(cfg)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if err := validTxID(name); err != nil {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(txRoot, name, "shadow")); err != nil || !info.IsDir() {
+			continue
+		}
+		names = append(names, name)
+	}
+	// Transaction ids are time-ordered; newest first keeps the primary
+	// pending transaction deterministic when several shadows remain.
+	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	var pending []PendingTransaction
+	for _, name := range names {
+		info, err := readStatusWithBinary(ctx, binary, root, name)
+		if err != nil {
+			continue
+		}
+		if info.Status != "active" || info.ChangedFiles <= 0 {
+			continue
+		}
+		pending = append(pending, PendingTransaction{
+			TxID:         name,
+			ChangedFiles: info.ChangedFiles,
+			ShadowRoot:   ShadowRootFor(root, name),
+		})
+	}
+	return pending, nil
+}
+
+// Commit applies one transaction to the host through `tx commit --json`.
+// The status document must confirm `committed`; a conflict or wrapper exit
+// that did not apply is returned as an error rather than reported as success.
+func Commit(ctx context.Context, cfg Config, root, txID string) error {
+	return controlVerb(ctx, cfg, root, txID, "commit", "committed")
+}
+
+// Abort discards one transaction through `tx abort --json`. The status
+// document must confirm `aborted`.
+func Abort(ctx context.Context, cfg Config, root, txID string) error {
+	return controlVerb(ctx, cfg, root, txID, "abort", "aborted")
+}
+
+func controlVerb(ctx context.Context, cfg Config, root, txID, subcommand, wantStatus string) error {
+	if err := validTxID(txID); err != nil {
+		return err
+	}
+	binary, err := LookupBinary(cfg)
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, binary, subcommand, txID, "--json")
+	cmd.Dir = root
+	sandbox.Configure(cmd)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		detail := strings.TrimSpace(stderr.String())
+		if detail == "" {
+			detail = strings.TrimSpace(stdout.String())
+		}
+		if detail == "" {
+			detail = err.Error()
+		}
+		return fmt.Errorf("agent-tx: %s %s: %s", subcommand, txID, bound(detail, 500))
 	}
 	var doc struct {
 		Status string `json:"status"`
 	}
-	if err := json.Unmarshal(out, &doc); err != nil {
-		return "", fmt.Errorf("agent-tx: decode status: %w", err)
+	if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+		return fmt.Errorf("agent-tx: decode %s result: %w", subcommand, err)
 	}
-	return strings.TrimSpace(doc.Status), nil
+	status := strings.TrimSpace(doc.Status)
+	if status != wantStatus {
+		return fmt.Errorf("agent-tx: %s %s ended with status %q, want %q", subcommand, txID, status, wantStatus)
+	}
+	return nil
 }
 
 // resultStatus names the lifecycle outcome visible to the caller.

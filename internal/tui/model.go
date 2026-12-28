@@ -1019,11 +1019,20 @@ type State struct {
 	// toggle suppresses it. The rail still stays hidden unless an open task has
 	// at least one open todo.
 	TaskRailDisabled bool
-	// AgentTxStatus projects the optional execution boundary ("enabled",
-	// "disabled", "env override", or "fallback"). AgentTxLocked is true while
-	// an active transaction owns the workspace.
+	// AgentTxPolicy projects the stored task-selection policy ("disabled",
+	// "auto", or "enabled"). AgentTxStatus projects the effective runtime
+	// boundary ("enabled", "disabled", "auto", "env override", or "fallback").
+	// AgentTxLocked is true while an active transaction owns the workspace.
+	AgentTxPolicy string
 	AgentTxStatus string
 	AgentTxLocked bool
+	// AgentTxRun is the resolved per-run choice surfaced in the status/footer
+	// while a turn runs and after it settles. Empty means no per-run choice
+	// was advertised (disabled policy or an unsupported host).
+	AgentTxRun string
+	// AgentTxGuard is the pending uncommitted transaction warning shown before
+	// a new task boundary detaches the active transaction pointer.
+	AgentTxGuard *AgentTxGuardState
 	// AutoPruneEnabled and KeepRecentMax record the durable transcript
 	// cleanup preference. Pruning itself is owned by the host; these fields
 	// only make /settings render and edit the configured values.
@@ -1255,6 +1264,7 @@ func (s *State) Apply(event Event) {
 		s.ProviderWait = nil
 		s.footerEmitted = false
 		s.TurnStartedAt = e.At
+		s.AgentTxRun = ""
 		s.resetTelemetryStatus()
 		// A new execution phase clears the previous turn's ghost cache. The
 		// worker result is also sequence-checked, so a late reply cannot
@@ -2141,6 +2151,9 @@ func (s *State) Apply(event Event) {
 	case SettingsOpened:
 		s.SettingsModal = &SettingsState{
 			Autonomy:       normalizeAutonomyLabel(s.Status.Autonomy),
+			AgentTxPolicy:  s.AgentTxPolicy,
+			AgentTxStatus:  s.AgentTxStatus,
+			AgentTxLocked:  s.AgentTxLocked,
 			SuggestionMode: config.NormalizeSuggestionMode(s.SuggestionMode),
 			AutoPrune:      s.AutoPruneEnabled,
 			KeepRecent:     normalizeKeepRecent(s.KeepRecentMax),
@@ -2163,12 +2176,41 @@ func (s *State) Apply(event Event) {
 		s.TaskRailDisabled = !e.Enabled
 
 	case AgentTxChanged:
+		policy := normalizeAgentTxPolicy(e.Policy)
+		if strings.TrimSpace(e.Policy) == "" {
+			policy = normalizeAgentTxPolicy(e.Status)
+		}
+		s.AgentTxPolicy = policy
 		s.AgentTxStatus = e.Status
 		s.AgentTxLocked = e.Locked
 		if s.SettingsModal != nil {
+			s.SettingsModal.AgentTxPolicy = policy
 			s.SettingsModal.AgentTxStatus = e.Status
 			s.SettingsModal.AgentTxLocked = e.Locked
 		}
+
+	case AgentTxRunSelected:
+		s.AgentTxRun = strings.TrimSpace(e.Status)
+
+	case AgentTxGuardOpened:
+		s.AgentTxGuard = &AgentTxGuardState{
+			TxID:         e.TxID,
+			ChangedFiles: e.ChangedFiles,
+			Cursor:       len(agentTxGuardChoices) - 1,
+		}
+
+	case AgentTxGuardMoved:
+		if s.AgentTxGuard != nil {
+			s.AgentTxGuard.Move(e.Delta)
+		}
+
+	case AgentTxGuardNoticed:
+		if s.AgentTxGuard != nil {
+			s.AgentTxGuard.Notice = e.Text
+		}
+
+	case AgentTxGuardClosed:
+		s.AgentTxGuard = nil
 
 	case SuggestionModeChanged:
 		s.SuggestionMode = config.NormalizeSuggestionMode(e.Mode)
@@ -5001,14 +5043,49 @@ type TaskRailToggled struct{ Enabled bool }
 
 func (TaskRailToggled) eventKind() string { return "task_rail_toggled" }
 
-// AgentTxChanged publishes the effective optional execution boundary after the
-// host applies a settings toggle or resolves the runtime status.
+// AgentTxChanged publishes the agent-tx task-selection policy and effective
+// execution boundary after the host applies a settings toggle or resolves the
+// runtime status.
 type AgentTxChanged struct {
+	Policy string
 	Status string
 	Locked bool
 }
 
 func (AgentTxChanged) eventKind() string { return "agent_tx_changed" }
+
+// AgentTxRunSelected publishes the resolved per-run choice for the status and
+// footer projection. An empty Status clears the marker.
+type AgentTxRunSelected struct {
+	Status string
+}
+
+func (AgentTxRunSelected) eventKind() string { return "agent_tx_run_selected" }
+
+// AgentTxGuardOpened raises the non-destructive warning for a pending
+// uncommitted transaction before a new task detaches the active pointer.
+type AgentTxGuardOpened struct {
+	TxID         string
+	ChangedFiles int
+}
+
+func (AgentTxGuardOpened) eventKind() string { return "agent_tx_guard_opened" }
+
+// AgentTxGuardMoved shifts the highlighted guard choice.
+type AgentTxGuardMoved struct{ Delta int }
+
+func (AgentTxGuardMoved) eventKind() string { return "agent_tx_guard_moved" }
+
+// AgentTxGuardNoticed records a failed guard action while leaving the warning
+// open so the user can choose a different resolution.
+type AgentTxGuardNoticed struct{ Text string }
+
+func (AgentTxGuardNoticed) eventKind() string { return "agent_tx_guard_noticed" }
+
+// AgentTxGuardClosed dismisses the pending-transaction warning.
+type AgentTxGuardClosed struct{}
+
+func (AgentTxGuardClosed) eventKind() string { return "agent_tx_guard_closed" }
 
 // CleanupSettingsChanged applies the durable session-retention preference.
 // The host owns persistence and the actual pruning pass.

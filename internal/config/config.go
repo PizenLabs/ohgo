@@ -229,11 +229,42 @@ type Settings struct {
 	Security *SecuritySettings `json:"security,omitempty"`
 }
 
+// Agent-tx task-selection policies. Selection and Mode answer different
+// questions: Selection chooses which turns use the agent-tx boundary, while
+// Mode decides how a missing or broken tx binary behaves for a selected turn.
+const (
+	// AgentTxSelectionDisabled keeps every shell command on the native path.
+	AgentTxSelectionDisabled = "disabled"
+	// AgentTxSelectionAuto evaluates once at run start: read-only/explanation
+	// turns and narrow single-file edits stay native, while multi-file changes
+	// and script-driven batch mutations run in a shadow transaction.
+	AgentTxSelectionAuto = "auto"
+	// AgentTxSelectionEnabled routes every selected turn through agent-tx.
+	AgentTxSelectionEnabled = "enabled"
+)
+
+// NormalizeAgentTxSelection maps a stored task-selection policy to a known
+// value. Unknown and empty values degrade to disabled: agent-tx is opt-in and
+// a typo must never widen the execution boundary.
+func NormalizeAgentTxSelection(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case AgentTxSelectionAuto:
+		return AgentTxSelectionAuto
+	case AgentTxSelectionEnabled:
+		return AgentTxSelectionEnabled
+	default:
+		return AgentTxSelectionDisabled
+	}
+}
+
 // AgentTxSettings configures the opt-in agent-tx execution boundary.
 //
 // The shell tool invokes the configured binary as `tx run --json` and consumes
-// the returned receipt. Enabled defaults to false; Binary defaults to "tx" when
-// enabled. Policy and Backend are passed through verbatim when set.
+// the returned receipt. Selection is the task-selection policy (disabled,
+// auto, or enabled); the legacy Enabled boolean remains readable so an older
+// settings file still resolves to the same on/off boundary. Binary defaults to
+// "tx" when a policy may use the boundary. Policy and Backend are passed
+// through verbatim when set.
 //
 // Mode selects the missing-binary contract: "auto" (default) falls back
 // silently to the native shell when tx cannot be resolved, while "strict"
@@ -241,6 +272,11 @@ type Settings struct {
 // changes to the host with `tx commit`; it defaults to false, which leaves
 // workspace changes in an active transaction for an explicit human apply.
 type AgentTxSettings struct {
+	// Selection is the tri-state task-selection policy. When unset, the
+	// legacy Enabled boolean is consulted; no legacy value means disabled.
+	Selection string `json:"selection,omitempty"`
+	// Enabled is the pre-selection boolean, kept for backwards-compatible
+	// reads. New writes store Selection and clear this field.
 	Enabled   *bool  `json:"enabled,omitempty"`
 	Binary    string `json:"binary,omitempty"`
 	Policy    string `json:"policy,omitempty"`
@@ -249,9 +285,30 @@ type AgentTxSettings struct {
 	AutoApply bool   `json:"autoApply,omitempty"`
 }
 
-// IsEnabled reports whether agent-tx execution was explicitly enabled.
+// SelectionPolicy resolves the task-selection policy, accepting the legacy
+// enabled boolean when no explicit selection was stored.
+func (s *AgentTxSettings) SelectionPolicy() string {
+	if s == nil {
+		return AgentTxSelectionDisabled
+	}
+	if value := strings.ToLower(strings.TrimSpace(s.Selection)); value != "" {
+		return NormalizeAgentTxSelection(value)
+	}
+	if s.Enabled != nil && *s.Enabled {
+		return AgentTxSelectionEnabled
+	}
+	return AgentTxSelectionDisabled
+}
+
+// IsEnabled reports whether agent-tx execution was explicitly enabled. Auto
+// resolves per turn at run start, so it is not "enabled" here.
 func (s *AgentTxSettings) IsEnabled() bool {
-	return s != nil && s.Enabled != nil && *s.Enabled
+	return s.SelectionPolicy() == AgentTxSelectionEnabled
+}
+
+// IsAuto reports whether task selection is evaluated per run.
+func (s *AgentTxSettings) IsAuto() bool {
+	return s.SelectionPolicy() == AgentTxSelectionAuto
 }
 
 // IsStrict reports whether a missing or broken tx binary must fail closed.

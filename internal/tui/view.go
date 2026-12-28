@@ -352,6 +352,8 @@ func renderCanvasBody(sb *strings.Builder, state State, pal *Palette, layout Lay
 		renderPostUpdateArea(sb, state, pal, layout)
 	} else if state.Transition != nil {
 		renderTransitionArea(sb, state, pal, layout)
+	} else if state.AgentTxGuard != nil {
+		renderAgentTxGuardArea(sb, state, pal, layout)
 	} else if state.Gym != nil {
 		renderGymArea(sb, state, pal, layout)
 	} else if state.QuitConfirm != nil {
@@ -2048,7 +2050,7 @@ func one(show bool) int {
 // Idleness stays quiet, and an approval modal owns its dialog, so both
 // yield no line at all.
 func composerStateLine(state State, pal *Palette, layout Layout) string {
-	if state.Pending != nil || state.QuitConfirm != nil || state.Transition != nil || state.Gym != nil || state.UpdateRestart != nil || state.PostUpdate != nil {
+	if state.Pending != nil || state.QuitConfirm != nil || state.Transition != nil || state.AgentTxGuard != nil || state.Gym != nil || state.UpdateRestart != nil || state.PostUpdate != nil {
 		return ""
 	}
 	n := len(state.Queued)

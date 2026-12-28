@@ -273,21 +273,20 @@ func TestSettingsExposesAutonomyExperienceAndActivity(t *testing.T) {
 }
 
 // /settings exposes agent-tx as one optional execution-boundary row. The row
-// states the effective status, toggles through the host seam, refuses while an
-// active transaction owns the workspace, and never overrides an environment
-// variable.
-func TestSettingsAgentTxRowAndTransactionLock(t *testing.T) {
+// cycles disabled -> auto -> enabled -> disabled through the host seam,
+// refuses while an active transaction owns the workspace, and never overrides
+// an environment variable.
+func TestSettingsAgentTxRowCyclesPolicyAndTransactionLock(t *testing.T) {
 	p := NewProgram(nil, "test", 0)
 	p.state.Apply(TerminalResized{Width: 140, Height: 40})
-	status, locked := "disabled", false
-	p.SetAgentTxStateProvider(func() (string, bool) { return status, locked })
-	var toggles []bool
-	p.SetAgentTxChangedHandler(func(enabled bool) (string, bool, error) {
-		toggles = append(toggles, enabled)
-		if enabled {
-			return "enabled", false, nil
-		}
-		return "disabled", false, nil
+	policy, status, locked := "disabled", "disabled", false
+	p.SetAgentTxPolicyStateProvider(func() (string, string, bool) { return policy, status, locked })
+	var changes []string
+	p.SetAgentTxPolicyChangedHandler(func(next string) (string, string, bool, error) {
+		changes = append(changes, next)
+		policy = next
+		status = next
+		return policy, status, locked, nil
 	})
 	p.runCommand(Command{Name: "settings", Raw: "/settings"})
 	if p.state.SettingsModal == nil {
@@ -300,58 +299,63 @@ func TestSettingsAgentTxRowAndTransactionLock(t *testing.T) {
 		}
 	}
 
-	// Toggling the row asks the host to enable the optional boundary.
 	p.state.SettingsModal.Cursor = settingsRowAgentTx
 	keyPress(p, tea.KeyMsg{Type: tea.KeySpace})
-	if len(toggles) != 1 || !toggles[0] {
-		t.Fatalf("toggles = %v, want one enable request", toggles)
+	if len(changes) != 1 || changes[0] != "auto" {
+		t.Fatalf("policy changes = %v, want auto", changes)
 	}
-	if p.state.SettingsModal.AgentTxStatus != "enabled" {
-		t.Fatalf("status after enable = %q, want enabled", p.state.SettingsModal.AgentTxStatus)
+	if out := ansi.Strip(Render(p.state)); !strings.Contains(out, "[auto]") || !strings.Contains(out, "multi-file") {
+		t.Fatalf("row did not show the auto policy and note:\n%s", out)
+	}
+	keyPress(p, tea.KeyMsg{Type: tea.KeySpace})
+	if len(changes) != 2 || changes[1] != "enabled" {
+		t.Fatalf("policy changes = %v, want enabled after auto", changes)
 	}
 	if out := ansi.Strip(Render(p.state)); !strings.Contains(out, "[enabled]") {
-		t.Fatalf("row did not show the enabled status:\n%s", out)
+		t.Fatalf("row did not show the enabled policy:\n%s", out)
+	}
+	keyPress(p, tea.KeyMsg{Type: tea.KeySpace})
+	if len(changes) != 3 || changes[2] != "disabled" {
+		t.Fatalf("policy changes = %v, want disabled after enabled", changes)
+	}
+	if out := ansi.Strip(Render(p.state)); !strings.Contains(out, "[disabled]") {
+		t.Fatalf("row did not show the disabled policy:\n%s", out)
 	}
 
-	// A fallback status is reported with its cause and still toggles off.
-	status, locked = "fallback", false
+	// Fallback keeps the stored policy visible and explains the native shell.
+	policy, status, locked = "enabled", "fallback", false
 	p.state.Apply(SettingsOpened{})
 	p.refreshSettingsSnapshot()
 	out = ansi.Strip(Render(p.state))
-	for _, want := range []string{"[fallback]", "native shell"} {
+	for _, want := range []string{"[enabled]", "native shell"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("fallback render missing %q:\n%s", want, out)
 		}
 	}
-	p.state.SettingsModal.Cursor = settingsRowAgentTx
-	keyPress(p, tea.KeyMsg{Type: tea.KeySpace})
-	if len(toggles) != 2 || toggles[1] {
-		t.Fatalf("fallback toggle = %v, want a disable request", toggles)
-	}
 
 	// An active transaction disables the toggle and leaves the handler alone.
-	status, locked = "enabled", true
+	policy, status, locked = "enabled", "enabled", true
 	p.state.Apply(SettingsOpened{})
 	p.refreshSettingsSnapshot()
 	p.state.SettingsModal.Cursor = settingsRowAgentTx
 	keyPress(p, tea.KeyMsg{Type: tea.KeySpace})
-	if len(toggles) != 2 {
-		t.Fatalf("locked toggle called the handler: %v", toggles)
+	if len(changes) != 3 {
+		t.Fatalf("locked toggle called the handler: %v", changes)
 	}
 	if p.state.SettingsModal.Notice == "" || !strings.Contains(p.state.SettingsModal.Notice, "active transaction") {
 		t.Fatalf("locked notice = %q, want active transaction refusal", p.state.SettingsModal.Notice)
 	}
 
-	// An environment override is displayed and cannot be toggled from settings.
-	status, locked = "env override", false
+	// An environment override keeps the policy visible and refuses toggling.
+	policy, status, locked = "auto", "env override", false
 	p.state.Apply(SettingsOpened{})
 	p.refreshSettingsSnapshot()
 	p.state.SettingsModal.Cursor = settingsRowAgentTx
 	keyPress(p, tea.KeyMsg{Type: tea.KeySpace})
-	if len(toggles) != 2 {
-		t.Fatalf("env override called the handler: %v", toggles)
+	if len(changes) != 3 {
+		t.Fatalf("env override called the handler: %v", changes)
 	}
-	if out := ansi.Strip(Render(p.state)); !strings.Contains(out, "[env override]") {
-		t.Fatalf("row did not show env override:\n%s", out)
+	if out := ansi.Strip(Render(p.state)); !strings.Contains(out, "[auto]") {
+		t.Fatalf("row did not keep the stored policy under env override:\n%s", out)
 	}
 }

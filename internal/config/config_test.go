@@ -98,6 +98,42 @@ func TestAgentTxSettingsDefaultOffAndRoundTrips(t *testing.T) {
 	}
 }
 
+func TestAgentTxSelectionPolicyRoundTripsAndKeepsLegacyEnabled(t *testing.T) {
+	if got := (Settings{}).AgentTx.SelectionPolicy(); got != AgentTxSelectionDisabled {
+		t.Fatalf("omitted selection policy = %q, want disabled", got)
+	}
+	on := true
+	legacy := &AgentTxSettings{Enabled: &on}
+	if got := legacy.SelectionPolicy(); got != AgentTxSelectionEnabled || !legacy.IsEnabled() {
+		t.Fatalf("legacy enabled policy = %q enabled=%v, want enabled", got, legacy.IsEnabled())
+	}
+	auto := &AgentTxSettings{Selection: AgentTxSelectionAuto, Enabled: &on}
+	if got := auto.SelectionPolicy(); got != AgentTxSelectionAuto || auto.IsEnabled() || !auto.IsAuto() {
+		t.Fatalf("explicit auto policy = %q enabled=%v auto=%v, want auto", got, auto.IsEnabled(), auto.IsAuto())
+	}
+	if got := NormalizeAgentTxSelection("bogus"); got != AgentTxSelectionDisabled {
+		t.Fatalf("unknown selection = %q, want disabled", got)
+	}
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	want := Default()
+	want.AgentTx = &AgentTxSettings{
+		Selection: AgentTxSelectionAuto, Binary: "tx", Mode: "strict",
+	}
+	if err := Save(want); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.AgentTx == nil || got.AgentTx.SelectionPolicy() != AgentTxSelectionAuto ||
+		got.AgentTx.Binary != "tx" || !got.AgentTx.IsStrict() {
+		t.Fatalf("agentTx selection round-trip = %+v", got.AgentTx)
+	}
+}
+
 func TestSandboxIsolationDefaultsOffAndRoundTrips(t *testing.T) {
 	if Default().SandboxIsolation {
 		t.Fatal("Default() must keep BUILD sandbox isolation off")

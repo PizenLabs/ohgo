@@ -71,6 +71,7 @@ const (
 	statusKindTurn      statusKind = "turn"
 	statusKindWorkspace statusKind = "workspace"
 	statusKindAutonomy  statusKind = "autonomy"
+	statusKindAgentTx   statusKind = "agent_tx"
 	statusKindBrowser   statusKind = "browser"
 	statusKindAction    statusKind = "action"
 	statusKindNotice    statusKind = "notice"
@@ -147,7 +148,7 @@ func projectStatusBar(state State) statusBarProjection {
 // in a different order and still render them in this order.
 func projectStatusBarFor(state State, surface statusSurface) statusBarProjection {
 	switch {
-	case state.Pending != nil || state.QuitConfirm != nil || state.Transition != nil || state.Gym != nil ||
+	case state.Pending != nil || state.QuitConfirm != nil || state.Transition != nil || state.AgentTxGuard != nil || state.Gym != nil ||
 		state.UpdateRestart != nil || state.PostUpdate != nil:
 		// The open dialog prints its own keys; advertising composer chords
 		// here would contradict it.
@@ -214,6 +215,9 @@ func projectStatusBarFor(state State, surface statusSurface) statusBarProjection
 	// visible without a command; absence of the badge therefore means manual.
 	if strings.EqualFold(strings.TrimSpace(state.Status.Autonomy), "adaptive") {
 		add(newStatusItem(statusKindAutonomy, "adaptive", statusPriorityWorkspace, statusToneNeutral))
+	}
+	if runChoice := sanitizeInline(strings.TrimSpace(state.AgentTxRun)); runChoice != "" {
+		add(newStatusItem(statusKindAgentTx, runChoice, statusPriorityWorkspace, statusToneNeutral))
 	}
 	if item := browserStatusItem(state); item.visible {
 		add(item)

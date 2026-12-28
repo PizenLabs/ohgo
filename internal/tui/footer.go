@@ -56,6 +56,10 @@ type TurnFooter struct {
 	Progress string
 	// Next names the one or two recovery actions available to the user.
 	Next string
+	// AgentTx names the resolved per-run agent-tx boundary choice (for
+	// example "agent-tx: off (single-file edit)") when the auto policy
+	// evaluated this run. Empty leaves the footer unchanged.
+	AgentTx string
 }
 
 // turnFacts is the bounded, observed evidence a verified footer may state.
@@ -541,6 +545,13 @@ func footerText(footer *TurnFooter) string {
 			label = "verified"
 		}
 		detail := strings.TrimSpace(sanitizeInline(footer.Detail))
+		if agentTx := strings.TrimSpace(sanitizeInline(footer.AgentTx)); agentTx != "" {
+			if detail == "" {
+				detail = agentTx
+			} else {
+				detail += " · " + agentTx
+			}
+		}
 		if detail == "" {
 			return footerVerifiedGlyph + " " + label
 		}
@@ -585,6 +596,12 @@ func footerRows(footer *TurnFooter, width int) []footerRow {
 	// path: the user can always ask /task for the full snapshot.
 	if len(rows)+len(progress)+len(actionRows) <= maxReviewRows {
 		rows = append(rows, progress...)
+	}
+	if agentTx := strings.TrimSpace(sanitizeInline(footer.AgentTx)); agentTx != "" {
+		txRows := hangingRows("  ", agentTx, width, 2, footerRoleEvidence)
+		if len(rows)+len(txRows)+len(actionRows) <= maxReviewRows {
+			rows = append(rows, txRows...)
+		}
 	}
 	rows = append(rows, actionRows...)
 	if len(rows) > maxReviewRows {

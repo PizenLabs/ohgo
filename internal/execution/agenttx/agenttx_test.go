@@ -1,6 +1,12 @@
 package agenttx
 
-import "testing"
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func TestRebaseWorkspaceCommand(t *testing.T) {
 	root := "/workspace/project"
@@ -52,6 +58,55 @@ func TestSessionLifecycle(t *testing.T) {
 	s.Clear()
 	if _, ok := s.Active(); ok {
 		t.Fatal("cleared session still reports active")
+	}
+}
+
+func TestPendingActiveAndControlVerbsUseStatusContract(t *testing.T) {
+	root := t.TempDir()
+	binary := filepath.Join(t.TempDir(), "tx")
+	script := `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "tx test"; exit 0; fi
+case "$1" in
+  status)
+    case "$2" in
+      tx-active) echo '{"tx_id":"tx-active","status":"active","changed_files":2}' ;;
+      tx-empty) echo '{"tx_id":"tx-empty","status":"active","changed_files":0}' ;;
+      tx-aborted) echo '{"tx_id":"tx-aborted","status":"aborted","changed_files":3}' ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  commit) echo '{"status":"committed"}' ;;
+  abort) echo '{"status":"aborted"}' ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"tx-active", "tx-empty", "tx-aborted"} {
+		if err := os.MkdirAll(filepath.Join(root, ".agent-tx", id, "shadow"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := Config{Enabled: true, Binary: binary}
+	pending, err := PendingActive(context.Background(), cfg, root)
+	if err != nil {
+		t.Fatalf("PendingActive: %v", err)
+	}
+	if len(pending) != 1 || pending[0].TxID != "tx-active" || pending[0].ChangedFiles != 2 {
+		t.Fatalf("pending = %+v, want only tx-active with 2 files", pending)
+	}
+	if got, err := Status(context.Background(), cfg, root, "tx-active"); err != nil || got != "active" {
+		t.Fatalf("Status = %q err=%v", got, err)
+	}
+	if err := Commit(context.Background(), cfg, root, "tx-active"); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if err := Abort(context.Background(), cfg, root, "tx-active"); err != nil {
+		t.Fatalf("Abort: %v", err)
+	}
+	if err := Commit(context.Background(), cfg, root, "bad/id"); err == nil || !strings.Contains(err.Error(), "invalid") {
+		t.Fatalf("invalid tx id commit err = %v, want validation error", err)
 	}
 }
 
