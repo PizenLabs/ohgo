@@ -156,7 +156,7 @@ func TestUsageProviderGroupingAndMissingCompaction(t *testing.T) {
 	if active < 0 || configured < 0 || missing < 0 {
 		t.Fatalf("provider states missing from the roster:\n%s", wide)
 	}
-	if !(active < configured && configured < missing) {
+	if active >= configured || configured >= missing {
 		t.Fatalf("provider grouping order = active %d, configured %d, missing %d:\n%s", active, configured, missing, wide)
 	}
 	compact := false

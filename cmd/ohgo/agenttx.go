@@ -142,26 +142,6 @@ func agentTxPolicyToggleHandler(opts *options, loop *agent.Loop) func(policy str
 	}
 }
 
-// agentTxToggleHandler is the legacy binary toggle kept for callers that
-// express only enabled/disabled. New /settings wiring uses
-// agentTxPolicyToggleHandler.
-func agentTxToggleHandler(opts *options, loop *agent.Loop) func(enabled bool) (string, bool, error) {
-	return func(enabled bool) (string, bool, error) {
-		if agentTxTransactionActive(loop.Tools()) {
-			return agentTxRuntimeStatus(opts.root, opts.settings), true, fmt.Errorf("active transaction in progress")
-		}
-		if _, set := envFlag("OHGO_AGENT_TX"); set {
-			return agentTxStatusEnvOverride, false, fmt.Errorf("OHGO_AGENT_TX overrides agentTx.enabled")
-		}
-		setAgentTxEnabled(&opts.settings, enabled)
-		if err := config.Save(opts.settings); err != nil {
-			return agentTxRuntimeStatus(opts.root, opts.settings), false, err
-		}
-		applyAgentTxRuntime(loop.Tools(), opts.root, opts.settings)
-		return agentTxRuntimeStatus(opts.root, opts.settings), agentTxTransactionActive(loop.Tools()), nil
-	}
-}
-
 // agentTxSettingsView projects the durable policy plus the effective runtime
 // status for /settings.
 func agentTxSettingsView(root string, settings config.Settings, toolSet []agent.Tool) (policy, status string, locked bool) {

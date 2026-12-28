@@ -603,14 +603,12 @@ func (p *Program) toggleAgentTx() {
 	if strings.TrimSpace(view.AgentTxPolicy) == "" {
 		policy = normalizeAgentTxPolicy(view.AgentTxStatus)
 	}
-	nextPolicy := agentTxPolicyAuto
+	nextPolicy := agentTxPolicyDisabled
 	switch policy {
 	case agentTxPolicyDisabled:
 		nextPolicy = agentTxPolicyAuto
 	case agentTxPolicyAuto:
 		nextPolicy = agentTxPolicyEnabled
-	default:
-		nextPolicy = agentTxPolicyDisabled
 	}
 	if p.onAgentTxPolicyChanged != nil {
 		next, status, locked, err := p.onAgentTxPolicyChanged(nextPolicy)

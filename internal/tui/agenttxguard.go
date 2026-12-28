@@ -216,7 +216,7 @@ func (p *Program) openAgentTxGuard() bool {
 	if !ok || strings.TrimSpace(info.TxID) == "" {
 		return false
 	}
-	p.state.Apply(AgentTxGuardOpened{TxID: info.TxID, ChangedFiles: info.ChangedFiles})
+	p.state.Apply(AgentTxGuardOpened(info))
 	return true
 }
 
