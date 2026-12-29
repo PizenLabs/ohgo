@@ -470,12 +470,8 @@ func stripRequestPrefix(s string) string {
 }
 
 // isRequestVerb reports whether token is a verb the classifier recognises as
-// carrying a request. "make" is included because mutationPhrases recognises
-// "make it work" even though it is not a mutation head.
+// carrying a request.
 func isRequestVerb(token string) bool {
-	if token == "make" {
-		return true
-	}
 	return headMatches(mutationHeads, token) ||
 		headMatches(executeHeads, token) ||
 		headMatches(investigateHeads, token) ||
