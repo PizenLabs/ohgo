@@ -387,6 +387,12 @@ func lineCountClaimIssue(sentence string, turns []Turn) *claimIssue {
 		if lineCountIsReadWindow(sentence, match[0]) {
 			continue
 		}
+		// "off by 27 lines" is a delta between two observed coordinates, not a
+		// file's total line count. Auditing it as an unmeasured file total
+		// punishes arithmetic on measured line numbers.
+		if lineCountIsDelta(sentence, match[0], match[1]) {
+			continue
+		}
 		path := nearestClaimPath(sentence, match[0], match[1])
 		if path == "" {
 			if commandLineCountObserved(turns, claimed) {
@@ -1391,8 +1397,8 @@ func claimIsRetraction(sentence string) bool {
 func claimIsDocumentationAttributed(sentence string) bool {
 	lower := strings.ToLower(sentence)
 	for _, marker := range []string{
-		"readme", "documentation", "docs", "according to", "described in",
-		"stated in", "reported in", "project says", "project states",
+		"readme", "documentation", "docs",
+		"project says", "project states",
 		"project claims", "project describes", "repository says",
 		"repository states", "repository claims", "repository describes",
 		"documents that", "documents the", "documented that", "documented as",
@@ -1408,6 +1414,23 @@ func claimIsDocumentationAttributed(sentence string) bool {
 	} {
 		if strings.Contains(lower, marker) {
 			return true
+		}
+	}
+	// "According to X" / "described in X" is documentation attribution only
+	// when X is a documentation, manifest, or configuration source. A test
+	// fixture or implementation file does not become documentation because the
+	// sentence says "according to": treating it that way let a model bypass
+	// every claim audit by attributing a production fact to a test file.
+	for _, marker := range []string{"according to", "described in", "stated in", "reported in"} {
+		if !strings.Contains(lower, marker) {
+			continue
+		}
+		for _, match := range claimPathMatches(sentence) {
+			path := strings.Trim(sentence[match[0]:match[1]], "`'\" ")
+			switch ClassifyPath(path) {
+			case PathDocumentation, PathManifest, PathConfiguration:
+				return true
+			}
 		}
 	}
 	return false
@@ -1706,6 +1729,35 @@ func lineCountIsReadWindow(sentence string, start int) bool {
 	prefix = strings.TrimRight(prefix, "~≈ `")
 	for _, marker := range []string{"first", "opening", "initial", "top"} {
 		if strings.HasSuffix(prefix, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// lineCountIsDelta reports whether a numeric line span describes the offset
+// between two observed coordinates ("off by 27 lines", "27 lines behind")
+// rather than the total length of a file.
+func lineCountIsDelta(sentence string, start, end int) bool {
+	prefix := strings.ToLower(strings.TrimSpace(sentence[:start]))
+	if len(prefix) > 60 {
+		prefix = prefix[len(prefix)-60:]
+	}
+	prefix = strings.TrimRight(prefix, "~≈ `")
+	for _, marker := range []string{
+		"off by", "behind by", "ahead by", "shifted by", "moved by",
+		"offset by", "differs by", "difference of", "delta of", "gap of",
+	} {
+		if strings.HasSuffix(prefix, marker) {
+			return true
+		}
+	}
+	if end >= len(sentence) {
+		return false
+	}
+	suffix := strings.ToLower(strings.TrimSpace(sentence[end:]))
+	for _, marker := range []string{"off", "behind", "ahead", "away", "apart"} {
+		if strings.HasPrefix(suffix, marker) {
 			return true
 		}
 	}

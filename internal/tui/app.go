@@ -5710,13 +5710,37 @@ func (p *Program) startTurnWithChoice(text string, choice workspace.Workspace) t
 }
 
 func (p *Program) startTurnWithPolicy(text string, choice workspace.Workspace, newTask bool) tea.Cmd {
-	if p.openAgentTxGuard() {
-		p.pendingTxContinuation = func() tea.Cmd {
-			return p.startTurnWithPolicyNow(text, choice, newTask)
+	// A pending transaction can be detached by a new run, so a turn that may
+	// mutate or execute must resolve it first. A read-only explanation cannot
+	// touch the shadow workspace; blocking it with a modal is disruptive and
+	// adds nothing. The compact pending/foreign badge still refreshes so the
+	// state remains visible without interrupting the run.
+	if p.agentTxTurnNeedsGuard(text) {
+		if p.openAgentTxGuard() {
+			p.pendingTxContinuation = func() tea.Cmd {
+				return p.startTurnWithPolicyNow(text, choice, newTask)
+			}
+			return nil
 		}
-		return nil
+	} else {
+		p.refreshAgentTxPending()
 	}
 	return p.startTurnWithPolicyNow(text, choice, newTask)
+}
+
+// agentTxTurnNeedsGuard reports whether a submitted prompt can mutate or
+// execute against the host workspace. Read-only explanation/inspection turns
+// do not need to resolve a pending transaction shadow. An explicit
+// continuation of an open task keeps the guard because the persisted contract,
+// not the short prompt wording, may carry mutation authority.
+func (p *Program) agentTxTurnNeedsGuard(text string) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	if workspace.AnalyzeRequest(text).Capability == workspace.CapabilityRead {
+		return p.continuesOpenTask(text)
+	}
+	return true
 }
 
 // startTurnWithPolicyNow is the unguarded turn start used after the pending
@@ -7246,9 +7270,13 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	}
 	// Recency steering for relationship questions: the same guidance is in
 	// the system prompt, but a weak model following a long transcript needs it
-	// at the tail where the next request actually attends.
-	if hint := prompt.InvestigationHint(text); hint != "" {
-		blocks = append(blocks, hint)
+	// at the tail where the next request actually attends. The shape owns
+	// whether this is a relationship turn; a conversational request must never
+	// receive a leading structural hint beside the no-tools chat prompt.
+	if !conversationalTurn && shape.NeedsRelationshipNavigation {
+		if hint := prompt.InvestigationHint(text); hint != "" {
+			blocks = append(blocks, hint)
+		}
 	}
 	p.loop.SetRuntimeContext(blocks)
 
@@ -7762,8 +7790,16 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 		// what the run observed instead of showing only a hard-stop footer.
 		if conclusion == nil && strings.TrimSpace(committedAnswer) == "" &&
 			strings.TrimSpace(rejectedReason) == "" {
-			synthesized := runtimeFinalizationConclusion(reason, turns, proof, taskID, activeAuthority)
+			closure := agent.SurfaceClosure{}
+			if p.loop != nil {
+				closure = p.loop.LastSurfaceClosure()
+			}
+			synthesized := runtimeFinalizationConclusionWithClosure(
+				reason, turns, proof, taskID, activeAuthority, closure)
 			conclusion = &synthesized
+		}
+		if conclusion != nil && conclusion.Reason == agent.ConclusionToolSurfaceClosed {
+			p.trace(surfaceClosureTraceEvent(taskID, turnSessID, *conclusion, reason))
 		}
 		p.publishReviewBoundary(seq, reason, reviewIssues, conclusion, proof)
 		// A run that could not establish its verification and produced no
@@ -7990,6 +8026,18 @@ func readOnlyAuthority(authority string) bool {
 	return false
 }
 
+// surfaceClosureTraceEvent renders the diagnostic log line for a review
+// conclusion whose reason is tool_surface_closed. It carries the durable task
+// identity, the structural snapshot generation, the deciding gate, its
+// closure reason, and the blocked reason so a gate lock can be distinguished
+// from a model that never answered.
+func surfaceClosureTraceEvent(taskID string, sessionID int64, conclusion agent.RunConclusion, blocked string) string {
+	return fmt.Sprintf(
+		"surface.closed task_id=%s session_id=%d generation=%d cause=%s closure_reason=%q blocked=%q",
+		taskID, sessionID, conclusion.Generation, conclusion.SurfaceClosedBy,
+		conclusion.SurfaceClosureReason, blocked)
+}
+
 // runtimeFinalizationConclusion builds the fallback outcome for a run that
 // reached a review boundary without a publishable final answer.
 //
@@ -8002,6 +8050,14 @@ func readOnlyAuthority(authority string) bool {
 // authority offers: telling a read-only ASK or FUZZ run to "take the offered
 // edit action" names an action the surface never had.
 func runtimeFinalizationConclusion(reason string, turns []agent.Turn, proof agent.Proof, taskID, authority string) agent.RunConclusion {
+	return runtimeFinalizationConclusionWithClosure(reason, turns, proof, taskID, authority, agent.SurfaceClosure{})
+}
+
+// runtimeFinalizationConclusionWithClosure is runtimeFinalizationConclusion
+// with the loop's recorded surface-closure diagnostic. The diagnostic records
+// which gate or invariant withdrew the tools and its reason, so a closed
+// surface can be distinguished from a model that simply did not answer.
+func runtimeFinalizationConclusionWithClosure(reason string, turns []agent.Turn, proof agent.Proof, taskID, authority string, closure agent.SurfaceClosure) agent.RunConclusion {
 	lower := strings.ToLower(strings.TrimSpace(reason))
 	state := agent.ConclusionToolSurfaceClosed
 	next := "Resolve the named blocker, or refine the request; /new starts fresh."
@@ -8033,6 +8089,9 @@ func runtimeFinalizationConclusion(reason string, turns []agent.Turn, proof agen
 		next = "Run the required check after the change; if the endpoint is already serving, call verify without a service block."
 	case strings.Contains(lower, "capability") || strings.Contains(lower, "authority"):
 		state = agent.ConclusionCapabilityUnavailable
+	case strings.Contains(lower, "rejected every proposed invocation"):
+		state = agent.ConclusionInvocationRejected
+		next = "Correct the rejected invocation arguments or choose an offered tool, then resume the task."
 	}
 	if taskID != "" {
 		next += " Resume the task with /task resume " + shortTaskID(taskID) + " after resolving it."
@@ -8054,11 +8113,62 @@ func runtimeFinalizationConclusion(reason string, turns []agent.Turn, proof agen
 	if blocked == "" {
 		blocked = "the runtime reached an evidence boundary with no publishable final answer"
 	}
-	return agent.RunConclusion{
+	conclusion := agent.RunConclusion{
 		Status:  agent.ConclusionUnresolved,
 		Reason:  state,
 		Summary: "Completed: " + completed + "\nBlocked: " + blocked + "\nNext: " + next,
 	}
+	if closure.By != "" {
+		conclusion.SurfaceClosedBy = closure.By
+		conclusion.SurfaceClosureReason = strings.TrimSpace(closure.Reason)
+		conclusion.Generation = observedGeneration(turns)
+	}
+	return conclusion
+}
+
+// observedGeneration returns the newest structural snapshot generation
+// present in the turn results, or zero when no structural result carried one.
+func observedGeneration(turns []agent.Turn) uint64 {
+	var generation uint64
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			details, ok := outcome.Result.Details.(map[string]any)
+			if !ok {
+				continue
+			}
+			raw, ok := details["generation"]
+			if !ok {
+				continue
+			}
+			var value uint64
+			switch typed := raw.(type) {
+			case uint64:
+				value = typed
+			case uint32:
+				value = uint64(typed)
+			case int:
+				if typed > 0 {
+					value = uint64(typed)
+				}
+			case int64:
+				if typed > 0 {
+					value = uint64(typed)
+				}
+			case float64:
+				if typed > 0 {
+					value = uint64(typed)
+				}
+			case string:
+				if parsed, err := strconv.ParseUint(strings.TrimSpace(typed), 10, 64); err == nil {
+					value = parsed
+				}
+			}
+			if value > generation {
+				generation = value
+			}
+		}
+	}
+	return generation
 }
 
 // publishReviewBoundary records the one review transition and reports whether

@@ -127,3 +127,16 @@ func TestTwoLineCountClaimsKeepTheirOwnPaths(t *testing.T) {
 		t.Fatalf("explicit per-file counts were misattributed: %+v", issue)
 	}
 }
+
+// The stale-index answer said the indexed line was "off by 27 lines" from the
+// live line. That is a delta between two observed coordinates, not a file
+// total; the line-count audit must not demand a whole-file measurement.
+func TestLineOffsetDeltaIsNotAFileLineCount(t *testing.T) {
+	sentence := "The indexed line 473 is off by 27 lines from the current line 500."
+	if issue := lineCountClaimIssue(sentence, nil); issue != nil {
+		t.Fatalf("line offset delta was audited as a file total: %+v", issue)
+	}
+	if issue := lineCountClaimIssue("README.md is about 27 lines.", nil); issue == nil {
+		t.Fatal("a genuine unmeasured file line count was accepted")
+	}
+}

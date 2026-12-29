@@ -41,13 +41,29 @@ func TestAgentTxGuardBeforeNewTurnAndSession(t *testing.T) {
 		Reset: func() { resets++ },
 	})
 
+	// A read-only explanation run does not mutate the host workspace and must
+	// not be interrupted by a blocking pending-transaction card. The concise
+	// pending badge still refreshes so the foreign/owned state remains visible.
 	cmd := p.startTurnWithPolicy("Explain this project", "", false)
+	if cmd == nil {
+		t.Fatal("read-only turn was blocked by a pending staged transaction")
+	}
+	if p.state.AgentTxGuard != nil {
+		t.Fatalf("read-only turn opened the blocking guard: %+v", p.state.AgentTxGuard)
+	}
+	drainProgram(p)
+	if pending := p.state.AgentTxPending; pending == nil || pending.TxID != "tx-9" {
+		t.Fatalf("pending tx badge was not refreshed: %+v", pending)
+	}
+
+	// A write-capable turn still resolves the pending transaction first.
+	cmd = p.startTurnWithPolicy("Fix the typo in README.md", "", false)
 	if cmd != nil {
-		t.Fatal("turn started despite a pending staged transaction")
+		t.Fatal("write-capable turn started despite a pending staged transaction")
 	}
 	guard := p.state.AgentTxGuard
 	if guard == nil {
-		t.Fatal("pending transaction did not open the guard")
+		t.Fatal("pending transaction did not open the guard for a mutation turn")
 	}
 	if guard.TxID != "tx-9" || guard.ChangedFiles != 2 || guard.SelectedAction() != AgentTxGuardDetach {
 		t.Fatalf("guard = %+v action=%q, want tx-9/2 staged files with detach default", guard, guard.SelectedAction())

@@ -48,7 +48,6 @@ func suggestionRunner(settings *config.Settings, registry *ai.Registry, workspac
 			Stream:    registry.StreamFn(),
 			Model:     model,
 			Workspace: func() string { return workspaceState },
-			Timeout:   suggest.DefaultTimeout,
 		}
 		return engine.Propose(ctx, input)
 	}

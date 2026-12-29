@@ -79,6 +79,11 @@ const (
 	// ConclusionToolSurfaceClosed means the run reached a tool-less boundary
 	// without producing publishable prose.
 	ConclusionToolSurfaceClosed = "tool_surface_closed"
+	// ConclusionInvocationRejected means the runtime rejected every proposed
+	// invocation while a capability was still offered and the model did not
+	// submit a valid correction. It is distinct from a closed surface: the
+	// model's calls failed request validation, not a gate that withdrew tools.
+	ConclusionInvocationRejected = "invocation_rejected"
 )
 
 // RunConclusion is the terminal semantic outcome of a run that did not prove
@@ -95,6 +100,17 @@ type RunConclusion struct {
 	Reason string `json:"reason,omitempty"`
 	// Summary explains the outcome in bounded, observed terms.
 	Summary string `json:"summary,omitempty"`
+	// SurfaceClosedBy records the invariant or gate that withdrew every tool
+	// on the final request when Reason is tool_surface_closed. It is empty
+	// when the surface stayed open or the closure cause was not recorded.
+	SurfaceClosedBy string `json:"surfaceClosedBy,omitempty"`
+	// SurfaceClosureReason is the deciding gate's bounded explanation for
+	// SurfaceClosedBy.
+	SurfaceClosureReason string `json:"surfaceClosureReason,omitempty"`
+	// Generation is the last structural snapshot generation the run observed,
+	// or zero when no structural result carried one. It lets a stale
+	// structural view be distinguished from the current one after the fact.
+	Generation uint64 `json:"generation,omitempty"`
 	// At is when the durable task recorded the conclusion. A live projection
 	// leaves it zero; the task boundary stamps it.
 	At time.Time `json:"at,omitempty"`

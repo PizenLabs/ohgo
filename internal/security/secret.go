@@ -246,6 +246,24 @@ func ContainsSecretMarker(data []byte) bool {
 	return secretMarkerPattern.Match(data)
 }
 
+// SecretRedactedText is the human/model-readable replacement used when a
+// redaction marker must not appear in assistant-authored reasoning or answers.
+const SecretRedactedText = "[redacted]"
+
+// StripSecretMarkers replaces boundary markers with a neutral placeholder.
+//
+// Tool results may carry deterministic markers so surrounding reasoning can
+// correlate redacted spans. Assistant reasoning/answer text must never repeat
+// those markers: a model echoing a tool output would otherwise inject the
+// runtime placeholder back into its own published text and next-request
+// history.
+func StripSecretMarkers(text string) string {
+	if !strings.Contains(text, "$$SECRET") {
+		return text
+	}
+	return secretMarkerPattern.ReplaceAllString(text, SecretRedactedText)
+}
+
 // ScanSecrets is the single Secret Boundary entry point.
 //
 // Detection is deterministic and content-local. The function is total for

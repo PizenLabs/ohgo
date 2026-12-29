@@ -566,6 +566,14 @@ func (l *Loop) answerPlanGate(in answerPlanGateInput) answerPlanGateDecision {
 	// run replanning, and each accepted copy used to consume the window meant
 	// to bound refusals.
 	if in.PlanPassed {
+		// A correction that reopened evidence tools is not a new answer
+		// attempt: the review named a missing observation and the reopened
+		// surface exists to obtain it. Closing the accepted plan over that
+		// surface left the model with a directive to repair evidence but no
+		// tool that could observe it, producing reasoning-only empty answers.
+		if in.Correcting && !in.Closed && len(in.Active) > 0 {
+			return out
+		}
 		// The accepted plan is the preflight's terminal success: the only
 		// remaining action is prose. Close the whole surface, not just the
 		// plan tool, so an evidence call after acceptance cannot reopen

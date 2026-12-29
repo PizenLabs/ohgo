@@ -285,18 +285,22 @@ type StepResult struct {
 // Result is one bounded investigation result. It contains no raw graph, raw
 // protocol payload, or full index.
 type Result struct {
-	Status           Status
-	Intent           planner.Intent
-	Question         string
-	Focus            string
-	Steps            []StepResult
-	Skips            []planner.Skip
-	Facts            []Fact
-	Claims           []evidence.Claim
-	Contradictions   []evidence.Contradiction
-	Records          int
-	Confidence       float64
-	Coverage         float64
+	Status         Status
+	Intent         planner.Intent
+	Question       string
+	Focus          string
+	Steps          []StepResult
+	Skips          []planner.Skip
+	Facts          []Fact
+	Claims         []evidence.Claim
+	Contradictions []evidence.Contradiction
+	Records        int
+	Confidence     float64
+	Coverage       float64
+	// StaleCoordinates reports that at least one structural step returned an
+	// index generation older than current source. Its coordinates are hints,
+	// not live line facts; a citation must verify them with read/grep.
+	StaleCoordinates bool
 	StopReason       string
 	Issues           []string
 	Duration         time.Duration
@@ -453,6 +457,9 @@ func (e *Engine) Run(ctx context.Context, req Request) (Result, error) {
 			result.Issues = append(result.Issues, issue)
 		} else {
 			state := observation.State
+			if observation.Outcome == OutcomeStale {
+				result.StaleCoordinates = true
+			}
 			if state == "" {
 				switch observation.Outcome {
 				case OutcomeSuccess, OutcomePartial, OutcomeStale:

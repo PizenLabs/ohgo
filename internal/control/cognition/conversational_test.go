@@ -1,10 +1,12 @@
 package cognition
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
+	"github.com/PizenLabs/ohgo/internal/control/workspace"
 )
 
 // A greeting is not repository work. The projection must withhold every
@@ -36,6 +38,45 @@ func TestConversationalShapeOffersNoToolsAndNoBriefing(t *testing.T) {
 	}
 	if res.Report.AnswerEligible {
 		t.Fatal("a conversation has no evidence boundary; it was reported answer-eligible")
+	}
+}
+
+// A question about the active product's own defaults is a repository inquiry
+// even though it names no path. The old routing treated "value used by X"
+// as a structural references request and then as a no-tools conversation,
+// producing contradictory directives on turn 1.
+func TestWorkspaceProductFactRoutesToToolsWithoutStructuralFacet(t *testing.T) {
+	const text = "What is the built-in fallback value used by Widget when no value has been specified?"
+	intent := workspace.BuildIntentContract(text)
+	if len(intent.RequiredFacets) != 0 {
+		t.Fatalf("required facets = %+v, want none for a product-default question", intent.RequiredFacets)
+	}
+	facts := RepositoryFacts{Go: true, ProjectName: "widget"}
+	shape := BuildShape(intent, ShapeParams{Authority: "ask", Facts: facts})
+	if shape.Conversational() {
+		t.Fatalf("shape = %s, want a read-only workspace inquiry", shape.Summary())
+	}
+	if !shape.RepositoryScope {
+		t.Fatal("product-default question was not routed to the repository")
+	}
+	if shape.NeedsRelationshipNavigation {
+		t.Fatal("ordinary 'used by' prose became structural relationship navigation")
+	}
+	projector := NewProjector(shape, NewEvidenceState(), facts)
+	res := projector.Project(agent.ProjectionRequest{
+		Messages: []agent.Message{agent.UserMessage{Text: text}},
+		Tools:    []agent.Tool{testTool{name: "read", tier: agent.TierRead}},
+	})
+	if res.Report.Conversational {
+		t.Fatal("projection marked a workspace-fact question conversational (no tools)")
+	}
+	if len(res.Tools) == 0 {
+		t.Fatal("turn 1 lost its read tool surface")
+	}
+	for _, block := range res.Runtime {
+		if strings.Contains(strings.ToLower(block), "structural relationship question") {
+			t.Fatalf("runtime state injected a structural hint: %q", block)
+		}
 	}
 }
 

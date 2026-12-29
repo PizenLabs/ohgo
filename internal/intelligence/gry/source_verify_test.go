@@ -135,6 +135,45 @@ func TestTraceWithoutGenerationVerifiesEndpointsButNotEdges(t *testing.T) {
 	}
 }
 
+// A symbol that still exists at a different line is a moved coordinate, not
+// current line evidence. The old check accepted any occurrence in the file.
+func TestSourceVerificationMovedLineRangeIsStale(t *testing.T) {
+	root := t.TempDir()
+	writeSource(t, root, "order/service.go", "package order\n\nfunc NewOrder() {}\n")
+	freshness, reasons := verifySourceLocations(root, []sourceLocation{
+		{file: "order/service.go", lines: []int{10, 12}, symbol: "order.NewOrder"},
+	})
+	if freshness != evidence.FreshnessStale {
+		t.Fatalf("freshness = %s (%v), want STALE for moved line range", freshness, reasons)
+	}
+	if !strings.Contains(strings.Join(reasons, " "), "moved") {
+		t.Fatalf("reasons = %v, want moved coordinate explanation", reasons)
+	}
+}
+
+// A current endpoint in a file the index reports as modified still needs a
+// live verification hint before the model cites its line number.
+func TestResolveModifiedPathOverlapAttachesCoordinateHint(t *testing.T) {
+	root := t.TempDir()
+	writeSource(t, root, "a.go", "package a\n\nfunc Target() {}\n")
+	run := &recordedRun{reply: func([]string) ([]byte, []byte, error) {
+		return []byte(`{"total":1,"returned":1,"freshness":{"freshness":"current","stale":false},"modified_paths":["a.go"],"results":[
+			{"qn":"pkg.Target","name":"Target","label":"Function","file":"a.go","lines":[3,3]}
+		]}`), nil, nil
+	}}
+	provider := newWithRunner(Config{Root: root, Project: "proj", Timeout: 1, MaxRows: 10, MaxDepth: 2}, run.run)
+	obs, err := provider.Observe(context.Background(), investigate.Request{Intent: planner.IntentLocate, Focus: "Target"}, planner.Step{Strategy: "test"}, testMeter())
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(obs.Issues, "\n")
+	for _, want := range []string{"overlap modified files", "a.go:3", "live read or grep"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("issues = %v, want %q", obs.Issues, want)
+		}
+	}
+}
+
 // A row whose source no longer contains the symbol is stale, and the router
 // must be able to see that rather than receiving an unqualified success.
 func TestTraceStaleRowDowngradesObservation(t *testing.T) {

@@ -982,6 +982,7 @@ func (l *Loop) ClearInformationalReviews() {
 	l.cfg.AnswerReview = nil
 	l.cfg.AnswerRepairs = nil
 	l.cfg.AnswerPlanReview = nil
+	l.answerProvenance = nil
 }
 
 // SetAnswerPlanReview installs only the pre-prose plan audit. Hosts normally

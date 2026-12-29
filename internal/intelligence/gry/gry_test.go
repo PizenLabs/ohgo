@@ -300,7 +300,8 @@ func TestStaleContextIsMarkedAndBounded(t *testing.T) {
 		}
 	}
 	joined := strings.Join(obs.Issues, "\n")
-	for _, want := range []string{"125 omitted", "not repository-wide", "repository-wide completeness"} {
+	for _, want := range []string{"125 omitted", "not repository-wide", "repository-wide completeness",
+		"coordinate hint", "a.go:1", "live read or grep", "verify with live read"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("issue %q missing: %s", want, joined)
 		}

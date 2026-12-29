@@ -86,13 +86,13 @@ func sealHistoryMessage(message Message, policy security.SecretPolicy) Message {
 		for i, block := range content {
 			switch b := block.(type) {
 			case ai.TextContent:
-				sealed := policy.ScanSecrets(b.Text, ctx).Text
+				sealed := security.StripSecretMarkers(policy.ScanSecrets(b.Text, ctx).Text)
 				if sealed != b.Text {
 					content[i] = ai.TextContent{Text: sealed}
 					changed = true
 				}
 			case ai.ThinkingContent:
-				sealed := policy.ScanSecrets(b.Thinking, ctx).Text
+				sealed := security.StripSecretMarkers(policy.ScanSecrets(b.Thinking, ctx).Text)
 				if sealed != b.Thinking {
 					b.Thinking = sealed
 					content[i] = b

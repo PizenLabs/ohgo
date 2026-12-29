@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -127,11 +128,14 @@ func (b *observationBuilder) verifyFreshness(generation string, claimed freshnes
 		b.freshness = evidence.FreshnessStale
 		b.obs.Outcome = investigate.OutcomeStale
 		b.obs.Confidence = 0.4
+		message := fmt.Sprintf("gry %s evidence is stale; candidates are preserved but not current source facts", kind)
 		if len(reasons) > 0 {
-			b.issue("gry %s evidence is stale: %s; candidates are preserved but not current source facts", kind, strings.Join(reasons, "; "))
-		} else {
-			b.issue("gry %s evidence is stale; candidates are preserved but not current source facts", kind)
+			message = fmt.Sprintf("gry %s evidence is stale: %s; candidates are preserved but not current source facts", kind, strings.Join(reasons, "; "))
 		}
+		if hint := staleCoordinateHint(locations, claimed.StalePaths, claimed.ModifiedPaths, true); hint != "" {
+			message += "; " + hint
+		}
+		b.issue("%s", message)
 	case sourceFreshness == evidence.FreshnessUnavailable:
 		b.freshness = evidence.FreshnessUnavailable
 		if b.obs.Outcome == investigate.OutcomeSuccess {
@@ -151,6 +155,11 @@ func (b *observationBuilder) verifyFreshness(generation string, claimed freshnes
 	default:
 		b.freshness = evidence.FreshnessUnknown
 	}
+	if b.freshness != evidence.FreshnessStale {
+		if hint := staleCoordinateHint(locations, claimed.StalePaths, claimed.ModifiedPaths, false); hint != "" {
+			b.issue("gry %s index paths overlap modified files; %s", kind, hint)
+		}
+	}
 	// Endpoint verification and relationship verification are separate facts.
 	// A current node only makes the edge UNVERIFIED, never CURRENT: the call,
 	// import, or dependency may have been removed while both declarations
@@ -159,6 +168,80 @@ func (b *observationBuilder) verifyFreshness(generation string, claimed freshnes
 	if b.freshness == evidence.FreshnessCurrent {
 		b.edgeFreshness = evidence.FreshnessUnverified
 	}
+}
+
+// staleCoordinateHint names the indexed coordinates the caller must verify
+// against live disk before citing line numbers. Provider stale status without
+// explicit paths still warns about the candidate coordinates because the index
+// generation itself is stale.
+func staleCoordinateHint(locations []sourceLocation, stalePaths, modifiedPaths []string, includeAll bool) string {
+	stale := pathSet(stalePaths)
+	modified := pathSet(modifiedPaths)
+	overlap := false
+	var coords []string
+	seen := map[string]bool{}
+	for _, location := range locations {
+		file := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(location.file)), "./")
+		if file == "" {
+			continue
+		}
+		matched := stale[file] || modified[file]
+		if !matched && !includeAll {
+			continue
+		}
+		if matched {
+			overlap = true
+		}
+		coord := file
+		if len(location.lines) >= 2 && location.lines[0] > 0 {
+			coord = file + ":" + strconv.Itoa(location.lines[0])
+		}
+		if seen[coord] {
+			continue
+		}
+		seen[coord] = true
+		coords = append(coords, coord)
+		if len(coords) >= 3 {
+			break
+		}
+	}
+	if !includeAll && !overlap {
+		return ""
+	}
+	paths := append([]string(nil), stalePaths...)
+	paths = append(paths, modifiedPaths...)
+	if len(coords) == 0 {
+		for _, raw := range paths {
+			path := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(raw)), "./")
+			if path == "" || seen[path] {
+				continue
+			}
+			seen[path] = true
+			coords = append(coords, path)
+			if len(coords) >= 3 {
+				break
+			}
+		}
+	}
+	if len(coords) == 0 && !includeAll {
+		return ""
+	}
+	hint := "coordinate hint: indexed line numbers are candidates, not live source facts; verify with live read or grep before citing"
+	if len(coords) > 0 {
+		hint += ": " + strings.Join(coords, ", ")
+	}
+	return hint
+}
+
+func pathSet(paths []string) map[string]bool {
+	out := make(map[string]bool, len(paths))
+	for _, raw := range paths {
+		path := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(raw)), "./")
+		if path != "" {
+			out[path] = true
+		}
+	}
+	return out
 }
 
 // noteUnverifiedEdges states the relationship boundary once per observation.
@@ -295,7 +378,9 @@ func (p *Provider) observeResolve(ctx context.Context, project string, req inves
 	if payload.Total < len(payload.Results) {
 		payload.Total = len(payload.Results)
 	}
-	builder.verifyFreshness(payload.Generation, payload.Freshness, searchLocations(payload.Results), "resolve")
+	claimed := payload.Freshness
+	claimed.ModifiedPaths = append(claimed.ModifiedPaths, payload.ModifiedPaths...)
+	builder.verifyFreshness(payload.Generation, claimed, searchLocations(payload.Results), "resolve")
 	builder.obs.Summary = fmt.Sprintf(
 		"gry resolve: %d of %d candidates for %s (%s)",
 		payload.Returned, payload.Total, target, builder.freshness)
@@ -371,7 +456,9 @@ func (p *Provider) observeTrace(ctx context.Context, project string, req investi
 	if start == "" {
 		start = target
 	}
-	builder.verifyFreshness(payload.Generation, payload.Freshness, traceLocations(payload.Rows), "trace")
+	claimedTrace := payload.Freshness
+	claimedTrace.ModifiedPaths = append(claimedTrace.ModifiedPaths, payload.ModifiedPaths...)
+	builder.verifyFreshness(payload.Generation, claimedTrace, traceLocations(payload.Rows), "trace")
 	builder.obs.Summary = fmt.Sprintf(
 		"gry trace: %d of %d %s relationships for %s (depth %d, endpoints %s, edges %s)",
 		payload.Returned, payload.Total, direction, start, p.cfg.MaxDepth,
@@ -466,6 +553,7 @@ func (p *Provider) observeContext(ctx context.Context, project string, req inves
 
 func contextObservation(builder *observationBuilder, payload contextResponse) investigate.Observation {
 	claimed := payload.Freshness
+	claimed.ModifiedPaths = append(claimed.ModifiedPaths, payload.ModifiedPaths...)
 	if payload.Status == "stale" || payload.Freshness.Stale {
 		claimed.Stale = true
 	}

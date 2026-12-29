@@ -361,7 +361,7 @@ func documentationClaimTerms(text string) []string {
 	}
 	for _, line := range strings.Split(text, "\n") {
 		previous := ""
-		for _, raw := range strings.Fields(splitTermText(line)) {
+		for _, raw := range strings.Fields(agent.SplitProvenanceText(line)) {
 			token := strings.Trim(raw, " \t\r\n.,;:!?()[]{}<>\"'`*_#|/-")
 			if token == "" {
 				previous = token
@@ -457,7 +457,7 @@ func termSet(texts []string) map[string]bool {
 		out[token] = true
 	}
 	for _, text := range texts {
-		for _, raw := range strings.Fields(splitTermText(text)) {
+		for _, raw := range strings.Fields(agent.SplitProvenanceText(text)) {
 			add(raw)
 			// A source identifier such as NewRedisClient or
 			// NewPostgresConnection names the dependency even though the
@@ -521,7 +521,7 @@ func ContentTerms(text string) []string {
 	}
 	var out []string
 	seen := map[string]bool{}
-	for _, raw := range strings.Fields(splitTermText(text)) {
+	for _, raw := range strings.Fields(agent.SplitProvenanceText(text)) {
 		token := strings.ToLower(strings.Trim(raw, " \t\r\n.,;:!?()[]{}<>\"'`*_#|/-"))
 		token = stripVersionSuffix(token)
 		if len(token) < 3 || genericProvenanceTerm(token) || seen[token] {
@@ -548,18 +548,6 @@ func stripVersionSuffix(token string) string {
 		return token[:end]
 	}
 	return token
-}
-
-// splitTermText separates path, package, and version punctuation so a manifest
-// entry such as "github.com/gin-gonic/gin" contributes its identity tokens,
-// not one opaque string.
-func splitTermText(text string) string {
-	return strings.NewReplacer(
-		"/", " ", "\\", " ", "-", " ", ".", " ", "_", " ",
-		"@", " ", ":", " ", "+", " ", "=", " ", "(", " ",
-		")", " ", "[", " ", "]", " ", ",", " ", "\"", " ",
-		"'", " ", "`", " ",
-	).Replace(text)
 }
 
 // provenanceStopWords are grammar and generic words that carry no repository
@@ -642,6 +630,15 @@ var provenanceStopWords = map[string]bool{
 	"cli": true, "command": true, "commands": true, "binary": true,
 	"coverage": true, "reload": true, "cache": true, "token": true,
 	"tokens": true, "auth": true, "authentication": true, "security": true,
+	// Uppercase graph edge labels (INHERITS, IMPLEMENTS, OVERRIDE, DECORATES)
+	// normalize to common English verbs. Recording them as documentation-only
+	// terms made ordinary prose such as "server.rs implements ..." trigger a
+	// provenance refusal.
+	"implement": true, "implements": true, "implemented": true,
+	"implementing": true, "implementation": true, "implementations": true,
+	"inherit": true, "inherits": true, "inherited": true,
+	"override": true, "overrides": true, "overridden": true,
+	"decorate": true, "decorates": true, "decorated": true,
 	"logging": true, "error": true, "errors": true, "metrics": true,
 	"health": true,
 	// Agent is a generic role noun, not a specific documented technology or

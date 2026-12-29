@@ -343,3 +343,27 @@ func TestHelpTextAttributionPasses(t *testing.T) {
 		t.Fatal("an unattributed specific documentation claim passed")
 	}
 }
+
+// A claim that explicitly cites a documentation file is attributed even when
+// the source is a path such as docs/ARCHITECTURE.md rather than the word
+// "README" or "documentation". Without path attribution, a correct citation of
+// a documented fact triggers another repair pass for every documented term in
+// the sentence.
+func TestDocumentationPathAttributionCoversDocumentedTerms(t *testing.T) {
+	provenance := EvidenceProvenance{
+		RequireAttribution: true,
+		HasDocumentation:   true,
+		DocumentationTerms: []string{"wal", "fallback"},
+	}
+	answer := "docs/ARCHITECTURE.md lists SQLite tables including a WAL mode. " +
+		"docs/CAPABILITIES.md describes a conservative lexical fallback."
+	if assessment := AssessAnswerProvenance(provenanceContract("check this project and analyze what this project is about?"), answer, provenance); !assessment.Pass() {
+		t.Fatalf("an explicit documentation-path attribution was rejected: %s", assessment.Reason())
+	}
+	// The path attribution must still require a reporting relation: merely
+	// naming a docs path in an unrelated sentence does not excuse a claim.
+	answer = "docs/ARCHITECTURE.md exists, and the implementation uses WAL mode."
+	if assessment := AssessAnswerProvenance(provenanceContract("check this project and analyze what this project is about?"), answer, provenance); assessment.Pass() {
+		t.Fatal("a bare docs path excused an unattributed claim")
+	}
+}

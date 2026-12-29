@@ -190,6 +190,7 @@ func (t *InvestigateTool) Execute(ctx agent.Context, args map[string]any) agent.
 		"facts":             factDetails(result.Facts),
 		"contradictions":    contradictionDetails(result),
 		"issues":            result.Issues,
+		"stale_coordinates": result.StaleCoordinates,
 		"records":           result.Records,
 		"lsp_requests":      result.LSPRequests,
 		"dap_requests":      result.DAPRequests,

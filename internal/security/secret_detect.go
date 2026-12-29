@@ -1501,7 +1501,17 @@ func isPlaceholderSecretValue(value string) bool {
 	case "null", "nil", "none", "~", "true", "false", "undefined",
 		"required", "optional", "string", "number", "integer", "boolean",
 		"object", "array", "bytes", "secret", "password", "token", "value",
-		"changeme", "redacted", "empty", "unset":
+		"changeme", "redacted", "empty", "unset",
+		// Prose copulas ("when its API key is present", "the token is
+		// available") describe state, not a credential literal. Treating these
+		// status words as secret values replaced ordinary documentation words
+		// with $$SECRETn$$ and pushed the marker into model reasoning/answers.
+		"present", "absent", "available", "unavailable", "configured",
+		"set", "missing", "enabled", "disabled", "provided", "needed",
+		"used", "passed", "supplied", "resolved", "loaded", "stored",
+		"valid", "invalid", "defined", "specified", "hardcoded", "checked",
+		"expected", "found", "unknown", "known", "enforced", "allowed",
+		"refused", "supported", "unsupported", "active", "inactive":
 		return true
 	}
 	if isShellPlaceholder(lower) || strings.HasPrefix(lower, "{{") ||

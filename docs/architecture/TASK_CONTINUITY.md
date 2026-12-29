@@ -1199,7 +1199,13 @@ completion is claimed), while `UNRESOLVED` is the semantic conclusion for this
 run: the conclusion record carries a stable reason such as
 `verification_not_established`, `progress_stalled`, `diagnosis_not_established`
 (a targetless defect repair whose bounded observation window spent without a
-reproduced hypothesis), `change_not_applied`, or `capability_unavailable`. The
+reproduced hypothesis), `change_not_applied`, `capability_unavailable`,
+`tool_surface_closed`, or `invocation_rejected`. A `tool_surface_closed`
+conclusion records the deciding invariant or gate (`SurfaceClosedBy`), its
+`SurfaceClosureReason`, and the last observed structural snapshot
+`Generation`, so a runtime gate lock is distinguishable from a model that
+never answered; a run whose invocations were rejected while tools stayed
+offered records `invocation_rejected` instead. The
 two are orthogonal, not two names for the same
 state: a reviewed task may have no terminal conclusion (a plain review clarified
 by the next turn) or carry one describing why this run could not establish its
@@ -1238,7 +1244,11 @@ so the transaction can be resolved, but `tx abort`, `tx rollback`, and forced
 `tx gc` are classified destructive: they require explicit human approval and
 are never auto-approved by adaptive autonomy. The pending-task guard surfaces
 every staged pending transaction in turn before starting the deferred task,
-rather than continuing with additional shadows still unresolved. A session
+rather than continuing with additional shadows still unresolved. That blocking
+guard is reserved for write/execute-capable turns and open-task mutation
+continuations; read-only/explanation turns keep the concise pending/foreign
+badge (and a one-line headless notice naming the pending id and counts) without
+opening the modal or interrupting the turn. A session
 boundary (`/new`, session
 adoption, plain `/resume`, and headless startup) detaches the prior durable task
 and clears session-scoped transaction pointers/dismissals while preserving the

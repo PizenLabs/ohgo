@@ -118,8 +118,12 @@ tool progress callback and never imply completion.
 Tool results are bounded, structured where available, and wrapped as untrusted
 data. Evidence records kind, provenance (`mcp:<server>`, tool/resource/prompt),
 retrieval time, byte/item/text bounds, and a content hash. Prompt and resource
-content is context, not instruction. MCP success is never completion evidence;
-only `Evaluate()` can prove a task.
+content is context, not instruction. JSON structural-index coordinates returned
+by an MCP read or call are checked against local workspace source when the root
+is known, even when the payload carries no freshness envelope; a mismatched
+line or symbol receives a live-read verification hint and cannot satisfy a
+citation claim. MCP success is never completion evidence; only `Evaluate()` can
+prove a task.
 
 ## UI and configuration
 

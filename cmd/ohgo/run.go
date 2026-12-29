@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/config"
+	"github.com/PizenLabs/ohgo/internal/continuity/session"
 	"github.com/PizenLabs/ohgo/internal/continuity/task"
 	"github.com/PizenLabs/ohgo/internal/control/budget"
 	intentcontract "github.com/PizenLabs/ohgo/internal/control/contract"
@@ -856,5 +858,29 @@ func runSession(cmd *cobra.Command, args []string) error {
 			from.Label(), decision.Target.Label(), decision.Reason)
 		return true
 	})
+	// The REPL's /new moves plain.sess; the turn hook must persist to the
+	// session that is live when the turn finishes, not the pointer captured
+	// when the loop was built.
+	installPlainTurnHook(plain.loop, out, store, func() *session.Session { return plain.sess }, opts.security)
 	return repl(plain, out, os.Stdin, history)
+}
+
+// installPlainTurnHook makes the plain REPL's loop persist each finished turn
+// to the live session rather than the session pointer captured at build time.
+// /new replaces the session while the loop instance stays reused.
+func installPlainTurnHook(loop *agent.Loop, out io.Writer, store *session.Store, current func() *session.Session, security *securityGate) {
+	if loop == nil {
+		return
+	}
+	loop.SetTurnHook(func(turn agent.Turn) {
+		printTurn(out, turn)
+		if store != nil && current != nil {
+			if sess := current(); sess != nil {
+				persistTurn(store, *sess, turn)
+			}
+		}
+		if security != nil {
+			security.RecordTurn(turn)
+		}
+	})
 }

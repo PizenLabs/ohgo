@@ -323,10 +323,179 @@ func TestAcceptedPlanClosesEvidenceToolsWithoutAProjector(t *testing.T) {
 	if read == nil || !read.Result.IsError {
 		t.Fatalf("evidence read after accepted plan executed: %+v", read)
 	}
+	if !read.Result.AnswerRequired {
+		t.Fatalf("post-plan refusal was not the intentional answer boundary: %+v", read.Result)
+	}
+	if read.Result.FailureClass == agent.ToolFailureInvocationRejected {
+		t.Fatalf("intentional surface closure was classified as invocation_rejected: %+v", read.Result)
+	}
 	if len(turns) == 0 || turns[len(turns)-1].Answer != agent.AnswerCommitted {
 		t.Fatalf("the run did not publish the answer after the accepted plan: %+v", turns)
 	}
 	if requests.Load() != 3 {
 		t.Fatalf("provider requests = %d, want the three scripted turns", requests.Load())
+	}
+}
+
+// Once the accepted plan closes the tool surface, a compliant model emits the
+// final answer directly. There must be no extra rejected invocation or tool
+// retry between gate.answer_plan_accepted and answer publication.
+func TestAcceptedPlanTransitionsDirectlyToFinalAnswer(t *testing.T) {
+	script := []ai.AssistantMessage{
+		answerPlanCall("plan-1", "The project has a README."),
+		textAnswer("The project has a README."),
+	}
+	var requests atomic.Int64
+	loop, err := agent.New(agent.Config{
+		Model: ai.Model{ID: "m", Provider: "p"},
+		Stream: func(context.Context, ai.Request) (*ai.Stream, error) {
+			index := int(requests.Add(1)) - 1
+			if index >= len(script) {
+				t.Fatalf("provider request %d exceeded the clean plan script", index+1)
+			}
+			return ai.NewCompletedStream(script[index]), nil
+		},
+		Tools:             []agent.Tool{evidenceReadTool{}, exectools.NewPrepareAnswerTool()},
+		Authorize:         allowRead{},
+		MaxTurns:          6,
+		AnswerPlanRequest: "Call prepare_answer before writing the answer.",
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	loop.SetAnswerPlanReview(func([]agent.Turn, agent.AnswerPlan) []contract.GroundingIssue { return nil })
+	defer loop.SetAnswerPlanReview(nil)
+
+	turns, runErr := loop.Run(context.Background(), []agent.Message{
+		agent.UserMessage{Text: "explain the README"},
+	})
+	if runErr != nil {
+		t.Fatalf("Run: %v", runErr)
+	}
+	if got := int(requests.Load()); got != 2 {
+		t.Fatalf("provider requests = %d, want plan + final answer only", got)
+	}
+	if len(turns) != 2 || turns[1].Answer != agent.AnswerCommitted {
+		t.Fatalf("turns = %+v, want two turns ending in committed answer", turns)
+	}
+	if len(turns[1].Results) != 0 {
+		t.Fatalf("final answer turn carried trailing invocations: %+v", turns[1].Results)
+	}
+	closure := loop.LastSurfaceClosure()
+	if closure.By != "gate.answer_plan_accepted" {
+		t.Fatalf("surface closure = %+v, want gate.answer_plan_accepted", closure)
+	}
+}
+
+// A final answer rejected for a missing observation reopens the evidence
+// surface for correction. The accepted plan belonged to the withheld draft;
+// keeping it terminal closed that surface again, so the model could not follow
+// the correction to the evidence (observed as reasoning-only empty output and
+// NEEDS_REVIEW after an accepted plan).
+func TestAcceptedPlanCorrectionReopensEvidenceAndClearsStaleLedger(t *testing.T) {
+	root := t.TempDir()
+	for name, body := range map[string]string{
+		"go.mod":    "module example.com/ohgo\n\ngo 1.24\n",
+		"README.md": "# ohgo\n",
+		"main.go":   "package main\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prompt := "check this project and analyze what this project is about?"
+	intent := workspace.BuildIntentContract(prompt)
+	facts := cognition.ProbeFacts(root)
+	shape := cognition.BuildShape(intent, cognition.ShapeParams{Authority: "ask", Facts: facts})
+	projector := cognition.NewProjector(shape, cognition.NewEvidenceState(), facts)
+
+	script := []ai.AssistantMessage{
+		{Content: []ai.ContentBlock{ai.ToolCall{
+			ID:        "read-1",
+			Name:      "read",
+			Arguments: map[string]any{"path": "README.md"},
+		}}, StopReason: ai.StopToolUse},
+		answerPlanCall("plan-1", "The project is a small Go coding agent."),
+		textAnswer("I cannot determine the exact default model."),
+		{Content: []ai.ContentBlock{ai.ToolCall{
+			ID:        "ls-2",
+			Name:      "ls",
+			Arguments: map[string]any{"path": "."},
+		}}, StopReason: ai.StopToolUse},
+		textAnswer("The README describes a coding agent with a controlled runtime."),
+	}
+	var requests atomic.Int64
+	var correctionRequest ai.Request
+	var correctionReport agent.ProjectionReport
+	var finalRuntime string
+	loop, err := agent.New(agent.Config{
+		Model: ai.Model{ID: "m", Provider: "p"},
+		Stream: func(_ context.Context, req ai.Request) (*ai.Stream, error) {
+			index := int(requests.Add(1)) - 1
+			if index >= len(script) {
+				t.Fatalf("provider request %d exceeded the script", index+1)
+			}
+			if index == 3 {
+				correctionRequest = req
+			}
+			if index == 4 {
+				for _, message := range req.Messages {
+					if state, ok := message.(ai.RuntimeStateMessage); ok {
+						finalRuntime += state.Text + "\n"
+					}
+				}
+			}
+			return ai.NewCompletedStream(script[index]), nil
+		},
+		Tools:                   []agent.Tool{evidenceReadTool{}, evidenceListTool{}, exectools.NewPrepareAnswerTool()},
+		Project:                 projector.Project,
+		Authorize:               allowRead{},
+		MaxTurns:                10,
+		AnswerRequest:           "Write the final answer from the evidence already observed.",
+		AnswerPlanRequest:       "Call prepare_answer before writing the answer.",
+		AnswerPlanLedgerRequest: "Accepted plan ledger:\n{{claims}}",
+		CompletionReviewRequest: "Runtime completion review: {{reason}}.",
+		OnProjection: func(report agent.ProjectionReport) {
+			if report.Turn == 3 {
+				correctionReport = report
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	loop.SetAnswerPlanReview(func([]agent.Turn, agent.AnswerPlan) []contract.GroundingIssue { return nil })
+	loop.SetAnswerReview(func(_ []agent.Turn, answer string) string {
+		if strings.Contains(answer, "cannot determine") {
+			return "the answer reports an inability to find evidence as the result"
+		}
+		return ""
+	})
+
+	turns, err := loop.Run(context.Background(), []agent.Message{agent.UserMessage{Text: prompt}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := requests.Load(); got != 5 {
+		t.Fatalf("provider requests = %d, want plan, draft, correction read, corrected answer (5)", got)
+	}
+	if len(correctionRequest.Tools) == 0 {
+		t.Fatalf("correction request offered no evidence tool: %+v", correctionRequest)
+	}
+	if correctionReport.SurfaceClosedBy != "" {
+		t.Fatalf("correction surface closed by %q, want reopened evidence", correctionReport.SurfaceClosedBy)
+	}
+	outcome := outcomeByCallID(turns, "ls-2")
+	if outcome == nil {
+		t.Fatalf("correction evidence call missing: %+v", turns)
+	}
+	if outcome.Result.IsError || outcome.Refused() || outcome.Result.AnswerRequired {
+		t.Fatalf("correction evidence call was refused: %+v", outcome.Result)
+	}
+	if strings.Contains(finalRuntime, "Accepted plan") || strings.Contains(finalRuntime, "Accepted claims") {
+		t.Fatalf("stale accepted-plan ledger survived correction:\n%s", finalRuntime)
+	}
+	if last := turns[len(turns)-1]; last.Answer != agent.AnswerCommitted {
+		t.Fatalf("final answer disposition = %s, want committed; review=%q", last.Answer, last.AnswerReview)
 	}
 }

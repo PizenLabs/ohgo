@@ -205,7 +205,7 @@ If the user says "more info" or otherwise asks for expanded detail, give a longe
 // verify, inspect, or act; it reads the gap between the user's goal and the
 // turn's stated conclusion/limitations and names the next terminal action.
 const SupSuggestion = `You are a developer operating the ohgo terminal.
-You receive the user's goal, the conclusion of the last turn (including its stated limitations), and the workspace state. Decide whether the goal is fully met.
+You receive the user's goal, the conclusion of the last turn (including its stated limitations), and the workspace state. Decide whether the goal is fully met using only that context. You cannot read files, run commands, or use tools; do not ask to inspect the workspace or emit a tool call.
 Reply with exactly one line, in one of these two forms:
 DONE
 CONTINUE: <one direct terminal action, at most 12 words>
@@ -530,7 +530,6 @@ func InvestigationHint(text string) string {
 		"depend on", "depends on", "dependency", "dependencies", "imports", "imported by",
 		"impact", "affected", "architecture", "flow from", "reaches",
 		"route", "handler", "implements", "implementation of", "references",
-		"used by", "what uses",
 	}
 	matched := false
 	for _, phrase := range structural {
