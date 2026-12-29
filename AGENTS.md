@@ -141,8 +141,8 @@ mode a consumer would see. Specifically:
 
 ## Where code goes
 
-`OHGO_ARCHITECTURE_MAP.md` answers "where does feature X belong" and
-`OHGO_ARCHITECTURE_RULES.md` is the permanent contract. Both are enforced by
+`docs/architecture/OHGO_ARCHITECTURE_MAP.md` answers "where does feature X belong" and
+`docs/migration/OHGO_ARCHITECTURE_RULES.md` is the permanent contract. Both are enforced by
 `internal/architecture` (a test-only package that fails `go test ./...`).
 
 In short:
@@ -161,9 +161,9 @@ In short:
 
 ## Documentation
 
-The canonical sources are `OHGO_ARCHITECTURE_MAP.md` (topology and ownership),
-`OHGO_ARCHITECTURE_RULES.md` (permanent constraints), and
-`OHGO_ARCHITECTURE_MIGRATION.md` (history). Behavioural detail lives in
+The canonical sources are `docs/architecture/OHGO_ARCHITECTURE_MAP.md` (topology and ownership),
+`docs/migration/OHGO_ARCHITECTURE_RULES.md` (permanent constraints), and
+`docs/migration/OHGO_ARCHITECTURE_MIGRATION.md` (history). Behavioural detail lives in
 `docs/architecture/`; those documents defer topology to the map.
 
 - One fact has one canonical document. Link to it; do not restate it.
