@@ -30,6 +30,20 @@ immutable.
 
 ### Fixed
 
+- `browser_live act` no longer hangs forever on an unresponsive page. The
+  mid-operation facts read cleared the CDP socket deadline, so input dispatch
+  and the frame-settle wait ran unbounded and held the provider mutex; one
+  stuck act blocked every later `browser_live` call in the session. The
+  operation deadline now covers the whole act, the deadline is cleared only
+  at operation boundaries, and cancelling the turn interrupts the in-flight
+  CDP read immediately.
+- A creation imperative such as "make flappy birds game end to end using
+  html,css,js" is now classified as a repository mutation. "make"/"build a …"
+  was absent from the mutation vocabulary, so the request fell to the READ
+  fallback, the shape reported `mutation=forbidden`, and write/edit were
+  withheld with the model stuck in the explore stage. Bare "make", "build the
+  project" (compile), and "make sure the page loads" (verification) keep their
+  non-mutation contracts.
 - `check` now sums Cargo's one-per-target `test result:` lines instead of
   reading only the first, treats Rust source files as potential tests, and
   falls back to static+build when `cargo test` executes zero tests. A mixed
