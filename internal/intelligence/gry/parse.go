@@ -26,31 +26,35 @@ type projectRef struct {
 }
 
 type searchResponse struct {
-	Status     string       `json:"status"`
-	Generation string       `json:"generation"`
-	Freshness  freshnessRef `json:"freshness"`
-	Total      int          `json:"total"`
-	Returned   int          `json:"returned"`
-	Results    []projectRef `json:"results"`
+	Status        string       `json:"status"`
+	Generation    string       `json:"generation"`
+	Freshness     freshnessRef `json:"freshness"`
+	ModifiedPaths []string     `json:"modified_paths"`
+	Total         int          `json:"total"`
+	Returned      int          `json:"returned"`
+	Results       []projectRef `json:"results"`
 }
 
 type freshnessRef struct {
-	Freshness string `json:"freshness"`
-	Stale     bool   `json:"stale"`
+	Freshness     string   `json:"freshness"`
+	Stale         bool     `json:"stale"`
+	StalePaths    []string `json:"stale_paths"`
+	ModifiedPaths []string `json:"modified_paths"`
 }
 
 type traceResponse struct {
-	Status     string       `json:"status"`
-	Generation string       `json:"generation"`
-	Freshness  freshnessRef `json:"freshness"`
-	Found      bool         `json:"found"`
-	Ambiguous  bool         `json:"ambiguous"`
-	Message    string       `json:"message"`
-	Candidates []projectRef `json:"candidates"`
-	Total      int          `json:"total"`
-	Returned   int          `json:"returned"`
-	Truncated  bool         `json:"truncated"`
-	Start      struct {
+	Status        string       `json:"status"`
+	Generation    string       `json:"generation"`
+	Freshness     freshnessRef `json:"freshness"`
+	ModifiedPaths []string     `json:"modified_paths"`
+	Found         bool         `json:"found"`
+	Ambiguous     bool         `json:"ambiguous"`
+	Message       string       `json:"message"`
+	Candidates    []projectRef `json:"candidates"`
+	Total         int          `json:"total"`
+	Returned      int          `json:"returned"`
+	Truncated     bool         `json:"truncated"`
+	Start         struct {
 		QN string `json:"qn"`
 	} `json:"start"`
 	Rows []traceRow `json:"rows"`
@@ -68,19 +72,17 @@ type traceRow struct {
 }
 
 type contextResponse struct {
-	Status     string `json:"status"`
-	Generation string `json:"generation"`
-	Truncated  bool   `json:"truncated"`
-	Evidence   struct {
+	Status        string       `json:"status"`
+	Generation    string       `json:"generation"`
+	Freshness     freshnessRef `json:"freshness"`
+	ModifiedPaths []string     `json:"modified_paths"`
+	Truncated     bool         `json:"truncated"`
+	Evidence      struct {
 		CompleteForScope bool     `json:"complete_for_scope"`
 		Freshness        string   `json:"freshness"`
 		Reasons          []string `json:"reasons"`
 		Limitation       string   `json:"limitation"`
 	} `json:"evidence"`
-	Freshness struct {
-		Freshness string `json:"freshness"`
-		Stale     bool   `json:"stale"`
-	} `json:"freshness"`
 	Coverage struct {
 		Gaps []json.RawMessage `json:"gaps"`
 	} `json:"coverage"`
