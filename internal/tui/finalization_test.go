@@ -144,16 +144,17 @@ func TestSurfaceClosureConclusionRecordsGateAndGeneration(t *testing.T) {
 	if conclusion.Generation != 2 {
 		t.Fatalf("generation = %d, want the last observed structural generation 2", conclusion.Generation)
 	}
-	for _, want := range []string{"Blocked: " + blocked, "UNRESOLVED"} {
-		if want == "UNRESOLVED" {
-			if conclusion.Status != agent.ConclusionUnresolved {
-				t.Fatalf("status = %q, want UNRESOLVED", conclusion.Status)
-			}
-			continue
-		}
-		if !strings.Contains(conclusion.Summary, want) {
-			t.Fatalf("summary missing %q:\n%s", want, conclusion.Summary)
-		}
+	if conclusion.Status != agent.ConclusionUnresolved {
+		t.Fatalf("status = %q, want UNRESOLVED", conclusion.Status)
+	}
+	// The user-facing summary names the state and next step, never the raw
+	// gate vocabulary. The raw reason stays on the diagnostic fields/trace.
+	if !strings.Contains(conclusion.Summary, "Blocked: the answer plan was accepted, but no final response was produced.") {
+		t.Fatalf("summary = %q, want the operator-facing blocked sentence", conclusion.Summary)
+	}
+	if strings.Contains(conclusion.Summary, "gate.answer_plan_accepted") ||
+		strings.Contains(conclusion.Summary, "projection.") {
+		t.Fatalf("summary leaked internal closure vocabulary:\n%s", conclusion.Summary)
 	}
 	line := surfaceClosureTraceEvent("98bce09a8f561b907da3c2d5", 3438, conclusion, blocked)
 	for _, want := range []string{

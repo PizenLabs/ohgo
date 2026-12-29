@@ -1378,6 +1378,32 @@ func (h *harness) Redo() recovery.Result {
 	return h.rec.Redo(context.Background(), sessionID)
 }
 
+// Snapshots lists the current session's automatic mutation-failure snapshots.
+func (h *harness) Snapshots() ([]recovery.MutationSnapshot, error) {
+	if h == nil || h.rec == nil {
+		return nil, fmt.Errorf("workspace recovery is unavailable in this session")
+	}
+	var sessionID int64
+	if h.sess != nil {
+		sessionID = h.sess.ID
+	}
+	return h.rec.Snapshots(sessionID)
+}
+
+// RestoreSnapshot restores one verified mutation-failure snapshot. It is
+// reachable only from the explicit /restore REPL command, after confirmation.
+func (h *harness) RestoreSnapshot(snapshotID string) recovery.Result {
+	if h == nil || h.rec == nil {
+		return recovery.Result{Op: recovery.OpRestore, SnapshotID: snapshotID, State: recovery.StateFailed,
+			Reason: "workspace recovery is unavailable in this session"}
+	}
+	var sessionID int64
+	if h.sess != nil {
+		sessionID = h.sess.ID
+	}
+	return h.rec.RestoreSnapshot(context.Background(), sessionID, snapshotID)
+}
+
 // Disconnect removes a saved credential. Only file-store and explicit keys
 // are removable here: environment and shell credentials are read-only by
 // design, and the answer says where to unset them instead of pretending.

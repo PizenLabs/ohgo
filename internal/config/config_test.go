@@ -68,7 +68,27 @@ func TestTaskRailPreferenceRoundTrips(t *testing.T) {
 	}
 }
 
-func TestAgentTxSettingsDefaultOffAndRoundTrips(t *testing.T) {
+func TestFinalSyntaxSettingsDefaultOffAndRoundTrip(t *testing.T) {
+	if Default().FinalSyntax != nil {
+		t.Fatal("Default() must keep external JS/TS syntax fallback off")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	want := Default()
+	want.FinalSyntax = &FinalSyntaxSettings{ExternalJSFallback: true}
+	if err := Save(want); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got, err := Load("")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.FinalSyntax == nil || !got.FinalSyntax.ExternalJSFallback {
+		t.Fatalf("finalSyntax round-trip = %+v, want externalJSFallback enabled", got.FinalSyntax)
+	}
+}
+
+func TestAgentTxSettingsOffAndRoundTrips(t *testing.T) {
 	if Default().AgentTx.IsEnabled() {
 		t.Fatal("Default() must keep agent-tx off")
 	}

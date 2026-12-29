@@ -108,6 +108,24 @@ func (s *recoveryService) Redo(ctx context.Context, sessionID int64) recovery.Re
 	return controller.Redo(ctx)
 }
 
+// Snapshots implements tui.SnapshotRecoverer.
+func (s *recoveryService) Snapshots(sessionID int64) ([]recovery.MutationSnapshot, error) {
+	controller, err := s.controller(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return controller.Snapshots(50)
+}
+
+// RestoreSnapshot implements tui.SnapshotRecoverer.
+func (s *recoveryService) RestoreSnapshot(ctx context.Context, sessionID int64, snapshotID string) recovery.Result {
+	controller, err := s.controller(sessionID)
+	if err != nil {
+		return recovery.Result{Op: recovery.OpRestore, SnapshotID: snapshotID, State: recovery.StateFailed, Reason: err.Error()}
+	}
+	return controller.RestoreSnapshot(ctx, snapshotID)
+}
+
 // Inspection implements tui.Recoverer.
 func (s *recoveryService) Inspection(ctx context.Context, sessionID int64) string {
 	controller, err := s.controller(sessionID)

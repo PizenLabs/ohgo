@@ -133,7 +133,7 @@ func TestRegressionDesiredStateExecutesTheChange(t *testing.T) {
 		t.Fatalf("final stage = %q, want complete (missing=%v): %+v",
 			lastReport.Stage, lastReport.Missing, lastReport)
 	}
-	outcome := projectRun(nil, turns, intent, nil, nil, false, lastReport.EvidenceReview(),
+	outcome := projectRun("", nil, nil, turns, intent, nil, nil, false, lastReport.EvidenceReview(),
 		lastReport.Provenance, loop.LastMutation(), lastReport.Unresolved, lastReport.UnresolvedFacets, lastReport.VerificationLimited)
 	if outcome.State != runCompleted {
 		t.Fatalf("outcome = %s (%s), want completed", outcome.State, outcome.Reason)

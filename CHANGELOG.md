@@ -30,6 +30,43 @@ immutable.
 
 ### Fixed
 
+- Completion now runs a parser-backed final source check on changed Go,
+  JavaScript/TypeScript, and JSON files: Go uses `go/parser`, JSON uses
+  `encoding/json`, and JS/TS use the compiled tree-sitter adapters. A parser
+  rejection becomes a concrete review reason with path, parser, and first
+  located issue instead of a silent completion. Unsupported languages, missing
+  files, and oversized generated files are skipped. Per-edit refusal remains
+  the conservative lexical/JSON guard so intermediate edits are not blocked;
+  the parser check does not replace test or behavioral verification.
+- Non-cgo builds can opt into the final source syntax fallback with
+  `finalSyntax.externalJSFallback`: `node --check` for JavaScript and
+  `tsc --noEmit` for TypeScript using the nearest `tsconfig.json`, with
+  diagnostics filtered to changed files. Missing binaries, timeouts, and
+  unchanged-file diagnostics are skipped; the fallback remains off by default
+  and per-edit refusal is unchanged. Toggle it in `/settings → VERIFICATION →
+  JS/TS fallback`; the live checker picks up the change on the next completion.
+- Bash `node --check` invocations now count as check attempts in the TUI
+  footer's `Checks:` telemetry instead of reporting `Checks: 0`.
+- A task parked at a closed control boundary (for example repeated
+  `invalid_mutation` anchor failures that ended in `change_not_applied` or a
+  closed answer surface) no longer re-enters on a bare `continue`. The refusal
+  names `/task resume <id>`, which clears stale boundary evidence, re-validates
+  the recorded target source hashes against the workspace, and re-arms the
+  allowed tool surface. Verification-gap reviews remain continuable.
+- Two consecutive failed mutations on the same target now capture a verified
+  automatic workspace snapshot outside the undo timeline. `/restore` lists
+  those snapshots; restoring requires explicit confirmation, verifies the
+  stored tree and blobs, keeps a pre-restore backup of the overwritten state,
+  and reports completion only after a post-restore hash scan.
+- Edit/write/delete mutations now verify the source hash before applying and
+  write atomically with a post-write hash check. The edit syntax guard refuses
+  unbalanced replacements without misreading JavaScript/TypeScript regex
+  literals, escaped template-literal backticks, or Go raw strings as
+  delimiters; JSON replacements are validated with `encoding/json`.
+- Review/pause output translates raw closure vocabulary such as
+  `projection.answer_boundary` into a concise state and concrete next action,
+  and labels outcomes `RESOLVED`, `PARTIAL_WITH_GAPS`, or `UNRESOLVED` instead
+  of surfacing an internal runtime error as a transcript crash.
 - `browser_live act` no longer hangs forever on an unresponsive page. The
   mid-operation facts read cleared the CDP socket deadline, so input dispatch
   and the frame-settle wait ran unbounded and held the provider mutex; one

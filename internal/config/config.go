@@ -160,6 +160,10 @@ type Settings struct {
 	// stops an environment-blocked verification loop sooner; a larger bound
 	// gives an expensive check more attempts.
 	VerificationBoundaryTurns int `json:"verificationBoundaryTurns,omitempty"`
+	// FinalSyntax configures the completion-time source syntax check. Absence
+	// keeps external JS/TS fallbacks disabled; compiled tree-sitter checks and
+	// Go/JSON parsing remain automatic.
+	FinalSyntax *FinalSyntaxSettings `json:"finalSyntax,omitempty"`
 	// Reasoning enables extended thinking by default.
 	Reasoning bool `json:"reasoning,omitempty"`
 	// ReasoningEffort is the default effort level.
@@ -260,6 +264,17 @@ func NormalizeAgentTxSelection(value string) string {
 	default:
 		return AgentTxSelectionDisabled
 	}
+}
+
+// FinalSyntaxSettings configures host-side parser checks at completion.
+//
+// ExternalJSFallback is opt-in and only matters when the compiled tree-sitter
+// JS/TS adapters are unavailable (for example a non-cgo build). When enabled,
+// ohgo runs node --check for JavaScript and tsc --noEmit for TypeScript only
+// if the binary is discoverable; a missing binary is skipped, never treated as
+// a syntax failure. Per-edit refusal is unchanged.
+type FinalSyntaxSettings struct {
+	ExternalJSFallback bool `json:"externalJSFallback,omitempty"`
 }
 
 // AgentTxSettings configures the opt-in agent-tx execution boundary.

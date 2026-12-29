@@ -36,6 +36,7 @@ workspace, completes a task, or promotes model output into verified fact.
 | Role handoff and its disposition | `task.Task.Handoff` | `progress.json` (`handoff`) | `task.ContextFor`, TUI transition card |
 | Task progression timeline | `task.Task.Timeline` | `progress.json` (`timeline`) | `task.ContextFor`, `/task timeline` |
 | Completion proof | `task.Task.Completion` | `progress.json` (`completion`) | `task.ObjectiveState`, `/task status` |
+| Review-boundary target hashes | `task.Task.SourceHashes` | `progress.json` (`sourceHashes`) | `/task resume` source revalidation, recovery notice |
 | Recovery classification | `task.Store.Load` | never (derived) | task block, `/task status` |
 | Continuation checkpoint | durable evidence + task contract | never (derived) | context resume directive |
 | Transition policy | `workspace.DecideTransition` | never (derived) | TUI decision card |
@@ -106,7 +107,7 @@ them.
 | --- | --- |
 | `/new` | the live task is detached (archived, resumable), and the first prompt in the new session starts a fresh task even if its wording matches an older objective; history remains available |
 | a prompt that names a new subject | the live task is detached (archived, resumable) and a new task starts under the live role; no objective, evidence, proof, role, or budget is inherited. A substantive quantified UI addition ("add 3 social icons to the contact section") is a mutation with a bounded rendered scope, not an unclassified delta, so a paused task cannot absorb it as an implementation refinement |
-| explicit continuation (`continue`, `carry on`) on a non-terminal live task | the same task and objective continue; its persisted authority is restored (2.1) and its evidence, budget, and timeline are reused |
+| explicit continuation (`continue`, `carry on`) on a non-terminal live task | the same task and objective continue; its persisted authority is restored (2.1) and its evidence, budget, and timeline are reused. A bare continuation does not silently re-enter a task parked at a closed boundary (`projection.answer_boundary`, an accepted-plan closure, or the failed-action circuit breaker); it names `/task resume <id>` instead. Explicit `/task resume` clears stale boundary evidence, re-validates the recorded target hashes against the live workspace, reports drift, and re-arms the allowed tool surface for the active phase. A verification review remains continuable |
 | verification wording on an execution or mutation task (`check whether the fix worked`) | the same task continues at its verification boundary; an informational task does not acquire a result it never had |
 | a short follow-up to the task's own object (`fix it`, `implement the fix`) | the same task continues; the follow-up does not replace the task's completion contract with a targetless one. The previous change is superseded by a rework boundary, so a new change is required before completion |
 | a user report that contradicts a recorded verification (`it does not move`, `still broken`, `the layout is not centered`) | the same task records an explicit `VerificationConflict`; the next action is behavioral investigation, and duplicate BUILD mutation is withheld until a behavioral check answers it. The report also opens a rework boundary, so resolving the conflict does not make the old change complete the request |
@@ -197,6 +198,20 @@ The lifecycle vocabulary (`PENDING`, `RUNNING`, `PAUSED`, `NEEDS_REVIEW`,
 `COMPLETED`, `FAILED`, `CANCELLED`) is unchanged. Context never sets a status:
 a passing test, a recorded fact, or a confirmed hypothesis does not complete the
 objective. Completion remains the `agent` evaluator's evidence-backed verdict.
+
+Operator-facing resolution is derived, never model-authored: `RESOLVED` for a
+proven completion, `PARTIAL_WITH_GAPS` for a completed-limited result or a
+review whose work exists but a check is skipped/unverified or an environment
+blocker/quarantined side artifact remains, and `UNRESOLVED` for a closed answer
+boundary or real blocker. `Task.Resolution()` and `RunConclusion.Resolution()`
+are the single classifiers; a bare `continue` is refused only for a deadlocked
+closed boundary, not for ordinary verification gaps.
+
+When a review-boundary target drifts outside ohgo, the operator can restore
+the automatic mutation-failure snapshot with `/restore` (explicit confirmation;
+a pre-restore backup of the overwritten state is retained). Restoring does not
+rewrite task state: `/task resume` remains the step that re-validates the
+review hashes and re-arms the allowed tool surface.
 
 `Task.Timeline` is a bounded, additive index of meaningful events. Each event
 carries a sequence number, time, kind, role, resulting status, a bounded

@@ -2,6 +2,22 @@ package agent
 
 import "context"
 
+// MutationFailureSnapshotThreshold is the number of consecutive failed
+// mutation attempts on one target after which the host captures an automatic
+// workspace snapshot. Two failures is enough to prove the anchor/target is
+// stale without waiting for the failed-action circuit breaker to close the
+// surface.
+const MutationFailureSnapshotThreshold = 2
+
+// MutationFailureSnapshotRecorder is an optional EditJournal capability: after
+// K consecutive refused or failed mutation attempts on the same target, the
+// loop asks the journal to snapshot the workspace before the circuit breaker
+// closes the action surface. It is a backup seam, never an authority or
+// restore path: the model cannot invoke it.
+type MutationFailureSnapshotRecorder interface {
+	RecordMutationFailureSnapshot(ctx context.Context, target, reason string, failures int) error
+}
+
 // EditJournal is the recovery seam around agent mutations.
 //
 // The loop calls BeginEdit once per run, immediately before it dispatches the

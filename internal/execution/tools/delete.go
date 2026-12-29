@@ -65,7 +65,8 @@ func (t *DeleteTool) Execute(ctx agent.Context, args map[string]any) agent.Resul
 		return agent.ErrorResult("read %q: %v", raw, err)
 	}
 	original := string(data)
-	if err := os.Remove(path); err != nil {
+	sourceHash, err := atomicRemoveVerified(path, data)
+	if err != nil {
 		return agent.ErrorResult("delete %q: %v", raw, err)
 	}
 	relPath := repositoryPath(root, path, raw)
@@ -91,6 +92,7 @@ func (t *DeleteTool) Execute(ctx agent.Context, args map[string]any) agent.Resul
 		"unsupported":       p.Unsupported,
 		"result":            "success",
 		"status":            "success",
+		"source_hash":       sourceHash,
 		"mutation_evidence": ev,
 	}
 	if inTx {

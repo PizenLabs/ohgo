@@ -111,6 +111,12 @@ func classifyTaskOutcome(err error, turns []agent.Turn, intent contract.IntentCo
 // no trustworthy capability context, so the persisted objective is evaluated
 // unchanged.
 func classifyTaskOutcomeForAuthority(err error, turns []agent.Turn, intent contract.IntentContract, snapshot *agent.TargetSnapshot, resolver agent.StructuralResolver, evidenceReview string, priorChange bool, provenance agent.EvidenceProvenance, mutations agent.MutationProvenance, authority string, limit projectionLimit) taskOutcome {
+	return classifyTaskOutcomeWithSourceSyntax(err, turns, intent, snapshot, resolver, evidenceReview, priorChange, provenance, mutations, authority, limit, nil)
+}
+
+// classifyTaskOutcomeWithSourceSyntax is classifyTaskOutcomeForAuthority with
+// the host's parser-backed final source check installed for completion.
+func classifyTaskOutcomeWithSourceSyntax(err error, turns []agent.Turn, intent contract.IntentContract, snapshot *agent.TargetSnapshot, resolver agent.StructuralResolver, evidenceReview string, priorChange bool, provenance agent.EvidenceProvenance, mutations agent.MutationProvenance, authority string, limit projectionLimit, sourceSyntax func(root string, paths []string) []agent.SourceSyntaxIssue) taskOutcome {
 	if err == nil {
 		if active, parseErr := workspace.Parse(authority); parseErr == nil {
 			if phase, deferred := workspace.PhaseContract(intent, active); deferred {
@@ -126,6 +132,7 @@ func classifyTaskOutcomeForAuthority(err error, turns []agent.Turn, intent contr
 					UnresolvedTargets:      limit.Unresolved,
 					UnresolvedFacets:       limit.Facets,
 					VerificationLimitation: limit.Verification,
+					SourceSyntax:           sourceSyntax,
 				}, false)
 				return projectTaskVerdict(classified, true)
 			}
@@ -143,6 +150,7 @@ func classifyTaskOutcomeForAuthority(err error, turns []agent.Turn, intent contr
 		UnresolvedTargets:      limit.Unresolved,
 		UnresolvedFacets:       limit.Facets,
 		VerificationLimitation: limit.Verification,
+		SourceSyntax:           sourceSyntax,
 	}, false)
 	out := projectTaskVerdict(classified, false)
 	// A conditional mutation that has not entered its change branch completed

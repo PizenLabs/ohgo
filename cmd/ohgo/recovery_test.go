@@ -1,13 +1,16 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/continuity/recovery"
+	"github.com/PizenLabs/ohgo/internal/continuity/session"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
 
@@ -90,6 +93,52 @@ func TestRecoveryServiceRefusesMutationWhenStoreIsUnavailable(t *testing.T) {
 	result := service.Undo(context.Background(), 1)
 	if result.State != recovery.StateFailed {
 		t.Errorf("undo state = %s, want FAILED", result.State)
+	}
+}
+
+func TestRecoveryServiceRestoresSnapshotAndREPLRequiresConfirmation(t *testing.T) {
+	isolateRecoveryState(t)
+	root := t.TempDir()
+	target := filepath.Join(root, "game.js")
+	original := "function boot() {\n  run();\n}\nboot();\n"
+	if err := os.WriteFile(target, []byte(original), 0o644); err != nil {
+		t.Fatalf("fixture: %v", err)
+	}
+	service := openRecoveryService(root)
+	defer func() { _ = service.Close() }()
+	controller, err := service.controller(1)
+	if err != nil {
+		t.Fatalf("controller: %v", err)
+	}
+	if err := controller.RecordMutationFailureSnapshot(context.Background(),
+		"edit\x00path:game.js", "anchor failures", 2); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	snapshots, err := service.Snapshots(1)
+	if err != nil || len(snapshots) != 1 {
+		t.Fatalf("snapshots = %+v (%v)", snapshots, err)
+	}
+	snap := snapshots[0]
+	if err := os.WriteFile(target, []byte("function boot() {\n  broken();\n"), 0o644); err != nil {
+		t.Fatalf("drift: %v", err)
+	}
+
+	h := &harness{rec: service, sess: &session.Session{ID: 1}}
+	var out bytes.Buffer
+	input := "/restore " + snap.ID + "\nn\n/restore " + snap.ID + "\ny\n/quit\n"
+	if err := repl(h, &out, strings.NewReader(input), nil); err != nil {
+		t.Fatalf("repl: %v", err)
+	}
+	text := out.String()
+	if !strings.Contains(text, "restore cancelled; workspace unchanged") {
+		t.Fatalf("REPL did not report the declined confirmation:\n%s", text)
+	}
+	if !strings.Contains(text, "Restored snapshot "+snap.ID) {
+		t.Fatalf("REPL did not report the confirmed restore:\n%s", text)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || string(got) != original {
+		t.Fatalf("restored file = %q (err=%v), want original", got, err)
 	}
 }
 

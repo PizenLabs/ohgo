@@ -304,6 +304,22 @@ func (r *storeRecoverer) Redo(_ context.Context, sessionID int64) recovery.Resul
 
 func (r *storeRecoverer) Inspection(context.Context, int64) string { return "" }
 
+func (r *storeRecoverer) Snapshots(sessionID int64) ([]recovery.MutationSnapshot, error) {
+	controller, err := r.controller(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return controller.Snapshots(50)
+}
+
+func (r *storeRecoverer) RestoreSnapshot(ctx context.Context, sessionID int64, snapshotID string) recovery.Result {
+	controller, err := r.controller(sessionID)
+	if err != nil {
+		return recovery.Result{Op: recovery.OpRestore, SnapshotID: snapshotID, State: recovery.StateFailed, Reason: err.Error()}
+	}
+	return controller.RestoreSnapshot(ctx, snapshotID)
+}
+
 // diskWriteTool performs a real workspace mutation, so the checkpoint under
 // test is captured from the filesystem.
 type diskWriteTool struct{ root string }

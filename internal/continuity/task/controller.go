@@ -560,6 +560,16 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 			if err := c.task.Start(now); err != nil {
 				return Task{}, err
 			}
+			// Explicit ResumeTask already re-armed before setting
+			// resumePending; an implicit continuation of a settled boundary
+			// gets the same fresh surface here.
+			if !resumeRequested {
+				if drift := c.rearmResumedBoundary(now); len(drift) > 0 {
+					detail := "source files changed since the review boundary: " + strings.Join(drift, ", ")
+					c.recovery = RecoveryReport{State: RecoveryReconstructed, Detail: detail}
+					c.task.Recovery = c.recovery
+				}
+			}
 		}
 		if c.budgetState == nil {
 			c.budgetState = &budget.State{Limits: c.budgetLimits}
@@ -898,6 +908,7 @@ func (c *Controller) reviewBoundary(reason string, conclusion *agent.RunConclusi
 	} else {
 		c.task.Conclusion = nil
 	}
+	c.task.SourceHashes = captureSourceHashes(c.task)
 	c.lastAction = firstNonEmpty(reason, string(target))
 	c.noteRoleProgress(c.lastAction)
 	c.task.AppendEventIfChanged(TimelineEvent{
@@ -1662,6 +1673,15 @@ func (c *Controller) ResumeTask(id string) (Task, error) {
 		recovery.Detail += "; resumed from the detached archive"
 	} else {
 		recovery.Detail = "resumed from the detached archive"
+	}
+	if drift := c.rearmResumedBoundary(now); len(drift) > 0 {
+		detail := "source files changed since the review boundary: " + strings.Join(drift, ", ")
+		recovery.State = RecoveryReconstructed
+		if recovery.Detail != "" {
+			recovery.Detail = detail + "; " + recovery.Detail
+		} else {
+			recovery.Detail = detail
+		}
 	}
 	c.recovery = recovery
 	c.task.Recovery = c.recovery

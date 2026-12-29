@@ -64,7 +64,47 @@ func TestSettingsCommandTogglesTaskRailAndPersists(t *testing.T) {
 	}
 }
 
-// The settings dialog keeps the shared modal geometry: every rendered line
+// The final syntax row is the /settings control for
+// finalSyntax.externalJSFallback. Startup applies the saved value without
+// writing back, and toggling persists through the host seam immediately.
+func TestSettingsFinalSyntaxFallbackTogglesAndPersists(t *testing.T) {
+	p := NewProgram(nil, "test", 0)
+	var persisted []bool
+	p.SetFinalSyntaxFallbackChangedHandler(func(enabled bool) {
+		persisted = append(persisted, enabled)
+	})
+	p.SetFinalSyntaxFallback(true)
+	if len(persisted) != 0 {
+		t.Fatalf("startup preference wrote back %d times", len(persisted))
+	}
+	p.state.Apply(SettingsOpened{})
+	if p.state.SettingsModal == nil || !p.state.SettingsModal.FinalSyntaxFallback {
+		t.Fatalf("settings snapshot = %+v, want fallback on", p.state.SettingsModal)
+	}
+	out := ansi.Strip(RenderSettingsModal(*p.state.SettingsModal, true, DarkPalette(), 74, 0))
+	for _, want := range []string{
+		settingsSectionVerification, settingsFinalSyntaxLabel, "[on]",
+		"finalSyntax.externalJSFallback",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("settings surface missing %q:\n%s", want, out)
+		}
+	}
+
+	p.state.SettingsModal.Cursor = settingsRowFinalSyntax
+	keyPress(p, tea.KeyMsg{Type: tea.KeySpace})
+	if p.state.FinalSyntaxExternalJSFallback || p.state.SettingsModal.FinalSyntaxFallback {
+		t.Fatal("space did not disable the JS/TS fallback")
+	}
+	if len(persisted) != 1 || persisted[0] {
+		t.Fatalf("persisted = %v, want one disabled value", persisted)
+	}
+	if out := ansi.Strip(Render(p.state)); !strings.Contains(out, "[off]") {
+		t.Fatalf("settings surface did not reflect the disabled fallback:\n%s", out)
+	}
+}
+
+// The settings modal keeps the shared modal geometry: every rendered line
 // stays inside the requested width, and the row states its value as a word.
 func TestSettingsModalFitsWidthAndStatesValue(t *testing.T) {
 	for _, width := range []int{44, 74} {
@@ -114,7 +154,7 @@ func TestSettingsModalLayoutAndHierarchy(t *testing.T) {
 	for _, line := range lines[1 : len(lines)-1] {
 		inner = append(inner, strings.TrimSpace(strings.Trim(line, "│")))
 	}
-	headers := []string{settingsSectionInterface, settingsSectionAutonomy, settingsSectionExperience, settingsSectionCleanup}
+	headers := []string{settingsSectionInterface, settingsSectionAutonomy, settingsSectionVerification, settingsSectionExperience, settingsSectionCleanup}
 	for _, header := range headers {
 		idx := -1
 		for i, line := range inner {
@@ -278,7 +318,7 @@ func TestSettingsCleanupSectionPrunesManually(t *testing.T) {
 	})
 	p.state.Apply(SettingsOpened{})
 
-	out := ansi.Strip(RenderSettingsModal(*p.state.SettingsModal, true, DarkPalette(), 74, 24))
+	out := ansi.Strip(RenderSettingsModal(*p.state.SettingsModal, true, DarkPalette(), 74, 30))
 	for _, want := range []string{"CLEANUP", "Auto-Prune Sessions", "[off]", "Keep Recent Max", "[10]", "Run Manual Clean", "[press Enter]"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("settings cleanup section missing %q:\n%s", want, out)

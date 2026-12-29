@@ -4469,10 +4469,13 @@ func (l *Loop) drain(ctx context.Context, stream *ai.Stream, cancel context.Canc
 	return message, err
 }
 
-// runEdit tracks one run's optional edit transaction.
+// runEdit tracks one run's optional edit transaction and the consecutive
+// failed mutation attempts per target that trigger an automatic snapshot.
 type runEdit struct {
-	journal EditJournal
-	txn     EditTransaction
+	journal             EditJournal
+	txn                 EditTransaction
+	mutationFailures    map[string]int
+	mutationSnapshotted map[string]bool
 }
 
 // actionSurface is the projection's view of what the runtime offered for one
@@ -4643,7 +4646,66 @@ func (l *Loop) dispatch(
 	// action boundary and the task closed as "a change was not observed" while
 	// the files had already been rewritten.
 	l.observeWorkspace(ctx, edit, out)
+	l.recordMutationFailureSnapshots(ctx, edit, out)
 	return out, l.takeAdmissionFailure()
+}
+
+// recordMutationFailureSnapshots asks the journal for an automatic workspace
+// snapshot after consecutive refused or failed mutation attempts on one
+// target. It runs after the batch's outcomes are known, so a later success in
+// the same batch resets the streak before the breaker counts it.
+func (l *Loop) recordMutationFailureSnapshots(ctx context.Context, edit *runEdit, outcomes []ToolOutcome) {
+	if l == nil || edit == nil || edit.journal == nil || len(outcomes) == 0 {
+		return
+	}
+	recorder, ok := edit.journal.(MutationFailureSnapshotRecorder)
+	if !ok {
+		return
+	}
+	if edit.mutationFailures == nil {
+		edit.mutationFailures = map[string]int{}
+		edit.mutationSnapshotted = map[string]bool{}
+	}
+	for _, outcome := range outcomes {
+		if !mutationAttemptOutcome(outcome) {
+			continue
+		}
+		target := CallTarget(outcome.ToolName, outcome.Args)
+		if target == "" {
+			target = outcome.ToolName
+		}
+		succeeded := !outcome.Refused() && !outcome.Result.IsError &&
+			(outcome.Result.Mutates || len(outcome.Result.StagedChanges) > 0)
+		if succeeded {
+			delete(edit.mutationFailures, target)
+			delete(edit.mutationSnapshotted, target)
+			continue
+		}
+		if !outcome.Refused() && !outcome.Result.IsError {
+			continue
+		}
+		edit.mutationFailures[target]++
+		if edit.mutationFailures[target] < MutationFailureSnapshotThreshold ||
+			edit.mutationSnapshotted[target] {
+			continue
+		}
+		reason := fmt.Sprintf("mutation failure circuit breaker: %d consecutive failures on %s",
+			edit.mutationFailures[target], target)
+		if err := recorder.RecordMutationFailureSnapshot(ctx, target, reason, edit.mutationFailures[target]); err == nil {
+			edit.mutationSnapshotted[target] = true
+		}
+	}
+}
+
+// mutationAttemptOutcome reports whether an outcome attempted a workspace
+// change.
+func mutationAttemptOutcome(outcome ToolOutcome) bool {
+	switch outcome.ToolName {
+	case "edit", "write", "delete":
+		return true
+	}
+	return outcome.Result.MutationAttempt || outcome.Result.Mutates ||
+		(outcome.Authorization != nil && outcome.Authorization.Mutates)
 }
 
 // hasTool reports whether the loop was constructed with a tool of this name.

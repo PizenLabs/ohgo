@@ -28,6 +28,18 @@ type Recoverer interface {
 	Inspection(ctx context.Context, sessionID int64) string
 }
 
+// SnapshotRecoverer is the optional host capability behind /restore.
+//
+// It is separate from Recoverer so older recovery doubles keep compiling, but
+// it carries the same human-only authority: listing and restoring mutation
+// snapshots is reachable only from an explicit slash command, never a tool.
+type SnapshotRecoverer interface {
+	// Snapshots lists the session's automatic mutation-failure snapshots.
+	Snapshots(sessionID int64) ([]recovery.MutationSnapshot, error)
+	// RestoreSnapshot overwrites the workspace with one verified snapshot.
+	RestoreSnapshot(ctx context.Context, sessionID int64, snapshotID string) recovery.Result
+}
+
 // recoveryFilesShown bounds the file list in a transcript notice.
 const recoveryFilesShown = 12
 
@@ -75,6 +87,194 @@ func (p *Program) recoverWorkspace(op recovery.Op) {
 		notice += p.markUndoneTask(result.TaskID)
 	}
 	p.state.Apply(Notice{Text: notice})
+}
+
+// restoreCommand is the human-only /restore flow.
+//
+// /restore list prints the session's mutation-failure snapshots; /restore
+// <id> or a bare /restore opens a picker and then a confirmation prompt. No
+// path reaches RestoreSnapshot without the second explicit selection, and the
+// command refuses while a turn is running so it cannot overwrite a live edit.
+func (p *Program) restoreCommand(args []string) {
+	if p.recovery == nil {
+		p.state.Apply(Notice{Text: "workspace recovery is unavailable in this session"})
+		return
+	}
+	snapshotter, ok := p.recovery.(SnapshotRecoverer)
+	if !ok {
+		p.state.Apply(Notice{Text: "snapshot restore is unavailable in this session"})
+		return
+	}
+	if p.state.Status.Busy {
+		p.state.Apply(Notice{Text: "wait for the turn to finish before running /restore"})
+		return
+	}
+	sessionID, notice := p.recoverySessionID()
+	if notice != "" {
+		p.state.Apply(Notice{Text: notice})
+		return
+	}
+	snapshots, err := snapshotter.Snapshots(sessionID)
+	if err != nil {
+		p.state.Apply(Notice{Text: "restore unavailable: " + err.Error()})
+		return
+	}
+	if len(snapshots) == 0 {
+		p.state.Apply(Notice{Text: "no mutation-failure snapshots for this session"})
+		return
+	}
+	if len(args) > 0 {
+		switch strings.ToLower(args[0]) {
+		case "list":
+			p.state.Apply(Notice{Text: FormatSnapshotList(snapshots)})
+			return
+		}
+		snap, errText := MatchSnapshot(snapshots, args[0])
+		if errText != "" {
+			p.state.Apply(Notice{Text: errText})
+			return
+		}
+		p.openRestoreConfirm(snap.ID, SnapshotDetail(snap))
+		return
+	}
+	items := make([]PickerItem, 0, len(snapshots))
+	for i := len(snapshots) - 1; i >= 0; i-- {
+		snap := snapshots[i]
+		items = append(items, PickerItem{
+			Title:  snap.ID,
+			Detail: SnapshotDetail(snap),
+			Value:  snap.ID,
+		})
+	}
+	p.state.Apply(PickerOpened{
+		Kind:  PickerSnapshots,
+		Title: "restore mutation-failure snapshot",
+		Items: items,
+	})
+}
+
+// openRestoreConfirm shows the destructive-action confirmation. Cancel is the
+// first row and the default cursor, so Enter without navigation is safe.
+func (p *Program) openRestoreConfirm(snapshotID, detail string) {
+	if snapshotID == "" {
+		p.state.Apply(Notice{Text: "no snapshot selected"})
+		return
+	}
+	p.state.Apply(PickerOpened{
+		Kind:  PickerRestoreConfirm,
+		Title: "confirm workspace restore",
+		Items: []PickerItem{
+			{
+				Title:  "Cancel",
+				Detail: "leave the workspace unchanged",
+				Value:  restoreConfirmCancel,
+			},
+			{
+				Title:  "Restore " + snapshotID,
+				Detail: detail + " — current files will be overwritten; a pre-restore backup is kept",
+				Value:  snapshotID,
+			},
+		},
+	})
+}
+
+// restoreSnapshot performs the confirmed restore and guides the operator on
+// the next task action. It never changes conversation history or task state;
+// the operator decides whether to /task resume afterwards.
+func (p *Program) restoreSnapshot(snapshotID string) {
+	snapshotter, ok := p.recovery.(SnapshotRecoverer)
+	if !ok {
+		p.state.Apply(Notice{Text: "snapshot restore is unavailable in this session"})
+		return
+	}
+	sessionID, notice := p.recoverySessionID()
+	if notice != "" {
+		p.state.Apply(Notice{Text: notice})
+		return
+	}
+	result := snapshotter.RestoreSnapshot(context.Background(), sessionID, snapshotID)
+	text := FormatRecoveryResult(result)
+	if result.Verified() {
+		if p.task.Current != nil {
+			if current, ok := p.task.Current(); ok && taskStatusReviewBoundary(current.Status) {
+				text += "\ntask " + shortTaskID(current.ID) +
+					" is still at its review boundary; run /task resume " + shortTaskID(current.ID) +
+					" to re-validate source hashes and re-arm the work surface"
+			}
+		}
+	}
+	p.state.Apply(Notice{Text: text})
+}
+
+// recoverySessionID resolves the live session id used by /undo, /redo, and
+// /restore.
+func (p *Program) recoverySessionID() (int64, string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.session == nil || p.session.ID == 0 {
+		return 0, "workspace recovery needs a saved session"
+	}
+	return p.session.ID, ""
+}
+
+// snapshotDetail renders one snapshot's one-line confirmation context.
+func snapshotDetail(snap recovery.MutationSnapshot) string {
+	target := snap.Target
+	switch {
+	case strings.HasPrefix(target, "edit\x00path:"):
+		target = "edit " + strings.TrimPrefix(target, "edit\x00path:")
+	case target == "":
+		target = "workspace"
+	}
+	return fmt.Sprintf("%s · %d failure(s) · %s", target, snap.Failures, snap.CreatedAt.UTC().Format("2006-01-02 15:04:05Z"))
+}
+
+// SnapshotDetail renders one snapshot's one-line target/failure/time context.
+func SnapshotDetail(snap recovery.MutationSnapshot) string {
+	return snapshotDetail(snap)
+}
+
+// FormatSnapshotList renders a bounded list of snapshots in the transcript.
+func FormatSnapshotList(snapshots []recovery.MutationSnapshot) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "%d mutation-failure snapshot(s):", len(snapshots))
+	start := 0
+	if len(snapshots) > recoveryFilesShown {
+		start = len(snapshots) - recoveryFilesShown
+	}
+	for i := len(snapshots) - 1; i >= start; i-- {
+		snap := snapshots[i]
+		fmt.Fprintf(&sb, "\n%s · %s", snap.ID, snapshotDetail(snap))
+		if snap.Reason != "" {
+			fmt.Fprintf(&sb, "\n  %s", snap.Reason)
+		}
+	}
+	sb.WriteString("\nRun /restore <id> to confirm a restore.")
+	return sb.String()
+}
+
+// MatchSnapshot resolves an exact id or unique prefix.
+func MatchSnapshot(snapshots []recovery.MutationSnapshot, query string) (recovery.MutationSnapshot, string) {
+	query = strings.TrimSpace(query)
+	for _, snap := range snapshots {
+		if snap.ID == query {
+			return snap, ""
+		}
+	}
+	var matches []recovery.MutationSnapshot
+	for _, snap := range snapshots {
+		if strings.HasPrefix(snap.ID, query) {
+			matches = append(matches, snap)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return recovery.MutationSnapshot{}, "no snapshot matches " + query
+	case 1:
+		return matches[0], ""
+	default:
+		return recovery.MutationSnapshot{}, fmt.Sprintf("%q matches %d snapshots; use the full id", query, len(matches))
+	}
 }
 
 // markUndoneTask closes the durable task whose changes /undo reverted and
@@ -148,6 +348,20 @@ func (j taskJournal) BeginEdit(ctx context.Context, boundary agent.EditBoundary)
 	return j.inner.BeginEdit(ctx, boundary)
 }
 
+// RecordMutationFailureSnapshot forwards the automatic snapshot request to
+// the wrapped journal.
+//
+// Without this method the task wrapper hides the optional recorder capability
+// from the loop, so consecutive invalid-mutation failures never capture the
+// backup even though the underlying recovery controller supports it.
+func (j taskJournal) RecordMutationFailureSnapshot(ctx context.Context, target, reason string, failures int) error {
+	recorder, ok := j.inner.(agent.MutationFailureSnapshotRecorder)
+	if !ok {
+		return fmt.Errorf("workspace recovery does not capture mutation-failure snapshots")
+	}
+	return recorder.RecordMutationFailureSnapshot(ctx, target, reason, failures)
+}
+
 // MarkVerification forwards the receipt capture to the wrapped journal.
 //
 // The loop asks the journal it was given for the optional VerificationMarker
@@ -187,15 +401,23 @@ func FormatRecoveryResult(result recovery.Result) string {
 		verbPast = "Redid"
 		arrow = "↷"
 	}
+	if op == recovery.OpRestore {
+		verbPast = "Restored"
+		arrow = "⟲"
+	}
 	name := strings.ToUpper(string(op[:1])) + string(op[1:])
 
 	switch result.State {
 	case recovery.StateVerified:
 		var sb strings.Builder
-		if result.TaskID != "" {
+		switch {
+		case op == recovery.OpRestore && result.SnapshotID != "":
+			fmt.Fprintf(&sb, "%s %s snapshot %s · %s",
+				arrow, verbPast, result.SnapshotID, pluralFiles(len(result.Files)))
+		case result.TaskID != "":
 			fmt.Fprintf(&sb, "%s %s task %s · %s",
 				arrow, verbPast, shortTaskID(result.TaskID), pluralFiles(len(result.Files)))
-		} else {
+		default:
 			fmt.Fprintf(&sb, "%s %s edit #%d · %s",
 				arrow, verbPast, result.Sequence, pluralFiles(len(result.Files)))
 		}

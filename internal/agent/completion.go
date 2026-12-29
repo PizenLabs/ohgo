@@ -1274,6 +1274,18 @@ func onlyVerificationProbeFailures(evidence completionEvidence) bool {
 	return true
 }
 
+// SourceSyntaxIssue is one parser-backed final verification failure for a
+// changed source file. The agent kernel owns this contract; the host owns the
+// parser implementation through CompletionInput.SourceSyntax.
+type SourceSyntaxIssue struct {
+	// Path is the repository-relative file coordinate.
+	Path string
+	// Parser names the parser that rejected the file.
+	Parser string
+	// Detail is a bounded source-free diagnostic.
+	Detail string
+}
+
 // CompletionInput is the evidence a task-aware completion decision uses.
 //
 // Turns are observations from the loop. The contract is the bounded expectation
@@ -1338,6 +1350,11 @@ type CompletionInput struct {
 	// with a limited verification instead of demanding a check that cannot
 	// run.
 	VerificationLimitation string
+	// SourceSyntax is the host's parser-backed final syntax check for the
+	// changed source paths. It is a finalization gate, not a per-edit refusal:
+	// the host may skip unsupported languages and missing files, and the
+	// kernel reports only concrete parser rejections as a review reason.
+	SourceSyntax func(root string, paths []string) []SourceSyntaxIssue
 }
 
 // Alignment is the bounded semantic verdict.
@@ -1546,6 +1563,43 @@ func checkDetailNames(details map[string]any, failedOnly bool) []string {
 		}
 	}
 	return names
+}
+
+// finalSourceSyntaxIssue renders the host's parser-backed final source check
+// as one bounded review reason. It is a finalization gate: unsupported files
+// are not returned by the host, and a parser rejection blocks completion with
+// the path, parser identity, and first located diagnostic.
+func finalSourceSyntaxIssue(check func(string, []string) []SourceSyntaxIssue, root string, paths []string) string {
+	if check == nil || strings.TrimSpace(root) == "" || len(paths) == 0 {
+		return ""
+	}
+	issues := check(root, paths)
+	if len(issues) == 0 {
+		return ""
+	}
+	sorted := append([]SourceSyntaxIssue(nil), issues...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
+	const maxNamed = 5
+	parts := make([]string, 0, min(len(sorted), maxNamed)+1)
+	for index, issue := range sorted {
+		if index >= maxNamed {
+			parts = append(parts, fmt.Sprintf("(+%d more)", len(sorted)-maxNamed))
+			break
+		}
+		path := strings.TrimSpace(issue.Path)
+		if path == "" {
+			path = "changed source"
+		}
+		detail := strings.TrimSpace(issue.Detail)
+		if detail == "" {
+			detail = "parser rejected the source"
+		}
+		if parser := strings.TrimSpace(issue.Parser); parser != "" {
+			detail = parser + ": " + detail
+		}
+		parts = append(parts, path+": "+detail)
+	}
+	return "parser-backed final verification rejected changed source: " + strings.Join(parts, "; ")
 }
 
 // EvaluateTaskCompletion derives a completion verdict from a task contract and
@@ -1767,6 +1821,7 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	scoped := WithResolvedTargetScope(effective, resolvedTargets)
 	acceptance := AssessAcceptance(scoped.Acceptance, root, observedPaths)
 	redactionIssue := redactionPlaceholderIssue(root, observedPaths)
+	parseIssue := finalSourceSyntaxIssue(input.SourceSyntax, root, observedPaths)
 	var interactionIssue string
 	if !contractRequiresInteraction(effective.Verification) {
 		interactionIssue = statefulUIInteractionIssue(root, observedPaths, evidence, input.Turns, input.Mutations)
@@ -1858,6 +1913,9 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	}
 	if redactionIssue != "" {
 		reasons = append(reasons, redactionIssue)
+	}
+	if parseIssue != "" {
+		reasons = append(reasons, parseIssue)
 	}
 	if interactionIssue != "" {
 		reasons = append(reasons, interactionIssue)

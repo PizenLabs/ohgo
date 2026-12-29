@@ -609,6 +609,7 @@ func taskExpansionContextLines(task *TaskProjection) []string {
 	blockedEnv := taskStatusBlockedEnvironment(task.Status)
 	if review := strings.TrimSpace(task.ReviewReason); review != "" &&
 		(strings.EqualFold(strings.TrimSpace(task.Status), "NEEDS_REVIEW") || blockedEnv) {
+		review = sanitizeReviewReason(review)
 		if blockedEnv {
 			out = append(out, "blocked environment: "+review)
 		} else {
@@ -618,7 +619,7 @@ func taskExpansionContextLines(task *TaskProjection) []string {
 	if conclusion := task.Conclusion; conclusion != nil &&
 		(strings.EqualFold(strings.TrimSpace(task.Status), "NEEDS_REVIEW") || blockedEnv) {
 		text := "conclusion: " + conclusion.Label()
-		if summary := strings.TrimSpace(conclusion.Summary); summary != "" {
+		if summary := strings.TrimSpace(sanitizeConclusionSummary(*conclusion)); summary != "" {
 			text += " — " + summary
 		}
 		out = append(out, text)
@@ -795,6 +796,7 @@ func sidebarInsights(task *TaskProjection) []string {
 	}
 	if review := strings.TrimSpace(task.ReviewReason); review != "" &&
 		(strings.EqualFold(strings.TrimSpace(task.Status), "NEEDS_REVIEW") || taskStatusBlockedEnvironment(task.Status)) {
+		review = sanitizeReviewReason(review)
 		if taskStatusBlockedEnvironment(task.Status) {
 			out = append(out, "environment: "+sanitizeInline(review))
 		} else {

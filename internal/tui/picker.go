@@ -58,7 +58,17 @@ const (
 	// the theme chooser it is a short, fixed list: typing is inert, Enter
 	// applies immediately, and Esc leaves the role untouched.
 	PickerEfforts = "efforts"
+	// PickerSnapshots chooses an automatic mutation-failure snapshot to
+	// restore. Choosing one opens the confirmation picker; it never mutates.
+	PickerSnapshots = "snapshots"
+	// PickerRestoreConfirm is the explicit confirmation before a snapshot
+	// overwrites the live workspace. Cancel is the default cursor row.
+	PickerRestoreConfirm = "restore-confirm"
 )
+
+// restorePickerValues are the confirmation rows. Cancel is listed first and is
+// the default selection, so a stray Enter never overwrites the workspace.
+const restoreConfirmCancel = "cancel"
 
 // New-session row values. The value is what choosing the row means, not what
 // the row is called: the title can be reworded without changing behaviour.

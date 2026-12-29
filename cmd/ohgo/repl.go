@@ -37,6 +37,16 @@ func writeREPLHeader(out io.Writer, opts options, greeting string) {
 	_, _ = fmt.Fprintln(out, "Type your request, or /quit to exit.")
 }
 
+// isAffirmativeREPL is the plain REPL's conservative yes check: only an
+// explicit y/yes confirms; Enter and everything else decline.
+func isAffirmativeREPL(answer string) bool {
+	switch strings.ToLower(strings.TrimSpace(answer)) {
+	case "y", "yes":
+		return true
+	}
+	return false
+}
+
 // History is a parameter so a resumed session can be seeded from a stored
 // transcript. It is kept in the caller-owned slice rather than in the loop
 // because each Run is a turn, not a conversation: handing Run a single message
@@ -438,6 +448,38 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 			case "redo":
 				_, _ = fmt.Fprintln(out, formatRecoveryResult(h.Redo()))
 				continue
+			case "restore":
+				snapshots, err := h.Snapshots()
+				if err != nil {
+					_, _ = fmt.Fprintf(out, "restore unavailable: %v\n", err)
+					continue
+				}
+				if len(snapshots) == 0 {
+					_, _ = fmt.Fprintln(out, "no mutation-failure snapshots for this session")
+					continue
+				}
+				if len(command.Args) == 0 || strings.EqualFold(command.Args[0], "list") {
+					_, _ = fmt.Fprintln(out, tui.FormatSnapshotList(snapshots))
+					continue
+				}
+				snap, errText := tui.MatchSnapshot(snapshots, command.Args[0])
+				if errText != "" {
+					_, _ = fmt.Fprintln(out, errText)
+					continue
+				}
+				_, _ = fmt.Fprintf(out, "Restore %s (%s)?\nCurrent files will be overwritten; a pre-restore backup is kept. [y/N]: ",
+					snap.ID, tui.SnapshotDetail(snap))
+				answer, readErr := reader.ReadString('\n')
+				if readErr != nil && readErr != io.EOF {
+					_, _ = fmt.Fprintf(out, "read confirmation: %v\n", readErr)
+					continue
+				}
+				if !isAffirmativeREPL(answer) {
+					_, _ = fmt.Fprintln(out, "restore cancelled; workspace unchanged")
+					continue
+				}
+				_, _ = fmt.Fprintln(out, formatRecoveryResult(h.RestoreSnapshot(snap.ID)))
+				continue
 			case "commit":
 				if err := h.commitREPL(out, reader, command.Args...); err != nil {
 					_, _ = fmt.Fprintln(out, commit.AbortText(err))
@@ -628,7 +670,7 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 		if h.settings != nil {
 			verificationTurns = h.settings.VerificationBoundaryTurns
 		}
-		_, turns := runHeadlessTurnWithSettings(ctx, h.loop, h.root, out, text, history, authority, h.tasks, verificationTurns)
+		_, turns := runHeadlessTurnWithSettings(ctx, h.loop, h.root, out, text, history, authority, h.tasks, verificationTurns, sourceSyntaxCheckerForSettings(h.settings))
 		h.loop.SetReasoningPolicy(nil)
 		h.loop.SetJournal(nil)
 		stop()

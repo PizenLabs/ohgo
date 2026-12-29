@@ -318,7 +318,7 @@ func runOnce(cmd *cobra.Command, text string) error {
 	}
 
 	tasks := newHeadlessTaskHost(opts.root, loop.Tools(), func() workspace.Workspace { return opts.authority() })
-	outcome, turns := runHeadlessTurnWithSettings(ctx, loop, opts.root, out, text, history, route.Active.String(), tasks, opts.settings.VerificationBoundaryTurns)
+	outcome, turns := runHeadlessTurnWithSettings(ctx, loop, opts.root, out, text, history, route.Active.String(), tasks, opts.settings.VerificationBoundaryTurns, sourceSyntaxCheckerForSettings(&opts.settings))
 	usage.Add(turns)
 	recordRunUsage(store, sess, turns)
 	if outcome.State == runCompleted {
@@ -443,7 +443,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 		if opts.reasoning {
 			initialEffort = opts.effort
 		}
-		programOpts := []tui.ProgramOption{tui.WithVersion(version), tui.WithEffort(initialEffort), tui.WithPromptHistory(history.Load(opts.root))}
+		programOpts := []tui.ProgramOption{tui.WithVersion(version), tui.WithEffort(initialEffort), tui.WithPromptHistory(history.Load(opts.root)), tui.WithSourceSyntax(sourceSyntaxCheckerForSettings(&opts.settings))}
 		// Precedence: flag, then settings, then the environment default. The
 		// environment matters because the wheel reaches the program by
 		// different routes in different terminals, and a multiplexer that does
@@ -711,6 +711,12 @@ func runSession(cmd *cobra.Command, args []string) error {
 			opts.settings.TaskRail = &enabled
 			if err := config.Save(opts.settings); err != nil {
 				fmt.Fprintf(os.Stderr, "ohgo: could not save task rail preference: %v\n", err)
+			}
+		})
+		program.SetFinalSyntaxFallback(sourceSyntaxOptions(&opts.settings).ExternalJSFallback)
+		program.SetFinalSyntaxFallbackChangedHandler(func(enabled bool) {
+			if err := setFinalSyntaxFallback(&opts.settings, enabled); err != nil {
+				fmt.Fprintf(os.Stderr, "ohgo: could not save final syntax preference: %v\n", err)
 			}
 		})
 		installAgentTxSettings(program, &opts, loop)

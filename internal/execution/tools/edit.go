@@ -119,7 +119,14 @@ func (t *EditTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	if err != nil {
 		return agent.ErrorResult("apply edit: %v", err)
 	}
-	if err := os.WriteFile(path, []byte(updated), 0o644); err != nil {
+	if drift := edit.SyntaxDrift(raw, original, updated); drift != "" {
+		return agent.ErrorResult(
+			"edit refused for %s: the replacement would leave the source structurally invalid (%s); re-read the target and apply a complete replacement",
+			raw, drift)
+	}
+	sourceHash := contentHash([]byte(original))
+	resultHash, err := atomicReplaceVerified(path, []byte(original), true, []byte(updated), modeForPath(path))
+	if err != nil {
 		return agent.ErrorResult("write %q: %v", raw, err)
 	}
 
@@ -160,6 +167,8 @@ func (t *EditTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		"unsupported":       p.Unsupported,
 		"result":            "success",
 		"status":            "success",
+		"source_hash":       sourceHash,
+		"result_hash":       resultHash,
 		"mutation_evidence": ev,
 	}
 	if inTx {

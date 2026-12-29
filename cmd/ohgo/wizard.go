@@ -64,7 +64,7 @@ func runSessionWizard(cmd *cobra.Command, opts options, registry *ai.Registry, o
 	if opts.reasoning {
 		initialEffort = opts.effort
 	}
-	programOpts := []tui.ProgramOption{tui.WithVersion(version), tui.WithEffort(initialEffort), tui.WithPromptHistory(history.Load(opts.root))}
+	programOpts := []tui.ProgramOption{tui.WithVersion(version), tui.WithEffort(initialEffort), tui.WithPromptHistory(history.Load(opts.root)), tui.WithSourceSyntax(sourceSyntaxCheckerForSettings(&opts.settings))}
 	mouse := opts.settings.Mouse
 	if flag := flagValue(cmd, "mouse"); flag != "" {
 		mouse = flag
@@ -250,6 +250,12 @@ func runSessionWizard(cmd *cobra.Command, opts options, registry *ai.Registry, o
 		opts.settings.TaskRail = &enabled
 		if err := config.Save(opts.settings); err != nil {
 			fmt.Fprintf(os.Stderr, "ohgo: could not save task rail preference: %v\n", err)
+		}
+	})
+	program.SetFinalSyntaxFallback(sourceSyntaxOptions(&opts.settings).ExternalJSFallback)
+	program.SetFinalSyntaxFallbackChangedHandler(func(enabled bool) {
+		if err := setFinalSyntaxFallback(&opts.settings, enabled); err != nil {
+			fmt.Fprintf(os.Stderr, "ohgo: could not save final syntax preference: %v\n", err)
 		}
 	})
 	installAgentTxSettings(program, &opts, loop)

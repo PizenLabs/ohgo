@@ -888,6 +888,34 @@ user's request before execution and the evidence the runtime observed.
   When an undo closes a review or completed task, the task is marked `UNDONE`
   and is no longer resumable; the workspace evidence must not be resurrected
   through a stale task checkpoint.
+  Two consecutive failed mutation attempts on the same target capture an
+  automatic workspace snapshot outside the undo timeline. `/restore` lists
+  those snapshots and requires an explicit confirmation before overwriting
+  drift; the restore verifies the stored tree and blobs, captures a
+  pre-restore backup snapshot of the overwritten state, and reports completion
+  only after a post-restore hash scan. It never rewrites conversation history
+  or task state; a resumed review still needs `/task resume` to re-validate
+  hashes and re-arm the surface. `/undo` and `/redo` remain timeline moves and
+  may block when a restore has changed the live state away from their expected
+  checkpoint.
+  Per-edit refusal stays conservative and lexical (plus `encoding/json`
+  validity): it must not block a valid intermediate edit with a parser that
+  sees an incomplete file. Before a run settles, the host-supplied
+  `CompletionInput.SourceSyntax` gate parses the changed Go files with
+  `go/parser`, JSON with `encoding/json`, and JavaScript/TypeScript with the
+  compiled tree-sitter adapters already owned by `internal/intelligence/ast`.
+  A parser rejection is a concrete review reason naming the path, parser, and
+  first located issue; unsupported languages, missing files, and oversized
+  generated files are skipped rather than guessed. A build without the
+  compiled JS/TS adapters may opt into the host fallback
+  (`finalSyntax.externalJSFallback`): `node --check` for JavaScript and
+  `tsc --noEmit` for TypeScript, using the project's nearest `tsconfig.json`.
+  Missing binaries, checker timeouts, and diagnostics for unchanged files are
+  skipped, never treated as source rejections. The flag is editable through
+  `/settings → VERIFICATION → JS/TS fallback`; the checker reads the live
+  setting, so a toggle affects the next completion without a restart. The gate
+  is not a new verification class and does not satisfy a behavioral check by
+  itself.
 - **Evidence.** A mutation objective needs an observed target change and a
   successful verification after it. An additive behavioral request is a claim
   that the behavior was absent: the same target must be observed failing the

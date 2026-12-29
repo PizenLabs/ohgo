@@ -299,6 +299,10 @@ type Program struct {
 	// verification-boundary turn cap when positive. Settled before a turn
 	// begins.
 	verificationBoundaryTurns int
+	// sourceSyntax is the host-supplied parser-backed final source check.
+	// The TUI does not construct capabilities; the composition installs the
+	// checker through WithSourceSyntax.
+	sourceSyntax func(root string, paths []string) []agent.SourceSyntaxIssue
 	// (windowTokens below prefers the loop's live allocation, which a local
 	// provider may raise after the constructor value was captured.)
 
@@ -519,6 +523,9 @@ type Program struct {
 	// onSuggestionModeChanged persists the adaptive-suggestion policy. Nil
 	// keeps the setting session-only for tests and embedded hosts.
 	onSuggestionModeChanged func(mode string)
+	// onFinalSyntaxFallbackChanged persists the opt-in non-cgo JS/TS final
+	// syntax fallback. Nil keeps the toggle session-only.
+	onFinalSyntaxFallbackChanged func(enabled bool)
 
 	// turnSeq issues turn identities. Guarded by mu: runTurn increments it
 	// off the update goroutine while cancelTurnNow reads state on it.
@@ -1076,6 +1083,13 @@ func WithMouseReporting() ProgramOption {
 // hides the label rather than rendering a placeholder.
 func WithVersion(v string) ProgramOption {
 	return func(p *Program) { p.state.Status.Version = strings.TrimSpace(v) }
+}
+
+// WithSourceSyntax installs the parser-backed final source check used when a
+// turn settles. The composition supplies the implementation so the TUI does
+// not construct execution capabilities itself.
+func WithSourceSyntax(check func(root string, paths []string) []agent.SourceSyntaxIssue) ProgramOption {
+	return func(p *Program) { p.sourceSyntax = check }
 }
 
 // NewProgram returns a program driving the given loop.
@@ -2514,6 +2528,10 @@ func (p *Program) runCommand(command Command) tea.Cmd {
 		p.recoverWorkspace(recovery.OpRedo)
 		return nil
 
+	case "restore":
+		p.restoreCommand(command.Args)
+		return nil
+
 	case "connect":
 		p.openConnectManager()
 		return nil
@@ -2739,6 +2757,16 @@ func (p *Program) choosePicker() (tea.Model, tea.Cmd) {
 		return p, nil
 	case PickerTasks:
 		return p.chooseTask(item)
+	case PickerSnapshots:
+		p.openRestoreConfirm(item.Value, item.Detail)
+		return p, nil
+	case PickerRestoreConfirm:
+		if item.Value != "" && item.Value != restoreConfirmCancel {
+			p.restoreSnapshot(item.Value)
+		} else {
+			p.state.Apply(Notice{Text: "restore cancelled; workspace unchanged"})
+		}
+		return p, nil
 	case "connect-models":
 		p.finishConnect(item)
 		return p, nil
@@ -6524,6 +6552,23 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	if !newTask {
 		taskCurrent, _, taskOwned = p.taskContinuationFor(text, activeAuthority)
 	}
+	// A bare continuation of a task parked at a closed boundary does not
+	// silently re-enter it: the boundary state would re-close the surface and
+	// park the same review again. Name the explicit operator decision instead.
+	if !taskOwned && !freshBoundary && !newTask && workspace.IsContinuation(text) {
+		if parked, ok := p.parkedTask(); ok && deadlockedBoundary(parked) {
+			id := shortTaskID(parked.ID)
+			abortTurn("task " + id + " stopped at a closed boundary; run /task resume " + id +
+				" to clear it and re-arm the work surface, or /new to start fresh")
+			return
+		}
+		if resumable := p.deadlockedResumableBoundary(); len(resumable) == 1 {
+			id := shortTaskID(resumable[0].ID)
+			abortTurn("task " + id + " stopped at a closed boundary; run /task resume " + id +
+				" to clear it and re-arm the work surface, or /new to start fresh")
+			return
+		}
+	}
 	if !taskOwned && !freshBoundary && !newTask {
 		if matches := p.ambiguousResumeMatches(text, activeAuthority); len(matches) > 1 {
 			if startsOwnActionObjective(intent) {
@@ -7481,7 +7526,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	// footer and the durable task must not collapse those.
 	var proof agent.Proof
 	if !ephemeral {
-		out := classifyTaskOutcomeForAuthority(err, turns, intent, targetSnapshot, p.completionResolver, evidenceReview, priorChange, provenance, mutations, activeAuthority, limit)
+		out := classifyTaskOutcomeWithSourceSyntax(err, turns, intent, targetSnapshot, p.completionResolver, evidenceReview, priorChange, provenance, mutations, activeAuthority, limit, p.sourceSyntax)
 		action, reason, reviewIssues, proof = out.Action, out.Reason, out.Issues, out.Proof
 	}
 	// The turn boundary is also the evidence boundary. The loop projects
@@ -7906,6 +7951,13 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 		}
 	}
 	footer := turnFooterForOutcomeWithTask(action, reason, reviewNotice, loopErr, turns, activeAuthority, proof, taskID)
+	if footer != nil && footer.Kind == FooterReview {
+		footer.Resolution = turnResolution(proof, conclusion, turns)
+	} else if footer != nil && action == taskActionCompleteLimited {
+		footer.Resolution = string(agent.ResolutionPartialWithGaps)
+	} else if footer != nil && action == taskActionComplete {
+		footer.Resolution = string(agent.ResolutionResolved)
+	}
 	if footer != nil && pendingTx != nil {
 		footer.PendingTx = pendingTx.Label()
 		footer.PendingTxID = pendingTx.TxID
@@ -8113,6 +8165,7 @@ func runtimeFinalizationConclusionWithClosure(reason string, turns []agent.Turn,
 	if blocked == "" {
 		blocked = "the runtime reached an evidence boundary with no publishable final answer"
 	}
+	blocked = operatorBlockedReason(blocked, closure)
 	conclusion := agent.RunConclusion{
 		Status:  agent.ConclusionUnresolved,
 		Reason:  state,

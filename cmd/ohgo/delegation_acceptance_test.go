@@ -145,7 +145,7 @@ func TestProjectRunWrappedDelegationProviderFailureIsNeedsReview(t *testing.T) {
 			StopReason: ai.StopEndTurn,
 		}},
 	}
-	outcome := projectRun(nil, turns, intent, nil, nil, false, "", agent.EvidenceProvenance{}, agent.MutationProvenance{}, nil, nil, "")
+	outcome := projectRun("", nil, nil, turns, intent, nil, nil, false, "", agent.EvidenceProvenance{}, agent.MutationProvenance{}, nil, nil, "")
 	if outcome.State != runNeedsReview || outcome.exitCode() != exitNeedsReview {
 		t.Fatalf("outcome = %s/%d, want NEEDS_REVIEW/%d: %s", outcome.State, outcome.exitCode(), exitNeedsReview, outcome.line())
 	}

@@ -31,6 +31,10 @@ const (
 	// an already-permitted action needs a prompt. It never changes authority.
 	settingsSectionAutonomy = "AUTONOMY"
 
+	// settingsSectionVerification groups completion-time verification
+	// policy. It does not change execution authority.
+	settingsSectionVerification = "VERIFICATION"
+
 	// settingsSectionExperience groups learned-behaviour visibility. It
 	// configures nothing the engine does not already own.
 	settingsSectionExperience = "EXPERIENCE"
@@ -80,6 +84,11 @@ const (
 	settingsExperienceLabel = "Lessons"
 	settingsExperienceNote  = "Validated lessons; raw notes hidden."
 
+	// The final syntax row opts into the external JS/TS parser fallback for
+	// non-cgo builds. Compiled tree-sitter checks remain authoritative.
+	settingsFinalSyntaxLabel = "JS/TS fallback"
+	settingsFinalSyntaxNote  = "Non-cgo JS/TS check; writes finalSyntax.externalJSFallback."
+
 	// Cleanup rows and their values. Labels are words, never bare glyphs.
 	settingsAutoPruneLabel   = "Auto-Prune Sessions"
 	settingsKeepRecentLabel  = "Keep Recent Max"
@@ -94,6 +103,7 @@ const (
 	settingsRowSuggestion
 	settingsRowAutonomy
 	settingsRowAgentTx
+	settingsRowFinalSyntax
 	settingsRowExperience
 	settingsRowAutoPrune
 	settingsRowKeepRecent
@@ -128,6 +138,9 @@ type SettingsState struct {
 	// SuggestionMode is the projected adaptive-suggestion policy. The host
 	// owns persistence; the surface only edits and displays it.
 	SuggestionMode string
+	// FinalSyntaxFallback mirrors finalSyntax.externalJSFallback while the
+	// surface is open. The host owns persistence and the live checker.
+	FinalSyntaxFallback bool
 	// ExperienceUseful and ExperienceReview are the projected lesson counts;
 	// the raw records stay out of settings.
 	ExperienceUseful int
@@ -244,6 +257,12 @@ func settingsContent(view SettingsState, taskRailEnabled bool, pal *Palette, int
 		agentTxStatus == agentTxStatusEnvOverride || view.AgentTxLocked {
 		rows = append(rows, settingsDescription(settingsAgentTxStatusNote(view), pal, interior)...)
 	}
+
+	rows = append(rows, "")
+	rows = append(rows, settingsSectionHeader(settingsSectionVerification, interior))
+	rows = append(rows, settingsToggleRow(view.Cursor == settingsRowFinalSyntax,
+		settingsFinalSyntaxLabel, view.FinalSyntaxFallback, pal, interior))
+	rows = append(rows, settingsDescription(settingsFinalSyntaxNote, pal, interior)...)
 
 	rows = append(rows, "")
 	rows = append(rows, settingsSectionHeader(settingsSectionExperience, interior))
@@ -496,6 +515,7 @@ func (p *Program) refreshSettingsSnapshot() {
 	useful, review, _ := p.experienceCounts()
 	view.ExperienceUseful, view.ExperienceReview = useful, review
 	view.SuggestionMode = config.NormalizeSuggestionMode(p.state.SuggestionMode)
+	view.FinalSyntaxFallback = p.state.FinalSyntaxExternalJSFallback
 	if p.agentTxPolicyState != nil {
 		policy, status, locked := p.agentTxPolicyState()
 		view.AgentTxPolicy, view.AgentTxStatus, view.AgentTxLocked = policy, status, locked
@@ -561,6 +581,8 @@ func (p *Program) activateSettingsRow() {
 		p.toggleAutonomy()
 	case settingsRowAgentTx:
 		p.toggleAgentTx()
+	case settingsRowFinalSyntax:
+		p.toggleFinalSyntaxFallback()
 	case settingsRowExperience:
 		p.state.Apply(SettingsNoticed{Text: FormatExperienceReport(p.experienceList())})
 	case settingsRowAutoPrune:
@@ -673,6 +695,29 @@ func (p *Program) SetAgentTxStateProvider(provider func() (status string, locked
 // seam behind the Agent-TX row.
 func (p *Program) SetAgentTxChangedHandler(onChange func(enabled bool) (status string, locked bool, err error)) {
 	p.onAgentTxChanged = onChange
+}
+
+// toggleFinalSyntaxFallback flips the opt-in JS/TS completion parser fallback
+// and persists it through the host seam. The modal stays open so the new value
+// is visible immediately.
+func (p *Program) toggleFinalSyntaxFallback() {
+	enabled := !p.state.FinalSyntaxExternalJSFallback
+	p.state.Apply(FinalSyntaxFallbackChanged{Enabled: enabled})
+	if p.onFinalSyntaxFallbackChanged != nil {
+		p.onFinalSyntaxFallbackChanged(enabled)
+	}
+}
+
+// SetFinalSyntaxFallback applies the saved preference at startup. It does not
+// call the persistence handler: loading a value must not write it back.
+func (p *Program) SetFinalSyntaxFallback(enabled bool) {
+	p.state.Apply(FinalSyntaxFallbackChanged{Enabled: enabled})
+}
+
+// SetFinalSyntaxFallbackChangedHandler installs the persistence behind the
+// /settings row. Nil keeps the toggle session-only for tests and embedded hosts.
+func (p *Program) SetFinalSyntaxFallbackChangedHandler(onChange func(enabled bool)) {
+	p.onFinalSyntaxFallbackChanged = onChange
 }
 
 // toggleTaskRail flips the preference and persists it through the host seam.

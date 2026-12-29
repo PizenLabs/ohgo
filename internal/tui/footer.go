@@ -56,6 +56,9 @@ type TurnFooter struct {
 	Progress string
 	// Next names the one or two recovery actions available to the user.
 	Next string
+	// Resolution classifies the settled outcome: RESOLVED, PARTIAL_WITH_GAPS,
+	// or UNRESOLVED. Empty leaves the footer unchanged.
+	Resolution string
 	// AgentTx names the resolved per-run agent-tx boundary choice (for
 	// example "agent-tx: off (single-file edit)") when the auto policy
 	// evaluated this run. Empty leaves the footer unchanged.
@@ -247,6 +250,23 @@ func reviewFooter(detail string, turns []agent.Turn, taskID string) *TurnFooter 
 	}
 }
 
+// turnResolution classifies a review outcome from the durable verdict and
+// observed work. A change with no check is PARTIAL_WITH_GAPS, not a dead end;
+// a closed action surface with no verdict remains UNRESOLVED.
+func turnResolution(proof agent.Proof, conclusion *agent.RunConclusion, turns []agent.Turn) string {
+	if conclusion != nil {
+		return string(conclusion.Resolution())
+	}
+	if proof.Tier != "" && proof.Tier != agent.ProofNone {
+		return string(agent.ResolutionPartialWithGaps)
+	}
+	facts := collectTurnFacts(turns)
+	if facts.checks == 0 && (len(facts.changed) > 0 || proof.Implemented || facts.checkCalls > 0) {
+		return string(agent.ResolutionPartialWithGaps)
+	}
+	return string(agent.ResolutionUnresolved)
+}
+
 // reviewNextFor names the recovery action the stop reason actually requires.
 // A refused or failed edit is not repaired by resuming the same call; the user
 // must approve it or the model must correct the target/anchor first.
@@ -280,7 +300,15 @@ func reviewNextFor(detail, taskID string) string {
 		}
 		return "Restore the missing prerequisite outside the change, then /retry · /new starts fresh"
 	}
-	if strings.Contains(lower, "verification was not established") || strings.Contains(lower, "verification did not establish") {
+	if strings.Contains(lower, "action surface was closed") || strings.Contains(lower, "final response") ||
+		strings.Contains(lower, "answer boundary") || strings.Contains(lower, "closed boundary") {
+		if id := strings.TrimSpace(taskID); id != "" {
+			return "Run /task resume " + id + " to re-arm the work surface and answer step · /new starts fresh"
+		}
+		return "Run /task resume to re-arm the work surface and answer step · /new starts fresh"
+	}
+	if strings.Contains(lower, "verification was not established") || strings.Contains(lower, "verification did not establish") ||
+		strings.Contains(lower, "verification was not completed") || strings.Contains(lower, "no verification check") {
 		if id := strings.TrimSpace(taskID); id != "" {
 			return "Run the required check on the changed target, then /task resume " + id + " · /new starts fresh"
 		}
@@ -384,6 +412,9 @@ func reviewHeadline(detail string) string {
 		return "Paused — the workspace authority held the requested action."
 	case strings.Contains(lower, "environment blocker"):
 		return "Paused — verification is blocked by a pre-existing missing file outside the current change."
+	case strings.Contains(lower, "final response") || strings.Contains(lower, "action surface was closed") ||
+		strings.Contains(lower, "answer boundary") || strings.Contains(lower, "closed boundary"):
+		return "Paused — the answer boundary closed before a final response was produced."
 	case strings.Contains(lower, "verification"):
 		return "Paused — verification did not establish the requested behavior."
 	default:
@@ -539,7 +570,7 @@ func structuralCoverageLabel(coverage agent.StructuralCoverage) string {
 func isCheckCommand(command string) bool {
 	for _, field := range strings.Fields(strings.ToLower(command)) {
 		switch strings.Trim(field, "'\"`") {
-		case "test", "tests", "build", "vet", "lint", "typecheck", "tsc", "pytest", "golangci-lint":
+		case "test", "tests", "build", "vet", "lint", "typecheck", "tsc", "pytest", "golangci-lint", "--check":
 			return true
 		}
 	}
@@ -722,7 +753,15 @@ func footerRows(footer *TurnFooter, width int) []footerRow {
 	}
 	const maxReviewRows = 7
 	rows := hangingRows(footerReviewGlyph+" ", sanitizeInline(headline), width, 2, footerRoleStatus)
-	progress := hangingRows("  ", sanitizeInline(footer.Progress), width, 2, footerRoleEvidence)
+	progressText := sanitizeInline(footer.Progress)
+	if resolution := strings.TrimSpace(footer.Resolution); resolution != "" {
+		if progressText != "" {
+			progressText = resolution + " · " + progressText
+		} else {
+			progressText = resolution
+		}
+	}
+	progress := hangingRows("  ", progressText, width, 2, footerRoleEvidence)
 	action := ""
 	if strings.TrimSpace(footer.Next) != "" {
 		action = "Next: " + sanitizeInline(footer.Next)

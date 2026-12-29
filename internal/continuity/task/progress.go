@@ -151,6 +151,10 @@ type Progress struct {
 	// continue this run. Additive and optional: an older checkpoint loads
 	// without one and keeps the plain review boundary.
 	Conclusion *agent.RunConclusion `json:"conclusion,omitempty"`
+	// SourceHashes records the named target hashes at the review boundary so
+	// an explicit resume can detect workspace drift before re-arming tools.
+	// Additive and optional: an older checkpoint loads without them.
+	SourceHashes map[string]string `json:"sourceHashes,omitempty"`
 	// EvidenceState is the bounded durable knowledge the runtime acquired. It
 	// lets a resumed turn avoid rediscovering facts and lets a projection
 	// explain what it retained or elided. It is evidence, never authority.
@@ -270,6 +274,12 @@ func ProgressFrom(t Task) Progress {
 	if t.Conclusion != nil {
 		cloned := *t.Conclusion
 		p.Conclusion = &cloned
+	}
+	if len(t.SourceHashes) > 0 {
+		p.SourceHashes = make(map[string]string, len(t.SourceHashes))
+		for path, hash := range t.SourceHashes {
+			p.SourceHashes[path] = hash
+		}
 	}
 	return p
 }
@@ -532,6 +542,12 @@ func (s *Store) Load() (Snapshot, error) {
 		t.SpecAdvisory = progress.SpecAdvisory
 		t.ReviewReason = progress.ReviewReason
 		t.ReviewIssues = boundReviewIssues(progress.ReviewIssues)
+		if len(progress.SourceHashes) > 0 {
+			t.SourceHashes = make(map[string]string, len(progress.SourceHashes))
+			for path, hash := range progress.SourceHashes {
+				t.SourceHashes[path] = hash
+			}
+		}
 		// The work proof is current only at an open review boundary.
 		// A completed checkpoint drops it, exactly like the review reason.
 		if progress.ReviewProof != nil && t.Status != StatusCompleted &&

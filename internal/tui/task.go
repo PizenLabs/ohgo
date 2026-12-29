@@ -757,7 +757,7 @@ func taskStatusText(task TaskResume, includeID bool) string {
 		} else {
 			sb.WriteString("\nneeds review: ")
 		}
-		sb.WriteString(task.ReviewReason)
+		sb.WriteString(sanitizeReviewReason(task.ReviewReason))
 	}
 	if task.WorkSummary != "" && strings.EqualFold(task.Status, "NEEDS_REVIEW") {
 		sb.WriteString("\nwork: ")
@@ -766,7 +766,7 @@ func taskStatusText(task TaskResume, includeID bool) string {
 	if task.Conclusion != nil && (strings.EqualFold(task.Status, "NEEDS_REVIEW") || blockedEnv) {
 		sb.WriteString("\nconclusion: ")
 		sb.WriteString(task.Conclusion.Label())
-		if summary := strings.TrimSpace(task.Conclusion.Summary); summary != "" {
+		if summary := strings.TrimSpace(sanitizeConclusionSummary(*task.Conclusion)); summary != "" {
 			sb.WriteString(" — ")
 			sb.WriteString(summary)
 		}
@@ -802,7 +802,10 @@ func taskStatusText(task TaskResume, includeID bool) string {
 // a narrow terminal; the summary carries the observed detail.
 func conclusionAnswerText(conclusion agent.RunConclusion) string {
 	text := strings.TrimSpace(conclusion.Label())
-	if summary := strings.TrimSpace(conclusion.Summary); summary != "" {
+	if resolution := strings.TrimSpace(string(conclusion.Resolution())); resolution != "" {
+		text += " · " + resolution
+	}
+	if summary := strings.TrimSpace(sanitizeConclusionSummary(conclusion)); summary != "" {
 		if conclusion.Status == agent.ConclusionBlockedEnvironment &&
 			strings.Contains(strings.ToUpper(summary), "BLOCKED_ENV") {
 			return summary
@@ -1047,6 +1050,31 @@ func taskStatusBlockedEnvironment(status string) bool {
 // old evidence or environment projection; explicit /task resume remains.
 func taskStatusReviewBoundary(status string) bool {
 	return taskStatusNeedsReview(status) || taskStatusBlockedEnvironment(status)
+}
+
+// deadlockedBoundary reports whether a settled task stopped at a closed
+// control-plane boundary that a bare `continue` must not silently re-enter.
+//
+// Verification-not-established and background-gap reviews are recoverable by
+// continuing the evidence work, and they stay eligible. A boundary that closed
+// the action surface (answer boundary, failed-action circuit breaker, or a
+// capability/progress block with a terminal conclusion) persists closure
+// state; only an explicit /task resume clears it, re-validates source hashes,
+// and re-arms the tool surface for the active phase.
+func deadlockedBoundary(task TaskResume) bool {
+	if !taskStatusNeedsReview(task.Status) || task.Conclusion == nil {
+		return false
+	}
+	switch strings.TrimSpace(task.Conclusion.SurfaceClosedBy) {
+	case "projection.answer_boundary", "gate.answer_plan_accepted", "gate.answer_plan",
+		"loop.conclusion_final", "loop.force_answer", "loop.answer_window":
+		return true
+	}
+	if task.Conclusion.Reason == agent.ConclusionChangeNotApplied {
+		return true
+	}
+	return task.Conclusion.Reason == agent.ConclusionToolSurfaceClosed &&
+		strings.Contains(strings.ToLower(task.ReviewReason), "action surface was closed by projection.answer_boundary")
 }
 
 // objectiveContinuation reports whether this turn repeats the open task's own
@@ -1616,6 +1644,13 @@ func (p *Program) taskContinuationFor(text, active string) (TaskResume, string, 
 	// explicit continuation or a correction may reattach it.
 	if parked, ok := p.parkedTask(); ok {
 		decision, owned := taskTurnDecision(parked, text, active, next)
+		// A bare continuation cannot re-enter a task parked at a closed
+		// boundary: re-running it without clearing the boundary repeats the
+		// same closure. The operator must choose /task resume explicitly.
+		// A correction ("fix it") is new intent and remains attached.
+		if owned && decision == "EXPLICIT_RESUME" && deadlockedBoundary(parked) {
+			owned = false
+		}
 		if owned && decision == "IMPLEMENTATION_REFINEMENT" {
 			// A refinement refines a result that exists. An unclassified
 			// conversational turn ("hello") has the same shape — informational
@@ -1657,6 +1692,11 @@ func (p *Program) taskContinuationFor(text, active string) (TaskResume, string, 
 			continue
 		}
 		if decision != "OBJECTIVE_CONTINUATION" && decision != "ROLE_CONTINUATION" {
+			// A bare continuation cannot silently reopen a reviewed task whose
+			// action surface closed; that requires explicit /task resume.
+			if decision == "EXPLICIT_RESUME" && deadlockedBoundary(candidate) {
+				continue
+			}
 			// An unclassified delta ("make it green") has no explicit referent;
 			// only wording that names continuation, verification, execution, or
 			// a repair of the task's result may reopen archived work.
@@ -1818,6 +1858,25 @@ func activeTaskProjection(s *State) *TaskProjection {
 		return nil
 	}
 	return task
+}
+
+// deadlockedResumableBoundary returns resumable tasks whose last review closed
+// the action surface. It lets a bare continuation name the explicit resume
+// decision instead of starting a targetless new task.
+func (p *Program) deadlockedResumableBoundary() []TaskResume {
+	if p.task.ListResumable == nil {
+		return nil
+	}
+	var out []TaskResume
+	for _, candidate := range p.task.ListResumable() {
+		if candidate.ID == "" || taskStatusTerminal(candidate.Status) {
+			continue
+		}
+		if deadlockedBoundary(candidate) {
+			out = append(out, candidate)
+		}
+	}
+	return out
 }
 
 // ambiguousResumeMatches returns the resumable tasks that several weak
@@ -2046,7 +2105,7 @@ func taskLines(projection *TaskProjection, pal *Palette, layout Layout) []string
 	}
 	review := strings.TrimSpace(projection.ReviewReason)
 	if review != "" && (needsReview || blockedEnv) {
-		appendReviewRow(review)
+		appendReviewRow(sanitizeReviewReason(review))
 		// The durable claim list is what the resumed turn will repair. One
 		// row per claim names the category, the required evidence class, and
 		// the permitted action — the same repair-line format the model's own
@@ -2065,7 +2124,7 @@ func taskLines(projection *TaskProjection, pal *Palette, layout Layout) []string
 	// closing answer, so the turn cannot end with only a status line.
 	if conclusion := projection.Conclusion; conclusion != nil && (needsReview || blockedEnv) {
 		text := "conclusion: " + conclusion.Label()
-		if summary := strings.TrimSpace(conclusion.Summary); summary != "" {
+		if summary := strings.TrimSpace(sanitizeConclusionSummary(*conclusion)); summary != "" {
 			text += " — " + summary
 		}
 		appendReviewRow(text)

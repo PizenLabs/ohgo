@@ -13,6 +13,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/control/cognition"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
+	"github.com/PizenLabs/ohgo/internal/execution/tools"
 	"github.com/PizenLabs/ohgo/internal/prompt"
 	"github.com/PizenLabs/ohgo/internal/startup"
 )
@@ -153,9 +154,14 @@ func envSwitch(name string) bool {
 // reimplements completion or the stop classification: agent.ClassifyRun owns
 // the decision, and this function only projects the verdict into the exit-code
 // vocabulary a script can branch on.
-func projectRun(err error, turns []agent.Turn, intent contract.IntentContract, snapshot *agent.TargetSnapshot, resolver agent.StructuralResolver, deadlineExpired bool, evidenceReview string, provenance agent.EvidenceProvenance, mutations agent.MutationProvenance, unresolved []string, unresolvedFacets []string, verificationLimited string) runOutcome {
+func projectRun(root string, sourceSyntax func(root string, paths []string) []agent.SourceSyntaxIssue, err error, turns []agent.Turn, intent contract.IntentContract, snapshot *agent.TargetSnapshot, resolver agent.StructuralResolver, deadlineExpired bool, evidenceReview string, provenance agent.EvidenceProvenance, mutations agent.MutationProvenance, unresolved []string, unresolvedFacets []string, verificationLimited string) runOutcome {
+	if sourceSyntax == nil {
+		sourceSyntax = tools.CheckSourceSyntax
+	}
 	input := agent.CompletionInput{
 		Turns:                  turns,
+		Root:                   root,
+		SourceSyntax:           sourceSyntax,
 		Contract:               intent,
 		Snapshot:               snapshot,
 		Resolver:               resolver,
@@ -255,12 +261,12 @@ func projectorOptions(verificationTurns int) cognition.ProjectorOptions {
 // TUI uses: it owns task identity, evidence, completion proof, and the terminal
 // lifecycle. A nil host keeps the old stateless embedder path.
 func runHeadlessTurnWithTask(ctx context.Context, loop *agent.Loop, root string, out io.Writer, text string, history []agent.Message, authority string, tasks *headlessTaskHost) (runOutcome, []agent.Turn) {
-	return runHeadlessTurnWithSettings(ctx, loop, root, out, text, history, authority, tasks, 0)
+	return runHeadlessTurnWithSettings(ctx, loop, root, out, text, history, authority, tasks, 0, tools.CheckSourceSyntax)
 }
 
 // runHeadlessTurnWithSettings is runHeadlessTurnWithTask with the host's
-// configured verification-boundary turn cap.
-func runHeadlessTurnWithSettings(ctx context.Context, loop *agent.Loop, root string, out io.Writer, text string, history []agent.Message, authority string, tasks *headlessTaskHost, verificationTurns int) (runOutcome, []agent.Turn) {
+// configured verification-boundary turn cap and final source syntax checker.
+func runHeadlessTurnWithSettings(ctx context.Context, loop *agent.Loop, root string, out io.Writer, text string, history []agent.Message, authority string, tasks *headlessTaskHost, verificationTurns int, sourceSyntax func(root string, paths []string) []agent.SourceSyntaxIssue) (runOutcome, []agent.Turn) {
 	intent := workspace.BuildIntentContract(text)
 	resolver := structuralResolver(loop.Tools())
 
@@ -439,7 +445,7 @@ func runHeadlessTurnWithSettings(ctx context.Context, loop *agent.Loop, root str
 		}
 		projector.Evidence.ObserveJournal(mutations, position)
 	}
-	outcome := projectRun(err, turns, intent, snapshot, resolver, deadlineExpired, review, provenance, mutations, unresolved, unresolvedFacets, verificationLimited)
+	outcome := projectRun(root, sourceSyntax, err, turns, intent, snapshot, resolver, deadlineExpired, review, provenance, mutations, unresolved, unresolvedFacets, verificationLimited)
 	if haveReport && lastReport.Conclusion != nil {
 		conclusion := *lastReport.Conclusion
 		outcome.Conclusion = &conclusion
