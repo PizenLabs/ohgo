@@ -1199,7 +1199,13 @@ completion is claimed), while `UNRESOLVED` is the semantic conclusion for this
 run: the conclusion record carries a stable reason such as
 `verification_not_established`, `progress_stalled`, `diagnosis_not_established`
 (a targetless defect repair whose bounded observation window spent without a
-reproduced hypothesis), `change_not_applied`, or `capability_unavailable`. The
+reproduced hypothesis), `change_not_applied`, `capability_unavailable`,
+`tool_surface_closed`, or `invocation_rejected`. A `tool_surface_closed`
+conclusion records the deciding invariant or gate (`SurfaceClosedBy`), its
+`SurfaceClosureReason`, and the last observed structural snapshot
+`Generation`, so a runtime gate lock is distinguishable from a model that
+never answered; a run whose invocations were rejected while tools stayed
+offered records `invocation_rejected` instead. The
 two are orthogonal, not two names for the same
 state: a reviewed task may have no terminal conclusion (a plain review clarified
 by the next turn) or carry one describing why this run could not establish its

@@ -447,9 +447,14 @@ runtime suffix       ONE ai.RuntimeStateMessage: the per-turn briefing
   by `ai.Model.SupportsImages`: a text-only model receives the reference text
   and an explicit warning, never pixels it cannot observe. A reference that
   cannot be read or attached warns instead of contributing empty context.
-- **The conversation is append-only.** `Loop.freezePrefix` restores the bytes an
-  already-sent message was first sent with and reports any projector rewrite it
-  suppressed. A projection still bounds each result, but the bound is a function
+- **The conversation is append-only within one session.** `Loop.freezePrefix`
+  restores the bytes an already-sent message was first sent with and reports
+  any projector rewrite it suppressed. A session identity change
+  (`Loop.SetSessionID`) clears the prefix baseline and provider token floor, and
+  a different user message at an existing position is treated as a new
+  conversation rather than a projector rewrite: restoring the previous
+  session's first prompt over the new session's prompt would send the wrong
+  request. A projection still bounds each result, but the bound is a function
   of the result alone (`ProjectorOptions.ExactKeepBytes`,
   `ProjectorOptions.StructuralKeepBytes`), never of the conversation's current
   length: aggregate growth is compaction's job, where reduction is a deliberate
@@ -1322,8 +1327,9 @@ the model said. Two properties keep the loop honest and small:
   `git status`/`git diff`/`git log`, `sed` without `-i`, `grep`/`cat`/`ls`, and
   the `cd`/`pushd`/`popd` directory changes that select them) through the same
   `ObservationReporter` seam the dedicated readers use. An identical invocation
-  in the same workspace snapshot is answered from the loop's observation cache,
-  a workspace change invalidates it, and the reused replay is recorded as a
+  in the same run and workspace snapshot is answered from the loop's
+  observation cache; each `Run` and session switch starts with an empty cache, a
+  workspace change invalidates it, and the reused replay is recorded as a
   derived evidence item so the projection summarizes it instead of repeating
   the payload. A general execution that cannot be proven read-only stays exact
   in compaction and keeps the conservative verification-debt rule.
