@@ -206,7 +206,7 @@ type prefixState struct {
 // after the rewrite. The boundary restores the earlier bytes instead, so
 // reduction happens at compaction, where it is a deliberate state transition
 // rather than a per-turn side effect.
-func (l *Loop) freezePrefix(messages []ai.Message, system []ai.SystemPromptBlock, specs []ai.ToolSpec) RequestShape {
+func (l *Loop) freezePrefix(messages []ai.Message, system []ai.SystemPromptBlock, specs []ai.ToolSpec, elidedToolCalls map[string]bool) RequestShape {
 	l.sessionMu.Lock()
 	defer l.sessionMu.Unlock()
 	shape := RequestShape{
@@ -241,6 +241,35 @@ func (l *Loop) freezePrefix(messages []ai.Message, system []ai.SystemPromptBlock
 			if previous, ok := l.frozen[i].(ai.UserMessage); ok {
 				current, currentOK := messages[i].(ai.UserMessage)
 				if !currentOK || current.Text() != previous.Text() {
+					structuralPrefix = false
+					shape.Rewound = true
+					break
+				}
+			}
+			// Projection may elide a ToolResultMessage, but it never rewrites
+			// a user or assistant message. A divergent assistant message at an
+			// existing position is a same-session edit, retry, or branch/fork
+			// ancestry change; restoring the old bytes would silently undo it.
+			if previous, ok := l.frozen[i].(ai.AssistantMessage); ok {
+				current, currentOK := messages[i].(ai.AssistantMessage)
+				if !currentOK || !identicalWireMessage(previous, current) {
+					structuralPrefix = false
+					shape.Rewound = true
+					break
+				}
+			}
+			// A tool result may be restored only when the projector declared
+			// an elision for that call on this request. A host retry, edit, or
+			// branch that changed the result under the same position is a new
+			// conversation baseline and must reach the provider unchanged.
+			if previous, ok := l.frozen[i].(ai.ToolResultMessage); ok {
+				current, currentOK := messages[i].(ai.ToolResultMessage)
+				if !currentOK {
+					structuralPrefix = false
+					shape.Rewound = true
+					break
+				}
+				if !identicalWireMessage(previous, current) && !elidedToolCalls[previous.ToolCallID] {
 					structuralPrefix = false
 					shape.Rewound = true
 					break

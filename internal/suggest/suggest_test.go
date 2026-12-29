@@ -83,6 +83,9 @@ func TestEngineSendsIsolatedRequest(t *testing.T) {
 	if sent.MaxTokens != MaxTokens || sent.Temperature == nil || *sent.Temperature != Temperature {
 		t.Fatalf("sampling = max %d temp %v", sent.MaxTokens, sent.Temperature)
 	}
+	if len(sent.Stop) != 1 || sent.Stop[0] != "\n" {
+		t.Fatalf("stop = %v, want the single-line stop sequence", sent.Stop)
+	}
 	if !sent.Reasoning || sent.ReasoningEffort != "low" {
 		t.Fatalf("reasoning = %v/%q, want the lowest effort rung", sent.Reasoning, sent.ReasoningEffort)
 	}
@@ -195,5 +198,53 @@ func TestEngineSealsSecretInputBeforeProvider(t *testing.T) {
 	}
 	if !strings.Contains(string(body), "branch main") {
 		t.Fatalf("suggestion provider request lost safe context: %s", body)
+	}
+}
+
+// A model with no published effort ladder must not receive an invented "low"
+// level; a model with a native disable value receives that value instead.
+func TestEngineUsesPublishedReasoningCapabilities(t *testing.T) {
+	var sent ai.Request
+	stream := func(_ context.Context, req ai.Request) (*ai.Stream, error) {
+		sent = req
+		return ai.NewCompletedStream(ai.AssistantMessage{
+			Content: []ai.ContentBlock{ai.TextContent{Text: "DONE"}},
+		}), nil
+	}
+	engine := Engine{Stream: stream, Model: ai.Model{Provider: "test", ID: "m", Reasoning: true}}
+	if _, err := engine.Propose(context.Background(), Input{Goal: "g"}); err != nil {
+		t.Fatal(err)
+	}
+	if sent.ReasoningEffort != "" {
+		t.Fatalf("unpublished effort = %q, want omitted", sent.ReasoningEffort)
+	}
+	engine.Model = ai.Model{Provider: "test", ID: "m", Reasoning: true, ReasoningDisable: "none"}
+	if _, err := engine.Propose(context.Background(), Input{Goal: "g"}); err != nil {
+		t.Fatal(err)
+	}
+	if sent.ReasoningEffort != "none" {
+		t.Fatalf("disable effort = %q, want native disable", sent.ReasoningEffort)
+	}
+}
+
+// The suggestion worker offers no tools. Pseudo tool-call residue is a
+// contract miss by the model, not an invalid DONE/CONTINUE reply; it must
+// degrade to no suggestion instead of surfacing an error.
+func TestEngineTreatsProtocolResidueAsNoSuggestion(t *testing.T) {
+	engine := Engine{
+		Stream: func(context.Context, ai.Request) (*ai.Stream, error) {
+			return ai.NewCompletedStream(ai.AssistantMessage{
+				Content:         []ai.ContentBlock{ai.TextContent{Text: "[provider tool-call syntax could not be normalized]"}},
+				ProtocolResidue: true,
+			}), nil
+		},
+		Model: ai.Model{Provider: "test", ID: "m"},
+	}
+	got, err := engine.Propose(context.Background(), Input{Goal: "g"})
+	if err != nil {
+		t.Fatalf("Propose: %v", err)
+	}
+	if got.Decision != DecisionDone {
+		t.Fatalf("suggestion = %+v, want DONE", got)
 	}
 }

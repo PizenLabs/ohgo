@@ -2,6 +2,7 @@ package gry
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,9 +88,20 @@ func verifySourceLocations(root string, locations []sourceLocation) (evidence.Fr
 			continue
 		}
 		text := string(data)
-		if !strings.Contains(lineWindow(text, location.lines), name) &&
-			!strings.Contains(text, name) {
-			stale = append(stale, location.file+" no longer contains "+name)
+		window := lineWindow(text, location.lines)
+		if len(location.lines) >= 2 && location.lines[0] > 0 {
+			if rows := strings.Split(text, "\n"); location.lines[0] > len(rows) {
+				window = ""
+			}
+		}
+		if !strings.Contains(window, name) {
+			if len(location.lines) >= 2 && location.lines[0] > 0 && strings.Contains(text, name) {
+				stale = append(stale, fmt.Sprintf(
+					"%s lines %d-%d moved: %s exists elsewhere in current source",
+					location.file, location.lines[0], location.lines[1], name))
+			} else {
+				stale = append(stale, location.file+" no longer contains "+name)
+			}
 			continue
 		}
 		verified++

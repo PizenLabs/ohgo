@@ -265,19 +265,23 @@ func (b BudgetShape) Exhausted() bool {
 // the runtime does not offer Go structural tools in a project with no Go
 // sources, or hide them in a Go project before the model has read anything.
 type RepositoryFacts struct {
-	Go         bool     `json:"go,omitempty"`
-	JavaScript bool     `json:"javascript,omitempty"`
-	TypeScript bool     `json:"typescript,omitempty"`
-	Python     bool     `json:"python,omitempty"`
-	Rust       bool     `json:"rust,omitempty"`
-	Java       bool     `json:"java,omitempty"`
-	CSharp     bool     `json:"csharp,omitempty"`
-	Kotlin     bool     `json:"kotlin,omitempty"`
-	Ruby       bool     `json:"ruby,omitempty"`
-	Cpp        bool     `json:"cpp,omitempty"`
-	Make       bool     `json:"make,omitempty"`
-	Markers    []string `json:"markers,omitempty"`
-	RootFiles  int      `json:"rootFiles,omitempty"`
+	Go         bool `json:"go,omitempty"`
+	JavaScript bool `json:"javascript,omitempty"`
+	TypeScript bool `json:"typescript,omitempty"`
+	Python     bool `json:"python,omitempty"`
+	Rust       bool `json:"rust,omitempty"`
+	Java       bool `json:"java,omitempty"`
+	CSharp     bool `json:"csharp,omitempty"`
+	Kotlin     bool `json:"kotlin,omitempty"`
+	Ruby       bool `json:"ruby,omitempty"`
+	Cpp        bool `json:"cpp,omitempty"`
+	Make       bool `json:"make,omitempty"`
+	// ProjectName is the active project's identity (project metadata, then
+	// manifest-derived name, then directory basename). A question naming the
+	// product itself is a repository question, not general knowledge.
+	ProjectName string   `json:"projectName,omitempty"`
+	Markers     []string `json:"markers,omitempty"`
+	RootFiles   int      `json:"rootFiles,omitempty"`
 	// SourceFiles names the text sources the bounded probe found, root first.
 	// It is projection hint data, never evidence: a model-facing "read this
 	// next" line can name a real file instead of asking a weak model to plan a
@@ -358,6 +362,14 @@ func ProbeFacts(root string) RepositoryFacts {
 	facts.RootFiles = signals.RootFiles
 	facts.RootError = signals.RootError
 	facts.SourceFiles = signals.SourceFiles
+	if identity, found, err := project.Load(root); err == nil && found {
+		facts.ProjectName = strings.TrimSpace(identity.Name)
+	}
+	if facts.ProjectName == "" {
+		if base := filepath.Base(filepath.Clean(root)); base != "." && base != string(filepath.Separator) {
+			facts.ProjectName = base
+		}
+	}
 	for _, language := range signals.Languages {
 		switch language {
 		case project.LanguageGo:
@@ -458,7 +470,7 @@ func BuildShape(intent contract.IntentContract, params ShapeParams) TaskShape {
 	shape.Investigation = shape.Intent == "investigate" ||
 		(intent.Grounding != nil && intent.Grounding.HasAction(contract.GroundingInvestigate))
 
-	shape.RepositoryScope = repositoryScope(shape.Objective, intent)
+	shape.RepositoryScope = repositoryScope(shape.Objective, intent, params.Facts.ProjectName)
 	shape.BroadRepositoryAnalysis = shape.RepositoryScope && broadRepositoryAnalysis(shape.Objective, intent)
 	shape.VCSInspection = vcsInspection(shape.Objective)
 	shape.NeedsCodeNavigation = needsCodeNavigation(shape.Objective, intent)
@@ -713,8 +725,11 @@ func (s TaskShape) Summary() string {
 // concept ("overall structure") refers to the object in front of the agent. A
 // general knowledge question ("what is a cron expression?", "what is the best
 // CI?") matches none of them.
-func repositoryScope(objective string, intent contract.IntentContract) bool {
+func repositoryScope(objective string, intent contract.IntentContract, projectName string) bool {
 	normalized := " " + normalizeWords(objective) + " "
+	if hasProjectNameReference(normalized, projectName) {
+		return true
+	}
 	for _, phrase := range repositoryPhrases {
 		if strings.Contains(normalized, phrase) {
 			return true
@@ -753,6 +768,18 @@ func repositoryScope(objective string, intent contract.IntentContract) bool {
 	// A mutation with no named coordinate is necessarily about the repository:
 	// there is no other place the change could go.
 	return intent.Kind == contract.ObjectiveMutation && len(intent.Targets) == 0
+}
+
+// hasProjectNameReference reports whether the request names the active
+// project/product by its identity. General questions about other products do
+// not match; a question about "Ohgo" inside the Ohgo workspace does, even when
+// it uses no determiner ("the project") or path coordinate.
+func hasProjectNameReference(normalized, projectName string) bool {
+	name := normalizeWords(strings.TrimSpace(projectName))
+	if len(name) < 3 || repositoryReferenceWords[name] || repositorySubjectNouns[name] {
+		return false
+	}
+	return strings.Contains(normalized, " "+name+" ")
 }
 
 // investigationScopePhrases are repository-independent investigation cues that

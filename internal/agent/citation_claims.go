@@ -34,7 +34,7 @@ var (
 		`(?i)\b(?:uses?|used|using|implements?|implemented|calls?|invokes?|wires?|wired|` +
 			`configures?|configured|stores?|stored|persists?|validates?|publishes?|renders?|` +
 			`serves?|serving|runs?|running|connects?|parses?|converts?|handles?|exposes?|` +
-			`supports?|integrates?|generates?|defin(?:e|es|ed|ing)|declar(?:e|es|ed|ing)|` +
+			`supports?|integrates?|generates?|cites?|quotes?|defin(?:e|es|ed|ing)|declar(?:e|es|ed|ing)|` +
 			`(?:is|are|was|were)\s+(?:in|inside|within)|found|drives?|owns?|routes?|mounts?|` +
 			`schedules?|triggers?|wraps?|loads?|reads?|writes?|executes?|launches?|` +
 			`installs?|builds?|build|tests?|lives?|resides?|located|sits?)\b`)
@@ -371,7 +371,13 @@ func relatedContentObserved(turns []Turn, path string) bool {
 			if claimPathsMatch(outcomePath(outcome), path) {
 				continue
 			}
-			if contentMentionsPath(outcome.Result.Text, needle) {
+			// A test fixture naming a production path is not an observation of
+			// that production file. Only a non-test observation may back a
+			// production citation through related content.
+			if IsTestPath(outcomePath(outcome)) && !IsTestPath(path) {
+				continue
+			}
+			if contentMentionsPathOutsideTests(outcome.Result.Text, needle) {
 				return true
 			}
 		}
@@ -588,13 +594,35 @@ func coordinateObserved(turns []Turn, path string, windowStart, windowEnd int) b
 	}
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
-			if !repositoryObservation(outcome) {
+			if !repositoryObservation(outcome) || staleOrUntrustedCoordinates(outcome) {
+				continue
+			}
+			// A coordinate mentioned inside a test file's content is a fixture,
+			// not an observation of the production file it names.
+			if IsTestPath(outcomePath(outcome)) && !IsTestPath(path) {
 				continue
 			}
 			if bindsPathLine(outcome.Result.Text, needle, windowStart, windowEnd) {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+// staleOrUntrustedCoordinates reports an observation whose line numbers came
+// from a stale external index or an untrusted external payload. Those are
+// candidates to verify with a live read/grep, never citation evidence.
+func staleOrUntrustedCoordinates(outcome ToolOutcome) bool {
+	details, ok := outcome.Result.Details.(map[string]any)
+	if !ok {
+		return false
+	}
+	if stale, ok := details["stale_coordinates"].(bool); ok && stale {
+		return true
+	}
+	if trust, ok := details["trust"].(string); ok && strings.EqualFold(strings.TrimSpace(trust), "untrusted") {
+		return true
 	}
 	return false
 }
@@ -639,6 +667,9 @@ func inlineLineBinding(line, needle string, windowStart, windowEnd int) bool {
 		if index > 0 && inlinePathByte(line[index-1]) {
 			continue
 		}
+		if lineOwnedByAnotherPath(line, index, needle) {
+			continue
+		}
 		rest := line[index+len(needle):]
 		if rest == "" || (rest[0] != ':' && rest[0] != '-') {
 			continue
@@ -659,6 +690,97 @@ func inlineLineBinding(line, needle string, windowStart, windowEnd int) bool {
 		}
 		return true
 	}
+}
+
+// lineOwnedByAnotherPath reports that the coordinate appears inside the
+// content of a rendered search hit belonging to a different file. A test
+// fixture whose line says "catalog.go:500" is not an observation of
+// catalog.go:500; the hit prefix names the file that was actually searched.
+func lineOwnedByAnotherPath(line string, matchIndex int, needle string) bool {
+	if matchIndex <= 0 {
+		return false
+	}
+	prefix := strings.TrimLeft(line[:matchIndex], " \t-*`")
+	first := strings.IndexByte(prefix, ':')
+	if first <= 0 {
+		return false
+	}
+	owner := strings.Trim(prefix[:first], " \t`'\"")
+	if owner == "" || !strings.Contains(owner, ".") {
+		return false
+	}
+	rest := prefix[first+1:]
+	digits := 0
+	for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+		digits++
+	}
+	if digits == 0 {
+		return false
+	}
+	return !claimPathsMatch(owner, needle)
+}
+
+// contentMentionsPathOutsideTests reports a path token in observation content
+// while ignoring rendered test-file blocks and search hits owned by test
+// files. Test fixtures routinely embed literal production coordinates; they
+// are not observations of the production file.
+func contentMentionsPathOutsideTests(text, needle string) bool {
+	if !contentMentionsPath(text, needle) {
+		return false
+	}
+	lines := strings.Split(text, "\n")
+	inTestBlock := false
+	for _, raw := range lines {
+		line := strings.ToLower(strings.TrimSpace(raw))
+		if line == "" {
+			inTestBlock = false
+			continue
+		}
+		if strings.HasSuffix(line, ":") {
+			header := strings.TrimSpace(strings.TrimSuffix(line, ":"))
+			if pathLike(header) {
+				inTestBlock = IsTestPath(header)
+				continue
+			}
+		}
+		if inTestBlock {
+			continue
+		}
+		if owner := renderedLineOwner(line); owner != "" && IsTestPath(owner) {
+			continue
+		}
+		if contentMentionsPath(raw, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// renderedLineOwner returns the file path prefix of a rendered "path:line:"
+// search hit, or "" when the line has no such prefix.
+func renderedLineOwner(line string) string {
+	first := strings.IndexByte(line, ':')
+	if first <= 0 {
+		return ""
+	}
+	owner := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line[:first]), "-*"))
+	if !pathLike(owner) {
+		return ""
+	}
+	rest := line[first+1:]
+	digits := 0
+	for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+		digits++
+	}
+	if digits == 0 {
+		return ""
+	}
+	return owner
+}
+
+func pathLike(value string) bool {
+	value = strings.TrimSpace(value)
+	return strings.Contains(value, "/") || strings.Contains(value, ".")
 }
 
 // inlinePathByte reports a byte that can extend a path token backwards. The

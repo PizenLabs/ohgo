@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/control/contract"
+	"github.com/PizenLabs/ohgo/internal/jsonschema"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
 
@@ -357,5 +358,48 @@ func TestInformationalPlanReviewRefusesWhileEvidenceFrontierIsOpen(t *testing.T)
 	}
 	if !found {
 		t.Fatalf("plan issues = %+v, want the evidence-frontier refusal", issues)
+	}
+}
+
+type gateOpenTool struct{}
+
+func (gateOpenTool) Name() string        { return "read" }
+func (gateOpenTool) Description() string { return "read a file" }
+func (gateOpenTool) Parameters() *jsonschema.Schema {
+	return jsonschema.MustCompile([]byte(`{"type":"object","properties":{}}`))
+}
+func (gateOpenTool) Approval() Approval            { return Approval{Tier: TierRead} }
+func (gateOpenTool) Exclusive(map[string]any) bool { return false }
+func (gateOpenTool) Execute(Context, map[string]any) Result {
+	return Result{}
+}
+
+// A plan accepted for the withheld answer must not close the evidence surface
+// a correction reopened to obtain a missing observation. Wording-only
+// revisions still arrive closed and must remain answered from prose.
+func TestAnswerPlanGateDoesNotCloseReopenedCorrectionSurface(t *testing.T) {
+	loop := &Loop{cfg: Config{AnswerPlanReview: func([]Turn, AnswerPlan) []contract.GroundingIssue {
+		return nil
+	}}}
+	tool := gateOpenTool{}
+	open := loop.answerPlanGate(answerPlanGateInput{
+		Built:         []Tool{tool},
+		Active:        []Tool{tool},
+		BoundaryKnown: true,
+		Correcting:    true,
+		PlanPassed:    true,
+	})
+	if open.Closed || len(open.Active) != 1 {
+		t.Fatalf("reopened correction surface was closed: %+v", open)
+	}
+	closed := loop.answerPlanGate(answerPlanGateInput{
+		Built:         []Tool{tool},
+		BoundaryKnown: true,
+		Correcting:    true,
+		Closed:        true,
+		PlanPassed:    true,
+	})
+	if !closed.Closed || len(closed.Active) != 0 {
+		t.Fatalf("closed wording revision reopened a surface: %+v", closed)
 	}
 }

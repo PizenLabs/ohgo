@@ -548,7 +548,7 @@ func sealValueWithPolicy(value any, policy security.SecretPolicy, ctx security.S
 // the transcript and next-request representation.
 func sealAssistantMessageWithPolicy(message ai.AssistantMessage, policy security.SecretPolicy) ai.AssistantMessage {
 	policy = policy.Normalized()
-	if !policy.Active() || len(message.Content) == 0 {
+	if len(message.Content) == 0 {
 		return message
 	}
 	content := make([]ai.ContentBlock, len(message.Content))
@@ -557,14 +557,20 @@ func sealAssistantMessageWithPolicy(message ai.AssistantMessage, policy security
 	for i, block := range content {
 		switch b := block.(type) {
 		case ai.TextContent:
-			sealed := policy.ScanSecrets(b.Text, security.SecretContext{Tool: "assistant"}).Text
+			sealed := security.StripSecretMarkers(b.Text)
+			if policy.Active() {
+				sealed = security.StripSecretMarkers(policy.ScanSecrets(b.Text, security.SecretContext{Tool: "assistant"}).Text)
+			}
 			if sealed != b.Text {
 				b.Text = sealed
 				content[i] = b
 				changed = true
 			}
 		case ai.ThinkingContent:
-			sealed := policy.ScanSecrets(b.Thinking, security.SecretContext{Tool: "assistant"}).Text
+			sealed := security.StripSecretMarkers(b.Thinking)
+			if policy.Active() {
+				sealed = security.StripSecretMarkers(policy.ScanSecrets(b.Thinking, security.SecretContext{Tool: "assistant"}).Text)
+			}
 			if sealed != b.Thinking {
 				b.Thinking = sealed
 				content[i] = b
@@ -603,6 +609,88 @@ func (l *Loop) sealAssistantMessage(message ai.AssistantMessage) ai.AssistantMes
 		return message
 	}
 	return sealAssistantMessageWithPolicy(message, l.cfg.SecretPolicy)
+}
+
+// secretMarkerFilter strips redaction markers from streamed assistant text.
+// It holds an incomplete marker suffix across delta boundaries so a split
+// marker cannot leak into live reasoning or answer text.
+type secretMarkerFilter struct {
+	pending string
+}
+
+func (f *secretMarkerFilter) Write(delta string) string {
+	if delta == "" {
+		return ""
+	}
+	text := f.pending + delta
+	f.pending = ""
+	if cut := secretMarkerPartialSuffix(text); cut >= 0 {
+		f.pending = text[cut:]
+		text = text[:cut]
+	}
+	return security.StripSecretMarkers(text)
+}
+
+func (f *secretMarkerFilter) Flush() string {
+	out := security.StripSecretMarkers(f.pending)
+	f.pending = ""
+	return out
+}
+
+// secretMarkerPartialSuffix returns the start of a trailing string that could
+// still become a complete serialized redaction marker, or -1.
+func secretMarkerPartialSuffix(text string) int {
+	if strings.HasSuffix(text, "$") && !strings.HasSuffix(text, "$$") {
+		return len(text) - 1
+	}
+	for i := strings.LastIndex(text, "$$"); i >= 0; i = strings.LastIndex(text[:i], "$$") {
+		if secretMarkerPrefix(text[i:]) {
+			return i
+		}
+	}
+	return -1
+}
+
+func secretMarkerPrefix(s string) bool {
+	if !strings.HasPrefix(s, "$$") {
+		return false
+	}
+	rest := s[2:]
+	const keyword = "SECRET"
+	if rest == "" {
+		return true
+	}
+	if len(rest) < len(keyword) {
+		return strings.HasPrefix(keyword, rest)
+	}
+	if !strings.HasPrefix(rest, keyword) {
+		return false
+	}
+	tail := rest[len(keyword):]
+	if tail == "" {
+		return true
+	}
+	if strings.HasSuffix(tail, "$$") {
+		core := strings.TrimSuffix(tail, "$$")
+		return core != "" && !allDigits(core) // complete valid marker is not partial
+	}
+	if strings.HasSuffix(tail, "$") {
+		core := strings.TrimSuffix(tail, "$")
+		return core == "" || allDigits(core)
+	}
+	return allDigits(tail)
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // sealToolArguments returns the transcript-safe form of a tool invocation's

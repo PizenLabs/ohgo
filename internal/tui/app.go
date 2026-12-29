@@ -5710,13 +5710,37 @@ func (p *Program) startTurnWithChoice(text string, choice workspace.Workspace) t
 }
 
 func (p *Program) startTurnWithPolicy(text string, choice workspace.Workspace, newTask bool) tea.Cmd {
-	if p.openAgentTxGuard() {
-		p.pendingTxContinuation = func() tea.Cmd {
-			return p.startTurnWithPolicyNow(text, choice, newTask)
+	// A pending transaction can be detached by a new run, so a turn that may
+	// mutate or execute must resolve it first. A read-only explanation cannot
+	// touch the shadow workspace; blocking it with a modal is disruptive and
+	// adds nothing. The compact pending/foreign badge still refreshes so the
+	// state remains visible without interrupting the run.
+	if p.agentTxTurnNeedsGuard(text) {
+		if p.openAgentTxGuard() {
+			p.pendingTxContinuation = func() tea.Cmd {
+				return p.startTurnWithPolicyNow(text, choice, newTask)
+			}
+			return nil
 		}
-		return nil
+	} else {
+		p.refreshAgentTxPending()
 	}
 	return p.startTurnWithPolicyNow(text, choice, newTask)
+}
+
+// agentTxTurnNeedsGuard reports whether a submitted prompt can mutate or
+// execute against the host workspace. Read-only explanation/inspection turns
+// do not need to resolve a pending transaction shadow. An explicit
+// continuation of an open task keeps the guard because the persisted contract,
+// not the short prompt wording, may carry mutation authority.
+func (p *Program) agentTxTurnNeedsGuard(text string) bool {
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	if workspace.AnalyzeRequest(text).Capability == workspace.CapabilityRead {
+		return p.continuesOpenTask(text)
+	}
+	return true
 }
 
 // startTurnWithPolicyNow is the unguarded turn start used after the pending
@@ -7246,9 +7270,13 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	}
 	// Recency steering for relationship questions: the same guidance is in
 	// the system prompt, but a weak model following a long transcript needs it
-	// at the tail where the next request actually attends.
-	if hint := prompt.InvestigationHint(text); hint != "" {
-		blocks = append(blocks, hint)
+	// at the tail where the next request actually attends. The shape owns
+	// whether this is a relationship turn; a conversational request must never
+	// receive a leading structural hint beside the no-tools chat prompt.
+	if !conversationalTurn && shape.NeedsRelationshipNavigation {
+		if hint := prompt.InvestigationHint(text); hint != "" {
+			blocks = append(blocks, hint)
+		}
 	}
 	p.loop.SetRuntimeContext(blocks)
 

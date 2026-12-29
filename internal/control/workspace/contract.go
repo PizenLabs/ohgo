@@ -2554,7 +2554,10 @@ func requiredFacets(text string, kind ObjectiveKind) []RequiredFacet {
 		// ("who calls", "called by", "caller of").
 		{FacetCallers, regexp.MustCompile(`\b(?:callers|who\s+calls?|called\s+by|caller\s+of)\b`), false},
 		{FacetImporters, regexp.MustCompile(`\b(?:importers?|who\s+imports?|imported\s+by)\b`), false},
-		{FacetReferences, regexp.MustCompile(`\b(?:references?|usages?|used\s+by|used\s+where)\b`), false},
+		// "used by" is ordinary English ("the fallback value used by X"), not
+		// proof that the request asks for code-reference sites. Require an
+		// explicit reference/usage noun or the code-reference adverb form.
+		{FacetReferences, regexp.MustCompile(`\b(?:references?|usages?|used\s+where)\b`), false},
 		{FacetDependencies, regexp.MustCompile(`\b(?:dependenc(?:y|ies)|depends?\s+on|dependents?)\b`), false},
 		{FacetTestTooling, regexp.MustCompile(`\b(?:test\s+(?:script|command|tooling|runner|framework)|how\s+(?:are|is)\s+.{0,40}tested|how\s+to\s+run\s+(?:the\s+)?tests?)\b`), false},
 		{FacetEntrypoints, regexp.MustCompile(`\b(?:entry[ -]?points?|main\s+(?:function|package)|bootstrap)\b`), false},

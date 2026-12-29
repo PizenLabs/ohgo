@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/PizenLabs/ohgo/internal/control/contract"
 )
@@ -88,14 +90,24 @@ func AssessAnswerProvenance(intent contract.IntentContract, answer string, prove
 			// A lower-case technology or concept name can still be a specific
 			// documentation claim. Content terms in the answer that only the
 			// documentation contains are checked too, so "the project uses
-			// redis" cannot bypass the rule by avoiding capitalisation.
+			// redis" cannot bypass the rule by avoiding capitalisation. Split
+			// path/file punctuation the same way the provenance vocabulary
+			// does, so "404.html" still matches the documented "404" term.
 			for _, raw := range strings.Fields(sentence) {
 				term := strings.ToLower(strings.Trim(raw, " \t\r\n.,;:!?()[]{}<>\"'`*_"))
-				if len(term) < 4 || genericClaimTerm(term) || !documented[term] {
-					continue
+				if len(term) >= 4 && !genericClaimTerm(term) && documented[term] {
+					if addReview(sentence, term) {
+						return assessment
+					}
 				}
-				if addReview(sentence, term) {
-					return assessment
+				for _, part := range strings.Fields(SplitProvenanceText(raw)) {
+					part = strings.ToLower(strings.Trim(part, " \t\r\n.,;:!?()[]{}<>\"'`*_"))
+					if part == "" || part == term || genericClaimTerm(part) || !documented[part] {
+						continue
+					}
+					if addReview(sentence, part) {
+						return assessment
+					}
 				}
 			}
 			previous = sentence
@@ -122,6 +134,19 @@ func provenanceReview(sentence, term string) contract.GroundingAssessment {
 			"the answer presents documentation-only term " + term + " as an observed repository fact; attribute it to the documentation or verify it in the implementation",
 		},
 	}
+}
+
+// SplitProvenanceText separates path, package, and version punctuation so
+// documentation and source observations compare the same vocabulary. It is
+// shared with the cognition projector so both sides of the audit tokenize
+// filenames such as 404.html identically.
+func SplitProvenanceText(text string) string {
+	return strings.NewReplacer(
+		"/", " ", "\\", " ", "-", " ", ".", " ", "_", " ",
+		"@", " ", ":", " ", "+", " ", "=", " ", "(", " ",
+		")", " ", "[", " ", "]", " ", ",", " ", "\"", " ",
+		"'", " ", "`", " ",
+	).Replace(text)
 }
 
 // ClaimTerms returns the tokens in a sentence that can carry a specific
@@ -186,9 +211,19 @@ func splitClaimSentences(text string) []string {
 		}
 		b.Reset()
 	}
-	for _, r := range text {
+	runes := []rune(text)
+	for i, r := range runes {
 		switch r {
-		case '.', '!', '?', '\n':
+		case '\n':
+			flush()
+		case '.', '!', '?':
+			if r == '.' && i+1 < len(runes) && sentenceDotContinues(runes[i+1]) {
+				// A dot inside a filename, version, or abbreviation is not a
+				// sentence boundary. Splitting docs/ARCHITECTURE.md here
+				// left "md lists ..." as an unattributed sentence.
+				b.WriteRune(r)
+				continue
+			}
 			flush()
 		default:
 			b.WriteRune(r)
@@ -196,6 +231,20 @@ func splitClaimSentences(text string) []string {
 	}
 	flush()
 	return out
+}
+
+// sentenceDotContinues reports whether a character after a dot continues the
+// same token: a path extension, version, abbreviation, or closing quote before
+// the following sentence.
+func sentenceDotContinues(next rune) bool {
+	if unicode.IsSpace(next) {
+		return false
+	}
+	switch next {
+	case '"', '\'', '`', ')', ']', '}':
+		return false
+	}
+	return true
 }
 
 // reportsAbsence reports whether a sentence asserts that a documented claim is
@@ -219,8 +268,20 @@ func reportsAbsence(sentence string) bool {
 	return false
 }
 
+// documentationPathAttribution names an explicit documentation file as the
+// source of a claim. A bare "docs" directory mention is only a path fact, so
+// the pattern requires either a reporting verb after the file or an explicit
+// source preposition before it.
+var documentationPathAttribution = regexp.MustCompile(`(?i)(?:` +
+	`(?:per|according\s+to)\s+(?:the\s+)?docs?/[a-z0-9._/-]+` +
+	`|docs?/[a-z0-9._/-]+\s+(?:says|states|describes|reports|lists|claims|documents|notes|mentions|defines|explains|contains|declares)\b` +
+	`)`)
+
 // hasAttribution reports whether a sentence names the source of a claim.
 func hasAttribution(sentence string) bool {
+	if documentationPathAttribution.MatchString(sentence) {
+		return true
+	}
 	lower := strings.ToLower(sentence)
 	for _, marker := range []string{
 		"readme", "documentation", "documented",
@@ -352,6 +413,14 @@ var genericClaimTerms = map[string]bool{
 	"stores": true, "search": true, "user": true, "users": true,
 	"ui": true, "ux": true, "adapter": true, "adapters": true,
 	"port": true, "ports": true, "domain": true, "domains": true,
+	// Graph edge labels are commonly written in uppercase documentation
+	// (INHERITS, IMPLEMENTS, OVERRIDE, DECORATES). Their lower-case prose
+	// forms are ordinary verbs, not specific documentation claims.
+	"implement": true, "implements": true, "implemented": true,
+	"implementing": true, "implementation": true, "implementations": true,
+	"inherit": true, "inherits": true, "inherited": true,
+	"override": true, "overrides": true, "overridden": true,
+	"decorate": true, "decorates": true, "decorated": true,
 	"context": true, "contexts": true, "bounded": true, "hexagonal": true,
 	"monolith": true, "monolithic": true, "crud": true,
 	"no": true, "not": true, "shared": true,

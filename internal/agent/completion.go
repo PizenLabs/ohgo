@@ -582,6 +582,13 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 				}
 			}
 			if outcome.Result.IsError {
+				if outcome.Result.AnswerRequired {
+					// The runtime offered no tool because the surface closed
+					// intentionally (an accepted answer plan or the answer
+					// boundary). That is not a malformed invocation to repair.
+					position++
+					continue
+				}
 				// A malformed call never executed, so it is not an observation
 				// that can contradict the objective. Counting it would let a
 				// late continuation downgrade a proof the runtime already

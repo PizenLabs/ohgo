@@ -354,3 +354,45 @@ func TestGlobPatternIsNotACitedPath(t *testing.T) {
 		t.Fatalf("a glob pattern was treated as a cited path: %+v", issue)
 	}
 }
+
+// A test fixture that embeds a production coordinate is not an observation of
+// the production file. A "According to <test>" preface must not bypass the
+// claim audit, and a rendered search hit owned by the test file must not bind
+// the production coordinate it mentions.
+func TestTestFixtureContentCannotSupportProductionCitation(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{
+		claimRead("internal/agent/fixture_test.go",
+			"79\t// internal/example/config.go:500 defines the fallback.\n", 1),
+	}}}
+	answer := "According to internal/agent/fixture_test.go, which cites internal/example/config.go:500, the built-in fallback is example/model."
+	issues := claimScopeIssues(answer, turns)
+	if len(issues) == 0 {
+		t.Fatal("test-fixture attribution bypassed the claim audit")
+	}
+	found := false
+	for _, issue := range issues {
+		if issue.Code == "unsupported_source_citation" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("issues = %+v, want unsupported_source_citation", issues)
+	}
+
+	// A production file naming the same path is a legitimate related-content
+	// observation, and an opened production file satisfies the citation.
+	productionRelation := []Turn{{Results: []ToolOutcome{
+		claimRead("internal/example/wiring.go",
+			"// internal/example/config.go defines the fallback used by the service.\n", 1),
+	}}}
+	if issues := claimScopeIssues("internal/example/config.go defines the fallback used by the service.", productionRelation); len(issues) != 0 {
+		t.Fatalf("production related content was rejected: %+v", issues)
+	}
+	opened := []Turn{{Results: []ToolOutcome{
+		claimRead("internal/example/config.go",
+			"500\tconst DefaultBinding = \"example/model\"\n", 1),
+	}}}
+	if issues := claimScopeIssues("internal/example/config.go:500 defines the built-in fallback.", opened); len(issues) != 0 {
+		t.Fatalf("opened production source was rejected: %+v", issues)
+	}
+}

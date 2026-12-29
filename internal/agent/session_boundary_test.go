@@ -207,6 +207,9 @@ func TestAcceptedPlanClosureRecordsDecidingGate(t *testing.T) {
 	if !strings.Contains(err.Error(), "gate.answer_plan_accepted") {
 		t.Fatalf("blocked reason = %q, want the accepted-plan gate named", err.Error())
 	}
+	if strings.Contains(err.Error(), "did not submit a corrected action") {
+		t.Fatalf("intentional plan closure was mislabeled as an invocation-repair failure: %q", err.Error())
+	}
 	closure := loop.LastSurfaceClosure()
 	if closure.By != "gate.answer_plan_accepted" {
 		t.Fatalf("surface closure = %+v, want the accepted-plan gate", closure)

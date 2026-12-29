@@ -2,11 +2,11 @@
 
 > **Status:** authoritative description of the package topology **after** the
 > `internal/` migration.
-> **Companion documents:** `OHGO_ARCHITECTURE_RULES.md` (the permanent
-> development contract) and `OHGO_ARCHITECTURE_MIGRATION.md` (what moved and
+> **Companion documents:** `../migration/OHGO_ARCHITECTURE_RULES.md` (the permanent
+> development contract) and `../migration/OHGO_ARCHITECTURE_MIGRATION.md` (what moved and
 > how it was proven safe).
 > **History:** the pre-migration tree and the behaviour-preservation proof are
-> recorded in `OHGO_ARCHITECTURE_MIGRATION.md`. Superseded architecture
+> recorded in `../migration/OHGO_ARCHITECTURE_MIGRATION.md`. Superseded architecture
 > snapshots are archived outside the active documentation set.
 > **Behavioural detail:** `docs/architecture/` explains runtime behaviour,
 > authority, persistence, intent grounding, and MCP. Those documents defer
@@ -413,7 +413,7 @@ decision:
 
 ## 10. Reading order for a new contributor
 
-1. `OHGO_ARCHITECTURE_RULES.md` — the rules you must not break.
+1. `../migration/OHGO_ARCHITECTURE_RULES.md` — the rules you must not break.
 2. This map, §7 — where your feature goes.
 3. `internal/agent/loop.go` — the execution sequence.
 4. `cmd/ohgo/build.go` + `cmd/ohgo/security.go` — how capabilities and authority

@@ -501,9 +501,10 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 		// asked. BUILD <-> FUZZ cooperation is automatic; crossing ASK is a
 		// human decision, and the line-oriented REPL has no decision surface,
 		// so leaving ASK remains an explicit /ask, /fuzz, or /build command.
+		requirement := workspace.AnalyzeRequest(text)
 		authority := ""
 		if h.loop != nil {
-			decision := workspace.DecideTransition(h.activeWorkspace(), h.activeContract(), workspace.AnalyzeRequest(text))
+			decision := workspace.DecideTransition(h.activeWorkspace(), h.activeContract(), requirement)
 			switch {
 			case decision.Automatic():
 				from := h.activeWorkspace()
@@ -532,18 +533,27 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 
 		if h.loop != nil && h.settings != nil {
 			if pendingTx, ok := txGuard.pending(h.root, *h.settings, h.loop.Tools()); ok {
-				action, confirmed := promptAgentTxGuard(reader, out, pendingTx)
-				if !confirmed {
-					_, _ = fmt.Fprintln(out, "request cancelled; agent-tx transaction left pending")
-					continue
-				}
-				notice, err := txGuard.resolve(h.root, h.settings, h.loop.Tools(), pendingTx.TxID, action)
-				if err != nil {
-					_, _ = fmt.Fprintf(out, "agent-tx: %v\n", err)
-					continue
-				}
-				if notice != "" {
-					_, _ = fmt.Fprintln(out, notice)
+				if requirement.Capability == workspace.CapabilityRead {
+					foreign := ""
+					if pendingTx.Foreign {
+						foreign = " · foreign"
+					}
+					_, _ = fmt.Fprintf(out, "agent-tx: %s pending (%d files, %d typechanges)%s; left untouched for this read-only request\n",
+						pendingTx.TxID, pendingTx.ChangedFiles, pendingTx.TypeChanges, foreign)
+				} else {
+					action, confirmed := promptAgentTxGuard(reader, out, pendingTx)
+					if !confirmed {
+						_, _ = fmt.Fprintln(out, "request cancelled; agent-tx transaction left pending")
+						continue
+					}
+					notice, err := txGuard.resolve(h.root, h.settings, h.loop.Tools(), pendingTx.TxID, action)
+					if err != nil {
+						_, _ = fmt.Fprintf(out, "agent-tx: %v\n", err)
+						continue
+					}
+					if notice != "" {
+						_, _ = fmt.Fprintln(out, notice)
+					}
 				}
 			}
 			if label := applyAgentTxRun(h.root, h.settings, h.loop.Tools(),

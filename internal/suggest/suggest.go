@@ -31,8 +31,13 @@ const (
 	MaxTokens = 512
 	// Temperature keeps the decision stable for the same turn context.
 	Temperature = 0.2
-	// DefaultTimeout bounds one suggestion request.
-	DefaultTimeout = 3 * time.Second
+	// DefaultTimeout bounds one suggestion request on an ordinary model.
+	DefaultTimeout = 12 * time.Second
+	// MandatoryReasoningTimeout bounds a model that reasons whether or not an
+	// effort is sent. These models cannot be asked to answer immediately, so
+	// the ordinary deadline would discard every valid suggestion before the
+	// final DONE/CONTINUE line is produced.
+	MandatoryReasoningTimeout = 30 * time.Second
 	// MaxCommandWords is the contract's command ceiling.
 	MaxCommandWords = 12
 )
@@ -197,6 +202,9 @@ func (e *Engine) Propose(ctx context.Context, input Input) (Suggestion, error) {
 	timeout := e.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
+		if e.Model.ReasoningMandatory {
+			timeout = MandatoryReasoningTimeout
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -204,13 +212,16 @@ func (e *Engine) Propose(ctx context.Context, input Input) (Suggestion, error) {
 	if strings.TrimSpace(input.Workspace) == "" && e.Workspace != nil {
 		input.Workspace = strings.TrimSpace(e.Workspace())
 	}
-	// The lowest published effort is the reliable "answer now" signal for
-	// models that otherwise spend the whole budget reasoning and return no
-	// visible line. Omitting the field is not equivalent: some gateways then
-	// leave the reply entirely in the reasoning channel.
-	effort := "low"
+	// Use the lowest published effort for models that publish a ladder. A
+	// model with no ladder publishes no level, so inventing "low" is not a
+	// capability. When a non-mandatory model exposes a native disable value,
+	// use that so a one-line classifier does not think; a mandatory-reasoning
+	// model keeps its own default because it cannot be disabled.
+	effort := ""
 	if len(e.Model.ReasoningEfforts) > 0 {
 		effort = e.Model.ReasoningEfforts[0]
+	} else if e.Model.ReasoningDisable != "" && !e.Model.ReasoningMandatory {
+		effort = e.Model.ReasoningDisable
 	}
 	temperature := Temperature
 	// The suggestion worker is a model call outside the tool loop; its thin
@@ -235,9 +246,12 @@ func (e *Engine) Propose(ctx context.Context, input Input) (Suggestion, error) {
 		}}}},
 		MaxTokens:   MaxTokens,
 		Temperature: &temperature,
+		// The contract is one line. A stop sequence prevents a verbose model
+		// from spending the completion budget on prose after the decision.
+		Stop: []string{"\n"},
 		// No tools and no session identity: this worker is a classifier with a
 		// two-line output contract, not a second agent. Reasoning is pinned to
-		// the model's lowest rung so the final line is emitted.
+		// the model's lowest published rung so the final line is emitted.
 		Reasoning:       e.Model.Reasoning,
 		ReasoningEffort: effort,
 		Tools:           nil,
@@ -248,6 +262,12 @@ func (e *Engine) Propose(ctx context.Context, input Input) (Suggestion, error) {
 	answer, err := ai.DrainStream(ctx, stream, nil)
 	if err != nil {
 		return Suggestion{}, err
+	}
+	// This worker offers no tools. A model that emitted pseudo tool-call
+	// residue violated the no-tool contract, not the decision grammar; treat
+	// it as no suggestion rather than surfacing a protocol error in the UI.
+	if answer.ProtocolResidue {
+		return Suggestion{Decision: DecisionDone}, nil
 	}
 	return parseReply(answer.Text(), answer.StopReason)
 }

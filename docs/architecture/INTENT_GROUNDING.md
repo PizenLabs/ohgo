@@ -272,7 +272,12 @@ because naming is convention-based.
 
 A report scoped to what the probes surfaced is not a repository-wide absence
 claim. “No test files were surfaced in the probes — worth verifying” describes
-this run's observations and names the limitation; it completes. The same
+this run's observations and names the limitation; it completes. Conditional
+absence (`when the workspace has no profile`, `when no capability is configured`),
+quoted or fenced mentions of negative wording, and quantified negatives (`no
+single hardcoded fallback name`) are scoped statements or mentions, not
+repository-wide absence conclusions; they are exempt from the absence audit
+while a genuine unscoped repository absence remains audited. The same
 sentence with a global scope (“no test files exist in the repository”) is still
 an absence conclusion and needs coverage. “Not evaluated”, “not checked”, “no
 evidence”, and “worth verifying” are explicit lower-assertion forms. The bound
@@ -520,8 +525,9 @@ elsewhere in the sentence stays with the inventory facts.
 A concrete line count needs the file's read `totalLines`, a whole-file shell
 read, or a line-count command. A `wc -l` measurement is bound to the path on
 the same output line; another file's count cannot satisfy the claim. A paged shell read reports the page, not the
-file total, and a phrase such as "first ~90 lines" is a read window rather than
-a total. A count inside a parenthetical annotation belongs to the path that
+file total, a phrase such as "first ~90 lines" is a read window rather than a
+total, and a delta between two observed coordinates ("off by 27 lines") is an
+offset rather than a file total. A count inside a parenthetical annotation belongs to the path that
 introduces the parenthesis ("`order_factory.go` (read, 97 lines) and
 `order.go` (read, 413 lines)"), not to the next path in the sentence. A count
 separated from a candidate path by a conjunction or comma starts a different
@@ -545,7 +551,12 @@ at presence (`contains`, `includes`, `lists`) is the one exception: a listing
 that named the path supports it, because that is all the sentence asserts. A
 role or behavior word turns the same citation back into a content claim that
 needs the file. A sentence that names the path only to say it was not opened,
-read, or inspected is a limitation, not a citation. A package-, type-, or
+read, or inspected is a limitation, not a citation. Attribution phrases
+("according to X", "described in X") count as documentation attribution only
+when X is documentation, a manifest, or configuration; attributing a
+production fact to a test fixture or source file does not bypass the claim
+audit. A test file's content is not an observation of a production coordinate
+it merely mentions, including rendered search hits owned by that test file. A package-, type-, or
 container-qualified reference (`checkout.New`, `StockReserver.Reserve`,
 `nodes.project`) is supported by its package declaration, interface block,
 receiver method, or the body that opens after its qualifier (a SQL table
@@ -577,6 +588,9 @@ observed source does not — so the answer can attribute them or inspect the
 source that carries them before the correction boundary. The observed-term
 comparison scans the full retained observation; it is not capped by the bounded
 output vocabulary, because a term past the output cap is still observed source.
+Documentation attribution recognizes an explicit documentation file path with a
+reporting verb, and filename dots do not split a claim sentence. Uppercase graph
+edge labels are not recorded as prose-verb documentation terms.
 A repository-wide grep is attributed by the files it matched, not by the
 directory it searched: documentation sections in the same result do not
 corroborate an implementation term, and matched source sections do.
@@ -628,7 +642,10 @@ and snapshot provenance that satisfy it.
 A facet is `MISSING` until an observation establishes it, `SATISFIED` when one
 does, and `UNRESOLVED` when every offered structural mechanism has reported a
 definitive negative: the target was found, no edge was bound, and the result
-named unresolved or ambiguous call/reference sites. `refs` and a
+named unresolved or ambiguous call/reference sites. A stale or untrusted
+external index coordinate is a verification candidate, not a current
+coordinate observation: it cannot satisfy `facet:target` or a citation claim
+until a live read/grep confirms the file and line. `refs` and a
 relations/impact/analysis `structure` view are distinct mechanisms; one
 negative does not resolve the facet, because one can bind sites the other
 cannot. `UNRESOLVED` is a reported limitation, not an obligation: sufficiency
@@ -790,7 +807,10 @@ report, and is rejected rather than counted as a non-empty completed answer.
 A correction is claim-preserving. The candidate carries an `AnswerDraft` whose
 claims are individually `PROVEN`, `DOCUMENTED`, or `REPAIR_REQUIRED`; only the
 refused claims enter the repair request, and the independently supported claims
-are named as preserved context. A revision that drops them is not published as
+are named as preserved context. Epistemic abstention is a distinct claim state,
+not a supported factual claim, and is never placed in that preserved context;
+once new evidence resolves the query, the repair may replace the old refusal
+with the supported answer. A revision that drops independently supported claims is not published as
 a poorer answer: the runtime commits the strongest draft with only the refused
 claims removed. A candidate that a correction supersedes is internal repair
 context. It is removed from the answer projection and is never rendered as a

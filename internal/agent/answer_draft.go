@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -52,6 +53,11 @@ const (
 	// ClaimStructural marks headings, fences, and separators: text that must
 	// survive revision but is not a factual assertion.
 	ClaimStructural AnswerClaimState = "STRUCTURAL"
+	// ClaimAbstention marks an epistemic refusal ("I can't determine...",
+	// "answering would require reading..."). It is not a verified factual claim,
+	// so a repair that supplies workspace evidence must not be forced to keep
+	// it verbatim.
+	ClaimAbstention AnswerClaimState = "ABSTENTION"
 )
 
 // AnswerClaim is one sentence-sized unit of an answer draft.
@@ -78,8 +84,17 @@ func (c AnswerClaim) Repairable() bool {
 }
 
 // Valid reports whether the claim may survive into a committed answer.
+//
+// ABSTENTION is deliberately not valid for preservation: the runtime may still
+// publish an honest abstention when no evidence resolves the question, but a
+// repair pass that acquires evidence must be free to supersede it.
 func (c AnswerClaim) Valid() bool {
-	return c.State == ClaimProven || c.State == ClaimDocumented || c.State == ClaimStructural
+	switch c.State {
+	case ClaimProven, ClaimDocumented, ClaimStructural:
+		return true
+	default:
+		return false
+	}
 }
 
 // AnswerDraft is the claim-preserving semantic version of one answer candidate.
@@ -191,6 +206,8 @@ func newAnswerDraft(version, supersedes int, text string, issues []contract.Grou
 		switch {
 		case structural:
 			state = ClaimStructural
+		case claimIsEpistemicAbstention(claimText):
+			state = ClaimAbstention
 		case hasAttribution(claimText):
 			state = ClaimDocumented
 		}
@@ -416,6 +433,25 @@ func missingClaims(best AnswerDraft, revision string) []AnswerClaim {
 		}
 	}
 	return out
+}
+
+// epistemicAbstentionPattern identifies a sentence that refuses to answer or
+// states that workspace inspection is required, rather than asserting a
+// factual claim. These sentences must not be preserved verbatim across a repair
+// that supplies the missing evidence.
+var epistemicAbstentionPattern = regexp.MustCompile(`(?i)(?:` +
+	`\b(?:i|we)\s+(?:can(?:'|’)?t|cannot|can\s+not|could(?:'|’)?t|could\s+not|` +
+	`(?:am|are)\s+(?:not\s+)?unable|(?:am|are)\s+not\s+able|do\s+not\s+know|don(?:'|’)?t\s+know)\s+` +
+	`(?:determine|answer|know|say|confirm|verify|identify|provide|tell)\b` +
+	`|\bfrom\s+general\s+knowledge\b` +
+	`|\b(?:workspace|repository|repo|source|configuration|config)\s*/\s*(?:workspace|repository|repo|source|configuration|config)-specific\b` +
+	`|\b(?:answering|this|it)\s+(?:would|may|might)\s+require\s+(?:reading|inspecting|access\s+to|looking\s+at)\b` +
+	`|\b(?:requires?|would\s+require|needs?)\s+(?:reading|inspecting|access\s+to|looking\s+at)\s+` +
+	`(?:the\s+)?(?:[a-z0-9_-]+\s+){0,2}(?:workspace|repository|repo|source|configuration|config|project)\b` +
+	`)`)
+
+func claimIsEpistemicAbstention(text string) bool {
+	return epistemicAbstentionPattern.MatchString(strings.TrimSpace(text))
 }
 
 // answerUnitIsStructural reports text that carries answer structure rather than

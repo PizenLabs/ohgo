@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -246,6 +247,16 @@ func mcpToolsFromSettings(settings config.MCPSettings, root string, runtime *mcp
 	list := tools.NewMCPListTool(manager)
 	read := tools.NewMCPReadTool(manager)
 	call := tools.NewMCPCallTool(manager)
+	rootFn := func() string {
+		if rootProvider != nil {
+			if effective := strings.TrimSpace(rootProvider()); effective != "" {
+				return effective
+			}
+		}
+		return root
+	}
+	read.Root = rootFn
+	call.Root = rootFn
 	if err != nil {
 		return failedMCPTools(err)
 	}

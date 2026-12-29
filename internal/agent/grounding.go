@@ -655,13 +655,55 @@ func claimSubjectIsAnaphoric(value string) bool {
 	return strings.HasPrefix(normalized, "such ")
 }
 
+// claimSubjectIsQuantifiedNegative reports a design/quantity statement such
+// as "no single hardcoded default" rather than an existential absence claim.
+// "There is no single X" says the answer is not one X, not that X is absent
+// from the repository; auditing it as an inventory claim punished a true
+// description of a fallback chain.
+func claimSubjectIsQuantifiedNegative(value string) bool {
+	lower := strings.ToLower(strings.TrimSpace(value))
+	for _, prefix := range []string{"single ", "one ", "a single ", "any single ", "any one ", "unique "} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// negativeMatchQuoted reports whether an absence match lies inside fenced code,
+// inline code, or a double/curly-quoted span. Quoted docstring text and code
+// samples are mentions, not prose assertions about repository contents.
+func negativeMatchQuoted(answer string, start, end int) bool {
+	if start < 0 || end < start || end > len(answer) {
+		return false
+	}
+	for _, span := range fencedRanges(answer) {
+		if start >= span[0] && start < span[1] {
+			return true
+		}
+	}
+	lineStart := strings.LastIndex(answer[:start], "\n") + 1
+	prefix := answer[lineStart:start]
+	if strings.Count(prefix, "`")%2 == 1 {
+		return true
+	}
+	if strings.Count(prefix, `"`)%2 == 1 {
+		return true
+	}
+	if strings.Count(prefix, "“") > strings.Count(prefix, "”") ||
+		strings.Count(prefix, "‘") > strings.Count(prefix, "’") {
+		return true
+	}
+	return false
+}
+
 func negativeClaims(answer string) []negativeClaim {
 	var out []negativeClaim
 	add := func(value string, global bool, start, end int) {
 		value = cleanClaimSubject(value)
 		lower := strings.ToLower(value)
 		if value == "" || claimSubjectIsEvidenceGap(value) || claimSubjectIsAdjectival(value) ||
-			claimSubjectIsAnaphoric(value) ||
+			claimSubjectIsAnaphoric(value) || claimSubjectIsQuantifiedNegative(value) ||
 			strings.HasPrefix(lower, "other ") || strings.HasPrefix(lower, "additional ") ||
 			strings.HasPrefix(lower, "further ") {
 			return
@@ -678,7 +720,15 @@ func negativeClaims(answer string) []negativeClaim {
 			if len(match) < 4 || match[2] < 0 || match[3] < 0 {
 				continue
 			}
-			if pattern == negativeMissingPattern && conditionalAbsenceForm(answer, match[0]) {
+			if conditionalAbsenceForm(answer, match[0]) {
+				// "when the workspace has no profile" describes a behavior
+				// branch, not a repository-wide existence conclusion. The rule
+				// applies to every negative pattern, not only file names.
+				continue
+			}
+			if negativeMatchQuoted(answer, match[0], match[1]) {
+				// A docstring or quoted code sample names a term; quoting it is
+				// not asserting the repository lacks that thing.
 				continue
 			}
 			window := uncertaintyWindow(answer, match[0], match[1])

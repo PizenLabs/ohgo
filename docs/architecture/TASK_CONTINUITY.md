@@ -1244,7 +1244,11 @@ so the transaction can be resolved, but `tx abort`, `tx rollback`, and forced
 `tx gc` are classified destructive: they require explicit human approval and
 are never auto-approved by adaptive autonomy. The pending-task guard surfaces
 every staged pending transaction in turn before starting the deferred task,
-rather than continuing with additional shadows still unresolved. A session
+rather than continuing with additional shadows still unresolved. That blocking
+guard is reserved for write/execute-capable turns and open-task mutation
+continuations; read-only/explanation turns keep the concise pending/foreign
+badge (and a one-line headless notice naming the pending id and counts) without
+opening the modal or interrupting the turn. A session
 boundary (`/new`, session
 adoption, plain `/resume`, and headless startup) detaches the prior durable task
 and clears session-scoped transaction pointers/dismissals while preserving the

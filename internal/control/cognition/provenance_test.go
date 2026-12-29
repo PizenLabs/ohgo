@@ -1095,3 +1095,38 @@ func TestRequestedTermsAreNotDocumentationOnly(t *testing.T) {
 		t.Fatal("an unattributed documentation-only technology was accepted")
 	}
 }
+
+// Uppercase graph edge labels must not turn their lower-case prose verb forms
+// into documentation-only claims. README "INHERITS, IMPLEMENTS, DECORATES"
+// made every answer sentence containing "implements" fail attribution review.
+func TestUppercaseGraphEdgeLabelsDoNotBecomeProseVerbClaims(t *testing.T) {
+	shape := broadShape(RepositoryFacts{Go: true})
+	state := NewEvidenceState()
+	observeReads(state, shape,
+		readEvidenceForTest("read-1", "README.md", "Graph edges: `INHERITS`, `IMPLEMENTS`, `OVERRIDE`, `DECORATES`. It uses WAL mode."),
+		readEvidenceForTest("read-2", "main.go", "package main"),
+	)
+	summary := state.Provenance(shape)
+	for _, term := range summary.DocumentationTerms {
+		if term == "implements" || term == "inherits" || term == "override" || term == "decorates" {
+			t.Fatalf("graph edge label became a documentation-only prose term: %v", summary.DocumentationTerms)
+		}
+	}
+	foundWAL := false
+	for _, term := range summary.DocumentationTerms {
+		if term == "wal" {
+			foundWAL = true
+		}
+	}
+	if !foundWAL {
+		t.Fatalf("the real uppercase technical term WAL was lost: %v", summary.DocumentationTerms)
+	}
+	intent := contract.IntentContract{
+		Kind:      contract.ObjectiveInformational,
+		Objective: "check this project and analyze what this project is about?",
+	}
+	answer := "crates/gry-mcp/src/server.rs implements an MCP JSON-RPC 2.0 server over stdio."
+	if assessment := agent.AssessAnswerProvenance(intent, answer, summary); !assessment.Pass() {
+		t.Fatalf("ordinary prose verb was audited as a documentation claim: %s", assessment.Reason())
+	}
+}

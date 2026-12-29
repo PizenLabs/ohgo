@@ -7,6 +7,56 @@ import (
 	"github.com/PizenLabs/ohgo/internal/control/contract"
 )
 
+// A repair pass that gains workspace evidence must not be told to preserve an
+// earlier "I can't determine..." abstention verbatim. The strongest draft's
+// valid claims exclude abstentions, so the repair directive contains only
+// actual supported factual claims.
+func TestRepairPreservationExcludesEpistemicAbstention(t *testing.T) {
+	ledger := answerLedger{}
+	abstention := "I can't determine the service's fallback binding from general knowledge; " +
+		"it's workspace/config-specific. Answering would require reading the service source " +
+		"or configuration to see the fallback chain."
+	issues := []contract.GroundingIssue{{
+		Code:        "unsupported_facet_missing",
+		Detail:      "the answer does not report references",
+		Claim:       "references",
+		Category:    "citation",
+		Requirement: "source content for the cited path",
+		Action:      "read the source and report the reference",
+	}}
+	ledger.observe(abstention, issues)
+	for _, claim := range ledger.preserved() {
+		lower := strings.ToLower(claim)
+		if strings.Contains(lower, "can't determine") || strings.Contains(lower, "general knowledge") ||
+			strings.Contains(lower, "would require reading") {
+			t.Fatalf("abstention entered the preservation list: %q", claim)
+		}
+	}
+	directive := completionRepairDirectiveWithPreserved(
+		"Preserved:\n{{preserved}}\nRepairs:\n{{repairs}}",
+		"repair",
+		"the answer does not report the expected reference",
+		issues,
+		ledger.preserved(),
+		1,
+	)
+	if strings.Contains(directive, "I can't determine") ||
+		strings.Contains(directive, "general knowledge") ||
+		strings.Contains(directive, "would require reading") {
+		t.Fatalf("repair directive forced a superseded abstention:\n%s", directive)
+	}
+	repaired := ledger.observe(
+		"The built-in fallback binding is `example/model-1` (`internal/example/config.go:12`).",
+		nil,
+	)
+	if len(repaired.ValidClaims()) == 0 {
+		t.Fatal("verified factual claim was not preserved after repair")
+	}
+	if strings.Contains(strings.Join(ledger.preserved(), "\n"), "general knowledge") {
+		t.Fatalf("superseded abstention survived into preserved claims: %v", ledger.preserved())
+	}
+}
+
 // Removal must be exact: splitting and rejoining without a repair reproduces
 // the answer byte for byte, including fenced code and list spacing.
 func TestSplitAnswerUnitsReconstructsExactly(t *testing.T) {

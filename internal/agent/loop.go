@@ -2068,6 +2068,18 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			} else if answerCorrections < MaxAnswerCorrections && key != lastRepairKey &&
 				len(turns) < l.cfg.MaxTurns {
 				if directive := l.correctionDirective(turns, reason, ledger.preserved(), lastUser); directive != "" {
+					// A rejected final answer reopens evidence tools when the
+					// review named a missing observation. The accepted plan
+					// described the withheld draft, not the evidence the
+					// correction will gather; keeping its ledger active closes
+					// the reopened surface at the next plan gate and tells the
+					// model to compose from claims the review just rejected.
+					if l.planAccepted || planPassed {
+						l.planAccepted = false
+						l.acceptedPlan = AnswerPlan{}
+						planPassed = false
+						planAttempts = 0
+					}
 					if haveDraft {
 						draft.State = AnswerDraftSuperseded
 						ledger.supersede(draft.Version)
@@ -2325,6 +2337,11 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// misreported as a model that merely declined to answer.
 		closureBy, closureReason := "", ""
 		requestMessages := live
+		// Only tool results the projector declared as elisions may be replaced
+		// by the frozen bytes. A same-session host retry/edit/branch that
+		// mutates any other message is a new conversation baseline, not a
+		// projection rewrite to undo.
+		elidedToolCalls := map[string]bool{}
 		requestSystem := l.system()
 		lastEvidenceReview = ""
 		projectedMissing = nil
@@ -2422,8 +2439,27 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			if projected.Tools != nil {
 				activeTools = projected.Tools
 			}
+			// A custom projector may rewrite a tool result without populating
+			// Report.Elisions. The actual request vs live comparison is the
+			// authoritative provenance: only a result the projector changed on
+			// this request may have its earlier bytes restored.
+			for i, current := range requestMessages {
+				if i >= len(live) {
+					break
+				}
+				before, beforeOK := live[i].(ToolResultMessage)
+				after, afterOK := current.(ToolResultMessage)
+				if beforeOK && afterOK && before.Text() != after.Text() && before.ToolCallID != "" {
+					elidedToolCalls[before.ToolCallID] = true
+				}
+			}
 			runtimeBlocks = append(runtimeBlocks, projected.Runtime...)
 			report := projected.Report
+			for _, elision := range report.Elisions {
+				if elision.CallID != "" {
+					elidedToolCalls[elision.CallID] = true
+				}
+			}
 			for _, entry := range report.Redundant {
 				if redundant == nil {
 					redundant = make(map[string]bool, len(report.Redundant))
@@ -2816,7 +2852,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// a tool result, but the form a result was first sent in is the form
 		// the provider cached; rewriting it later would invalidate every cached
 		// token after it to save a few hundred bytes.
-		shape := l.freezePrefix(converted, requestSystem, specs)
+		shape := l.freezePrefix(converted, requestSystem, specs, elidedToolCalls)
 		// Per-turn state rides at the very end, after every cached byte. The
 		// slice is copied because append would otherwise write into the live
 		// conversation's spare capacity.
@@ -3609,7 +3645,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				executed++
 				continue
 			}
-			if outcome.Result.Rejected() {
+			if outcome.Result.Rejected() && !outcome.Result.AnswerRequired {
 				rejected++
 			}
 			// A refused call to a tool this projection offered was withheld
@@ -4348,6 +4384,7 @@ func (l *Loop) convert(messages []Message, origins []ai.Provenance) ([]ai.Messag
 // deltas.
 func (l *Loop) drain(ctx context.Context, stream *ai.Stream, cancel context.CancelFunc) (ai.AssistantMessage, error) {
 	var textSanitizer, thinkingSanitizer *answerStreamSanitizer
+	var textMarker, thinkingMarker secretMarkerFilter
 	hooks := ai.DrainHooks{}
 	// The repetition guard runs on the raw visible text before publication, and
 	// it cancels the request as soon as the bound is crossed. A model that
@@ -4370,7 +4407,9 @@ func (l *Loop) drain(ctx context.Context, stream *ai.Stream, cancel context.Canc
 		}
 		if textSanitizer != nil {
 			if public := textSanitizer.Write(delta); public != "" {
-				l.cfg.OnTextDelta(public)
+				if public = textMarker.Write(public); public != "" {
+					l.cfg.OnTextDelta(public)
+				}
 			}
 		}
 	}
@@ -4382,7 +4421,9 @@ func (l *Loop) drain(ctx context.Context, stream *ai.Stream, cancel context.Canc
 		thinkingSanitizer = newAnswerStreamSanitizer()
 		hooks.OnThinking = func(delta string) {
 			if public := thinkingSanitizer.Write(delta); public != "" {
-				l.cfg.OnThinkingDelta(public)
+				if public = thinkingMarker.Write(public); public != "" {
+					l.cfg.OnThinkingDelta(public)
+				}
 			}
 		}
 	}
@@ -4407,11 +4448,21 @@ func (l *Loop) drain(ctx context.Context, stream *ai.Stream, cancel context.Canc
 	}
 	if textSanitizer != nil {
 		if tail := textSanitizer.Flush(); tail != "" {
+			if flushed := textMarker.Write(tail); flushed != "" {
+				l.cfg.OnTextDelta(flushed)
+			}
+		}
+		if tail := textMarker.Flush(); tail != "" {
 			l.cfg.OnTextDelta(tail)
 		}
 	}
 	if thinkingSanitizer != nil {
 		if tail := thinkingSanitizer.Flush(); tail != "" {
+			if flushed := thinkingMarker.Write(tail); flushed != "" {
+				l.cfg.OnThinkingDelta(flushed)
+			}
+		}
+		if tail := thinkingMarker.Flush(); tail != "" {
 			l.cfg.OnThinkingDelta(tail)
 		}
 	}

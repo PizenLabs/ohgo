@@ -6,6 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -357,6 +361,10 @@ type MCPReadTool struct {
 	Base
 	Manager   MCPManager
 	ConfigErr string
+	// Root resolves the workspace root for verifying local index coordinates
+	// returned by read tools. Nil leaves the result unverified beyond its own
+	// freshness metadata.
+	Root func() string
 }
 
 // NewMCPReadTool returns the read-only MCP tool.
@@ -530,7 +538,7 @@ func (t *MCPReadTool) execute(ctx agent.Context, args map[string]any) agent.Resu
 	if err != nil {
 		return externalErrorResult(ctx, err, details)
 	}
-	return publishMCPTool(ctx, details, requestID, server, toolName, knowledge.CapabilityMCPReadTool, result)
+	return publishMCPTool(ctx, details, requestID, server, toolName, knowledge.CapabilityMCPReadTool, result, mcpRoot(t.Root))
 }
 
 // MCPCallTool performs an explicitly admitted MCP interaction or mutation.
@@ -538,6 +546,10 @@ type MCPCallTool struct {
 	Base
 	Manager   MCPManager
 	ConfigErr string
+	// Root resolves the workspace root for verifying local index coordinates
+	// returned by call tools. Nil leaves the result unverified beyond its own
+	// freshness metadata.
+	Root func() string
 }
 
 // NewMCPCallTool returns the mutation-boundary MCP tool.
@@ -668,7 +680,7 @@ func (t *MCPCallTool) execute(ctx agent.Context, args map[string]any) agent.Resu
 	if err != nil {
 		return externalErrorResult(ctx, err, details)
 	}
-	return publishMCPTool(ctx, details, requestID, server, toolName, capability, result)
+	return publishMCPTool(ctx, details, requestID, server, toolName, capability, result, mcpRoot(t.Root))
 }
 
 // toolTarget resolves the server and tool from either the stable identity or
@@ -962,7 +974,7 @@ func publishMCPPrompt(ctx agent.Context, details map[string]any, requestID, serv
 }
 
 // publishMCPTool renders a bounded tool result.
-func publishMCPTool(ctx agent.Context, details map[string]any, requestID, server, tool string, capability knowledge.Capability, result mcp.ToolResult) agent.Result {
+func publishMCPTool(ctx agent.Context, details map[string]any, requestID, server, tool string, capability knowledge.Capability, result mcp.ToolResult, root string) agent.Result {
 	if err := checkCancelled(ctx.Ctx); err != nil {
 		return externalCancelledResult(ctx, details)
 	}
@@ -1006,12 +1018,20 @@ func publishMCPTool(ctx agent.Context, details map[string]any, requestID, server
 	if result.Truncated {
 		header += fmt.Sprintf("truncated: true (%s)\n", result.Reason)
 	}
+	staleHint := staleIndexCoordinateHint(result.Text, root)
+	if staleHint != "" {
+		header += "stale_coordinate_hint: " + mcpHeader(staleHint, 700) + "\n"
+	}
 	details = mergeDetails(details, externalEvidenceDetails(
 		capability, operation, requestID, []knowledge.Evidence{evidence}))
 	details["status"] = status
 	details["bytes"] = result.Bytes
 	details["truncated"] = result.Truncated
 	details["retrieved_at"] = retrievedAt
+	if staleHint != "" {
+		details["stale_coordinates"] = true
+		details["stale_coordinate_hint"] = staleHint
+	}
 	if result.IsError {
 		details["failure"] = knowledge.Failure{
 			Class:   knowledge.FailureToolError,
@@ -1028,6 +1048,276 @@ func publishMCPTool(ctx agent.Context, details map[string]any, requestID, server
 		IsError:          result.IsError,
 		FailureClass:     failureClass,
 		FailureRetryable: false,
+	}
+}
+
+// mcpRoot resolves the workspace root a tool was built with, when available.
+func mcpRoot(root func() string) string {
+	if root == nil {
+		return ""
+	}
+	return strings.TrimSpace(root())
+}
+
+// indexCoordinate is one file/line candidate from a structural-index payload.
+type indexCoordinate struct {
+	Path    string
+	Line    int
+	LineEnd int
+	Symbol  string
+}
+
+// staleIndexCoordinateHint inspects a JSON structural-index payload for a
+// stale generation, modified paths, or coordinates that no longer match live
+// source. When it finds any, it returns a model-facing hint naming candidates
+// that must be verified with a live read or grep; otherwise it returns "".
+func staleIndexCoordinateHint(text string, roots ...string) string {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "{") {
+		return ""
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
+		return ""
+	}
+	status, _ := payload["status"].(string)
+	stale := strings.EqualFold(strings.TrimSpace(status), "stale")
+	paths := map[string]bool{}
+	var pathList []string
+	addPath := func(value string) {
+		value = strings.TrimPrefix(strings.TrimSpace(strings.ReplaceAll(value, "\\", "/")), "./")
+		if value == "" || paths[value] {
+			return
+		}
+		paths[value] = true
+		pathList = append(pathList, value)
+	}
+	if freshness, ok := payload["freshness"].(map[string]any); ok {
+		if flag, _ := freshness["stale"].(bool); flag {
+			stale = true
+		}
+		if value, _ := freshness["freshness"].(string); strings.EqualFold(strings.TrimSpace(value), "stale") {
+			stale = true
+		}
+		for _, key := range []string{"stale_paths", "modified_paths"} {
+			for _, value := range stringListValue(freshness[key]) {
+				addPath(value)
+			}
+		}
+	}
+	for _, key := range []string{"modified_paths", "stale_paths"} {
+		for _, value := range stringListValue(payload[key]) {
+			addPath(value)
+		}
+	}
+	root := ""
+	if len(roots) > 0 {
+		root = strings.TrimSpace(roots[0])
+	}
+	var coords []indexCoordinate
+	collectIndexCoordinates(payload, 0, &coords)
+	// A search payload without freshness metadata can still carry a stale
+	// indexed line. Verify each local candidate against current source before
+	// letting the model cite it.
+	var locallyStale []string
+	locallySeen := map[string]bool{}
+	for _, coord := range coords {
+		if !indexCoordinateStale(coord, root) {
+			continue
+		}
+		value := coord.Path
+		if coord.Line > 0 {
+			value += ":" + strconv.Itoa(coord.Line)
+		}
+		if !locallySeen[value] {
+			locallySeen[value] = true
+			locallyStale = append(locallyStale, value)
+		}
+	}
+	if len(locallyStale) > 0 {
+		stale = true
+	}
+	if !stale && len(pathList) == 0 {
+		return ""
+	}
+	selected := make([]string, 0, 4)
+	seen := map[string]bool{}
+	addSelected := func(value string) {
+		if value == "" || seen[value] || len(selected) >= 4 {
+			return
+		}
+		seen[value] = true
+		selected = append(selected, value)
+	}
+	for _, coord := range locallyStale {
+		addSelected(coord)
+	}
+	candidates := make([]string, 0, len(coords))
+	for _, coord := range coords {
+		value := coord.Path
+		if coord.Line > 0 {
+			value += ":" + strconv.Itoa(coord.Line)
+		}
+		candidates = append(candidates, value)
+	}
+	sort.Strings(candidates)
+	for _, coord := range candidates {
+		path := coord
+		if index := strings.LastIndex(coord, ":"); index > 0 {
+			path = coord[:index]
+		}
+		if len(pathList) == 0 || paths[path] {
+			addSelected(coord)
+		}
+	}
+	for _, path := range pathList {
+		addSelected(path)
+	}
+	hint := "index line numbers are candidates, not live source facts; verify with a live read or grep before citing"
+	if len(selected) > 0 {
+		hint += ": " + strings.Join(selected, ", ")
+	}
+	return hint
+}
+
+// indexCoordinateStale verifies one indexed coordinate against current source
+// when the path resolves inside the workspace root. A missing file or an
+// unreadable path is left unjudged: the index may describe another checkout.
+func indexCoordinateStale(coord indexCoordinate, root string) bool {
+	if root == "" || strings.TrimSpace(coord.Path) == "" || coord.Line <= 0 {
+		return false
+	}
+	rel := strings.TrimPrefix(strings.TrimSpace(strings.ReplaceAll(coord.Path, "\\", "/")), "./")
+	if rel == "" || filepath.IsAbs(rel) {
+		return false
+	}
+	full := filepath.Join(root, filepath.FromSlash(rel))
+	cleanRoot, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	cleanFull, err := filepath.Abs(full)
+	if err != nil {
+		return false
+	}
+	if cleanFull != cleanRoot && !strings.HasPrefix(cleanFull, cleanRoot+string(filepath.Separator)) {
+		return false
+	}
+	data, err := os.ReadFile(cleanFull)
+	if err != nil {
+		return false
+	}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	if coord.Line > len(lines) {
+		return true
+	}
+	if strings.TrimSpace(coord.Symbol) == "" {
+		return false
+	}
+	end := coord.LineEnd
+	if end < coord.Line {
+		end = coord.Line
+	}
+	if end > len(lines) {
+		end = len(lines)
+	}
+	window := strings.Join(lines[coord.Line-1:end], "\n")
+	return !strings.Contains(window, coord.Symbol)
+}
+
+func stringListValue(value any) []string {
+	switch typed := value.(type) {
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, entry := range typed {
+			if text, ok := entry.(string); ok {
+				out = append(out, text)
+			}
+		}
+		return out
+	case []string:
+		return typed
+	default:
+		return nil
+	}
+}
+
+// collectIndexCoordinates walks a bounded JSON payload and records file/path
+// coordinates, the line range, and the symbol when the row carries one.
+func collectIndexCoordinates(value any, depth int, out *[]indexCoordinate) {
+	if depth > 8 || len(*out) >= 24 {
+		return
+	}
+	switch typed := value.(type) {
+	case map[string]any:
+		path := ""
+		for _, name := range []string{"file", "path", "file_path"} {
+			if text, ok := typed[name].(string); ok && strings.TrimSpace(text) != "" {
+				path = strings.TrimPrefix(strings.TrimSpace(strings.ReplaceAll(text, "\\", "/")), "./")
+				break
+			}
+		}
+		if path != "" {
+			line := 0
+			lineEnd := 0
+			switch lines := typed["lines"].(type) {
+			case []any:
+				if len(lines) > 0 {
+					if number, ok := lines[0].(float64); ok && number > 0 {
+						line = int(number)
+					}
+				}
+				if len(lines) > 1 {
+					if number, ok := lines[1].(float64); ok && number > 0 {
+						lineEnd = int(number)
+					}
+				}
+			case []int:
+				if len(lines) > 0 && lines[0] > 0 {
+					line = lines[0]
+				}
+				if len(lines) > 1 && lines[1] > 0 {
+					lineEnd = lines[1]
+				}
+			}
+			if line == 0 {
+				if number, ok := typed["line"].(float64); ok && number > 0 {
+					line = int(number)
+				}
+			}
+			if lineEnd == 0 {
+				if number, ok := typed["line_end"].(float64); ok && number > 0 {
+					lineEnd = int(number)
+				}
+			}
+			symbol := ""
+			for _, name := range []string{"name", "symbol", "qualified_name", "qn"} {
+				if text, ok := typed[name].(string); ok && strings.TrimSpace(text) != "" {
+					symbol = strings.TrimSpace(text)
+					break
+				}
+			}
+			if symbol != "" {
+				// Qualified names may include the package path; matched code
+				// usually carries the unqualified symbol spelling.
+				if index := strings.LastIndex(symbol, "."); index >= 0 && index+1 < len(symbol) {
+					symbol = symbol[index+1:]
+				}
+			}
+			*out = append(*out, indexCoordinate{Path: path, Line: line, LineEnd: lineEnd, Symbol: symbol})
+		}
+		keys := make([]string, 0, len(typed))
+		for name := range typed {
+			keys = append(keys, name)
+		}
+		sort.Strings(keys)
+		for _, name := range keys {
+			collectIndexCoordinates(typed[name], depth+1, out)
+		}
+	case []any:
+		for _, item := range typed {
+			collectIndexCoordinates(item, depth+1, out)
+		}
 	}
 }
 

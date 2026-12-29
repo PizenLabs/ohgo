@@ -93,6 +93,17 @@ freshness, parse-failure count, per-language coverage, structural completeness,
 and the last update's resolution scope (`inventory_only`,
 `targeted_parse`, `global_reresolve`, or `full_snapshot`).
 
+Index coordinates are candidates, not verification. A `STALE` snapshot, a file
+the index reports as modified, or an out-of-range/moved line range attaches a
+coordinate-verification hint naming the candidate `file:line` and a live
+read/grep before citing; a symbol found elsewhere in the file is reported as a
+moved range rather than a current line observation. An external MCP
+structural-index payload with no freshness envelope is verified against local
+source when its workspace root is known; a line that no longer contains the
+named symbol is marked stale with the same hint. Stale or untrusted external
+coordinates cannot satisfy citation evidence, and a test fixture that merely
+mentions a production coordinate is not an observation of that file.
+
 Production uses adaptive activation: inventory and language mix are available
 immediately, source parsing happens only when a targeted or impact query needs
 it, and a broad project question does not build a full cross-reference graph.
@@ -354,7 +365,13 @@ complete source review: it can support broad architecture-absence statements
 mentions in contrasts or examples (`uses textContent, not innerHTML`,
 `e.g. localStorage`) and unused-declaration reports are not invented-code
 claims; mutation answers are judged by target and verification evidence
-rather than the informational negative-claim audit. The validation rules and
+rather than the informational negative-claim audit. Turn routing is one shape
+decision: `RepositoryFacts.ProjectName` gives a product/workspace fact question
+repository scope without a structural facet, while lexical prose such as
+`used by` or `what uses` is not a relationship facet. The structural
+`InvestigationHint` is appended only for a non-conversational turn whose shape
+needs relationship navigation, so the no-tools chat prompt and structural
+routing guidance cannot contradict each other. The validation rules and
 evidence facets are canonical in
 [`INTENT_GROUNDING.md`](INTENT_GROUNDING.md); `$sup` is not invoked
 automatically on the common path.
@@ -450,11 +467,14 @@ runtime suffix       ONE ai.RuntimeStateMessage: the per-turn briefing
 - **The conversation is append-only within one session.** `Loop.freezePrefix`
   restores the bytes an already-sent message was first sent with and reports
   any projector rewrite it suppressed. A session identity change
-  (`Loop.SetSessionID`) clears the prefix baseline and provider token floor, and
-  a different user message at an existing position is treated as a new
-  conversation rather than a projector rewrite: restoring the previous
-  session's first prompt over the new session's prompt would send the wrong
-  request. A projection still bounds each result, but the bound is a function
+  (`Loop.SetSessionID`) clears the prefix baseline and provider token floor.
+  A user or assistant message that differs at an existing position — including
+  a same-session edit, retry, or branch — is a new conversation baseline and is
+  sent unchanged rather than overwritten by the old bytes. A tool result may be
+  restored only when the projector actually elided that call on this request
+  (`ProjectionReport.Elisions` or the request-vs-live rewrite); a host-mutated
+  tool result is a new baseline too. Restoring the previous bytes over changed
+  history would send the wrong request. A projection still bounds each result, but the bound is a function
   of the result alone (`ProjectorOptions.ExactKeepBytes`,
   `ProjectorOptions.StructuralKeepBytes`), never of the conversation's current
   length: aggregate growth is compaction's job, where reduction is a deliberate
@@ -1015,6 +1035,13 @@ the model said. Two properties keep the loop honest and small:
   receives, keeping the window allocation and the request in sync. Measured
   static cost falls from 9.2k to 7.2k tokens for BUILD, 8.7k to 6.6k for FUZZ,
   and 5.6k to 4.0k for ASK.
+- **An accepted answer plan closes the evidence surface by design.** A call
+  emitted after `gate.answer_plan_accepted` is refused as `AnswerRequired`
+  (capability unavailable) specifically to end the tool loop and elicit the
+  final answer; it is not an `invocation_rejected` failure. Completion and
+  repair accounting exclude this refusal from rejected/pending repair counts,
+  and a non-compliant model that ignores the closure reports the accepted-plan
+  gate rather than a misleading "did not submit a corrected action".
 - **A model's terminal verdict does not outrank an open contract.** A FINAL
   `conclude`, like any control observation, is a proposal. If the control
   plane's evidence gap is non-empty, the loop keeps the evidence surface open
@@ -1275,7 +1302,11 @@ the model said. Two properties keep the loop honest and small:
   `UNKNOWN`, the gap is the completed limitation rather than a review. This is
   the invariant: a failed claim may be verified, attributed, weakened,
   replaced, or removed, but independently supported claims and their evidence
-  must survive candidate revision.
+  must survive candidate revision. Epistemic abstention (an inability or
+  uncertainty refusal such as "I can't determine this from general knowledge")
+  is a distinct claim state, not a supported factual claim: repair preservation
+  never retains it, so once workspace evidence resolves the query the repaired
+  answer can replace the old refusal.
 - **A finalizer refusal is a review, not a terminal verdict.** The finalizer's
   claim audit is the last publication gate, but its findings can be repaired by
   prose: a limitation worded as an absence, an unattributed documentation term,
@@ -1361,9 +1392,18 @@ the model said. Two properties keep the loop honest and small:
   closed, the execution gate has no calls left, and the directive carries the
   accepted wording from the repair line. It does not spend
   `CorrectionToolCalls`, and a repeated wording terminates instead of looping.
+  An evidence correction after an accepted plan clears that ledger and keeps
+  the reopened evidence surface open: acceptance contracts only the final
+  composition, and closing the correction surface left the model told to
+  repair evidence it had no tool to observe.
   A directory named `docs` in a source listing is an observed fact, not
   documentation attribution; only reporting forms such as "the docs say" make
-  a claim documentation-derived.
+  a claim documentation-derived. An explicit documentation path with a
+  reporting verb (`docs/ARCHITECTURE.md lists ...`) is the same attribution,
+  and the sentence splitter keeps file extensions such as `.md` inside their
+  sentence. Uppercase graph edge labels (`INHERITS`, `IMPLEMENTS`, `DECORATES`)
+  are not documentation-only prose terms: their lower-case verb forms in answer
+  prose do not trigger an attribution repair.
 - **A correction is proportional to its rejected claims.** The answer audit
   projects each repairable issue into the shared `GroundingIssue` contract
   (claim, location, category, required evidence, reference, permitted action).
@@ -2416,7 +2456,10 @@ approval, shutting down) are computed per render, never stored.
   width-bounded so it can never break the frame. The empty composer can carry
   one adaptive next-step ghost: after a settled turn, `suggest.Engine` asks the
   SUP role's model for `DONE` or one `CONTINUE:` action over a thin
-  goal/conclusion/workspace slice. The ghost survives typing (hidden, then
+  goal/conclusion/workspace slice. The worker prompt states that no tools or
+  workspace inspection are available and ends on a newline; a mandatory
+  reasoning model gets a longer capability-scoped deadline, and pseudo tool
+  residue degrades to no suggestion rather than a protocol error. The ghost survives typing (hidden, then
   restored on an emptied composer) until the next turn clears it; the right
   arrow accepts it, Tab remains local completion, and the contextual action
   rail yields while it is visible. A timeout, error, or `DONE` reverts to the
@@ -2499,7 +2542,12 @@ tool / MCP / browser / shell / delegation result
   nested details and delegated child results. System prompts, runtime
   briefings, compaction input/output, restored history, and the commit and
   suggestion model paths run through the same boundary. `RunSubagent` inherits
-  the parent policy.
+  the parent policy. Tool results keep deterministic `$$SECRETn$$` markers for
+  audit and correlation, but assistant text/thinking and live text deltas are
+  re-sanitized so markers never reach model-visible reasoning or answers;
+  redacted spans become `[redacted]`. Prose status words in a credential phrase
+  (`when its API key is present`, `available`, `configured`) are not secret
+  values and are not redacted.
 - Structured findings carry path, kind, positions, confidence, and source only.
   The action ledger records detection/redaction/blocked status and unique
   kinds/paths/sources, never a secret value. A secret read does not create an
