@@ -491,6 +491,92 @@ func TestLiveBrowserOperationBound(t *testing.T) {
 	}
 }
 
+// liveUnresponsiveApp serves a page whose requestAnimationFrame never fires,
+// so browser_live act's frame-settle evaluation never resolves. It isolates
+// the operation deadline from a page that is merely slow.
+func liveUnresponsiveApp(t *testing.T) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprint(w, `<!doctype html><html><body><button id="go">Go</button>`+
+			`<script>window.requestAnimationFrame = function(){ return 0; };</script></body></html>`)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// An act whose page never settles must end at the operation deadline and
+// release the provider: the deadline was cleared by the mid-operation facts
+// read, leaving dispatch and the frame settle unbounded, so one stuck act
+// held the provider mutex and blocked every later browser_live call forever.
+func TestLiveBrowserActTimesOutOnUnresponsivePage(t *testing.T) {
+	server := liveUnresponsiveApp(t)
+	tool := liveTestTool(t, LiveBrowserConfig{OperationTimeout: 2 * time.Second})
+	if result := liveCall(tool, map[string]any{"operation": "open", "url": server.URL + "/"}); result.IsError {
+		t.Fatalf("open failed: %s", result.Text)
+	}
+	done := make(chan agent.Result, 1)
+	started := time.Now()
+	go func() {
+		done <- tool.Execute(agent.Context{Ctx: context.Background()}, map[string]any{
+			"operation": "act", "action": "click", "selector": "#go",
+		})
+	}()
+	select {
+	case result := <-done:
+		if !result.IsError {
+			t.Fatalf("act succeeded on an unresponsive page: %s", result.Text)
+		}
+		if elapsed := time.Since(started); elapsed > 6*time.Second {
+			t.Fatalf("act returned after %s, want the operation deadline bound", elapsed)
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("act on an unresponsive page never returned; the operation deadline was lost")
+	}
+	// The provider mutex must be released: a follow-up call returns promptly.
+	follow := make(chan agent.Result, 1)
+	go func() {
+		follow <- tool.Execute(agent.Context{Ctx: context.Background()}, map[string]any{"operation": "observe"})
+	}()
+	select {
+	case result := <-follow:
+		if !result.IsError {
+			t.Fatalf("observe succeeded after the session failed: %s", result.Text)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("provider stayed locked after the timed-out act")
+	}
+}
+
+// Cancelling the turn must release a stuck live-browser operation at once,
+// not after the full operation timeout. Otherwise an interrupted turn leaves
+// the provider mutex held and poisons every later browser_live call.
+func TestLiveBrowserActStopsOnCancel(t *testing.T) {
+	server := liveUnresponsiveApp(t)
+	tool := liveTestTool(t, LiveBrowserConfig{OperationTimeout: 30 * time.Second})
+	if result := liveCall(tool, map[string]any{"operation": "open", "url": server.URL + "/"}); result.IsError {
+		t.Fatalf("open failed: %s", result.Text)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan agent.Result, 1)
+	go func() {
+		done <- tool.Execute(agent.Context{Ctx: ctx}, map[string]any{
+			"operation": "act", "action": "click", "selector": "#go",
+		})
+	}()
+	time.Sleep(300 * time.Millisecond)
+	cancel()
+	select {
+	case result := <-done:
+		if !result.IsError {
+			t.Fatalf("canceled act succeeded: %s", result.Text)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("canceled act kept running; the context cancellation did not interrupt the CDP read")
+	}
+}
+
 // A missing browser binary is a capability start fault surfaced once, not
 // retried into a hang. Deterministic on every host.
 func TestLiveBrowserMissingBinaryFailsFast(t *testing.T) {
