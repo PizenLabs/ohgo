@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -79,6 +80,9 @@ type backgroundJob struct {
 	// root is the workspace the command ran in, so wait can classify the
 	// command's verification scope against the same root bash used.
 	root string
+	// taskID is the durable task that started the job, empty for an unattached
+	// run. Task-bound cleanup stops only jobs with the matching identity.
+	taskID string
 	// mutates is the admission classification of the command. It describes
 	// what the command may change; it is not evidence that a change happened.
 	mutates bool
@@ -106,6 +110,7 @@ type backgroundJob struct {
 	finishedAt time.Time
 	exitCode   int
 	timedOut   bool
+	stopped    bool
 	// transactionID, transactionOutcome, stagedChanges, and affectedPaths
 	// carry the optional transaction lifecycle of an adapter-run job, so wait
 	// reports the same evidence a foreground shell result carries.
@@ -136,7 +141,7 @@ func (t *BackgroundJobs) runningLocked() int {
 // It fails when too many jobs are already running, or when the table is full
 // of completed jobs with nothing evictable — a table of only running jobs
 // cannot make room without killing something it was told to keep.
-func (t *BackgroundJobs) reserve(command string, mutates bool, root string) (string, error) {
+func (t *BackgroundJobs) reserve(command string, mutates bool, root, taskID string) (string, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -172,7 +177,7 @@ func (t *BackgroundJobs) reserve(command string, mutates bool, root string) (str
 	t.next++
 	id := fmt.Sprintf("job-%d", t.next)
 	t.jobs[id] = &backgroundJob{
-		id: id, command: command, root: root,
+		id: id, command: command, root: root, taskID: taskID,
 		mutates: mutates, startedAt: time.Now(),
 	}
 	t.order = append(t.order, id)
@@ -287,32 +292,100 @@ func (t *BackgroundJobs) recordTransaction(id string, txID string, outcome agent
 // explicitly detached, while the process tree that owns it must not outlive
 // the session.
 func (t *BackgroundJobs) StopAll() int {
-	t.mu.Lock()
-	type runningJob struct {
-		cmd  *exec.Cmd
-		stop func()
+	return t.stopMatching(func(*backgroundJob) bool { return true })
+}
+
+// StopTask terminates every running job started by taskID. It is the task
+// boundary cleanup path: a completed, paused, reviewed, or detached task must
+// not leave a server or build holding a port or process group. Jobs from an
+// unattached run (empty taskID) are never matched by this call; session
+// shutdown still owns those.
+func (t *BackgroundJobs) StopTask(taskID string) int {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return 0
 	}
-	running := make([]runningJob, 0, len(t.jobs))
+	return t.stopMatching(func(job *backgroundJob) bool { return job.taskID == taskID })
+}
+
+// stopMatching kills live jobs selected by match and reports how many were
+// running. The process references are collected under the lock and the signal
+// is sent outside it, because a copy goroutine may be holding the lock while
+// the reaper runs.
+func (t *BackgroundJobs) stopMatching(match func(*backgroundJob) bool) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	stopped := 0
 	for _, job := range t.jobs {
-		if job.done {
+		if job.done || !match(job) {
 			continue
 		}
-		if job.cmd != nil && job.cmd.Process != nil {
-			running = append(running, runningJob{cmd: job.cmd})
-		} else if job.stop != nil {
-			running = append(running, runningJob{stop: job.stop})
+		switch {
+		case job.cmd != nil && job.cmd.Process != nil:
+			if sandbox.Kill(job.cmd) == nil {
+				job.stopped = true
+				stopped++
+			}
+		case job.stop != nil:
+			job.stopped = true
+			job.stop()
+			stopped++
 		}
 	}
-	t.mu.Unlock()
-	for _, entry := range running {
-		if entry.cmd != nil {
-			_ = sandbox.Kill(entry.cmd)
+	return stopped
+}
+
+// StopJob stops one running job by id on behalf of taskID. It reports whether
+// the job exists, whether it belongs to that task, and whether a live process
+// was signalled. A stop is idempotent: a completed job exists but is not
+// running, so a later wait still returns its recorded terminal state.
+func (t *BackgroundJobs) StopJob(id, taskID string) (exists, owned, stopped bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	job, ok := t.jobs[id]
+	if !ok {
+		return false, false, false
+	}
+	if job.taskID != strings.TrimSpace(taskID) {
+		return true, false, false
+	}
+	if job.done {
+		return true, true, false
+	}
+	switch {
+	case job.cmd != nil && job.cmd.Process != nil:
+		if sandbox.Kill(job.cmd) != nil {
+			return true, true, false
 		}
-		if entry.stop != nil {
-			entry.stop()
+	case job.stop != nil:
+		job.stop()
+	default:
+		return true, true, false
+	}
+	job.stopped = true
+	return true, true, true
+}
+
+// OwnsProcess reports whether pid belongs to a live background job launched by
+// taskID. A process-group id is the shell's pid because the runner configures
+// each job as its own process group. An empty taskID matches only unattached
+// jobs, so a task can never kill another task's server by accident.
+func (t *BackgroundJobs) OwnsProcess(pid int, taskID string) bool {
+	if pid <= 0 {
+		return false
+	}
+	taskID = strings.TrimSpace(taskID)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, job := range t.jobs {
+		if job.done || job.taskID != taskID {
+			continue
+		}
+		if job.cmd != nil && job.cmd.Process != nil && job.cmd.Process.Pid == pid {
+			return true
 		}
 	}
-	return len(running)
+	return false
 }
 
 // killForTimeout stops a running job and records the timeout as the cause of
@@ -328,7 +401,7 @@ func (t *BackgroundJobs) killForTimeout(id string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	job, ok := t.jobs[id]
-	if !ok || job.done {
+	if !ok || job.done || job.stopped {
 		return false
 	}
 	if job.cmd != nil && job.cmd.Process != nil {
@@ -359,9 +432,10 @@ type jobSnapshot struct {
 	ok bool
 	// done reports the process exited.
 	done bool
-	// exitCode and timedOut describe the exit, valid only when done.
+	// exitCode, timedOut, and stopped describe the exit, valid only when done.
 	exitCode int
 	timedOut bool
+	stopped  bool
 	// command, root, and mutates carry the job's own execution classification
 	// so wait can report evidence without guessing from text.
 	command string
@@ -402,6 +476,7 @@ func (t *BackgroundJobs) consumeLocked(job *backgroundJob) jobSnapshot {
 		done:               job.done,
 		exitCode:           job.exitCode,
 		timedOut:           job.timedOut,
+		stopped:            job.stopped,
 		command:            job.command,
 		root:               job.root,
 		mutates:            job.mutates,

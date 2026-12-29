@@ -36,6 +36,9 @@ func installTaskContinuity(program *tui.Program, root string, toolSet []agent.To
 	if reset := todoResetter(toolSet); reset != nil {
 		controller.SetTodoResetter(reset)
 	}
+	controller.SetTaskBoundaryHook(func(taskID string) {
+		tools.StopTaskProcesses(toolSet, taskID)
+	})
 	controller.SetRoleSource(role)
 	// The artifact tool runs on the loop goroutine and the task layer has one
 	// writer at a turn boundary. Buffer its records during the run and project
@@ -651,6 +654,9 @@ func newHeadlessTaskHost(root string, toolSet []agent.Tool, role func() workspac
 	if reset := todoResetter(toolSet); reset != nil {
 		controller.SetTodoResetter(reset)
 	}
+	controller.SetTaskBoundaryHook(func(taskID string) {
+		tools.StopTaskProcesses(toolSet, taskID)
+	})
 	if role != nil {
 		controller.SetRoleSource(role)
 	}
@@ -708,6 +714,18 @@ func (h *headlessTaskHost) evidence() *cognition.EvidenceState {
 		return nil
 	}
 	return h.controller.Evidence()
+}
+
+// taskID reports the current durable task identity, or "" for an unattached
+// run. It is the loop's task-id source for scoping detached tool work.
+func (h *headlessTaskHost) taskID() string {
+	if h == nil || h.controller == nil {
+		return ""
+	}
+	if current, ok := h.controller.Current(); ok {
+		return current.ID
+	}
+	return ""
 }
 
 // detach archives the current task at an explicit session boundary (/new).

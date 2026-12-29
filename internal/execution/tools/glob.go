@@ -155,6 +155,9 @@ func (t *GlobTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			if err != nil {
 				return agent.ErrorResult("resolve path: %v", err)
 			}
+			if isProjectState(t.workspaceRoot(), resolved) {
+				return projectStateRefusal(path)
+			}
 			info, err := os.Stat(resolved)
 			if err != nil {
 				if os.IsNotExist(err) {

@@ -369,6 +369,132 @@ func TestMutationInvalidatesNonFatalFailure(t *testing.T) {
 	}
 }
 
+func stateDependentBrowserOutcome(callID string, args map[string]any) agent.ToolOutcome {
+	return agent.ToolOutcome{
+		CallID: callID, ToolName: "browser_live", Args: args,
+		Result: agent.Result{
+			Text:                  "navigation to http://127.0.0.1:8765/index.html failed in the browser: net::ERR_CONNECTION_REFUSED",
+			IsError:               true,
+			FailureClass:          agent.ToolFailureTransport,
+			FailureRetryable:      true,
+			FailureStateDependent: true,
+			Details:               map[string]any{"operation": "browser_live"},
+		},
+	}
+}
+
+func readinessProbeOutcome(callID string) agent.ToolOutcome {
+	return agent.ToolOutcome{
+		CallID: callID, ToolName: "bash",
+		Args: map[string]any{"command": "curl -sf http://127.0.0.1:8765/index.html"},
+		Result: agent.Result{
+			Text: "ok", Executes: true, Finished: true,
+			Details: map[string]any{"command": "curl -sf http://127.0.0.1:8765/index.html"},
+		},
+	}
+}
+
+// A transient environment failure is refused while the state is unchanged,
+// but a readiness observation re-arms the same invocation once. The retry can
+// then execute and resolve the failure.
+func TestTransientFailureRearmsAfterReadinessObservation(t *testing.T) {
+	state := NewEvidenceState()
+	args := map[string]any{"operation": "open", "url": "http://127.0.0.1:8765/index.html"}
+	signature := agent.CallSignature("browser_live", args)
+	state.ObserveOutcome(stateDependentBrowserOutcome("open-1", args))
+
+	failures := state.FailureState()
+	if _, refused := failures.Refusals[signature]; !refused {
+		t.Fatal("the identical transient failure was not refused before the state moved")
+	}
+	if len(failures.Records) != 1 || !failures.Records[0].StateDependent || failures.Records[0].Blocks() {
+		t.Fatalf("record = %+v, want one non-blocking state-dependent failure", failures.Records)
+	}
+
+	state.ObserveOutcome(readinessProbeOutcome("probe-1"))
+	if _, refused := state.FailureState().Refusals[signature]; refused {
+		t.Fatal("a readiness observation did not re-arm the transient invocation")
+	}
+
+	state.ObserveOutcome(agent.ToolOutcome{
+		CallID: "open-2", ToolName: "browser_live", Args: args,
+		Result: agent.Result{Text: "url: http://127.0.0.1:8765/index.html", Details: map[string]any{"operation": "open"}},
+	})
+	if records := state.FailureState().Records; len(records) != 0 {
+		t.Fatalf("records = %+v, want the recovered failure resolved", records)
+	}
+}
+
+// One readiness probe may retry a transient failure, but the re-arm budget is
+// strictly bounded. Exhausting it refuses the identical call even after more
+// observations and never blocks the capability as an outage.
+func TestStateDependentRetryBudgetIsBounded(t *testing.T) {
+	state := NewEvidenceState()
+	args := map[string]any{"operation": "open", "url": "http://127.0.0.1:8765/index.html"}
+	signature := agent.CallSignature("browser_live", args)
+	state.ObserveOutcome(stateDependentBrowserOutcome("open-0", args))
+
+	for rearm := 1; rearm <= MaxStateDependentFailureRearms; rearm++ {
+		state.ObserveOutcome(readinessProbeOutcome(fmt.Sprintf("probe-%d", rearm)))
+		if _, refused := state.FailureState().Refusals[signature]; refused {
+			t.Fatalf("rearm %d was refused before the retry executed", rearm)
+		}
+		state.ObserveOutcome(stateDependentBrowserOutcome(fmt.Sprintf("open-%d", rearm), args))
+		if _, refused := state.FailureState().Refusals[signature]; !refused {
+			t.Fatalf("identical retry %d was not refused after refailing", rearm)
+		}
+	}
+
+	state.ObserveOutcome(readinessProbeOutcome("probe-final"))
+	failures := state.FailureState()
+	reason := failures.Refusals[signature]
+	if reason == "" {
+		t.Fatal("exhausted transient retry budget still allowed the identical call")
+	}
+	if !strings.Contains(reason, "transient retry budget is spent") {
+		t.Fatalf("exhausted refusal did not name the spent transient budget: %q", reason)
+	}
+	if len(failures.Records) != 1 || failures.Records[0].Blocks() {
+		t.Fatalf("records = %+v, want one non-blocking transient record", failures.Records)
+	}
+	if got := failures.Records[0].Failures; got != 1+MaxStateDependentFailureRearms {
+		t.Fatalf("failure attempts = %d, want %d", got, 1+MaxStateDependentFailureRearms)
+	}
+}
+
+// A passing verification of another obligation must not erase the bounded
+// budget of a state-dependent failure. Otherwise the model alternates a
+// passing verify with the identical failing browser open forever.
+func TestSuccessfulVerificationDoesNotResetStateDependentBudget(t *testing.T) {
+	state := NewEvidenceState()
+	args := map[string]any{"operation": "open", "url": "http://127.0.0.1:8765/index.html"}
+	signature := agent.CallSignature("browser_live", args)
+	state.ObserveOutcome(stateDependentBrowserOutcome("open-0", args))
+
+	for rearm := 1; rearm <= MaxStateDependentFailureRearms; rearm++ {
+		state.ObserveOutcome(verifyPassTurn("verify-"+itoa(rearm), "go test ./...").Results[0])
+		if _, refused := state.FailureState().Refusals[signature]; refused {
+			t.Fatalf("passing verification refused rearm %d before the retry executed", rearm)
+		}
+		state.ObserveOutcome(stateDependentBrowserOutcome("open-"+itoa(rearm), args))
+		if _, refused := state.FailureState().Refusals[signature]; !refused {
+			t.Fatalf("identical retry %d was not refused after refailing", rearm)
+		}
+	}
+
+	state.ObserveOutcome(verifyPassTurn("verify-final", "go test ./...").Results[0])
+	failures := state.FailureState()
+	if failures.Refusals[signature] == "" {
+		t.Fatal("a passing verification reset the spent transient retry budget")
+	}
+	if len(failures.Records) != 1 || failures.Records[0].Resolved {
+		t.Fatalf("records = %+v, want one unresolved state-dependent failure", failures.Records)
+	}
+	if got := failures.Records[0].StateRearms; got != MaxStateDependentFailureRearms {
+		t.Fatalf("state re-arms = %d, want %d", got, MaxStateDependentFailureRearms)
+	}
+}
+
 // readEvidenceForTest builds a real successful read outcome with the metadata
 // the evidence model needs to attribute it.
 func readEvidenceForTest(id, path, body string) agent.ToolOutcome {

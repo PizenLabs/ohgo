@@ -116,6 +116,8 @@ type aesBenchRun struct {
 	AnswerEligible    bool             `json:"answer_eligible,omitempty"`
 	Terminal          bool             `json:"terminal,omitempty"`
 	StopReason        string           `json:"stop_reason,omitempty"`
+	TerminalOwner     string           `json:"terminal_owner,omitempty"`
+	FailureClass      string           `json:"failure_class,omitempty"`
 	StateBlockBytes   int              `json:"state_block_bytes"`
 	BytesBefore       int              `json:"bytes_before"`
 	BytesAfter        int              `json:"bytes_after"`
@@ -312,6 +314,8 @@ func TestAESBenchLive(t *testing.T) {
 		AnswerEligible:    report.AnswerEligible,
 		Terminal:          report.Terminal,
 		StopReason:        report.StopReason,
+		TerminalOwner:     report.TerminalOwner,
+		FailureClass:      report.FailureClass,
 		StateBlockBytes:   report.StateBlockBytes,
 		BytesBefore:       report.BytesBefore,
 		BytesAfter:        report.BytesAfter,

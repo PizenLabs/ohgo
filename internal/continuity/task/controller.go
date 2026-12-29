@@ -85,6 +85,11 @@ type Controller struct {
 	audit      string
 	lastReport agent.ProjectionReport
 	hasReport  bool
+	// taskBoundaryHook runs after a committed transition leaves a task
+	// RUNNING, so the host can stop detached resources that task owns. It is
+	// a lifecycle notification, never authority or policy; nil keeps
+	// bookkeeping-only controllers unchanged.
+	taskBoundaryHook func(taskID string)
 }
 
 // NewController returns a controller backed by a store.
@@ -116,6 +121,21 @@ func (c *Controller) SetRoleSource(source func() workspace.Workspace) {
 // resumed task keeps its durable snapshot and is not reset.
 func (c *Controller) SetTodoResetter(reset func()) {
 	c.resetSource = reset
+}
+
+// SetTaskBoundaryHook installs the callback invoked after a committed
+// transition ends the active task's running phase (complete, pause, review,
+// failure, cancel, undo, or detach). The argument is the task id whose
+// detached work must be stopped; a nil hook disables the notification.
+func (c *Controller) SetTaskBoundaryHook(hook func(taskID string)) {
+	c.taskBoundaryHook = hook
+}
+
+func (c *Controller) notifyTaskBoundary(taskID string) {
+	if c == nil || c.taskBoundaryHook == nil || taskID == "" {
+		return
+	}
+	c.taskBoundaryHook(taskID)
 }
 
 // CurrentRole returns the role currently used for context assembly.
@@ -1284,7 +1304,12 @@ func (c *Controller) commit(before Task, beforeAction string) (Task, error) {
 		c.lastAction = beforeAction
 		return c.task.Clone(), err
 	}
-	return c.task.Clone(), nil
+	returned := c.task.Clone()
+	if before.ID != "" && before.ID == c.task.ID && before.Status != c.task.Status &&
+		c.task.Status != StatusRunning {
+		c.notifyTaskBoundary(c.task.ID)
+	}
+	return returned, nil
 }
 
 // controllerState is the full in-memory state a transition may replace. Begin
@@ -1453,6 +1478,7 @@ func (c *Controller) Detach() (Task, bool, error) {
 		c.auditMu.Unlock()
 		c.lastAction = "detached terminal task"
 		_ = c.store.ClearActive()
+		c.notifyTaskBoundary(detached.ID)
 		return detached, false, nil
 	}
 	c.syncTodos()
@@ -1505,6 +1531,7 @@ func (c *Controller) Detach() (Task, bool, error) {
 	if err := c.store.ClearActive(); err != nil {
 		return Task{}, false, err
 	}
+	c.notifyTaskBoundary(archived.ID)
 	return archived, true, nil
 }
 

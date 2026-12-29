@@ -308,6 +308,17 @@ func (t *VerifyTool) Execute(ctx agent.Context, args map[string]any) agent.Resul
 	return t.execute(ctx, args)
 }
 
+// ValidateArguments gives the model one actionable plan-repair hint before
+// generic schema validation. Verify arguments are structured control data, so
+// a missing kind or empty plan should name the field to fix rather than
+// produce a pointer-heavy schema error that invites another blind retry.
+func (t *VerifyTool) ValidateArguments(args map[string]any) error {
+	if _, err := parseVerifyPlan(args); err != nil {
+		return fmt.Errorf("%v; nothing executed. Correct the plan fields and retry", err)
+	}
+	return nil
+}
+
 func (t *VerifyTool) now() time.Time {
 	if t.Now != nil {
 		return t.Now()
@@ -2221,10 +2232,13 @@ func parseCheckPlan(raw map[string]any) (verifyCheckPlan, error) {
 	var plan verifyCheckPlan
 	kind, _ := raw["kind"].(string)
 	plan.Kind = strings.ToLower(strings.TrimSpace(kind))
+	if plan.Kind == "" {
+		return plan, fmt.Errorf("kind is required (http, browser, or command)")
+	}
 	switch plan.Kind {
 	case "http", "browser", "command":
 	default:
-		return plan, fmt.Errorf("unknown kind %q", plan.Kind)
+		return plan, fmt.Errorf("unknown kind %q; use http, browser, or command", plan.Kind)
 	}
 	if name, ok := raw["name"].(string); ok {
 		plan.Name = name
@@ -2259,6 +2273,8 @@ func parseCheckPlan(raw map[string]any) (verifyCheckPlan, error) {
 				}
 				plan.Contains = append(plan.Contains, literal)
 			}
+		default:
+			return plan, fmt.Errorf("contains must be a string or an array of strings")
 		}
 	}
 	if command, ok := raw["command"].(string); ok {

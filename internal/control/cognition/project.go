@@ -258,7 +258,9 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 			// A schema/invocation rejection is harness feedback, not an
 			// observation attempt. It must not consume a stage window or the
 			// no-progress breaker before the model can submit corrected
-			// arguments.
+			// arguments, but its failure identity is retained so a later
+			// identical refusal is still recognizable as a loop.
+			p.liveness.rememberCorrectionRejections(turn)
 			continue
 		}
 		semantic = true
@@ -472,15 +474,15 @@ func browserInteractionProgress(outcome agent.ToolOutcome) bool {
 }
 
 // isInvocationCorrectionTurn reports a turn made only of request-level
-// rejected invocations (invalid arguments, unknown selector, authorization
-// contract). Nothing executed and no observation was made, so semantic
-// windows must not count it.
+// contract rejections (malformed arguments, invalid target/selector, unknown
+// tool, unsupported operation). Nothing executed and no observation was made,
+// so semantic windows must not count it.
 func isInvocationCorrectionTurn(turn agent.Turn) bool {
 	if len(turn.Results) == 0 {
 		return false
 	}
 	for _, outcome := range turn.Results {
-		if outcome.Refused() || outcome.Result.FailureClass != agent.ToolFailureInvalidArgument {
+		if outcome.Refused() || !outcome.Result.ContractRejection() {
 			return false
 		}
 	}
@@ -1048,7 +1050,8 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// the window bounds waiting, not iteration. This is the only bound at the
 	// verification boundary; the generic no-progress counter is reset there
 	// rather than closing the surface first.
-	if activity.mutated || activity.verificationProgress {
+	restartedWindow := activity.mutated || activity.verificationProgress
+	if restartedWindow {
 		p.verifyTurns = 0
 	}
 	verificationTurns := options.VerificationTurns
@@ -1056,7 +1059,12 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		verificationTurns = MaxVerifyObservationTurns
 	}
 	if suff.Stage == StageVerify && suff.Kind == BlockNone && !activity.onlyProtocolFailure && !activity.refusedOnly && !activity.failedActionOnly {
-		p.verifyTurns++
+		// The mutation that opens the verification wait is work, not a wait
+		// turn; charging it left only two real attempts in a three-turn
+		// window (failure, readiness probe, no room for the retry).
+		if !restartedWindow {
+			p.verifyTurns++
+		}
 		if p.verifyTurns >= verificationTurns {
 			suff.State = Blocked
 			suff.Stage = StageBlocked
@@ -1427,12 +1435,22 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		// The capability verdict is the actual reason this request cannot
 		// run, so it takes precedence over a secondary evidence verdict.
 		report.StopReason = capabilityGapReason(gaps)
+		report.TerminalOwner = "capability"
 	case suff.Kind == BlockProgressStalled:
 		report.StopReason = "no meaningful task progress: " + strings.Join(suff.Reasons, "; ")
+		report.TerminalOwner = "progress_stalled"
+		if liveness != nil && liveness.StopReason != "" {
+			report.TerminalOwner = "trajectory_liveness"
+		}
 	case suff.Kind == BlockVerificationStalled:
 		report.StopReason = "verification not established: " + strings.Join(suff.Reasons, "; ")
+		report.TerminalOwner = "verification_window"
 	case report.Terminal:
 		report.StopReason = "the task is blocked: " + strings.Join(suff.Reasons, "; ")
+		report.TerminalOwner = "task_boundary"
+	}
+	if liveness != nil && liveness.FailureClass != "" {
+		report.FailureClass = liveness.FailureClass
 	}
 	report.Provenance = p.Evidence.Provenance(shape)
 	report.RecordedVerdict = string(p.Evidence.RecordedVerdict())

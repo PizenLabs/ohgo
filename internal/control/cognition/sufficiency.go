@@ -1363,6 +1363,17 @@ func evaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 				}
 				return result
 			}
+			if evidence.Requires("interaction_verification") &&
+				!evidence.Satisfied("interaction_verification", execution) {
+				result.State = Insufficient
+				result.Stage = StageVerify
+				result.Missing = append(result.Missing, "interaction_verification")
+				result.Next = append(result.Next,
+					nextVerificationEvidence(evidence, execution, "verification:"+string(contract.ObserveInteraction)))
+				result.Reasons = append(result.Reasons,
+					"the changed source implements stateful UI controls; a live interaction assertion must verify the state transition")
+				return result
+			}
 			if requiresPerformance(shape) {
 				// The request asked for timing or resource behavior. No
 				// capability measures it, so another verification turn cannot
@@ -1730,6 +1741,13 @@ func missingForAction(shape TaskShape, evidence *EvidenceState, execution Execut
 		if requirement.Key == "verification" {
 			continue
 		}
+		// interaction_verification is a post-change verification obligation.
+		// It must be handled inside the mutation verification branch so the
+		// projector stays at StageVerify and the bounded verification window
+		// owns it, rather than classifying it as pre-action exploration.
+		if requirement.Key == "interaction_verification" && execution.Mutated {
+			continue
+		}
 		if requirement.Unresolved != "" {
 			// The runtime already established this coordinate is not in the
 			// repository. Keeping it here is what let a model search a
@@ -2003,7 +2021,7 @@ func nextEvidenceText(key string) string {
 		case contract.ObserveBehavioral:
 			return "run a live service or browser verify check that observes the rendered result; a build or isolated unit test cannot establish it"
 		case contract.ObserveInteraction:
-			return "use browser_live: open the served page, observe the control, act on it, observe the resulting state, and assert the expected transition; geometry or an appearance check cannot prove that the control did anything"
+			return "use browser_live: keep the page served with the background-job path (a foreground bash '&' server and verify's service block both end when their call finishes), open the URL, observe the control, act on it, observe the resulting state, and assert the expected transition; geometry or an appearance check cannot prove that the control did anything"
 		case contract.ObserveVisual:
 			return "run a browser verify check with appearance.selector and appearance.effect; a behavioral check proves the page ran, not how the surface looked"
 		case contract.ObserveTest:

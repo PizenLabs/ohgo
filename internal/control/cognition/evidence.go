@@ -782,6 +782,8 @@ func (s *EvidenceState) RearmAfterResume() {
 	for i := range s.Failures {
 		s.Failures[i].Resolved = true
 		s.Failures[i].Refusals = 0
+		s.Failures[i].StateStale = false
+		s.Failures[i].StateRearms = 0
 	}
 	if len(s.Items) > 0 {
 		kept := s.Items[:0]
@@ -923,6 +925,21 @@ func (s *EvidenceState) Missing(execution ExecutionState) []Requirement {
 		out = append(out, requirement)
 	}
 	return out
+}
+
+// Requires reports whether the current projection carries the named
+// requirement. It is the presence check; Satisfied answers whether the
+// requirement has evidence.
+func (s *EvidenceState) Requires(key string) bool {
+	if s == nil {
+		return false
+	}
+	for _, requirement := range s.Requirements {
+		if requirement.Key == key {
+			return true
+		}
+	}
+	return false
 }
 
 // Satisfied reports whether one requirement key has adequate evidence.
@@ -1698,6 +1715,7 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 	defer s.trim()
 	s.Seq++
 	seq := s.Seq
+	s.markStateDependentStale(outcome, seq)
 	s.resolveVerificationConflict(outcome, seq)
 	details := detailsMap(outcome.Result.Details)
 	path := detailString(details, "path")

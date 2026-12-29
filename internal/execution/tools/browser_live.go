@@ -114,7 +114,7 @@ func NewLiveBrowserTool(cfg LiveBrowserConfig) *LiveBrowserTool {
 	tool.provider = newLiveProvider(tool.Config)
 	tool.provider.onSessionClosed = tool.notifySession
 	tool.Base = NewBase("browser_live",
-		"Drive one persistent headless browser page: open a URL, observe bounded page and element facts, click/type/fill, assert an expected state transition, or capture a screenshot for human review. The default target is a loopback dev server (start it with bash, then open http://127.0.0.1:PORT); a public page requires browser.allowedHosts. Use it only when runtime/UI state is the question; for source questions prefer read/grep/structure. A successful act only means input was dispatched — call assert to verify the transition actually happened. To verify persistence across reload, act, open the same URL again, then observe/assert the restored state. Observation returns URL, title, bounded visible text, and per-selector facts; screenshots happen only on capture.",
+		"Drive one persistent headless browser page: open a URL, observe bounded page and element facts, click/type/fill, assert an expected state transition, or capture a screenshot for human review. The default target is a loopback dev server (start it as a live background job, for example bash with background=true, then open http://127.0.0.1:PORT; a server started with '&' in a foreground bash call is terminated when that call returns); a public page requires browser.allowedHosts. Use it only when runtime/UI state is the question; for source questions prefer read/grep/structure. A successful act only means input was dispatched — call assert to verify the transition actually happened. To verify persistence across reload, act, open the same URL again, then observe/assert the restored state. Observation returns URL, title, bounded visible text, and per-selector facts; screenshots happen only on capture.",
 		map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -656,9 +656,10 @@ func (t *LiveBrowserTool) selectorList(args map[string]any) ([]string, *liveFaul
 // capability faults the failure ledger already knows how to bound.
 func liveFaultResult(fault *liveFault) agent.Result {
 	result := agent.Result{
-		Text:         fault.message,
-		Details:      map[string]any{"operation": "browser_live", "failure_class": fault.class},
-		FailureClass: fault.class,
+		Text:                  fault.message,
+		Details:               map[string]any{"operation": "browser_live", "failure_class": fault.class},
+		FailureClass:          fault.class,
+		FailureStateDependent: fault.stateDependent,
 	}
 	switch fault.class {
 	case agent.ToolFailureInvalidArgument:

@@ -1157,15 +1157,28 @@ the model said. Two properties keep the loop honest and small:
   retry; a non-retryable capability class is refused on the identical repeat. A
   producer that knows the fault is transport, authentication, execution, or
   timeout must name it; guessing a capability outage from an unclassified error
-  closed a live read capability after one hallucinated offset. The ledger is persisted in `EvidenceState`, so a resumed turn cannot
+  closed a live read capability after one hallucinated offset. A
+  state-dependent failure (a target endpoint that is not serving yet) is
+  separate from a permanent target rejection: the identical call is refused
+  until an intervening state-changing or readiness observation re-arms it, and
+  the re-arm budget is bounded so a dead endpoint cannot become a polling loop.
+  A passing check against another obligation does not resolve that record or
+  reset its budget; only a successful retry or the bounded state observation
+  does. The ledger is persisted in `EvidenceState`, so a resumed turn cannot
   replay a spent failure. A definite workspace change invalidates non-fatal
-  failures, because the same command observes a different state after the fix.
+  failures, because the same command observes a different state after the fix;
+  a state-dependent record stays on its separate bounded re-arm path.
   A refusal is a control decision: nothing executes and completion does not
   count it as a failed call. This includes a tool's own authority refusal, such
   as the artifact tool rejecting a kind the live workspace cannot produce. A
   malformed call is the same boundary: the capability rejected the arguments
   before running anything, so it is neither work nor an observation about the
-  project, and it cannot veto a proof real evidence already supports.
+  project, and it cannot veto a proof real evidence already supports. A
+  structured control capability such as `verify` validates its plan before
+  generic schema dispatch and returns one concise repair hint. Workspace
+  readers refuse `.ohgo/` and `.agent-tx/` at the policy layer with guidance to
+  inspect the workspace or create/write project files directly; runtime state
+  is already projected into context and is never project source.
 - **A failed provider is not a failed task.** Sufficiency sees evidence, not
   the constructed action surface, so a capability block is reconciled against
   the providers the task actually offers. If every missing requirement still has
@@ -1613,7 +1626,12 @@ the model said. Two properties keep the loop honest and small:
   runtime-authored final explanation when the model produced no committed
   answer. The lifecycle stays `NEEDS_REVIEW` and resumable — the conclusion is
   the outcome of this run, not a failure of the task or its observed change.
-- **Model-agnostic trajectory liveness is a second control-plane outcome over the same evidence.** `cognition` normalizes each observed tool outcome into a model/provider-independent semantic strategy identity from structured fields — tool, operation/intent, target/path/selector, normalized command shape (volatile ports, endpoint values, and server-command program variation folded) — and folds it into the same projection state as the no-progress breaker. It never reads model id, provider name, or generated wording. Graduated intervention is `NORMAL → SUSPICIOUS → CONFIRMED_LOOP`: repeated strategy/failure or an A/B (or bounded cyclic) oscillation with no meaningful progress first emits concise runtime feedback while keeping the offered surface open, then the third repeated failure or confirmed oscillation/no-progress window closes the surface with the objective's evidence still intact. Meaningful progress resets suspicion: a new verified check, a new mutation fingerprint (the identical repeated mutation is not new work), genuinely novel evidence, a changed evidence requirement/stage, browser interaction progress, delegation lifecycle progression, or an effective strategy change. Failed checks and failed commands are not progress; verification remains the stage's own in-window boundary for ordinary waiting, and failed-action/capability/baseline classifications keep precedence. A failed check is recorded in the failure ledger so an identical repeat is refused, but it is not a capability outage (`FailureRecord.Blocks` is false for verification failures) and repeated failed checks are contained as liveness instead. Provider/infrastructure/authority refusals and answer-plan control feedback are excluded from model-loop classification, so a loop caused by an outage stays a capability/provider outcome. The projection report carries a compact `trajectory_liveness` record (status, repeated strategy/failure/oscillation flags, meaningful progress, attempts, last progress turn, bounded strategy/failure class, and stop reason) and `RenderAudit` prints it; a confirmed loop uses the existing `NEEDS_REVIEW`/`UNRESOLVED` path with the stable `model_loop` conclusion reason (or `progress_stalled` for non-repeated no-progress), never `COMPLETED` unless evidence actually satisfies the contract. Browser actions and delegated children use the same mechanism; the parent receives the child's truthful failure and its own repeated delegation is subject to the same bound.
+  Projection reports carry the terminal owner (`verification_window`,
+  `trajectory_liveness`, `progress_stalled`, or `task_boundary`) and the
+  normalized failure class when the trajectory breaker owns the stop, so audit
+  and benchmark data do not collapse a bounded wait into a model loop or a
+  transport failure into an invalid target.
+- **Model-agnostic trajectory liveness is a second control-plane outcome over the same evidence.** `cognition` normalizes each observed tool outcome into a model/provider-independent semantic strategy identity from structured fields — tool, operation/intent, target/path/selector, normalized command shape (volatile ports, endpoint values, and server-command program variation folded) — and folds it into the same projection state as the no-progress breaker. It never reads model id, provider name, or generated wording. A state-dependent environment failure and a first-occurrence contract rejection are correction feedback, not model-loop attempts; repeating the identical refused proposal still supplies the repeat evidence needed to confirm a genuine loop, including a state-dependent refusal after its bounded re-arm budget is spent. A passing check counts as progress only when it advances the contract boundary: unrelated passing checks cannot reset the verification window or the loop breaker while a different obligation remains unmet. Graduated intervention is `NORMAL → SUSPICIOUS → CONFIRMED_LOOP`: repeated strategy/failure or an A/B (or bounded cyclic) oscillation with no meaningful progress first emits concise runtime feedback while keeping the offered surface open, then the third repeated failure or confirmed oscillation/no-progress window closes the surface with the objective's evidence still intact. Meaningful progress resets suspicion: a verified check that advances the contract boundary, a new mutation fingerprint (the identical repeated mutation is not new work), genuinely novel evidence, a changed evidence requirement/stage, browser interaction progress, delegation lifecycle progression, or an effective strategy change. Failed checks and failed commands are not progress; verification remains the stage's own in-window boundary for ordinary waiting, and failed-action/capability/baseline classifications keep precedence. A failed check is recorded in the failure ledger so an identical repeat is refused, but it is not a capability outage (`FailureRecord.Blocks` is false for verification failures) and repeated failed checks are contained as liveness instead. Provider/infrastructure/authority refusals and answer-plan control feedback are excluded from model-loop classification, so a loop caused by an outage stays a capability/provider outcome. The projection report carries a compact `trajectory_liveness` record (status, repeated strategy/failure/oscillation flags, meaningful progress, attempts, last progress turn, bounded strategy/failure class, and stop reason) and `RenderAudit` prints it; a confirmed loop uses the existing `NEEDS_REVIEW`/`UNRESOLVED` path with the stable `model_loop` conclusion reason (or `progress_stalled` for non-repeated no-progress), never `COMPLETED` unless evidence actually satisfies the contract. Browser actions and delegated children use the same mechanism; the parent receives the child's truthful failure and its own repeated delegation is subject to the same bound.
 - **Repeated status text is a loop, not progress.** A model can stop acting and
   restate the action it intends to take. The stream aborts as soon as one
   visible message repeats the same normalized status line four times (fenced
@@ -1830,9 +1848,21 @@ A background spawn is shared (`Exclusive` false); foreground runs stay
 serialised. Both tools are built from one `BashTool` instance — two job
 tables would let `bash` start jobs no `wait` could ever see.
 
-A detached job survives the turn so `wait` can observe it, but it does not
-outlive the session that owns it: session shutdown terminates every running
-job's process group. "Detached from the turn" is not "orphaned".
+A detached job survives the turn so `wait` can observe it, but it is scoped to
+the durable task that started it. A committed task transition out of `RUNNING`
+(complete, pause, review, failure, cancel, or detach) stops that task's running
+job process groups; another task's jobs stay alive. Session shutdown terminates
+whatever remains, and unattached jobs (no task identity) belong to the session.
+"Detached from the turn" is not "orphaned", and one task's cleanup cannot kill
+another task's server.
+
+`wait` also owns the per-job stop control: `wait {jobId, stop:true}` signals
+only the recorded process group, reports `stopped` rather than a command failure,
+and never counts as verification. `pkill`, `killall`, and `kill` of a pid not
+owned by the caller's task table are refused at the shell policy boundary, with
+the refusal pointing at the owned job handle. The job timeout remains a bounded
+lease, but task completion and the explicit stop no longer depend on waiting for
+it.
 
 A foreground `bash` call also owns its process group for the whole call. When
 the shell exits, any descendant it left behind (`cmd &`) is killed so a

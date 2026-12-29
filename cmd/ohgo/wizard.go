@@ -87,6 +87,14 @@ func runSessionWizard(cmd *cobra.Command, opts options, registry *ai.Registry, o
 	controller := installTaskContinuity(program, opts.root, loop.Tools(), func() workspace.Workspace {
 		return opts.authority()
 	}, opts.budget)
+	if controller != nil {
+		loop.SetTaskIDSource(func() string {
+			if current, ok := controller.Current(); ok {
+				return current.ID
+			}
+			return ""
+		})
+	}
 	program.SetCommitHooks(commitHooks(opts.root, &opts.settings, registry, func() string {
 		if controller == nil {
 			return ""

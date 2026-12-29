@@ -447,6 +447,11 @@ type Config struct {
 	ToolChoice ai.ToolChoice
 	// SessionID is forwarded to providers that support session caching.
 	SessionID string
+	// TaskIDSource reports the durable task the current call belongs to, or
+	// "" when the run is unattached. It is read for each tool context so a
+	// host that creates and resumes tasks on one loop can scope detached work
+	// to the live task without rebuilding the loop.
+	TaskIDSource func() string
 	// Usage receives one cache sample per request. Nil disables the sample; the
 	// request shape is still computed, because it is what enforces the
 	// append-only conversation.
@@ -754,6 +759,9 @@ type Loop struct {
 	// runSeq issues a local run identity for mutation provenance when the host
 	// has none. It is process-local and never a durable task identity.
 	runSeq int
+	// taskIDMu guards TaskIDSource, which a host may replace between runs
+	// while tool calls read it concurrently in a batch.
+	taskIDMu sync.RWMutex
 	// compactionAttempts bounds context rewrites in one run. It is reset at
 	// Run start so a pathological loop cannot compact forever.
 	compactionAttempts int
@@ -4285,6 +4293,32 @@ func (l *Loop) SetReasoning(enabled bool, effort string) {
 	l.cfg.ReasoningEffort = effort
 }
 
+// SetTaskIDSource installs the durable task identity source used to scope
+// detached tool work. The source is read per tool call; it must be cheap and
+// must not mutate task state.
+func (l *Loop) SetTaskIDSource(source func() string) {
+	if l == nil {
+		return
+	}
+	l.taskIDMu.Lock()
+	l.cfg.TaskIDSource = source
+	l.taskIDMu.Unlock()
+}
+
+// currentTaskID resolves the current tool-call task identity.
+func (l *Loop) currentTaskID() string {
+	if l == nil {
+		return ""
+	}
+	l.taskIDMu.RLock()
+	source := l.cfg.TaskIDSource
+	l.taskIDMu.RUnlock()
+	if source == nil {
+		return ""
+	}
+	return strings.TrimSpace(source())
+}
+
 // SetSessionID changes the conversation identity forwarded to providers.
 //
 // It is called when the host adopts, resumes, or replaces a session. The
@@ -5465,6 +5499,7 @@ func (l *Loop) execute(
 		CallID:            call.ID,
 		ToolName:          call.Name,
 		SessionID:         l.cfg.SessionID,
+		TaskID:            l.currentTaskID(),
 		ReadOnly:          decision != nil && decision.ReadOnly,
 		ConclusionMode:    l.cfg.ConclusionMode,
 		ConclusionFinal:   forcedConclusion,

@@ -866,8 +866,32 @@ func TestReadToolRefusesProjectState(t *testing.T) {
 	if !result.IsError {
 		t.Fatalf("task state was read as source: %q", result.Text)
 	}
-	if !strings.Contains(result.Text, "own task state") {
-		t.Fatalf("error = %q, want the runtime-state reason", result.Text)
+	if result.FailureClass != agent.ToolFailureInvalidTarget {
+		t.Fatalf("failure class = %q, want %q", result.FailureClass, agent.ToolFailureInvalidTarget)
+	}
+	for _, want := range []string{"own task state", "must not be read or searched", "create/write the requested project files"} {
+		if !strings.Contains(result.Text, want) {
+			t.Fatalf("error = %q, want %q", result.Text, want)
+		}
+	}
+
+	readers := []struct {
+		name string
+		tool agent.Tool
+		args map[string]any
+	}{
+		{name: "ls", tool: NewLsTool(root), args: map[string]any{"path": ".ohgo"}},
+		{name: "glob", tool: NewGlobTool(root), args: map[string]any{"pattern": "*", "path": ".ohgo"}},
+		{name: "grep", tool: NewGrepTool(root), args: map[string]any{"pattern": "objective", "path": ".ohgo/task.md"}},
+	}
+	for _, reader := range readers {
+		got := reader.tool.Execute(testContext(), reader.args)
+		if !got.IsError || got.FailureClass != agent.ToolFailureInvalidTarget {
+			t.Fatalf("%s: error=%v class=%q, want the project-state refusal", reader.name, got.IsError, got.FailureClass)
+		}
+		if !strings.Contains(got.Text, "create/write the requested project files") {
+			t.Fatalf("%s: guidance = %q, want the workspace-creation direction", reader.name, got.Text)
+		}
 	}
 }
 

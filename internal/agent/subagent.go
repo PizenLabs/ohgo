@@ -261,6 +261,7 @@ func RunSubagent(ctx context.Context, parent Config, spec SubagentSpec) (Subagen
 		ReasoningEffort:             firstNonEmpty(spec.ReasoningEffort, parent.ReasoningEffort),
 		ToolChoice:                  parent.ToolChoice,
 		SessionID:                   parent.SessionID,
+		TaskIDSource:                parent.TaskIDSource,
 		// A child may not rewrite the parent's context, and its own compaction
 		// would need its own summarizer to be correct.
 		TransformContext:    nil,

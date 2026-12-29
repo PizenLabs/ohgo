@@ -318,6 +318,9 @@ func runOnce(cmd *cobra.Command, text string) error {
 	}
 
 	tasks := newHeadlessTaskHost(opts.root, loop.Tools(), func() workspace.Workspace { return opts.authority() })
+	if tasks != nil {
+		loop.SetTaskIDSource(tasks.taskID)
+	}
 	outcome, turns := runHeadlessTurnWithSettings(ctx, loop, opts.root, out, text, history, route.Active.String(), tasks, opts.settings.VerificationBoundaryTurns, sourceSyntaxCheckerForSettings(&opts.settings))
 	usage.Add(turns)
 	recordRunUsage(store, sess, turns)
@@ -506,6 +509,14 @@ func runSession(cmd *cobra.Command, args []string) error {
 		controller := installTaskContinuity(program, opts.root, loop.Tools(), func() workspace.Workspace {
 			return opts.authority()
 		}, opts.budget)
+		if controller != nil {
+			loop.SetTaskIDSource(func() string {
+				if current, ok := controller.Current(); ok {
+					return current.ID
+				}
+				return ""
+			})
+		}
 		// /commit follows the task continuity boundary: the active objective
 		// is grouping evidence, not authority over the working tree.
 		program.SetCommitHooks(commitHooks(opts.root, &opts.settings, registry, func() string {
@@ -835,6 +846,9 @@ func runSession(cmd *cobra.Command, args []string) error {
 	plain.support = surface
 	plain.updateNotice = updateAlert
 	plain.tasks = newHeadlessTaskHost(opts.root, plain.loop.Tools(), func() workspace.Workspace { return plain.activeWorkspace() })
+	if plain.tasks != nil {
+		plain.loop.SetTaskIDSource(plain.tasks.taskID)
+	}
 	// A plain-REPL prompt is one run, exactly like a TUI turn: it starts a
 	// fresh root grant, while the holder keeps every spawner pointed at the
 	// grant the loop is currently enforcing.

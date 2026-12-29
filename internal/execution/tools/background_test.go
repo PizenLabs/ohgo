@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/security"
 )
 
 // TestWaitReportsCompletionWhenOutputPrecedesExit reproduces the ordering that
@@ -21,7 +22,7 @@ func TestWaitReportsCompletionWhenOutputPrecedesExit(t *testing.T) {
 	jobs := NewBackgroundJobs()
 	wait := NewWaitTool(jobs)
 
-	id, err := jobs.reserve("echo hi", false, "")
+	id, err := jobs.reserve("echo hi", false, "", "")
 	if err != nil {
 		t.Fatalf("reserve: %v", err)
 	}
@@ -488,4 +489,113 @@ func TestBackgroundJobsStopAllKillsRunningProcessGroups(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("background job pid %s survived session cleanup", pid)
+}
+
+// Task completion must stop only the jobs that task started. A concurrent
+// task's server remains alive until its own boundary or session shutdown.
+func TestTaskBoundaryStopsOnlyOwnedTaskJobs(t *testing.T) {
+	root := t.TempDir()
+	bash, _ := spawnPair(root)
+	pidA := filepath.Join(root, "a.pid")
+	pidB := filepath.Join(root, "b.pid")
+	ctxA := agent.Context{Ctx: context.Background(), TaskID: "task-a"}
+	ctxB := agent.Context{Ctx: context.Background(), TaskID: "task-b"}
+	if spawned := bash.Execute(ctxA, bgArgs("echo $$ > "+pidA+"; sleep 30")); spawned.IsError {
+		t.Fatalf("spawn task-a job: %s", spawned.Text)
+	}
+	if spawned := bash.Execute(ctxB, bgArgs("echo $$ > "+pidB+"; sleep 30")); spawned.IsError {
+		t.Fatalf("spawn task-b job: %s", spawned.Text)
+	}
+	pidAValue := waitForPIDFile(t, pidA)
+	pidBValue := waitForPIDFile(t, pidB)
+
+	stopped := StopTaskProcesses([]agent.Tool{bash}, "task-a")
+	if stopped != 1 {
+		t.Fatalf("StopTaskProcesses(task-a) = %d, want 1", stopped)
+	}
+	defer bash.StopJobs()
+	waitForProcessGone(t, pidAValue)
+	if err := exec.Command("kill", "-0", pidBValue).Run(); err != nil {
+		t.Fatalf("task-b job was killed by task-a cleanup: %v", err)
+	}
+}
+
+// A model stops a server through the owned job handle, not pkill. The stop
+// returns the terminal job state and the process group is gone.
+func TestWaitStopStopsOwnedJob(t *testing.T) {
+	root := t.TempDir()
+	pidFile := filepath.Join(root, "server.pid")
+	bash, wait := spawnPair(root)
+	if spawned := bash.Execute(bgCtx(), bgArgs("echo $$ > "+pidFile+"; sleep 30")); spawned.IsError {
+		t.Fatalf("spawn: %s", spawned.Text)
+	}
+	pid := waitForPIDFile(t, pidFile)
+	if got := wait.Capability(map[string]any{"stop": true}); got != agent.TierExec {
+		t.Fatalf("stop capability = %s, want exec", got)
+	}
+	if cap := wait.SecurityCapabilityFor(map[string]any{"stop": true}); cap != security.CapabilityExec {
+		t.Fatalf("stop security capability = %q, want %q", cap, security.CapabilityExec)
+	}
+	result := wait.Execute(bgCtx(), map[string]any{"jobId": "job-1", "stop": true})
+	if result.IsError {
+		t.Fatalf("stop job: %s", result.Text)
+	}
+	if !result.Executes || !result.Finished || !strings.Contains(result.Text, "stopped") {
+		t.Fatalf("stop result = %+v, want finished stopped evidence", result)
+	}
+	waitForProcessGone(t, pid)
+}
+
+// Host-wide process searches are refused: they can kill a concurrent task's
+// server. Owned pids remain usable through the task-scoped job table.
+func TestBashRefusesForeignProcessKill(t *testing.T) {
+	bash, _ := spawnPair(t.TempDir())
+	for _, command := range []string{"pkill -f http.server", "killall python3", "kill 999999"} {
+		result := bash.Execute(bgCtx(), map[string]any{"command": command})
+		if !result.Refused || !result.IsError || !strings.Contains(result.Text, "command refused") {
+			t.Fatalf("%q = %+v, want policy refusal", command, result)
+		}
+	}
+}
+
+// Another task may not stop a job through its wait handle.
+func TestWaitStopRejectsAnotherTaskJob(t *testing.T) {
+	root := t.TempDir()
+	bash, wait := spawnPair(root)
+	owner := agent.Context{Ctx: context.Background(), TaskID: "task-owner"}
+	if spawned := bash.Execute(owner, bgArgs("sleep 30")); spawned.IsError {
+		t.Fatalf("spawn: %s", spawned.Text)
+	}
+	defer bash.StopJobs()
+	foreign := agent.Context{Ctx: context.Background(), TaskID: "task-other"}
+	result := wait.Execute(foreign, map[string]any{"jobId": "job-1", "stop": true})
+	if !result.IsError || !strings.Contains(result.Text, "different task") {
+		t.Fatalf("foreign stop = %+v, want task-ownership refusal", result)
+	}
+}
+
+func waitForPIDFile(t *testing.T, path string) string {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(path)
+		if err == nil && strings.TrimSpace(string(data)) != "" {
+			return strings.TrimSpace(string(data))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("pid file %s was not written", path)
+	return ""
+}
+
+func waitForProcessGone(t *testing.T, pid string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := exec.Command("kill", "-0", pid).Run(); err != nil {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("process %s survived stop", pid)
 }

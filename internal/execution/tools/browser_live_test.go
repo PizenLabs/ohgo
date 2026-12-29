@@ -467,6 +467,27 @@ func TestLiveBrowserCaptureProducesPNG(t *testing.T) {
 	}
 }
 
+// A target that is not serving yet is a state-dependent transport fault, not
+// a permanent invalid target. The failure ledger can re-arm it after the
+// readiness state changes without treating the browser capability as broken.
+func TestLiveNavigationFaultIsStateDependentTransport(t *testing.T) {
+	result := liveFaultResult(liveNavigationFault(
+		"http://127.0.0.1:8765/index.html", "net::ERR_CONNECTION_REFUSED"))
+	if !result.IsError {
+		t.Fatal("navigation fault was reported as success")
+	}
+	if result.FailureClass != agent.ToolFailureTransport {
+		t.Fatalf("class = %q, want %q", result.FailureClass, agent.ToolFailureTransport)
+	}
+	if !result.FailureRetryable || !result.FailureStateDependent {
+		t.Fatalf("fault shaping = retryable:%v stateDependent:%v, want both true",
+			result.FailureRetryable, result.FailureStateDependent)
+	}
+	if result.Refused {
+		t.Fatal("navigation fault was marked as a refusal instead of an environment failure")
+	}
+}
+
 // The configured operation bound stops a looping investigation at the
 // session boundary with a request-level fault, not a hang.
 func TestLiveBrowserOperationBound(t *testing.T) {

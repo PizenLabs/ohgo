@@ -85,8 +85,7 @@ func (t *ReadTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		return targetError("resolve path: %v", err)
 	}
 	if isProjectState(root, path) {
-		return targetError("%s is this run's own task state (objective, plan, progress), not project source; "+
-			"it is already part of your context. Read the project files the change needs instead.", raw)
+		return projectStateRefusal(raw)
 	}
 
 	info, err := os.Stat(path)

@@ -92,9 +92,10 @@ func (c LiveBrowserConfig) normalized() LiveBrowserConfig {
 // failure taxonomy. The provider never invents verdicts; it reports the
 // scope (request, target, transport, start) and the tool shapes the result.
 type liveFault struct {
-	class     string
-	retryable bool
-	message   string
+	class          string
+	retryable      bool
+	stateDependent bool
+	message        string
 }
 
 func (f *liveFault) Error() string { return f.message }
@@ -105,6 +106,20 @@ func liveArgumentFault(format string, args ...any) *liveFault {
 
 func liveTargetFault(format string, args ...any) *liveFault {
 	return &liveFault{class: agent.ToolFailureInvalidTarget, message: fmt.Sprintf(format, args...)}
+}
+
+// liveNavigationFault reports that the browser could not reach an admitted
+// URL. The target is valid; the environment is not ready, so the failure is a
+// state-dependent transport fault rather than a permanent target rejection.
+func liveNavigationFault(rawURL, detail string) *liveFault {
+	return &liveFault{
+		class:          agent.ToolFailureTransport,
+		retryable:      true,
+		stateDependent: true,
+		message: fmt.Sprintf(
+			"navigation to %q failed in the browser: %s (the target may not be serving; a server started with '&' in a foreground bash call is terminated when that call returns — start it as a background job or use verify's service block for a one-shot check, then retry after it is listening)",
+			rawURL, detail),
+	}
 }
 
 // liveElementFacts are the L1 facts for one selector. Text and attribute
@@ -208,7 +223,7 @@ func (p *liveProvider) open(ctx context.Context, rawURL string) (livePageFacts, 
 		return livePageFacts{}, p.transportFault(s, "navigate", err)
 	}
 	if nav.ErrorText != "" {
-		return livePageFacts{}, liveTargetFault("navigation to %q failed in the browser: %s", target, nav.ErrorText)
+		return livePageFacts{}, liveNavigationFault(target.String(), nav.ErrorText)
 	}
 	if err := s.client.waitEvent("Page.loadEventFired"); err != nil {
 		return livePageFacts{}, p.transportFault(s, "wait for page load", err)

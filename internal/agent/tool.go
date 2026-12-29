@@ -238,6 +238,12 @@ type Result struct {
 	// may succeed. It is meaningful only when FailureClass is set; the zero
 	// value means non-retryable, which is the conservative default.
 	FailureRetryable bool
+	// FailureStateDependent reports that the invocation failed because of the
+	// current environment or target state rather than its arguments. The same
+	// invocation may execute again only after an intervening state-changing or
+	// readiness observation, and the failure ledger re-arms it a bounded number
+	// of times so a readiness probe cannot become an infinite retry loop.
+	FailureStateDependent bool
 	// Refused marks a call the tool itself refused on authority or contract
 	// grounds. The invocation was well-formed, but the live workspace cannot
 	// perform it, so nothing was produced. It is an error for the model, which
@@ -319,6 +325,23 @@ func (r Result) Rejected() bool {
 	return false
 }
 
+// ContractRejection reports a request-level contract failure that a corrected
+// invocation can avoid without changing the environment. Syntax/selector
+// corrections are feedback, not failed strategies; a repeated identical
+// rejection is still refused by the failure ledger and eventually contained as
+// a loop.
+func (r Result) ContractRejection() bool {
+	if r.Refused || r.CandidateRejected || r.FailureRejected || r.AnswerRequired {
+		return false
+	}
+	switch r.FailureClass {
+	case ToolFailureInvalidArgument, ToolFailureInvalidSelector,
+		ToolFailureInvalidTarget, ToolFailureUnknownTool, ToolFailureUnsupported:
+		return true
+	}
+	return false
+}
+
 // ErrorResult builds an error result from a formatted message.
 func ErrorResult(format string, args ...any) Result {
 	return Result{Text: fmt.Sprintf(format, args...), IsError: true}
@@ -334,6 +357,11 @@ type Context struct {
 	ToolName string
 	// SessionID identifies the owning session, for logging and telemetry.
 	SessionID string
+	// TaskID identifies the durable task this call belongs to, or "" for an
+	// unattached run. Detached work such as a background job is scoped to it
+	// so task completion can stop what the task started without touching a
+	// concurrent task's processes.
+	TaskID string
 	// Approve reports whether the caller pre-approved this invocation.
 	Approved bool
 	// ReadOnly reports that the authorization decision forbids workspace

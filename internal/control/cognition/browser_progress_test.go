@@ -98,6 +98,11 @@ func TestStatefulUISourceKeepsProjectionOpenForInteraction(t *testing.T) {
 	if !missingRequirement(state, execution, "interaction_verification") {
 		t.Fatal("a mutation adding a click handler did not require an interaction assertion")
 	}
+	if suff := evaluateSufficiency(shape, state, execution, false); suff.Stage != StageVerify ||
+		!containsString(suff.Missing, "interaction_verification") {
+		t.Fatalf("stage = %q missing = %v, want StageVerify waiting on interaction_verification",
+			suff.Stage, suff.Missing)
+	}
 
 	pageOpen := agent.Turn{Results: []agent.ToolOutcome{{
 		CallID: "open-1", ToolName: "browser_live",

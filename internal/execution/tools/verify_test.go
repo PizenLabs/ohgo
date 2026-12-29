@@ -585,6 +585,50 @@ func TestWaitReadyExpandsReadinessPortTemplate(t *testing.T) {
 	}
 }
 
+// Verify validation returns one parser-owned correction hint instead of a
+// pointer-heavy schema branch that invites a blind repeat. No call executed.
+func TestVerifyValidationReturnsSingleRepairHint(t *testing.T) {
+	tool := NewVerifyTool(t.TempDir())
+	cases := []struct {
+		name string
+		args map[string]any
+		want []string
+	}{
+		{
+			name: "missing kind",
+			args: map[string]any{"checks": []any{map[string]any{"url": "http://127.0.0.1:8765/"}}},
+			want: []string{"check 1", "kind is required", "nothing executed", "Correct the plan fields"},
+		},
+		{
+			name: "wrong contains shape",
+			args: map[string]any{"checks": []any{map[string]any{
+				"kind": "http", "url": "http://127.0.0.1:8765/", "contains": 42,
+			}}},
+			want: []string{"check 1", "contains must be a string or an array of strings", "nothing executed"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := agent.ValidateArgs(tool, tc.args)
+			if err == nil {
+				t.Fatal("malformed verify plan passed validation")
+			}
+			msg := err.Error()
+			if strings.Contains(msg, "/checks/0") {
+				t.Fatalf("verify hint leaked raw JSON pointer: %q", msg)
+			}
+			if strings.Contains(msg, "\n") {
+				t.Fatalf("verify hint is not a single line: %q", msg)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(msg, want) {
+					t.Fatalf("verify hint = %q, want %q", msg, want)
+				}
+			}
+		})
+	}
+}
+
 // The standard http.server banner names the IP before the port. The discovery
 // must return the advertised port, not the first number in the address.
 func TestDiscoverServiceURLReadsTheAdvertisedPort(t *testing.T) {

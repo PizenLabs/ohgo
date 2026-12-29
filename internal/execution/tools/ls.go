@@ -110,6 +110,9 @@ func (t *LsTool) Execute(ctx agent.Context, args map[string]any) agent.Result {
 			if err != nil {
 				return agent.ErrorResult("resolve path: %v", err)
 			}
+			if isProjectState(t.workspaceRoot(), resolved) {
+				return projectStateRefusal(path)
+			}
 			target = resolved
 		}
 	}

@@ -193,6 +193,14 @@ type ProjectionReport struct {
 	ObjectiveComplete bool `json:"objective_complete,omitempty"`
 	// StopReason explains a terminal verdict in evidence terms.
 	StopReason string `json:"stop_reason,omitempty"`
+	// TerminalOwner names the boundary that closed the run, for example
+	// "verification_window" or "trajectory_liveness". It keeps audit and
+	// benchmark data from collapsing a bounded verification wait into a model
+	// loop (or vice versa).
+	TerminalOwner string `json:"terminal_owner,omitempty"`
+	// FailureClass carries the normalized repeated failure class when the
+	// terminal owner is the trajectory breaker, for example transport_failure.
+	FailureClass string `json:"failure_class,omitempty"`
 	// Conclusion is the terminal semantic outcome when the runtime cannot
 	// continue this run. It is set with a terminal verdict, so a host can
 	// report UNRESOLVED and publish an authoritative explanation even when the
