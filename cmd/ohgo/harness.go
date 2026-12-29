@@ -147,6 +147,16 @@ func (h *harness) bindSession(sess *session.Session) {
 	if h.loop != nil {
 		h.loop.SetSessionID(sessionProviderID(sess))
 	}
+	if h.security != nil {
+		id := ""
+		if sess != nil {
+			id = fmt.Sprintf("%d", sess.ID)
+		}
+		// The security gate binds grants and the action ledger to the live
+		// session. A new session must not keep writing the previous
+		// session's identity or consume its pending grants.
+		h.security.SetSession(id)
+	}
 }
 
 // ProviderRows lists every catalog provider with its credential status. No

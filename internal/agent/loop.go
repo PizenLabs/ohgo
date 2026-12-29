@@ -717,7 +717,8 @@ type Loop struct {
 	reasoningAutoOnly atomic.Bool
 	// lastProviderTokens is the context size the provider reported for the
 	// previous request. It floors the local estimate so on-wire compression
-	// cannot hide real growth.
+	// cannot hide real growth. Guarded by sessionMu because a session
+	// boundary may clear it between turns.
 	lastProviderTokens int
 	// evidenceMu guards the observed-change sequence below. Tool calls dispatch
 	// concurrently, so one mutating and one verifying call in the same batch
@@ -768,12 +769,23 @@ type Loop struct {
 	// audit time. Plan conformance uses it to keep documentation-only terms
 	// from imposing an attribution rule on source-observed identifiers.
 	answerProvenance func() EvidenceProvenance
+	// sessionMu guards the session-scoped request baseline: the frozen
+	// message prefix and the provider token floor. They survive across Run
+	// calls within one session so the provider cache and compaction estimate
+	// stay truthful, and SetSessionID clears them when the conversation
+	// identity moves.
+	sessionMu sync.Mutex
 	// frozen and prefix carry the previous request's message list and shape.
 	// They enforce the append-only conversation and make cache locality
 	// observable; both survive across Run calls, because the provider cache
 	// spans a session, not a turn.
 	frozen []ai.Message
 	prefix prefixState
+	// closureMu guards the last surface closure diagnostic. The loop writes
+	// it while shaping a request; a host reads it after Run returns to record
+	// which gate or invariant closed the action surface.
+	closureMu          sync.Mutex
+	lastSurfaceClosure SurfaceClosure
 	// reasoningMu guards the applied-reasoning trace. The request goroutine
 	// writes one sample per provider request while a host may read the last
 	// value for diagnostics.
@@ -799,6 +811,59 @@ type Loop struct {
 	// than reconstructing the model's intent from the answer text.
 	acceptedPlan AnswerPlan
 	planAccepted bool
+}
+
+// SurfaceClosure names the invariant or gate that withdrew every tool from a
+// request and the gate's reason. It is audit data: an empty By means the
+// request still offered a capability.
+type SurfaceClosure struct {
+	// By identifies the deciding invariant, for example
+	// "projection.answer_boundary" or "gate.answer_plan_accepted".
+	By string `json:"by,omitempty"`
+	// Reason is the bounded explanation the deciding gate supplied.
+	Reason string `json:"reason,omitempty"`
+}
+
+// LastSurfaceClosure returns the surface-closure diagnostic for the most
+// recent request. It is evidence diagnostics, never authority.
+func (l *Loop) LastSurfaceClosure() SurfaceClosure {
+	if l == nil {
+		return SurfaceClosure{}
+	}
+	l.closureMu.Lock()
+	defer l.closureMu.Unlock()
+	return l.lastSurfaceClosure
+}
+
+func (l *Loop) setSurfaceClosure(closure SurfaceClosure) {
+	if l == nil {
+		return
+	}
+	l.closureMu.Lock()
+	l.lastSurfaceClosure = closure
+	l.closureMu.Unlock()
+}
+
+// setProviderTokens updates the provider-reported context floor under the
+// session lock so a concurrent SetSessionID cannot race it.
+func (l *Loop) setProviderTokens(tokens int) {
+	if l == nil {
+		return
+	}
+	l.sessionMu.Lock()
+	l.lastProviderTokens = tokens
+	l.sessionMu.Unlock()
+}
+
+// providerTokens reads the provider-reported context floor under the session
+// lock.
+func (l *Loop) providerTokens() int {
+	if l == nil {
+		return 0
+	}
+	l.sessionMu.Lock()
+	defer l.sessionMu.Unlock()
+	return l.lastProviderTokens
 }
 
 // SetUsageLog installs the ledger that receives per-request cache samples.
@@ -1494,6 +1559,31 @@ func (l *Loop) SystemBlocks() []ai.SystemPromptBlock {
 	return l.system()
 }
 
+// resetRunState clears every loop field whose lifetime is one Run. A host
+// reuses the Loop across user turns and sessions; a previous turn's
+// observations, correction window, provider latch, or evidence sequence must
+// not decide the next turn's behaviour.
+func (l *Loop) resetRunState() {
+	l.observationMu.Lock()
+	l.observations = map[string]observationRecord{}
+	l.observationMu.Unlock()
+	l.evidenceMu.Lock()
+	l.evidenceSeq = 0
+	l.lastChangeSeq = 0
+	l.lastVerifiedSeq = 0
+	l.evidenceMu.Unlock()
+	l.admissionMu.Lock()
+	l.admissionErr = nil
+	l.admissionMu.Unlock()
+	l.correctionActive.Store(false)
+	l.correctionCalls.Store(0)
+	l.correctionLimit.Store(0)
+	l.toolChoiceAutoOnly.Store(false)
+	l.reasoningAutoOnly.Store(false)
+	l.setProviderTokens(0)
+	l.setSurfaceClosure(SurfaceClosure{})
+}
+
 // Run executes the loop until the model stops calling tools.
 //
 // messages are the agent-level messages to send, in order. The returned turns
@@ -1513,6 +1603,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			}
 		}
 	}
+	l.resetRunState()
 	l.mutationMu.Lock()
 	l.runSeq++
 	runID := fmt.Sprintf("run-%d", l.runSeq)
@@ -2228,6 +2319,11 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// tool set; only what reaches the provider is narrowed. This is what
 		// makes an elided tool result recoverable: the evidence state explains
 		// it and a later turn can still re-read the source.
+		// closureBy/closureReason name the last invariant that withdrew every
+		// offered tool on this request. They are recorded for diagnostics and
+		// for the terminal blocked reason so a closed surface is never
+		// misreported as a model that merely declined to answer.
+		closureBy, closureReason := "", ""
 		requestMessages := live
 		requestSystem := l.system()
 		lastEvidenceReview = ""
@@ -2383,6 +2479,15 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				activeTools = []Tool{}
 			}
 			closed = terminal || len(activeTools) == 0
+			switch {
+			case terminal:
+				closureBy, closureReason = "projection.terminal", strings.TrimSpace(report.StopReason)
+			case answerEligible:
+				closureBy, closureReason = "projection.answer_boundary",
+					"the evidence phase is complete; the next output must be the final answer"
+			case closed:
+				closureBy, closureReason = "projection.no_tools", strings.TrimSpace(report.Reason)
+			}
 			// The previous answer failed the answer-level review. Reopen the
 			// surface the projection described for this correction request:
 			// the missing evidence may be one read away, while the projection
@@ -2408,6 +2513,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				closed = false
 				answerEligible = false
 				forceAnswer = false
+				closureBy, closureReason = "", ""
 			}
 			if conclusionFinal && !terminal && !correcting && hasPendingTargetGap(projectedMissing) &&
 				conclusionTargetTurns < maxConcludeCorrectiveTurns &&
@@ -2422,6 +2528,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				conclusionTargetTurns++
 				forceAnswer = false
 				answerEligible = false
+				closureBy, closureReason = "", ""
 			} else if conclusionFinal && !correcting && len(projectedMissing) == 0 && !terminal {
 				// The projection confirmed the recorded verdict has no pending
 				// target or other evidence obligation. Close the surface even
@@ -2431,6 +2538,8 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				activeTools = []Tool{}
 				closed = true
 				answerEligible = true
+				closureBy, closureReason = "loop.conclusion_final",
+					"the investigation conclusion is final; the next output must be the final answer"
 			}
 			// ForceAnswer is loop policy, not a projector hint. Withdraw the
 			// surface even when the projector does not: the model already
@@ -2440,6 +2549,15 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			if forceAnswer {
 				activeTools = []Tool{}
 				closed = true
+				if closureBy == "" {
+					if timeAnswerWindow {
+						closureBy, closureReason = "loop.answer_window",
+							"the turn grant is closing; the next output must be the final answer"
+					} else {
+						closureBy, closureReason = "loop.force_answer",
+							"the runtime closed the action surface to require the final answer"
+					}
+				}
 			}
 			// Pre-prose evidence plan. The control plane has reached its
 			// answer boundary; require the model to declare the claims it
@@ -2468,6 +2586,15 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				forcePlanChoice = gate.ForcePlanChoice
 				forceEvidenceChoice = gate.ForceEvidenceChoice
 				planWithheld = gate.Withheld
+				switch {
+				case planPassed:
+					closureBy, closureReason = "gate.answer_plan_accepted",
+						"the answer plan was accepted; the next output must be the final answer"
+				case gate.Closed && gate.Withheld != "":
+					closureBy, closureReason = "gate.answer_plan", gate.Withheld
+				case !gate.Closed && len(gate.Active) > 0:
+					closureBy, closureReason = "", ""
+				}
 				// planGaps stays set until a successful observation. A
 				// prose-only turn or a repeated plan must not turn this back
 				// into the plan-only surface with the same claims.
@@ -2477,6 +2604,20 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 					runtimeBlocks = append(runtimeBlocks, gate.Directive)
 				}
 			}
+			if l.correctionActive.Load() && answerOnlyCorrection {
+				activeTools = []Tool{}
+				closed = true
+				closureBy, closureReason = "correction.answer_only",
+					"the correction window requires revised prose, not another tool call"
+			}
+			if closed && closureBy == "" {
+				closureBy, closureReason = "loop.empty_surface", "no tool was offered on this request"
+			}
+			if !closed {
+				closureBy, closureReason = "", ""
+			}
+			report.SurfaceClosedBy = closureBy
+			report.SurfaceClosureReason = closureReason
 			if removed > 0 {
 				report.Reason = joinReason(report.Reason,
 					fmt.Sprintf("projection proposed %d tool(s) outside the loop's tool set; ignored", removed))
@@ -2551,6 +2692,15 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				forcePlanChoice = gate.ForcePlanChoice
 				forceEvidenceChoice = gate.ForceEvidenceChoice
 				planWithheld = gate.Withheld
+				switch {
+				case planPassed:
+					closureBy, closureReason = "gate.answer_plan_accepted",
+						"the answer plan was accepted; the next output must be the final answer"
+				case gate.Closed && gate.Withheld != "":
+					closureBy, closureReason = "gate.answer_plan", gate.Withheld
+				case !gate.Closed && len(gate.Active) > 0:
+					closureBy, closureReason = "", ""
+				}
 				if gate.Directive != "" {
 					runtimeBlocks = append(runtimeBlocks, gate.Directive)
 				}
@@ -2562,7 +2712,16 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// gate also has no calls left, so a stale call can only be refused.
 			activeTools = []Tool{}
 			closed = true
+			closureBy, closureReason = "correction.answer_only",
+				"the correction window requires revised prose, not another tool call"
 		}
+		if closed && closureBy == "" {
+			closureBy, closureReason = "loop.empty_surface", "no tool was offered on this request"
+		}
+		if !closed {
+			closureBy, closureReason = "", ""
+		}
+		l.setSurfaceClosure(SurfaceClosure{By: closureBy, Reason: closureReason})
 		if conclusionFinal {
 			// A stale conclude call after the terminal record is a no-progress
 			// repetition. Name it explicitly so the refusal is actionable
@@ -2841,7 +3000,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		}
 		// The provider's own context count is the floor for the next
 		// compaction decision.
-		l.lastProviderTokens = assistant.Usage.Total
+		l.setProviderTokens(assistant.Usage.Total)
 		l.observeRequest(len(turns), shape, assistant.Usage)
 		// The directives belonged to the request that was just sent.
 		nudges = nil
@@ -3638,9 +3797,20 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		}
 		reason := strings.TrimSpace(stopReason)
 		if reason == "" {
+			closure := l.LastSurfaceClosure()
 			switch {
 			case noProgressStop:
 				reason = fmt.Sprintf("the last %d tool turns added no new evidence or workspace state", noProgressTurns)
+			case closed && closure.By != "":
+				reason = "the action surface was closed by " + closure.By
+				if detail := strings.TrimSpace(closure.Reason); detail != "" {
+					reason += ": " + boundRepair(detail, 160)
+				}
+				if rejected > 0 {
+					reason += "; the model proposed rejected calls instead of the final answer"
+				} else {
+					reason += "; the model did not answer"
+				}
 			case rejected > 0 && offeredRefusals == 0:
 				reason = "the runtime rejected every proposed invocation and the model did not submit a corrected action"
 			case closed:
@@ -4084,8 +4254,33 @@ func (l *Loop) SetReasoning(enabled bool, effort string) {
 // It is called when the host adopts, resumes, or replaces a session. The
 // provider uses it for routing and prompt-cache affinity; changing it between
 // turns is safe, but changing it during a turn would split one conversation.
+// A new session is a new conversation: the previous session's append-only
+// prefix baseline and observation cache must never rewrite or satisfy the new
+// session's first request.
 func (l *Loop) SetSessionID(id string) {
+	if l == nil || l.cfg.SessionID == id {
+		return
+	}
 	l.cfg.SessionID = id
+	l.resetSessionState()
+}
+
+// resetSessionState clears the conversation-scoped state when the session
+// identity changes. It is idempotent and safe to call before the next Run.
+func (l *Loop) resetSessionState() {
+	l.sessionMu.Lock()
+	l.frozen = nil
+	l.prefix = prefixState{}
+	l.lastProviderTokens = 0
+	l.sessionMu.Unlock()
+	l.observationMu.Lock()
+	l.observations = map[string]observationRecord{}
+	l.observationMu.Unlock()
+	l.evidenceMu.Lock()
+	l.evidenceSeq = 0
+	l.lastChangeSeq = 0
+	l.lastVerifiedSeq = 0
+	l.evidenceMu.Unlock()
 }
 
 // historyOrigins labels a restored or reconstructed conversation: every entry
@@ -5670,7 +5865,7 @@ func (l *Loop) compactIfNeeded(ctx context.Context, live *[]Message) (bool, erro
 			next := l.measureContext(emergency, window, c)
 			if next.Projected < measure.Projected {
 				*live = emergency
-				l.lastProviderTokens = 0
+				l.setProviderTokens(0)
 				errResult := CompactResult{
 					Messages:     emergency,
 					BeforeTokens: measure.ContextTokens,
@@ -5702,7 +5897,7 @@ func (l *Loop) compactIfNeeded(ctx context.Context, live *[]Message) (bool, erro
 
 	*live = result.Messages
 	l.lastCompactResult = result
-	l.lastProviderTokens = 0
+	l.setProviderTokens(0)
 	result.Metrics.ProjectedBefore = measure.Projected
 	post := l.measureContext(*live, window, c)
 	result.Metrics.ContextAfter = post.ContextTokens
@@ -5814,7 +6009,7 @@ func (l *Loop) measureMessagesFor(model ai.Model, messages []Message, window int
 	}
 	return MeasureRequest(MeasureInput{
 		ContextTokens:        EstimateMessagesWith(tokenizer, messages),
-		ProviderTokens:       l.lastProviderTokens,
+		ProviderTokens:       l.providerTokens(),
 		SystemTokens:         EstimateSystemTokensWith(tokenizer, system),
 		ToolTokens:           EstimateToolTokensForWith(tokenizer, measureTools, model.Local),
 		TaskStateTokens:      taskTokens,

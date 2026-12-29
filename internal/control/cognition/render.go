@@ -708,6 +708,13 @@ func RenderAudit(report agent.ProjectionReport) string {
 	if report.Terminal {
 		fmt.Fprintf(&sb, "terminal: %s\n", report.StopReason)
 	}
+	if report.SurfaceClosedBy != "" {
+		fmt.Fprintf(&sb, "surface: closed by %s", report.SurfaceClosedBy)
+		if reason := strings.TrimSpace(report.SurfaceClosureReason); reason != "" {
+			fmt.Fprintf(&sb, " (%s)", reason)
+		}
+		sb.WriteString("\n")
+	}
 	if len(report.Missing) > 0 {
 		fmt.Fprintf(&sb, "missing: %s\n", strings.Join(report.Missing, ", "))
 	}

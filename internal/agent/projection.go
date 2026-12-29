@@ -176,6 +176,13 @@ type ProjectionReport struct {
 	// Terminal reports that the runtime has closed the task. The loop must not
 	// start another unrestricted reasoning cycle after the current request.
 	Terminal bool `json:"terminal,omitempty"`
+	// SurfaceClosedBy names the invariant or gate that withdrew every tool
+	// from this request, empty when a capability stayed offered. It is audit
+	// data that distinguishes a runtime closure from a model refusal.
+	SurfaceClosedBy string `json:"surface_closed_by,omitempty"`
+	// SurfaceClosureReason is the deciding gate's bounded explanation when
+	// SurfaceClosedBy is set.
+	SurfaceClosureReason string `json:"surface_closure_reason,omitempty"`
 	// ObjectiveComplete reports that the objective's evidence conditions are
 	// satisfied (the projection's complete stage). It is narrower than
 	// AnswerEligible: a closed surface can be answer-only because the model
