@@ -609,6 +609,14 @@ func detectKeyValues(text string, ctx SecretContext, source secretSourceContext)
 			continue
 		}
 		value := text[valStart:valEnd]
+		// A source comparison (key === value, key == value) is not a key
+		// assignment. The assignment regex consumes the first "=" and treats
+		// the operator tail as an unquoted value; redacting it hides ordinary
+		// JavaScript operators from the model and can corrupt source edits.
+		if !isQuotedValueMatch(m, 4, 5, 6) &&
+			(strings.HasPrefix(value, "=") || strings.HasPrefix(value, ">")) {
+			continue
+		}
 		keyEnd := keyStart + len(rawKey)
 		sep := text[keyEnd:valStart]
 		quoted := isQuotedValueMatch(m, 4, 5, 6)

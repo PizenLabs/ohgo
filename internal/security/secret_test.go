@@ -437,3 +437,17 @@ func TestSecretBoundaryDetectsDollarPrefixedPasswordHash(t *testing.T) {
 	}
 	assertNoSecret(t, scan, raw)
 }
+
+// A source comparison is not a credential assignment. The assignment regex
+// previously consumed the first '=' of "===" and redacted the operator tail,
+// making ordinary code invisible to the model and triggering phantom edits.
+func TestSecretBoundaryKeepsJavaScriptComparisons(t *testing.T) {
+	text := "window.addEventListener('keydown', e => {\n" +
+		"  if (e.key === ' ') e.preventDefault();\n" +
+		"  if (e.key == 'p') togglePause();\n" +
+		"});\n"
+	scan := scanWithPath("js/game.js", text)
+	if scan.Redacted || scan.Status != SecretScanClean || scan.Text != text {
+		t.Fatalf("comparison scan = status %q text %q findings %+v, want clean unchanged text", scan.Status, scan.Text, scan.Findings)
+	}
+}
