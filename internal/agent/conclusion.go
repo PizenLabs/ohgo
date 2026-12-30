@@ -84,7 +84,44 @@ const (
 	// submit a valid correction. It is distinct from a closed surface: the
 	// model's calls failed request validation, not a gate that withdrew tools.
 	ConclusionInvocationRejected = "invocation_rejected"
+	// ConclusionToolCallIncomplete means a streamed tool call closed with
+	// incomplete or malformed argument JSON and the bounded recovery did not
+	// produce a complete call. Nothing from that call executed; the task and
+	// earlier mutations remain resumable, and this is not a closed tool
+	// surface.
+	ConclusionToolCallIncomplete = "tool_call_incomplete"
 )
+
+// Resolution distinguishes a clean outcome from a recoverable gap and a real
+// blocker. It is derived from the durable verdict, never from model prose.
+type Resolution string
+
+// Resolution classes.
+const (
+	// ResolutionResolved means the objective was proven by observed evidence.
+	ResolutionResolved Resolution = "RESOLVED"
+	// ResolutionPartialWithGaps means the work exists but a check was skipped,
+	// unverified, or a side artifact was quarantined; it is a recoverable gap,
+	// not a dead end.
+	ResolutionPartialWithGaps Resolution = "PARTIAL_WITH_GAPS"
+	// ResolutionUnresolved means a real blocker closed the action surface and
+	// requires an operator decision or an explicit resume.
+	ResolutionUnresolved Resolution = "UNRESOLVED"
+)
+
+// Resolution classifies this conclusion's unresolved outcome.
+func (c RunConclusion) Resolution() Resolution {
+	if c.Status == ConclusionBlockedEnvironment {
+		return ResolutionPartialWithGaps
+	}
+	switch c.Reason {
+	case ConclusionVerificationNotEstablished, ConclusionBaselineNotEstablished,
+		ConclusionToolCallIncomplete:
+		return ResolutionPartialWithGaps
+	default:
+		return ResolutionUnresolved
+	}
+}
 
 // RunConclusion is the terminal semantic outcome of a run that did not prove
 // its objective.

@@ -52,7 +52,7 @@ new package, manifest entry, or dependency is introduced.
 | Process containment | `sandbox.Configure` / `sandbox.Kill`, bounded stderr |
 | Host policy | `normalizeHost`, `hostAllowed`, `browserRoutable` from the GET browser |
 | Authority | `security.Capability` taxonomy, `ClassifyRisk`, `securityGate`, `InvocationCapabilityNamer` + `CapabilityReporter` (the MCP execute/mutate precedent) |
-| Fault taxonomy | `agent.ToolFailure*` classes + the failure ledger; no browser taxonomy |
+| Fault taxonomy | `agent.ToolFailure*` classes + the failure ledger; no browser taxonomy. An admitted URL whose server is not ready is state-dependent `tool_transport_failed`, not permanent `tool_invalid_target`; the ledger re-arms it only after a state/readiness observation and bounds the re-arms. |
 | Evidence | `agent.Result` (`Text`, `Details`, `Diagnosis`, `FailureClass`) |
 | FUZZ routing | `workspace` authority (ASK ⊂ FUZZ ⊂ BUILD); FUZZ prompt contract |
 
@@ -274,6 +274,7 @@ Existing taxonomy only:
 | malformed args / unknown operation / bad predicate | `tool_invalid_arguments` (`argumentError`) | request; corrected retry eligible |
 | selector not found / not visible / not editable for `act` | `tool_invalid_target` (`targetError`) | request; capability healthy, next corrected act runs |
 | host/scheme refused | `tool_invalid_target` | request |
+| admitted URL not serving yet / navigation failed | `tool_transport_failed`, state-dependent | environment; one intervening readiness/state observation re-arms the same open within a bounded retry budget. A foreground `bash` call that starts a server with `&` terminates it when that call returns, so use the background-job path or `verify`'s service block. The task boundary stops the task's background job groups, and `wait {jobId, stop:true}` stops one owned server without `pkill`. |
 | assert expectation false | `tool_verification_failed` + Diagnosis | target app bug evidence |
 | browser binary missing / process start failed | `tool_start_failed` | capability; fail fast, no retry loop |
 | CDP disconnect mid-operation | `tool_transport_failed`, retryable within ledger bound | provider; next `open` relaunches |

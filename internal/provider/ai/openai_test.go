@@ -283,6 +283,63 @@ data: [DONE]
 	if argumentErr.Tool != "write" {
 		t.Errorf("tool = %q, want write", argumentErr.Tool)
 	}
+	if argumentErr.FinishReason != "length" {
+		t.Errorf("finish reason = %q, want the raw provider reason %q", argumentErr.FinishReason, "length")
+	}
+	if argumentErr.ArgumentBytes == 0 {
+		t.Error("argument byte count was not recorded")
+	}
+	if !strings.Contains(err.Error(), "finish_reason=length") {
+		t.Errorf("error = %q, want raw finish_reason diagnostics", err)
+	}
+}
+
+// Argument byte accounting is raw JSON bytes, so escape sequences and
+// multi-byte UTF-8 count as they appear on the wire rather than as runes.
+func TestToolArgumentErrorCountsRawJSONBytes(t *testing.T) {
+	raw := `{"path":"game.js","content":"caf\u00e9 é\n"}`
+	_, err := decodeJSONArgs(raw[:len(raw)-2])
+	var argumentErr *ToolCallArgumentError
+	if !errors.As(err, &argumentErr) {
+		t.Fatalf("error = %v, want *ToolCallArgumentError", err)
+	}
+	if argumentErr.ArgumentBytes != len(raw)-2 {
+		t.Fatalf("argument bytes = %d, want raw JSON byte length %d", argumentErr.ArgumentBytes, len(raw)-2)
+	}
+}
+
+// A stream that ends without a finish_reason is distinguishable from a true
+// provider output-limit stop; the diagnostic must say so instead of implying
+// the model hit max_tokens.
+func TestOpenAIIncompleteToolArgumentsWithoutFinishReasonAreDiagnosable(t *testing.T) {
+	body := `data: {"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"write","arguments":"{\"path\":\"game.js\",\"content\":\"unfinished"}}]}}]}
+
+data: [DONE]
+
+`
+	server, _ := sseServer(t, body, 0)
+	provider := &OpenAIProvider{APIKey: "sk-test", BaseURL: server.URL}
+	stream, err := provider.Stream(context.Background(), Request{
+		Model:    testOpenAIModel(),
+		Messages: []Message{UserMessage{Content: []ContentBlock{TextContent{Text: "write a page"}}}},
+	})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	_, err = stream.Result()
+	var argumentErr *ToolCallArgumentError
+	if !errors.As(err, &argumentErr) {
+		t.Fatalf("error = %T %v, want *ToolCallArgumentError", err, err)
+	}
+	if argumentErr.OutputLimit {
+		t.Error("a stream without finish_reason was treated as a provider output-limit stop")
+	}
+	if argumentErr.FinishReason != "" {
+		t.Errorf("finish reason = %q, want unset", argumentErr.FinishReason)
+	}
+	if !strings.Contains(err.Error(), "finish_reason=unset") {
+		t.Errorf("error = %q, want finish_reason=unset diagnostic", err)
+	}
 }
 
 func TestToolArgumentDecoderSeparatesTruncatedFromMalformed(t *testing.T) {

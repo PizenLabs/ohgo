@@ -26,6 +26,11 @@ const (
 	// treated as unavailable and the task closes instead of spending the turn
 	// grant on guesses.
 	MaxRequiredExternalFailures = 3
+	// MaxStateDependentFailureRearms bounds how many times an intervening
+	// state-changing or readiness observation may re-arm an identical
+	// environment-dependent failure. One readiness probe must be enough to
+	// retry a starting server, but a dead target cannot loop forever.
+	MaxStateDependentFailureRearms = 2
 )
 
 // FailureRecord is one durable tool failure.
@@ -48,6 +53,16 @@ type FailureRecord struct {
 	Class knowledge.FailureClass `json:"class,omitempty"`
 	// Retryable reports that the class permits another attempt.
 	Retryable bool `json:"retryable,omitempty"`
+	// StateDependent reports that the failure concerns the current environment
+	// or target state. An intervening state-changing or readiness observation
+	// may re-arm the identical invocation, bounded by StateRearms.
+	StateDependent bool `json:"stateDependent,omitempty"`
+	// StateRearms counts bounded retries already granted after such an
+	// intervening observation.
+	StateRearms int `json:"stateRearms,omitempty"`
+	// StateStale marks that a later observation moved the environment state the
+	// failure described, so one retry is eligible.
+	StateStale bool `json:"stateStale,omitempty"`
 	// External reports that the failed capability is an external-knowledge
 	// provider. It lets a required external objective distinguish repeated
 	// guesses at different capabilities from unrelated local failures.
@@ -70,7 +85,7 @@ func (r FailureRecord) Attempts() int { return r.Failures + r.Refusals }
 
 // Fatal reports a class no retry can recover without an external change.
 func (r FailureRecord) Fatal() bool {
-	if r.Resolved {
+	if r.Resolved || r.StateDependent {
 		return false
 	}
 	if r.Class.RequestLevel() {
@@ -93,6 +108,9 @@ func (r FailureRecord) RequestLevel() bool {
 func (r FailureRecord) Refuses() bool {
 	if r.Resolved || r.Failures == 0 {
 		return false
+	}
+	if r.StateDependent {
+		return !r.StateStale || r.StateRearms >= MaxStateDependentFailureRearms
 	}
 	if r.RequestLevel() {
 		// One rejected request is enough correction information; repeating the
@@ -119,7 +137,7 @@ func (r FailureRecord) Refuses() bool {
 // viability is decided by the acquisition reconciliation, which can still see
 // every independent provider.
 func (r FailureRecord) Blocks() bool {
-	if r.Resolved || r.RequestLevel() || isVerificationFailureClass(r.Class) {
+	if r.Resolved || r.StateDependent || r.RequestLevel() || isVerificationFailureClass(r.Class) {
 		return false
 	}
 	if r.Fatal() {
@@ -191,6 +209,20 @@ func failureRefusalText(record FailureRecord) string {
 	if class == "" {
 		class = "unclassified"
 	}
+	if record.StateDependent {
+		detail := strings.TrimSpace(record.Summary)
+		if detail == "" {
+			detail = "the previous attempt failed in the current environment state"
+		}
+		if record.StateRearms >= MaxStateDependentFailureRearms {
+			return fmt.Sprintf(
+				"The identical %s invocation still failed after %d state-change retries: %s Nothing executed. The transient retry budget is spent; change the target or arguments, or report the blocker and leave the verification gap open.",
+				record.Tool, record.StateRearms, ensureSentence(detail))
+		}
+		return fmt.Sprintf(
+			"The identical %s invocation failed in the current environment state: %s Nothing executed. Observe or change the state first (start the server or check its readiness), then retry the same call. State-change retries used: %d of %d.",
+			record.Tool, ensureSentence(detail), record.StateRearms, MaxStateDependentFailureRearms)
+	}
 	if record.RequestLevel() {
 		detail := strings.TrimSpace(record.Summary)
 		if detail == "" {
@@ -255,33 +287,42 @@ func (s *EvidenceState) recordFailure(outcome agent.ToolOutcome, seq int) {
 	}
 	signature := agent.CallSignature(outcome.ToolName, outcome.Args)
 	target := agent.CallTarget(outcome.ToolName, outcome.Args)
-	class, retryable, external, summary := failureDetails(outcome)
+	details := failureDetails(outcome)
 	for i := range s.Failures {
 		record := &s.Failures[i]
 		if record.Signature != signature {
 			continue
 		}
+		if record.StateDependent && record.StateStale && record.StateRearms < MaxStateDependentFailureRearms {
+			record.StateRearms++
+		}
 		record.Target = target
 		record.Tool = outcome.ToolName
-		record.Class = class
-		record.Retryable = retryable
-		record.External = external
+		record.Class = details.Class
+		record.Retryable = details.Retryable
+		record.StateDependent = details.StateDependent
+		record.StateStale = false
+		if !details.StateDependent {
+			record.StateRearms = 0
+		}
+		record.External = details.External
 		record.Failures++
 		record.Resolved = false
-		record.Summary = summary
+		record.Summary = details.Summary
 		record.Seq = seq
 		return
 	}
 	s.Failures = append(s.Failures, FailureRecord{
-		Signature: signature,
-		Target:    target,
-		Tool:      outcome.ToolName,
-		Class:     class,
-		Retryable: retryable,
-		External:  external,
-		Failures:  1,
-		Summary:   summary,
-		Seq:       seq,
+		Signature:      signature,
+		Target:         target,
+		Tool:           outcome.ToolName,
+		Class:          details.Class,
+		Retryable:      details.Retryable,
+		StateDependent: details.StateDependent,
+		External:       details.External,
+		Failures:       1,
+		Summary:        details.Summary,
+		Seq:            seq,
 	})
 	s.trimFailures()
 }
@@ -312,6 +353,38 @@ func (s *EvidenceState) recordFailureRefusal(outcome agent.ToolOutcome, seq int)
 	// executing.
 }
 
+// markStateDependentStale lets one intervening state-changing or readiness
+// observation re-arm an environment-dependent failure. The same invocation is
+// not its own evidence: a failed retry must first consume the stale marker so
+// the bounded StateRearms budget still applies.
+func (s *EvidenceState) markStateDependentStale(outcome agent.ToolOutcome, seq int) {
+	if s == nil || outcome.Refused() || outcome.Result.Reused || !stateObservationOutcome(outcome) {
+		return
+	}
+	signature := agent.CallSignature(outcome.ToolName, outcome.Args)
+	for i := range s.Failures {
+		record := &s.Failures[i]
+		if record.Resolved || !record.StateDependent || record.Signature == signature {
+			continue
+		}
+		if record.Seq >= seq || record.StateRearms >= MaxStateDependentFailureRearms {
+			continue
+		}
+		record.StateStale = true
+	}
+}
+
+// stateObservationOutcome reports whether an outcome observed or changed
+// runtime state rather than merely repeating a repository coordinate. A
+// finished command, a started process, a check, or a mutation can make a
+// previously unreachable target ready or stale.
+func stateObservationOutcome(outcome agent.ToolOutcome) bool {
+	if outcome.Result.IsError && !outcome.Result.Executes && !outcome.Result.Verifies {
+		return false
+	}
+	return outcome.Result.Mutates || outcome.Result.Executes || outcome.Result.Verifies
+}
+
 // resolveNonFatalFailures marks every non-fatal failure recovered after a
 // definite workspace change. The failure was an observation of the pre-change
 // state; retrying the same command after the change is a new proposal, not a
@@ -321,8 +394,13 @@ func (s *EvidenceState) resolveNonFatalFailures() {
 		return
 	}
 	for i := range s.Failures {
-		if !s.Failures[i].Fatal() {
+		// A state-dependent failure is re-armed only by the bounded
+		// StateStale/StateRearms contract; a workspace mutation must not hand
+		// it a fresh retry budget on every edit.
+		if !s.Failures[i].Fatal() && !s.Failures[i].StateDependent {
 			s.Failures[i].Resolved = true
+			s.Failures[i].StateStale = false
+			s.Failures[i].StateRearms = 0
 		}
 	}
 }
@@ -337,7 +415,12 @@ func (s *EvidenceState) resolveFailuresBefore(seq int) {
 		return
 	}
 	for i := range s.Failures {
-		if s.Failures[i].Seq < seq && !s.Failures[i].Resolved {
+		// A passing check against one coordinate does not prove the browser
+		// navigation capability or the other target is reachable. Only a
+		// non-state-dependent failure is cleared here; a state-dependent one
+		// stays in the ledger and consumes its bounded re-arm budget instead
+		// of being reset by every passing verify.
+		if s.Failures[i].Seq < seq && !s.Failures[i].Resolved && !s.Failures[i].StateDependent {
 			s.Failures[i].Resolved = true
 		}
 	}
@@ -360,6 +443,8 @@ func (s *EvidenceState) resolveFailure(outcome agent.ToolOutcome) {
 		}
 		if record.Signature == signature || (target != "" && record.Target == target) {
 			record.Resolved = true
+			record.StateStale = false
+			record.StateRearms = 0
 			continue
 		}
 		// A later successful invocation of the same capability proves the
@@ -373,17 +458,31 @@ func (s *EvidenceState) resolveFailure(outcome agent.ToolOutcome) {
 	}
 }
 
+// failureClassification is the structured form of one failed outcome. It is
+// derived only from result fields, never from model prose.
+type failureClassification struct {
+	Class          knowledge.FailureClass
+	Retryable      bool
+	External       bool
+	StateDependent bool
+	Summary        string
+}
+
 // failureDetails reads the structured classification a capability attached to
 // its failure. It never classifies from model prose: an unclassified failure is
 // recorded as a request-level rejection, because the only fact it establishes
 // is that this invocation produced no result.
-func failureDetails(outcome agent.ToolOutcome) (knowledge.FailureClass, bool, bool, string) {
+func failureDetails(outcome agent.ToolOutcome) failureClassification {
 	if outcome.Result.Exhausted != nil {
-		return knowledge.FailureBudgetExhausted, false, false, firstLine(outcome.Result.Text)
+		return failureClassification{
+			Class:   knowledge.FailureBudgetExhausted,
+			Summary: firstLine(outcome.Result.Text),
+		}
 	}
 	details := detailsMap(outcome.Result.Details)
 	class := knowledge.FailureClass(strings.TrimSpace(outcome.Result.FailureClass))
 	retryable := outcome.Result.FailureRetryable
+	stateDependent := outcome.Result.FailureStateDependent
 	if class == "" {
 		switch value := details["failure"].(type) {
 		case knowledge.Failure:
@@ -416,7 +515,13 @@ func failureDetails(outcome agent.ToolOutcome) (knowledge.FailureClass, bool, bo
 	external := !class.RequestLevel() && (detailString(details, "capability") != "" ||
 		detailString(details, "trust") != "" ||
 		detailString(details, "provider") != "")
-	return class, retryable, external, firstLine(outcome.Result.Text)
+	return failureClassification{
+		Class:          class,
+		Retryable:      retryable,
+		External:       external,
+		StateDependent: stateDependent,
+		Summary:        firstLine(outcome.Result.Text),
+	}
 }
 
 // normalizeFailureClass maps the loop's request-stage class vocabulary onto the

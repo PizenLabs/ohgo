@@ -255,6 +255,7 @@ Read this before adding a field to anything.
 | Budget ledger | `budget.Budget` | run holder | TUI usage | `progress.json` (`budget.State`) |
 | Transcript | `session` | the store | TUI entries, REPL history | `sessions.db` |
 | Edit history | `recovery` | the store | `/undo` output | `~/.ohgo/recovery/<hash>/recovery.db` |
+| Mutation-failure snapshots | `recovery` | the store | `/restore` confirmation output | `~/.ohgo/recovery/<hash>/recovery.db` (`workspace_snapshots`) |
 | Action ledger | `ledger.Store` | security gate / project | `/activity`, `/ledger` | `<project>/.ohgo/ledger.jsonl` (bounded) |
 | Verified execution experience | `experience` | the engine | `/settings → Experience` (useful / under review / dismissed), advisory projection hints, held/missed predictions; hidden `/experience` diagnostic alias | `<project>/.ohgo/experience.json`; optional `~/.ohgo/experience/global.json` after explicit promotion |
 | Adaptive write intent | `contract.IntentContract.MutationScope` | the task contract | gate eligibility input (never authority), `/settings → Autonomy` policy text | `progress.json` (`contract`) |

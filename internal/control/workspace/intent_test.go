@@ -544,6 +544,54 @@ func TestClassifyDoesNotPromoteInformationalMutationPhrases(t *testing.T) {
 	}
 }
 
+// A creation imperative ("make a game", "build a site") is a repository
+// change even though it names no path. Classifying it as informational or as
+// execution with mutation forbidden withdrew write/edit and trapped a
+// greenfield build in the explore stage.
+func TestCreationImperativeRequestsMutation(t *testing.T) {
+	for _, text := range []string{
+		"make flappy birds game end to end using html,css,js",
+		"make a landing page for a coffee shop",
+		"build a flappy birds game end to end using html,css,js",
+		"build a complete, polished, playable browser game in this empty repository",
+	} {
+		if got := Classify(text); got != IntentExecute {
+			t.Errorf("Classify(%q) = %s, want execute", text, got)
+		}
+		if !RequestsMutation(text) {
+			t.Errorf("RequestsMutation(%q) = false, want a repository change", text)
+		}
+		c := BuildIntentContract(text)
+		if c.Kind != ObjectiveMutation {
+			t.Errorf("BuildIntentContract(%q).Kind = %s, want mutation", text, c.Kind)
+		}
+		if c.Grounding == nil || !c.Grounding.MutationIntent || c.Grounding.Action != contract.GroundingMutate {
+			t.Errorf("grounding for %q = %+v, want a grounded mutation", text, c.Grounding)
+		}
+	}
+}
+
+// "build the project" compiles an existing artifact, "make sure the page
+// loads" is a verification outcome, and a bare "make" names the build tool.
+// None of them requests a repository change.
+func TestCreationVerbDoesNotPromoteExecutionOrVerification(t *testing.T) {
+	for _, text := range []string{
+		"build the project",
+		"make sure the site works",
+		"use npx live-server and make sure the site works",
+		"make",
+		"Explain how to make sure the server times out.",
+		"explain how to make a game",
+	} {
+		if RequestsMutation(text) {
+			t.Errorf("RequestsMutation(%q) = true, want no change request", text)
+		}
+		if kind := BuildIntentContract(text).Kind; kind == ObjectiveMutation {
+			t.Errorf("BuildIntentContract(%q).Kind = mutation, want non-mutation", text)
+		}
+	}
+}
+
 // RequestsMutation is the completion contract, so it is narrower than routing:
 // running tests is execution, not a repository change.
 func TestRequestsMutationIsFiniteAndClauseAware(t *testing.T) {

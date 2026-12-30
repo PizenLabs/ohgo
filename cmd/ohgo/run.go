@@ -318,7 +318,10 @@ func runOnce(cmd *cobra.Command, text string) error {
 	}
 
 	tasks := newHeadlessTaskHost(opts.root, loop.Tools(), func() workspace.Workspace { return opts.authority() })
-	outcome, turns := runHeadlessTurnWithSettings(ctx, loop, opts.root, out, text, history, route.Active.String(), tasks, opts.settings.VerificationBoundaryTurns)
+	if tasks != nil {
+		loop.SetTaskIDSource(tasks.taskID)
+	}
+	outcome, turns := runHeadlessTurnWithSettings(ctx, loop, opts.root, out, text, history, route.Active.String(), tasks, opts.settings.VerificationBoundaryTurns, sourceSyntaxCheckerForSettings(&opts.settings))
 	usage.Add(turns)
 	recordRunUsage(store, sess, turns)
 	if outcome.State == runCompleted {
@@ -443,7 +446,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 		if opts.reasoning {
 			initialEffort = opts.effort
 		}
-		programOpts := []tui.ProgramOption{tui.WithVersion(version), tui.WithEffort(initialEffort), tui.WithPromptHistory(history.Load(opts.root))}
+		programOpts := []tui.ProgramOption{tui.WithVersion(version), tui.WithEffort(initialEffort), tui.WithPromptHistory(history.Load(opts.root)), tui.WithSourceSyntax(sourceSyntaxCheckerForSettings(&opts.settings))}
 		// Precedence: flag, then settings, then the environment default. The
 		// environment matters because the wheel reaches the program by
 		// different routes in different terminals, and a multiplexer that does
@@ -506,6 +509,14 @@ func runSession(cmd *cobra.Command, args []string) error {
 		controller := installTaskContinuity(program, opts.root, loop.Tools(), func() workspace.Workspace {
 			return opts.authority()
 		}, opts.budget)
+		if controller != nil {
+			loop.SetTaskIDSource(func() string {
+				if current, ok := controller.Current(); ok {
+					return current.ID
+				}
+				return ""
+			})
+		}
 		// /commit follows the task continuity boundary: the active objective
 		// is grouping evidence, not authority over the working tree.
 		program.SetCommitHooks(commitHooks(opts.root, &opts.settings, registry, func() string {
@@ -713,6 +724,12 @@ func runSession(cmd *cobra.Command, args []string) error {
 				fmt.Fprintf(os.Stderr, "ohgo: could not save task rail preference: %v\n", err)
 			}
 		})
+		program.SetFinalSyntaxFallback(sourceSyntaxOptions(&opts.settings).ExternalJSFallback)
+		program.SetFinalSyntaxFallbackChangedHandler(func(enabled bool) {
+			if err := setFinalSyntaxFallback(&opts.settings, enabled); err != nil {
+				fmt.Fprintf(os.Stderr, "ohgo: could not save final syntax preference: %v\n", err)
+			}
+		})
 		installAgentTxSettings(program, &opts, loop)
 		installAgentTxGuard(program, &opts, loop)
 		installAgentTxRunSelection(program, &opts, loop)
@@ -829,6 +846,9 @@ func runSession(cmd *cobra.Command, args []string) error {
 	plain.support = surface
 	plain.updateNotice = updateAlert
 	plain.tasks = newHeadlessTaskHost(opts.root, plain.loop.Tools(), func() workspace.Workspace { return plain.activeWorkspace() })
+	if plain.tasks != nil {
+		plain.loop.SetTaskIDSource(plain.tasks.taskID)
+	}
 	// A plain-REPL prompt is one run, exactly like a TUI turn: it starts a
 	// fresh root grant, while the holder keeps every spawner pointed at the
 	// grant the loop is currently enforcing.

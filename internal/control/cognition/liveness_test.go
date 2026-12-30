@@ -543,6 +543,174 @@ func TestLivenessKeepsNormalLongProductiveTask(t *testing.T) {
 	}
 }
 
+// The fisher loop shape: a stateful UI change waits for an interaction
+// assertion while the model repeatedly runs unrelated passing checks and a
+// failing browser open. The wait must close at the verification boundary,
+// not keep resetting progress on each passing check.
+func TestStatefulUIInteractionWaitClosesAtVerificationWindow(t *testing.T) {
+	h := newLivenessHarness(t)
+	p := h.add(editDiffTurn("edit-ui", "README.md",
+		"@@ -0,0 +1 @@\n+document.querySelector('#cast').addEventListener('click', () => { state.reeling = true; });"))
+	if p.Report.Terminal {
+		t.Fatalf("stateful UI edit closed the task: %s", p.Report.StopReason)
+	}
+	args := map[string]any{"operation": "open", "url": "http://127.0.0.1:8765/index.html"}
+	p = h.add(verifyPassTurn("verify-1", "go test ./..."))
+	if p.Report.Terminal {
+		t.Fatalf("first passing check closed before the window: %s", p.Report.StopReason)
+	}
+	p = h.add(agent.Turn{Results: []agent.ToolOutcome{stateDependentBrowserOutcome("open-1", args)}})
+	if p.Report.Terminal {
+		t.Fatalf("transient browser failure closed before the window: %s", p.Report.StopReason)
+	}
+	p = h.add(verifyPassTurn("verify-2", "go test ./..."))
+	if !p.Report.Terminal {
+		t.Fatalf("passing unrelated checks kept the interaction wait open: %+v", p.Report)
+	}
+	if p.Report.Conclusion == nil || p.Report.Conclusion.Reason != agent.ConclusionVerificationNotEstablished {
+		t.Fatalf("conclusion = %+v, want verification_not_established", p.Report.Conclusion)
+	}
+	if p.Report.TerminalOwner != "verification_window" {
+		t.Fatalf("terminal owner = %q, want verification_window", p.Report.TerminalOwner)
+	}
+	if l := p.Report.TrajectoryLiveness; l != nil && l.StopReason == agent.LivenessStopModelLoop {
+		t.Fatalf("the bounded wait was mislabelled model_loop: %+v", l)
+	}
+}
+
+// Once the state-dependent re-arm budget is spent, repeating the identical
+// refused call is no longer transient correction feedback; it is a genuine
+// model loop, with the underlying transport class preserved.
+func TestRepeatedRefusedStateDependentCallConfirmsModelLoop(t *testing.T) {
+	h := newLivenessHarness(t)
+	h.projector.Options.VerificationTurns = 20
+	p := h.add(editDiffTurn("edit-ui", "README.md",
+		"@@ -0,0 +1 @@\n+document.querySelector('#cast').addEventListener('click', () => { state.reeling = true; });"))
+	if p.Report.Terminal {
+		t.Fatalf("stateful UI edit closed the task: %s", p.Report.StopReason)
+	}
+	args := map[string]any{"operation": "open", "url": "http://127.0.0.1:8765/index.html"}
+	p = h.add(agent.Turn{Results: []agent.ToolOutcome{stateDependentBrowserOutcome("open-0", args)}})
+	for i := 1; i <= MaxRepeatedStrategyFailures; i++ {
+		p = h.add(agent.Turn{Results: []agent.ToolOutcome{
+			refusedOutcome("refused-"+itoa(i), "browser_live", args, "transient retry budget is spent"),
+		}})
+		if p.Report.Terminal {
+			break
+		}
+	}
+	if !p.Report.Terminal {
+		t.Fatalf("repeated refused state-dependent call never closed: %+v", p.Report)
+	}
+	liveness := requireLiveness(t, p)
+	if liveness.Status != agent.TrajectoryConfirmedLoop ||
+		liveness.StopReason != agent.LivenessStopModelLoop {
+		t.Fatalf("liveness = %+v, want CONFIRMED_LOOP / MODEL_LOOP", liveness)
+	}
+	if liveness.FailureClass != string(knowledge.FailureTransport) {
+		t.Fatalf("failure class = %q, want %q (never invalid_target)", liveness.FailureClass, knowledge.FailureTransport)
+	}
+	if p.Report.TerminalOwner != "trajectory_liveness" {
+		t.Fatalf("terminal owner = %q, want trajectory_liveness", p.Report.TerminalOwner)
+	}
+	if p.Report.FailureClass != string(knowledge.FailureTransport) {
+		t.Fatalf("report failure class = %q, want %q", p.Report.FailureClass, knowledge.FailureTransport)
+	}
+	if p.Report.Conclusion == nil || p.Report.Conclusion.Reason != agent.ConclusionModelLoop {
+		t.Fatalf("conclusion = %+v, want model_loop", p.Report.Conclusion)
+	}
+}
+
+// The fisher incident shape: a static page was built, the browser endpoint was
+// not ready yet, and a malformed verify plan was rejected. Neither event may be
+// relabelled invalid_target/model_loop; the run must close at the verification
+// gap and remain resumable.
+func TestTransientBrowserAndSchemaRejectionsExitAtVerificationGap(t *testing.T) {
+	shape := BuildShape(contract.IntentContract{
+		Kind:      contract.ObjectiveMutation,
+		Objective: "Build a static portfolio website with index.html.",
+		Targets: []contract.Target{{
+			Kind: contract.TargetPath, Value: "index.html",
+		}},
+		Verification: []contract.VerificationRequirement{{Kind: contract.VerifyAny}},
+	}, ShapeParams{Authority: "build", Facts: RepositoryFacts{JavaScript: true}})
+	facts := RepositoryFacts{JavaScript: true}
+	h := &livenessHarness{
+		t:         t,
+		shape:     shape,
+		projector: NewProjector(shape, NewEvidenceState(), facts),
+		tools:     livenessTools(),
+	}
+	h.projector.Options.VerificationTurns = 3
+	h.project()
+	h.add(editDiffTurn("write-index", "index.html", "@@ -0,0 +1 @@\n+<!doctype html>"))
+	verifyArgs := map[string]any{"checks": []any{map[string]any{
+		"kind": "browser", "url": "http://127.0.0.1:8765/index.html",
+	}}}
+	var p agent.ProjectionResult
+	for i := range 8 {
+		p = h.add(agent.Turn{Results: []agent.ToolOutcome{
+			stateDependentBrowserOutcome("browser-"+itoa(i),
+				map[string]any{"operation": "open", "url": "http://127.0.0.1:8765/index.html"}),
+			requestRejection("verify-"+itoa(i), "verify", verifyArgs, agent.ToolFailureInvalidArgument),
+		}})
+		if p.Report.Terminal {
+			break
+		}
+	}
+	if !p.Report.Terminal {
+		t.Fatalf("the verification gap never closed: %+v", p.Report)
+	}
+	if p.Report.TerminalOwner != "verification_window" {
+		t.Fatalf("terminal owner = %q, want verification_window", p.Report.TerminalOwner)
+	}
+	if p.Report.Conclusion == nil ||
+		p.Report.Conclusion.Reason != agent.ConclusionVerificationNotEstablished {
+		t.Fatalf("conclusion = %+v, want verification_not_established", p.Report.Conclusion)
+	}
+	if p.Report.Conclusion.Resolution() != agent.ResolutionPartialWithGaps {
+		t.Fatalf("resolution = %s, want PARTIAL_WITH_GAPS", p.Report.Conclusion.Resolution())
+	}
+	liveness := requireLiveness(t, p)
+	if liveness.StopReason == agent.LivenessStopModelLoop {
+		t.Fatalf("transient browser/schema rejection was mislabelled model_loop: %+v", liveness)
+	}
+	if liveness.FailureClass == agent.ToolFailureInvalidTarget ||
+		liveness.FailureClass == agent.ToolFailureInvalidArgument {
+		t.Fatalf("liveness misattributed a correction/environment event: %+v", liveness)
+	}
+}
+
+// A genuine repeated malformed invocation still confirms a loop. The first
+// schema rejection is correction feedback; repeating the same rejected bytes
+// after refusal is the anti-spin evidence.
+func TestRepeatedRefusedInvalidArgumentStillConfirmsModelLoop(t *testing.T) {
+	h := newLivenessHarness(t)
+	args := map[string]any{"checks": []any{map[string]any{"url": "http://127.0.0.1:8765/"}}}
+	h.add(agent.Turn{Results: []agent.ToolOutcome{
+		requestRejection("bad-0", "verify", args, agent.ToolFailureInvalidArgument),
+	}})
+	var p agent.ProjectionResult
+	for i := 1; i <= 6; i++ {
+		p = h.add(agent.Turn{Results: []agent.ToolOutcome{
+			refusedOutcome("bad-"+itoa(i), "verify", args, "already rejected"),
+		}})
+		if p.Report.Terminal {
+			break
+		}
+	}
+	if !p.Report.Terminal {
+		t.Fatalf("repeated refused invalid invocation never closed: %+v", p.Report)
+	}
+	liveness := requireLiveness(t, p)
+	if liveness.StopReason != agent.LivenessStopModelLoop {
+		t.Fatalf("liveness = %+v, want MODEL_LOOP for repeated refused invalid arguments", liveness)
+	}
+	if p.Report.Conclusion == nil || p.Report.Conclusion.Reason != agent.ConclusionModelLoop {
+		t.Fatalf("conclusion = %+v, want model_loop", p.Report.Conclusion)
+	}
+}
+
 // Graduated feedback reaches the runtime block while SUSPICIOUS, before the
 // confirmed stop.
 func TestLivenessSuspiciousFeedbackPrecedesStop(t *testing.T) {

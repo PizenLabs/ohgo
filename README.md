@@ -911,6 +911,30 @@ native shell path with no runtime error and no doctor failure.
 - `.agent-tx/` (like `.ohgo/`) is runtime state and is excluded from workspace
   discovery, recovery captures, provenance, targets, and scans.
 
+### Final source syntax fallback
+
+At completion, changed Go, JSON, JavaScript, and TypeScript files are checked
+with the built-in parsers. With cgo enabled, JS/TS use the compiled tree-sitter
+adapters and need no external binary. A non-cgo build can opt into a bounded
+external fallback when `node`/`tsc` are available — toggle **VERIFICATION →
+JS/TS fallback** in `/settings`, or set:
+
+```json
+{
+  "finalSyntax": {
+    "externalJSFallback": true
+  }
+}
+```
+
+- JavaScript (`.js`, `.mjs`, `.cjs`) runs `node --check <file>`.
+- TypeScript/TSX runs `tsc --noEmit` once per nearest `tsconfig.json`,
+  reporting only diagnostics for changed files. JSX/TSX without a project
+  config are skipped rather than guessing ambient JSX types.
+- Missing binaries, timeouts, and diagnostics for unchanged files are skipped;
+  they are never treated as syntax failures. The fallback stays off by
+  default, and per-edit refusal remains the conservative lexical/JSON guard.
+
 Machine-level paths live under `~/.ohgo`; project identity and project-local
 metadata live under `<root>/.ohgo`. Discovery and option resolution are
 read-only. Explicit creation paths are the interactive stdin setup

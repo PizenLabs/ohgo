@@ -590,8 +590,9 @@ func TestProviderProtocolFailureDoesNotConsumeVerificationWindow(t *testing.T) {
 		t.Fatalf("stage after the change = %q, want %q: %s",
 			projected.Report.Stage, StageVerify, projected.Report.StopReason)
 	}
-	// The change projection itself opens the window; stop one turn short.
-	for read := range waitLimit - 2 {
+	// The change projection is work, not a wait; the wait window opens on
+	// the turns after it. Stop one wait short of the bound.
+	for read := range waitLimit - 1 {
 		turns = append(turns, readTurnWindow(
 			"wait-"+itoa(read), "README.md", "# wait "+itoa(read)+"\n", read+1, 1, 100))
 		projected = projector.Project(agent.ProjectionRequest{Turns: turns, Tools: tools})

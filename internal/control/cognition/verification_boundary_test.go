@@ -72,6 +72,42 @@ func TestVerificationBoundaryCapTerminatesAtConfiguredBudget(t *testing.T) {
 	})
 }
 
+// A provider request that ends with incomplete tool arguments is retried
+// without a completed turn. The retry must not consume the verification
+// window or render a closed surface beside the still-offered tools.
+func TestProtocolRetryDoesNotConsumeVerificationWindow(t *testing.T) {
+	shape := BuildShape(readContract("Write README.md."), ShapeParams{Authority: "build"})
+	evidence := NewEvidenceState()
+	evidence.ObserveOutcome(writeEvidence("write-1", "README.md"))
+	projector := NewProjector(shape, evidence, RepositoryFacts{Go: true})
+	projector.Options.VerificationTurns = 2
+	request := func(turns []agent.Turn, retry bool) agent.ProjectionResult {
+		return projector.Project(agent.ProjectionRequest{
+			Turns: turns, Tools: workingTools(), ProtocolRetry: retry,
+		})
+	}
+
+	first := request(nil, false)
+	if first.Report.Terminal || len(first.Tools) == 0 {
+		t.Fatalf("initial verification request = terminal:%v tools:%d", first.Report.Terminal, len(first.Tools))
+	}
+	retry := request(nil, true)
+	if retry.Report.Terminal {
+		t.Fatalf("protocol retry closed the verification boundary: %s", retry.Report.StopReason)
+	}
+	if len(retry.Tools) == 0 {
+		t.Fatalf("protocol retry withdrew the offered tools: %+v", retry.Report.Excluded)
+	}
+	if state := strings.Join(retry.Runtime, "\n"); strings.Contains(strings.ToLower(state), "no tool is available") ||
+		strings.Contains(strings.ToLower(state), "available actions: none") {
+		t.Fatalf("protocol retry runtime state claimed the surface closed while tools remained:\n%s", state)
+	}
+	turns := []agent.Turn{readTurn("wait-1", "README.md", "# wait\n")}
+	if final := request(turns, false); !final.Report.Terminal {
+		t.Fatalf("one real verification turn after the retry did not close the 2-turn window: %+v", final.Report)
+	}
+}
+
 func metadataStagedOutcome(paths ...string) agent.ToolOutcome {
 	changes := make([]agent.StagedChange, 0, len(paths))
 	for _, path := range paths {

@@ -25,6 +25,10 @@ const (
 	OpUndo Op = "undo"
 	// OpRedo restores the workspace to a previously undone edit's after-state.
 	OpRedo Op = "redo"
+	// OpRestore restores the workspace to a verified mutation-failure snapshot.
+	// Unlike undo/redo it is not a timeline move; it overwrites drift the
+	// operator explicitly chose to discard.
+	OpRestore Op = "restore"
 )
 
 // State is the audit state of a recovery operation.
@@ -64,6 +68,8 @@ type Result struct {
 	State State
 	// CheckpointID is the edit the operation moved across, when known.
 	CheckpointID string
+	// SnapshotID is the mutation-failure snapshot restored by OpRestore.
+	SnapshotID string
 	// TaskID is the durable task boundary the operation moved, when the
 	// checkpoint recorded one. Empty for a legacy or unattached edit.
 	TaskID string

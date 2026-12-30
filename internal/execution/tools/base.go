@@ -509,6 +509,16 @@ func isProjectState(root, path string) bool {
 	return false
 }
 
+// projectStateRefusal is the shared policy response for a model attempting to
+// read or search OHGO's own runtime state. The objective and progress are
+// already projected into context; an empty workspace creation task needs a
+// direct path to writing project files, not an invitation to inspect metadata.
+func projectStateRefusal(raw string) agent.Result {
+	return targetError("%s is this run's own task state (objective, plan, progress), not project source; "+
+		"it is already in your context and must not be read or searched. "+
+		"Do not inspect .ohgo: list the workspace if you need existing files, or create/write the requested project files directly.", raw)
+}
+
 // checkCancelled reports a uniform error when the context is done, so every
 // tool aborts the same way instead of returning a partial result.
 func checkCancelled(ctx context.Context) error {

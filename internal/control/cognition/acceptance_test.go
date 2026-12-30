@@ -288,6 +288,17 @@ func TestTargetedLinkAdditionDoesNotRequireExternalKnowledge(t *testing.T) {
 	}
 }
 
+// A creation imperative must keep the mutation surface open: write/edit are
+// withheld from an execution-only shape, so the build could never create the
+// requested artifact.
+func TestCreationImperativeAllowsMutationInBuild(t *testing.T) {
+	intent := workspace.BuildIntentContract("make flappy birds game end to end using html,css,js")
+	shape := BuildShape(intent, ShapeParams{Authority: "build", Facts: RepositoryFacts{}})
+	if !shape.Mutation.Allowed || !shape.Authority.MutationAllowed || shape.Authority.ReadOnly {
+		t.Fatalf("shape = %s, want mutation allowed in BUILD", shape.Summary())
+	}
+}
+
 // A URL with no artifact vocabulary remains external knowledge even when it
 // appears inside a mutation request.
 func TestReferenceOnlyURLStillRequiresExternalKnowledge(t *testing.T) {

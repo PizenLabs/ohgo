@@ -236,6 +236,12 @@ type DrainHooks struct {
 	OnText func(string)
 	// OnThinking receives reasoning deltas in order.
 	OnThinking func(string)
+	// OnToolCallStart receives each tool call's opening identity.
+	OnToolCallStart func(EventToolCallStart)
+	// OnToolCallDelta receives each raw argument fragment. It is a live
+	// observation seam, not a decoder: the assembled call is still decoded
+	// once at end of stream.
+	OnToolCallDelta func(EventToolCallDelta)
 }
 
 // DrainStream consumes a stream to completion and returns the assembled message.
@@ -310,6 +316,14 @@ func DrainStreamHooksIdle(ctx context.Context, stream *Stream, hooks DrainHooks,
 			case EventThinkingDelta:
 				if hooks.OnThinking != nil && e.Delta != "" {
 					hooks.OnThinking(e.Delta)
+				}
+			case EventToolCallStart:
+				if hooks.OnToolCallStart != nil {
+					hooks.OnToolCallStart(e)
+				}
+			case EventToolCallDelta:
+				if hooks.OnToolCallDelta != nil && e.Delta != "" {
+					hooks.OnToolCallDelta(e)
 				}
 			}
 		}

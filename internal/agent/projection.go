@@ -57,6 +57,12 @@ type ProjectionRequest struct {
 	// tools instead of the closed answer boundary the projector would
 	// otherwise render beside a live tool block.
 	PlanEvidenceOpen bool
+	// ProtocolRetry reports that the previous request produced no completed
+	// turn because its streamed tool call was incomplete or malformed. The
+	// loop is repeating the same request with a corrective directive, not
+	// advancing the task; the projector must not charge turn-based windows
+	// or close the action surface as if the model had spent a turn observing.
+	ProtocolRetry bool
 }
 
 // ProjectionResult is the view of the next request a projector returns.
@@ -193,6 +199,14 @@ type ProjectionReport struct {
 	ObjectiveComplete bool `json:"objective_complete,omitempty"`
 	// StopReason explains a terminal verdict in evidence terms.
 	StopReason string `json:"stop_reason,omitempty"`
+	// TerminalOwner names the boundary that closed the run, for example
+	// "verification_window" or "trajectory_liveness". It keeps audit and
+	// benchmark data from collapsing a bounded verification wait into a model
+	// loop (or vice versa).
+	TerminalOwner string `json:"terminal_owner,omitempty"`
+	// FailureClass carries the normalized repeated failure class when the
+	// terminal owner is the trajectory breaker, for example transport_failure.
+	FailureClass string `json:"failure_class,omitempty"`
 	// Conclusion is the terminal semantic outcome when the runtime cannot
 	// continue this run. It is set with a terminal verdict, so a host can
 	// report UNRESOLVED and publish an authoritative explanation even when the

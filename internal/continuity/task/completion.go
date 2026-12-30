@@ -596,7 +596,9 @@ func (c *Controller) CompleteWithEvidence(in CompletionEvidence) (Task, error) {
 		c.evidence = beforeEvidence
 		return c.task.Clone(), err
 	}
-	return c.task.Clone(), nil
+	returned := c.task.Clone()
+	c.notifyTaskBoundary(before.ID)
+	return returned, nil
 }
 
 // diagnosisProofCurrent reports whether a completion of a stated defect or an

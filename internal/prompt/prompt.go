@@ -301,7 +301,19 @@ const ProtocolRecoveryRequest = `Runtime protocol recovery: your previous messag
 // ToolArgumentRecoveryRequest is the one bounded correction the loop appends
 // when a streamed tool call closed with incomplete argument JSON. Nothing from
 // that call executed. The directive is runtime-authored and never persisted.
-const ToolArgumentRecoveryRequest = `Runtime protocol recovery: your previous tool call was not executed because its argument JSON was incomplete or could not be decoded. Re-emit the action with complete, valid arguments. If the payload is large, do not repeat the same oversized call: create a complete file first and make the remaining changes with smaller edits, or reduce the scope of this call. Nothing from the incomplete call changed the workspace.`
+const ToolArgumentRecoveryRequest = `Runtime protocol recovery: your previous tool call was not executed because its argument JSON was incomplete or could not be decoded. Re-emit the action with complete, valid arguments. If the action writes or edits a large file, create a small complete skeleton first and add the rest with separate smaller calls. Nothing from the incomplete call changed the workspace.`
+
+// ToolArgumentOutputLimitRequest is the correction used when the incomplete
+// argument JSON was cut off by the model's output ceiling. Repeating the same
+// large write would truncate again, so the directive requires a small
+// complete skeleton followed by separate edit calls.
+const ToolArgumentOutputLimitRequest = `Runtime protocol recovery: your previous tool call was not executed because its argument JSON was cut off by the model's output limit. Do not resend the same oversized payload. First emit a small complete valid tool call that creates a skeleton (a minimal runnable file or split module); after it succeeds, add the remaining content with separate smaller edit calls. Emit the complete, valid tool call now. Nothing from the incomplete call changed the workspace.`
+
+// ToolArgumentLimitRequest is the correction used when the runtime's
+// post-failure hard cap cancelled an oversized tool call. It names the
+// enforced byte limit so the model can produce one complete call under it and
+// split the rest instead of repeating the same truncation.
+const ToolArgumentLimitRequest = `Runtime recovery: the previous tool call was cancelled before completion because its argument JSON exceeded the {{limit}}-byte hard cap enforced after an earlier incomplete call. Do not resend the full file. The cap counts raw argument JSON bytes, including JSON escaping and UTF-8, so leave headroom. Emit one complete valid tool call under the cap now: use write for a small runnable skeleton first, then use edit to append one small section per call, keeping every call's argument JSON under {{limit}} bytes. Nothing from the cancelled call changed the workspace.`
 
 // OutputRecoveryRequest is the one bounded correction the loop appends when a
 // mid-run turn produced neither a tool call nor visible answer text — either it

@@ -30,6 +30,62 @@ immutable.
 
 ### Fixed
 
+- Incomplete streamed tool-call argument JSON now gets a dedicated output-limit recovery directive that forbids repeating the oversized payload and requires a small complete skeleton plus separate edits, with a bounded second attempt for truncation only. The first incomplete call also arms a harness-enforced raw argument-JSON byte cap (default 8 KiB) for the same session/task: the stream drain cancels a subsequent oversized call at the cap instead of letting it consume another full output ceiling, and the cap survives user continuations. The cap counts each call's raw JSON bytes (escapes and UTF-8 included) and is cleared on a new task/session, model switch, `/new`, and verified `/undo`, `/redo`, or snapshot restore. Conclusion progress now labels its `Edits` line as this turn's work so a resumed task does not look like it lost prior edits. The recovery request is marked as a protocol retry so the control plane does not charge verification windows or withdraw the offered tools while the model corrects the call. Diagnostics now include the raw argument byte count and provider `finish_reason` (or `unset`). A spent recovery now concludes as `UNRESOLVED · tool_call_incomplete` (`PARTIAL_WITH_GAPS`) instead of being mislabeled `tool_surface_closed`, so the task remains resumable without an artificial `/task resume` deadlock.
+- Background jobs are now owned by the durable task that started them: task completion, pause, review, failure, cancellation, or detach stops that task's process groups without touching another task's jobs, while session shutdown remains the final cleanup path. `wait {jobId, stop:true}` stops a single owned job and never counts as verification. `pkill`, `killall`, and `kill` of an unowned pid are refused with guidance to use the owned job handle, so process cleanup cannot leak ports or kill another task's server.
+- Projection reports and benchmark records now carry the terminal owner (`verification_window`, `trajectory_liveness`, `progress_stalled`, or `task_boundary`) and the normalized failure class when the trajectory breaker stops a run, keeping bounded verification waits distinct from model loops.
+- Transient `browser_live` navigation failures to a loopback server that is not ready yet are now state-dependent `tool_transport_failed` events instead of permanent `tool_invalid_target` rejections. The failure ledger refuses an immediate identical retry, re-arms it after a readiness or state-changing observation, and bounds the re-arms so a dead endpoint cannot become a polling loop. Passing checks of other obligations no longer reset that budget, unrelated passing checks no longer reset progress, interaction verification stays in the bounded verification stage, and a foreground bash command that starts a server with `&` is terminated when the command returns. Guard-suppressed repeats after the budget is spent now count as `model_loop` evidence with the underlying transport class, never `invalid_target`.
+- First-turn reads of OHGO runtime metadata (`.ohgo/*`, `.agent-tx/*`) are refused across the read/list/glob/grep surfaces with direct workspace-creation guidance, and contract-correction turns no longer consume the opening progress window or pollute `model_loop` streaks. `verify` argument validation returns one concise plan-repair hint before generic schema dispatch.
+- Completion now runs a parser-backed final source check on changed Go,
+  JavaScript/TypeScript, and JSON files: Go uses `go/parser`, JSON uses
+  `encoding/json`, and JS/TS use the compiled tree-sitter adapters. A parser
+  rejection becomes a concrete review reason with path, parser, and first
+  located issue instead of a silent completion. Unsupported languages, missing
+  files, and oversized generated files are skipped. Per-edit refusal remains
+  the conservative lexical/JSON guard so intermediate edits are not blocked;
+  the parser check does not replace test or behavioral verification.
+- Non-cgo builds can opt into the final source syntax fallback with
+  `finalSyntax.externalJSFallback`: `node --check` for JavaScript and
+  `tsc --noEmit` for TypeScript using the nearest `tsconfig.json`, with
+  diagnostics filtered to changed files. Missing binaries, timeouts, and
+  unchanged-file diagnostics are skipped; the fallback remains off by default
+  and per-edit refusal is unchanged. Toggle it in `/settings → VERIFICATION →
+  JS/TS fallback`; the live checker picks up the change on the next completion.
+- Bash `node --check` invocations now count as check attempts in the TUI
+  footer's `Checks:` telemetry instead of reporting `Checks: 0`.
+- A task parked at a closed control boundary (for example repeated
+  `invalid_mutation` anchor failures that ended in `change_not_applied` or a
+  closed answer surface) no longer re-enters on a bare `continue`. The refusal
+  names `/task resume <id>`, which clears stale boundary evidence, re-validates
+  the recorded target source hashes against the workspace, and re-arms the
+  allowed tool surface. Verification-gap reviews remain continuable.
+- Two consecutive failed mutations on the same target now capture a verified
+  automatic workspace snapshot outside the undo timeline. `/restore` lists
+  those snapshots; restoring requires explicit confirmation, verifies the
+  stored tree and blobs, keeps a pre-restore backup of the overwritten state,
+  and reports completion only after a post-restore hash scan.
+- Edit/write/delete mutations now verify the source hash before applying and
+  write atomically with a post-write hash check. The edit syntax guard refuses
+  unbalanced replacements without misreading JavaScript/TypeScript regex
+  literals, escaped template-literal backticks, or Go raw strings as
+  delimiters; JSON replacements are validated with `encoding/json`.
+- Review/pause output translates raw closure vocabulary such as
+  `projection.answer_boundary` into a concise state and concrete next action,
+  and labels outcomes `RESOLVED`, `PARTIAL_WITH_GAPS`, or `UNRESOLVED` instead
+  of surfacing an internal runtime error as a transcript crash.
+- `browser_live act` no longer hangs forever on an unresponsive page. The
+  mid-operation facts read cleared the CDP socket deadline, so input dispatch
+  and the frame-settle wait ran unbounded and held the provider mutex; one
+  stuck act blocked every later `browser_live` call in the session. The
+  operation deadline now covers the whole act, the deadline is cleared only
+  at operation boundaries, and cancelling the turn interrupts the in-flight
+  CDP read immediately.
+- A creation imperative such as "make flappy birds game end to end using
+  html,css,js" is now classified as a repository mutation. "make"/"build a …"
+  was absent from the mutation vocabulary, so the request fell to the READ
+  fallback, the shape reported `mutation=forbidden`, and write/edit were
+  withheld with the model stuck in the explore stage. Bare "make", "build the
+  project" (compile), and "make sure the page loads" (verification) keep their
+  non-mutation contracts.
 - `check` now sums Cargo's one-per-target `test result:` lines instead of
   reading only the first, treats Rust source files as potential tests, and
   falls back to static+build when `cargo test` executes zero tests. A mixed

@@ -210,8 +210,7 @@ func (t *GrepTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 				return agent.ErrorResult("resolve path: %v", err)
 			}
 			if isProjectState(t.workspaceRoot(), resolved) {
-				return agent.ErrorResult("%s is this run's own task state (objective, plan, progress), not project source; "+
-					"it is already part of your context. Search the project files the change needs instead.", path)
+				return projectStateRefusal(path)
 			}
 			info, err := os.Stat(resolved)
 			if err != nil {

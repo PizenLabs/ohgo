@@ -92,9 +92,10 @@ func (c LiveBrowserConfig) normalized() LiveBrowserConfig {
 // failure taxonomy. The provider never invents verdicts; it reports the
 // scope (request, target, transport, start) and the tool shapes the result.
 type liveFault struct {
-	class     string
-	retryable bool
-	message   string
+	class          string
+	retryable      bool
+	stateDependent bool
+	message        string
 }
 
 func (f *liveFault) Error() string { return f.message }
@@ -105,6 +106,20 @@ func liveArgumentFault(format string, args ...any) *liveFault {
 
 func liveTargetFault(format string, args ...any) *liveFault {
 	return &liveFault{class: agent.ToolFailureInvalidTarget, message: fmt.Sprintf(format, args...)}
+}
+
+// liveNavigationFault reports that the browser could not reach an admitted
+// URL. The target is valid; the environment is not ready, so the failure is a
+// state-dependent transport fault rather than a permanent target rejection.
+func liveNavigationFault(rawURL, detail string) *liveFault {
+	return &liveFault{
+		class:          agent.ToolFailureTransport,
+		retryable:      true,
+		stateDependent: true,
+		message: fmt.Sprintf(
+			"navigation to %q failed in the browser: %s (the target may not be serving; a server started with '&' in a foreground bash call is terminated when that call returns — start it as a background job or use verify's service block for a one-shot check, then retry after it is listening)",
+			rawURL, detail),
+	}
 }
 
 // liveElementFacts are the L1 facts for one selector. Text and attribute
@@ -131,14 +146,15 @@ type livePageFacts struct {
 
 // liveSession is the persistent provider state: one process, one page.
 type liveSession struct {
-	cancel   context.CancelFunc
-	browser  *headlessBrowser
-	client   *cdpClient
-	dir      string
-	allowed  map[string]bool
-	ops      int
-	opCancel context.CancelFunc
-	lastUsed time.Time
+	cancel      context.CancelFunc
+	browser     *headlessBrowser
+	client      *cdpClient
+	dir         string
+	allowed     map[string]bool
+	ops         int
+	opCancel    context.CancelFunc
+	opInterrupt func() bool
+	lastUsed    time.Time
 	// url and headed describe the human-facing session: where the window is,
 	// and whether a window exists at all.
 	url    string
@@ -199,6 +215,7 @@ func (p *liveProvider) open(ctx context.Context, rawURL string) (livePageFacts, 
 	}
 	p.pinHost(s, target)
 	opCtx := p.opContext(ctx, s)
+	defer p.clearDeadlines(s)
 	var nav struct {
 		ErrorText string `json:"errorText,omitempty"`
 	}
@@ -206,7 +223,7 @@ func (p *liveProvider) open(ctx context.Context, rawURL string) (livePageFacts, 
 		return livePageFacts{}, p.transportFault(s, "navigate", err)
 	}
 	if nav.ErrorText != "" {
-		return livePageFacts{}, liveTargetFault("navigation to %q failed in the browser: %s", target, nav.ErrorText)
+		return livePageFacts{}, liveNavigationFault(target.String(), nav.ErrorText)
 	}
 	if err := s.client.waitEvent("Page.loadEventFired"); err != nil {
 		return livePageFacts{}, p.transportFault(s, "wait for page load", err)
@@ -234,7 +251,9 @@ func (p *liveProvider) observe(ctx context.Context, selectors []string) (livePag
 		return livePageFacts{}, fault
 	}
 	s.lastUsed = time.Now()
-	return p.factsLocked(p.opContext(ctx, s), s, selectors)
+	opCtx := p.opContext(ctx, s)
+	defer p.clearDeadlines(s)
+	return p.factsLocked(opCtx, s, selectors)
 }
 
 // act dispatches one interaction and returns the selector's facts before
@@ -250,6 +269,12 @@ func (p *liveProvider) act(ctx context.Context, action, selector, text string) (
 		return before, after, f
 	}
 	opCtx := p.opContext(ctx, s)
+	// The deadline covers the whole interaction: before, dispatch, the
+	// frame settle, and after. Clearing it inside a mid-operation facts
+	// read left dispatch and the rAF wait unbounded, so an unresponsive
+	// page held the provider mutex forever and every later browser_live
+	// call blocked behind it.
+	defer p.clearDeadlines(s)
 	facts, f := p.factsLocked(opCtx, s, []string{selector})
 	if f != nil {
 		return before, after, f
@@ -353,8 +378,13 @@ func (p *liveProvider) closeLocked() {
 		close(s.watchStop)
 		s.watchStop = nil
 	}
+	if s.opInterrupt != nil {
+		s.opInterrupt()
+		s.opInterrupt = nil
+	}
 	if s.opCancel != nil {
 		s.opCancel()
+		s.opCancel = nil
 	}
 	s.client.Close()
 	s.browser.kill()
@@ -753,11 +783,17 @@ func (p *liveProvider) admitOperation(s *liveSession) *liveFault {
 
 // opContext bounds one operation's CDP reads. The shared client has no
 // per-call deadline of its own, so the provider sets the socket deadline
-// for the operation and clears it after.
+// for the operation and clears it after. Cancelling the caller's context
+// shortens the deadline immediately so an interrupted turn releases the
+// provider mutex instead of waiting out the full timeout.
 func (p *liveProvider) opContext(ctx context.Context, s *liveSession) context.Context {
 	deadline := time.Now().Add(p.cfg.OperationTimeout)
 	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 		deadline = d
+	}
+	if s.opInterrupt != nil {
+		s.opInterrupt()
+		s.opInterrupt = nil
 	}
 	_ = s.client.conn.SetReadDeadline(deadline)
 	_ = s.client.conn.SetWriteDeadline(deadline)
@@ -766,16 +802,23 @@ func (p *liveProvider) opContext(ctx context.Context, s *liveSession) context.Co
 	}
 	opCtx, cancel := context.WithDeadline(ctx, deadline)
 	s.opCancel = cancel
+	s.opInterrupt = context.AfterFunc(ctx, func() {
+		_ = s.client.conn.SetDeadline(time.Now())
+	})
 	return opCtx
 }
 
 func (p *liveProvider) clearDeadlines(s *liveSession) {
-	_ = s.client.conn.SetReadDeadline(time.Time{})
-	_ = s.client.conn.SetWriteDeadline(time.Time{})
+	if s.opInterrupt != nil {
+		s.opInterrupt()
+		s.opInterrupt = nil
+	}
 	if s.opCancel != nil {
 		s.opCancel()
 		s.opCancel = nil
 	}
+	_ = s.client.conn.SetReadDeadline(time.Time{})
+	_ = s.client.conn.SetWriteDeadline(time.Time{})
 }
 
 // transportFault classifies a CDP failure and drops the dead session so
@@ -791,11 +834,10 @@ func (p *liveProvider) transportFault(s *liveSession, what string, err error) *l
 	}
 }
 
-// factsLocked evaluates the bounded facts expression. Deadlines are cleared
-// here because every public operation ends through this or a fault return
-// that closes the client.
+// factsLocked evaluates the bounded facts expression. It must not clear the
+// socket deadline: act calls it mid-operation, before dispatch and the frame
+// settle, and those calls need the same bound.
 func (p *liveProvider) factsLocked(ctx context.Context, s *liveSession, selectors []string) (livePageFacts, *liveFault) {
-	defer p.clearDeadlines(s)
 	var facts livePageFacts
 	if err := p.evaluateLocked(ctx, s, liveFactsExpression(selectors, p.cfg.MaxChars), &facts); err != nil {
 		return livePageFacts{}, p.transportFault(s, "observe page", err)

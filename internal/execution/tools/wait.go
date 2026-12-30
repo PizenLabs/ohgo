@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/security"
 )
 
 // WaitTool collects the output of background shell jobs.
@@ -42,19 +43,24 @@ func NewWaitTool(jobs *BackgroundJobs) *WaitTool {
 	tool.Base = NewBase("wait",
 		"Wait for a background shell job to produce output or finish, and return "+
 			"what arrived since the last wait. Pass a job id from bash, or nothing "+
-			"to wait on the oldest job with unread output.",
+			"to wait on the oldest job with unread output. Set stop to terminate one "+
+			"running job's process group; never use pkill or killall.",
 		map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"jobId": map[string]any{
 					"type":        "string",
-					"description": "Background job id, e.g. job-1. Omit to wait on the oldest job with unread output.",
+					"description": "Background job id, e.g. job-1. Required when stop is true; omit to wait on the oldest job with unread output.",
 				},
 				"timeout": map[string]any{
 					"type":        "integer",
 					"description": "How long to wait in milliseconds before reporting what has arrived so far.",
 					"minimum":     1.0,
 					"maximum":     float64(WaitMaxTimeout.Milliseconds()),
+				},
+				"stop": map[string]any{
+					"type":        "boolean",
+					"description": "Stop the named background job's process group instead of waiting. Requires jobId.",
 				},
 			},
 		},
@@ -64,6 +70,29 @@ func NewWaitTool(jobs *BackgroundJobs) *WaitTool {
 	)
 	tool.SetActionClasses(agent.ActionExecute, agent.ActionBackground)
 	return tool
+}
+
+// Capability implements agent.CapabilityReporter.
+//
+// A wait reads process output and is read-tier; a stop signals a process group
+// and is execute-tier. The distinction keeps read-only authority from killing
+// a process while still allowing wait to observe output.
+func (t *WaitTool) Capability(args map[string]any) agent.Tier {
+	stop, err := boolArg(args, "stop", false)
+	if err == nil && stop {
+		return agent.TierExec
+	}
+	return agent.TierRead
+}
+
+// SecurityCapabilityFor refines the process-control operation for the security
+// boundary: a plain wait is read, while stop terminates a process group.
+func (t *WaitTool) SecurityCapabilityFor(args map[string]any) security.Capability {
+	stop, err := boolArg(args, "stop", false)
+	if err == nil && stop {
+		return security.CapabilityExec
+	}
+	return security.CapabilityRead
 }
 
 // Execute implements agent.Tool.
@@ -77,6 +106,13 @@ func (t *WaitTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		return agent.ErrorResult("%v", err)
 	}
 	jobID = strings.TrimSpace(jobID)
+	stop, err := boolArg(args, "stop", false)
+	if err != nil {
+		return agent.ErrorResult("%v", err)
+	}
+	if stop {
+		return t.stopJob(jobID, ctx.TaskID)
+	}
 
 	timeout := WaitDefaultTimeout
 	if rawMs, err := intArg(args, "timeout", 0); err != nil {
@@ -114,6 +150,57 @@ func (t *WaitTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			return agent.ErrorResult("wait cancelled")
 		case <-ticker.C:
 		}
+	}
+}
+
+// stopJob stops one owned background job and waits briefly for its reaper so
+// the caller sees the terminal state in the same result. It only ever signals
+// the process group recorded in this tool's table for the caller's task.
+func (t *WaitTool) stopJob(jobID, taskID string) agent.Result {
+	if jobID == "" {
+		return agent.ErrorResult("stop requires jobId; pass the id from bash")
+	}
+	exists, owned, stopped := t.jobs.StopJob(jobID, taskID)
+	if !exists {
+		return agent.ErrorResult("unknown background job %q", jobID)
+	}
+	if !owned {
+		return agent.Result{
+			Text: fmt.Sprintf(
+				"job %s belongs to a different task; only the task that started it may stop it", jobID),
+			IsError: true,
+		}
+	}
+	if !stopped {
+		// It may have finished between the capability check and this call.
+		if snap := t.jobs.consume(jobID); snap.ok && snap.done {
+			return renderFinished(jobID, snap)
+		}
+		return agent.Result{
+			Text: fmt.Sprintf("job %s is not running; nothing was stopped", jobID),
+			Details: map[string]any{
+				"job":     jobID,
+				"stopped": false,
+			},
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if snap := t.jobs.consume(jobID); snap.ok && snap.done {
+			return renderFinished(jobID, snap)
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(exitSettleStep)
+	}
+	return agent.Result{
+		Text: fmt.Sprintf("job %s stop requested; the process group was signalled", jobID),
+		Details: map[string]any{
+			"job":     jobID,
+			"stopped": true,
+			"done":    false,
+		},
 	}
 }
 
@@ -213,6 +300,7 @@ func (t *WaitTool) renderWait(id string, snap jobSnapshot) (agent.Result, bool) 
 				snap.done = true
 				snap.exitCode = done.exitCode
 				snap.timedOut = done.timedOut
+				snap.stopped = done.stopped
 				snap.elapsed = done.elapsed
 				// The settle consumes; output written between the original
 				// consume and the exit belongs to this result, or the caller
@@ -242,15 +330,19 @@ func renderFinished(id string, snap jobSnapshot) agent.Result {
 		if sb.Len() > 0 {
 			sb.WriteString("\n\n")
 		}
-		if snap.timedOut {
+		switch {
+		case snap.timedOut:
 			fmt.Fprintf(&sb, "[job %s killed after its timeout, partial output above]", id)
-		} else {
+		case snap.stopped:
+			fmt.Fprintf(&sb, "[job %s stopped by request, %s]", id, snap.elapsed.Round(time.Millisecond))
+		default:
 			fmt.Fprintf(&sb, "[job %s finished, exit code %d, %s]", id, snap.exitCode, snap.elapsed.Round(time.Millisecond))
 		}
 		// A finished job is execution evidence even when it failed; only a
 		// successful terminal state is completion evidence. A timed-out or
-		// non-zero exit must be an error, never a successful observation.
-		failed := snap.timedOut || snap.exitCode != 0
+		// non-zero exit must be an error, never a successful observation. An
+		// explicit stop is an intentional end, not a command failure.
+		failed := snap.timedOut || (!snap.stopped && snap.exitCode != 0)
 		result := agent.Result{
 			Text:     sb.String(),
 			IsError:  failed,
@@ -269,6 +361,7 @@ func renderFinished(id string, snap jobSnapshot) agent.Result {
 				"done":     true,
 				"exitCode": snap.exitCode,
 				"timedOut": snap.timedOut,
+				"stopped":  snap.stopped,
 				"command":  snap.command,
 			},
 		}
@@ -277,7 +370,7 @@ func renderFinished(id string, snap jobSnapshot) agent.Result {
 				details["transaction_id"] = snap.transactionID
 			}
 		}
-		if !failed {
+		if !failed && !snap.stopped {
 			// Verification is the same Phase 4 evidence a foreground check
 			// produces: only a recognised, successful command counts, never a
 			// name or a bare zero exit.
@@ -289,7 +382,7 @@ func renderFinished(id string, snap jobSnapshot) agent.Result {
 				result.Verification = verification
 			}
 		}
-		if strings.TrimSpace(snap.text) == "" && !failed {
+		if strings.TrimSpace(snap.text) == "" && !failed && !snap.stopped {
 			result.Useless = true
 		}
 		return result

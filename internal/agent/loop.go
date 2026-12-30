@@ -26,6 +26,12 @@ var ErrNoTools = errors.New("agent: no tools registered")
 // the turns completed so far are returned intact and the task can resume.
 var ErrTurnLimit = errors.New("agent: turn limit reached")
 
+// DefaultToolArgumentRecoveryLimit bounds the raw argument JSON of a tool call
+// once an incomplete call has been observed in the same task. A retry that
+// keeps emitting an oversized write is cancelled at this bound instead of
+// burning another full output ceiling.
+const DefaultToolArgumentRecoveryLimit = 8 * 1024
+
 // ErrTaskBlocked means the runtime closed the task before the model stopped on
 // its own: a required capability failed non-retryably, or the model kept
 // proposing actions against an answer-only surface after the bounded recovery
@@ -312,6 +318,22 @@ type Config struct {
 	// split action; repeating the same oversized payload would truncate again.
 	// Empty keeps the classification but does not spend a recovery request.
 	ToolArgumentRecoveryRequest string
+	// ToolArgumentOutputLimitRequest is the directive carried when incomplete
+	// argument JSON was cut off by the model's output ceiling. It must forbid
+	// repeating the oversized payload and ask for a small complete skeleton or
+	// split edits. Empty falls back to ToolArgumentRecoveryRequest.
+	ToolArgumentOutputLimitRequest string
+	// ToolArgumentLimitRequest is the directive carried when the runtime's
+	// post-failure hard argument cap aborts an oversized tool call. It may
+	// contain {{limit}}; the loop substitutes the byte cap. Empty falls back
+	// to ToolArgumentOutputLimitRequest, then ToolArgumentRecoveryRequest.
+	ToolArgumentLimitRequest string
+	// ToolArgumentRecoveryLimit is the raw argument-JSON byte cap enforced
+	// after an incomplete tool call in the same task/conversation. It is a
+	// harness bound, not model advice: a streamed call that crosses it is
+	// cancelled before it can waste the rest of the model's output ceiling.
+	// Zero uses DefaultToolArgumentRecoveryLimit.
+	ToolArgumentRecoveryLimit int
 	// OutputRecoveryRequest is the directive carried once when a mid-run turn
 	// contains only reasoning and produces neither a tool call nor visible
 	// answer text. That turn cannot change the runtime state or answer the
@@ -447,6 +469,11 @@ type Config struct {
 	ToolChoice ai.ToolChoice
 	// SessionID is forwarded to providers that support session caching.
 	SessionID string
+	// TaskIDSource reports the durable task the current call belongs to, or
+	// "" when the run is unattached. It is read for each tool context so a
+	// host that creates and resumes tasks on one loop can scope detached work
+	// to the live task without rebuilding the loop.
+	TaskIDSource func() string
 	// Usage receives one cache sample per request. Nil disables the sample; the
 	// request shape is still computed, because it is what enforces the
 	// append-only conversation.
@@ -754,6 +781,14 @@ type Loop struct {
 	// runSeq issues a local run identity for mutation provenance when the host
 	// has none. It is process-local and never a durable task identity.
 	runSeq int
+	// taskIDMu guards TaskIDSource, which a host may replace between runs
+	// while tool calls read it concurrently in a batch.
+	taskIDMu sync.RWMutex
+	// argumentGuardMu guards the post-failure tool-argument cap. It persists
+	// across Run calls within one task/conversation so a user `continue`
+	// cannot reset the guard and walk into the same oversized write again.
+	argumentGuardMu sync.Mutex
+	argumentGuard   toolArgumentGuard
 	// compactionAttempts bounds context rewrites in one run. It is reset at
 	// Run start so a pathological loop cannot compact forever.
 	compactionAttempts int
@@ -1061,6 +1096,9 @@ func New(cfg Config) (*Loop, error) {
 	}
 	if cfg.StreamIdleTimeout <= 0 {
 		cfg.StreamIdleTimeout = ai.DefaultStreamIdleTimeout
+	}
+	if cfg.ToolArgumentRecoveryLimit <= 0 {
+		cfg.ToolArgumentRecoveryLimit = DefaultToolArgumentRecoveryLimit
 	}
 	explicitBudget := cfg.Budget != nil
 	if cfg.Budget == nil {
@@ -1607,6 +1645,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	l.mutationMu.Lock()
 	l.runSeq++
 	runID := fmt.Sprintf("run-%d", l.runSeq)
+	runTaskID := l.currentTaskID()
 	l.lastMutation = MutationProvenance{}
 	l.lastVerifiedTree = ""
 	l.mutationMu.Unlock()
@@ -1829,12 +1868,14 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 	// executionRecoveryAttempted and normalizationRecoveryAttempted are the
 	// bounded protocol recoveries. Each is spent at most once per run and the
 	// run/turn budget still bounds the whole loop, so neither can become an
-	// infinite retry. argumentRecoveryAttempted is the same bound for a
-	// streamed tool call whose argument JSON never completed: the call was not
-	// executed, so one reduced re-emission is the only safe recovery.
+	// infinite retry. argumentRecoveryAttempts bounds a streamed tool call
+	// whose argument JSON never completed: the call was not executed, so
+	// re-emission is safe, but an output-limit truncation gets one extra
+	// chance to switch to a smaller split payload before the run stops.
 	executionRecoveryAttempted := false
 	normalizationRecoveryAttempted := false
-	argumentRecoveryAttempted := false
+	argumentRecoveryAttempts := 0
+	protocolRetryPending := false
 	// executionIntentPending means the previous turn announced an action and
 	// the runtime asked for the actual call. If the next turn still has no
 	// call, the failure is classified as a protocol failure, never executed.
@@ -2423,6 +2464,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				CorrectionBudget: l.remainingCorrectionCalls(),
 				PlanGateArmed:    planGateArmed,
 				PlanEvidenceOpen: planEvidenceOpen,
+				ProtocolRetry:    protocolRetryPending,
 			})
 			emptyProjection := false
 			if projected.Messages != nil {
@@ -2837,6 +2879,9 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// second rejected answer is returned to the host for completion
 		// evaluation rather than spending another turn.
 		correctionPending = false
+		// ProtocolRetry applies only to this request; a later completed turn
+		// advances the ordinary control-plane windows again.
+		protocolRetryPending = false
 
 		activeByName := make(map[string]Tool, len(activeTools))
 		for _, tool := range activeTools {
@@ -2996,7 +3041,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// a failed transport.
 		l.recordReasoningApplied(requestModel, reasoningEnabled, reasoningEffort)
 
-		assistant, err := l.drain(requestCtx, stream, requestCancel)
+		assistant, err := l.drain(requestCtx, stream, requestCancel, l.activeToolArgumentGuard(runTaskID))
 		requestCancel()
 		if err != nil {
 			if errors.Is(err, ErrRepetitiveOutput) {
@@ -3013,18 +3058,32 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			// run stops as a recoverable protocol failure so the task remains
 			// resumable and earlier mutations stay authoritative.
 			if argumentErr := asToolArgumentError(err); argumentErr != nil {
-				if !argumentRecoveryAttempted && len(activeTools) > 0 &&
-					strings.TrimSpace(l.cfg.ToolArgumentRecoveryRequest) != "" &&
-					len(turns) < l.cfg.MaxTurns {
-					argumentRecoveryAttempted = true
-					// A payload cut off by the output ceiling will truncate
-					// again at the same budget. Raise the ceiling once so the
-					// re-emission has room; a malformed (not truncated)
-					// payload keeps the configured budget.
+				// The first incomplete call arms a persistent hard cap for
+				// this task, so a model that ignores the split directive and
+				// emits the same oversized payload again is aborted at the cap
+				// instead of truncating a second full completion. The guard
+				// survives Run calls within the task, so a user continuation
+				// cannot reset it and walk back into the same loop.
+				previousLimit := l.activeToolArgumentGuard(runTaskID)
+				l.armToolArgumentGuard(argumentErr, runTaskID)
+				limit := l.activeToolArgumentGuard(runTaskID)
+				directive := l.toolArgumentRecoveryDirective(argumentErr, limit)
+				maxAttempts := 1
+				if argumentErr.OutputLimit || argumentErr.LimitExceeded || previousLimit > 0 {
+					// A provider output-limit stop or a runtime cap hit needs
+					// a split action, not the same oversized write. Give it a
+					// bounded second attempt; malformed small JSON keeps the
+					// single correction.
+					maxAttempts = 2
+				}
+				if argumentRecoveryAttempts < maxAttempts && len(activeTools) > 0 &&
+					directive != "" && len(turns) < l.cfg.MaxTurns {
+					argumentRecoveryAttempts++
 					if argumentErr.OutputLimit {
 						completionBudget = l.escalateCompletionBudget(completionBudget)
 					}
-					nudges = append(nudges, l.cfg.ToolArgumentRecoveryRequest)
+					nudges = append(nudges, directive)
+					protocolRetryPending = true
 					continue
 				}
 				return turns, fmt.Errorf("%w: %w", ErrToolCallIncomplete, argumentErr)
@@ -4273,6 +4332,10 @@ func (l *Loop) RuntimeContext() []string {
 func (l *Loop) SetModel(model ai.Model) {
 	l.cfg.Model = model
 	l.cfg.ModelFn = nil
+	// A model switch can change both context and output capacity. Do not
+	// carry the previous model's post-failure argument cap into the new
+	// model; the first incomplete call on the new model re-arms it.
+	l.ResetToolArgumentGuard()
 }
 
 // SetReasoning changes the extended-thinking setting for subsequent requests.
@@ -4283,6 +4346,135 @@ func (l *Loop) SetModel(model ai.Model) {
 func (l *Loop) SetReasoning(enabled bool, effort string) {
 	l.cfg.Reasoning = enabled
 	l.cfg.ReasoningEffort = effort
+}
+
+// SetTaskIDSource installs the durable task identity source used to scope
+// detached tool work. The source is read per tool call; it must be cheap and
+// must not mutate task state.
+func (l *Loop) SetTaskIDSource(source func() string) {
+	if l == nil {
+		return
+	}
+	l.taskIDMu.Lock()
+	l.cfg.TaskIDSource = source
+	l.taskIDMu.Unlock()
+}
+
+// currentTaskID resolves the current tool-call task identity.
+func (l *Loop) currentTaskID() string {
+	if l == nil {
+		return ""
+	}
+	l.taskIDMu.RLock()
+	source := l.cfg.TaskIDSource
+	l.taskIDMu.RUnlock()
+	if source == nil {
+		return ""
+	}
+	return strings.TrimSpace(source())
+}
+
+// toolArgumentGuard is the per-task hard cap installed after an incomplete
+// streamed tool call. Identity fields let a new session or task discard a
+// previous task's guard, while a continuation of the same task keeps it.
+type toolArgumentGuard struct {
+	active    bool
+	sessionID string
+	taskID    string
+	limit     int
+	tool      string
+}
+
+// armToolArgumentGuard records that argument JSON failed in this conversation
+// and enforces the configured byte cap on subsequent tool calls.
+func (l *Loop) armToolArgumentGuard(argumentErr *ai.ToolCallArgumentError, taskID string) {
+	if l == nil || argumentErr == nil {
+		return
+	}
+	l.argumentGuardMu.Lock()
+	defer l.argumentGuardMu.Unlock()
+	limit := l.cfg.ToolArgumentRecoveryLimit
+	if limit <= 0 {
+		limit = DefaultToolArgumentRecoveryLimit
+	}
+	if argumentErr.Limit > 0 && argumentErr.Limit < limit {
+		limit = argumentErr.Limit
+	}
+	l.argumentGuard = toolArgumentGuard{
+		active:    true,
+		sessionID: l.cfg.SessionID,
+		taskID:    strings.TrimSpace(taskID),
+		limit:     limit,
+		tool:      argumentErr.Tool,
+	}
+}
+
+// ResetToolArgumentGuard clears the post-failure tool-argument cap.
+//
+// It is called on model/session boundaries and host workspace recovery
+// (undo/redo/restore), where the capacity or workspace state that produced
+// the incomplete call no longer applies. A new task is detected by the
+// guard's task identity without an explicit call.
+func (l *Loop) ResetToolArgumentGuard() {
+	if l == nil {
+		return
+	}
+	l.argumentGuardMu.Lock()
+	l.argumentGuard = toolArgumentGuard{}
+	l.argumentGuardMu.Unlock()
+}
+
+// activeToolArgumentGuard returns the byte cap for the current task, or 0
+// when no incomplete call has armed one. A different session or task is a new
+// unit of work, not an extension of the failed one.
+func (l *Loop) activeToolArgumentGuard(taskID string) int {
+	if l == nil {
+		return 0
+	}
+	l.argumentGuardMu.Lock()
+	defer l.argumentGuardMu.Unlock()
+	guard := l.argumentGuard
+	if !guard.active {
+		return 0
+	}
+	if guard.sessionID != l.cfg.SessionID || guard.taskID != taskID {
+		l.argumentGuard = toolArgumentGuard{}
+		return 0
+	}
+	return guard.limit
+}
+
+// toolArgumentRecoveryDirective picks the truthful correction for the failure:
+// a runtime-enforced cap says so explicitly, a provider output-limit stop says
+// the response hit the limit, and a generic malformed call asks for valid
+// arguments without pretending the provider reported a ceiling.
+func (l *Loop) toolArgumentRecoveryDirective(argumentErr *ai.ToolCallArgumentError, limit int) string {
+	generic := strings.TrimSpace(l.cfg.ToolArgumentRecoveryRequest)
+	if argumentErr == nil {
+		return generic
+	}
+	if argumentErr.LimitExceeded {
+		directive := strings.TrimSpace(l.cfg.ToolArgumentLimitRequest)
+		if directive == "" {
+			directive = strings.TrimSpace(l.cfg.ToolArgumentOutputLimitRequest)
+		}
+		if directive == "" {
+			directive = generic
+		}
+		if limit <= 0 {
+			limit = argumentErr.Limit
+		}
+		if limit > 0 {
+			directive = strings.ReplaceAll(directive, "{{limit}}", fmt.Sprintf("%d", limit))
+		}
+		return directive
+	}
+	if argumentErr.OutputLimit {
+		if split := strings.TrimSpace(l.cfg.ToolArgumentOutputLimitRequest); split != "" {
+			return split
+		}
+	}
+	return generic
 }
 
 // SetSessionID changes the conversation identity forwarded to providers.
@@ -4304,6 +4496,7 @@ func (l *Loop) SetSessionID(id string) {
 // resetSessionState clears the conversation-scoped state when the session
 // identity changes. It is idempotent and safe to call before the next Run.
 func (l *Loop) resetSessionState() {
+	l.ResetToolArgumentGuard()
 	l.sessionMu.Lock()
 	l.frozen = nil
 	l.prefix = prefixState{}
@@ -4382,10 +4575,36 @@ func (l *Loop) convert(messages []Message, origins []ai.Provenance) ([]ai.Messag
 // runtime directive that the final answer would withhold, and the live text
 // stays a prefix of the completed text even when a trigger is split across
 // deltas.
-func (l *Loop) drain(ctx context.Context, stream *ai.Stream, cancel context.CancelFunc) (ai.AssistantMessage, error) {
+func (l *Loop) drain(ctx context.Context, stream *ai.Stream, cancel context.CancelFunc, argumentLimit int) (ai.AssistantMessage, error) {
 	var textSanitizer, thinkingSanitizer *answerStreamSanitizer
 	var textMarker, thinkingMarker secretMarkerFilter
 	hooks := ai.DrainHooks{}
+	argumentBytes := 0
+	argumentTool := ""
+	argumentLimitExceeded := false
+	callBytes := map[string]int{}
+	callTools := map[string]string{}
+	if argumentLimit > 0 {
+		hooks.OnToolCallStart = func(event ai.EventToolCallStart) {
+			if event.ID != "" && event.Name != "" {
+				callTools[event.ID] = event.Name
+			}
+		}
+		hooks.OnToolCallDelta = func(event ai.EventToolCallDelta) {
+			if argumentLimitExceeded {
+				return
+			}
+			callBytes[event.ID] += len(event.Delta)
+			if callBytes[event.ID] > argumentLimit {
+				argumentLimitExceeded = true
+				argumentBytes = callBytes[event.ID]
+				argumentTool = callTools[event.ID]
+				if cancel != nil {
+					cancel()
+				}
+			}
+		}
+	}
 	// The repetition guard runs on the raw visible text before publication, and
 	// it cancels the request as soon as the bound is crossed. A model that
 	// restates a status line indefinitely must not be allowed to finish the
@@ -4437,6 +4656,22 @@ func (l *Loop) drain(ctx context.Context, stream *ai.Stream, cancel context.Canc
 		}
 		return ai.AssistantMessage{}, ErrRepetitiveOutput
 	}
+	if argumentLimitExceeded {
+		// The stream was cancelled by the runtime, not by the provider. The
+		// typed argument error keeps the recovery path truthful and prevents
+		// the cancellation from being reported as a provider outage.
+		if cancel != nil {
+			cancel()
+		}
+		return ai.AssistantMessage{}, &ai.ToolCallArgumentError{
+			Tool:          argumentTool,
+			Incomplete:    true,
+			LimitExceeded: true,
+			ArgumentBytes: argumentBytes,
+			Limit:         argumentLimit,
+			Err:           fmt.Errorf("argument JSON exceeded %d bytes", argumentLimit),
+		}
+	}
 	// An idle transport is aborted before returning: the provider goroutine
 	// must not keep reading a response the run has stopped waiting for. A
 	// parent cancellation has its own cause and is not reclassified.
@@ -4469,10 +4704,13 @@ func (l *Loop) drain(ctx context.Context, stream *ai.Stream, cancel context.Canc
 	return message, err
 }
 
-// runEdit tracks one run's optional edit transaction.
+// runEdit tracks one run's optional edit transaction and the consecutive
+// failed mutation attempts per target that trigger an automatic snapshot.
 type runEdit struct {
-	journal EditJournal
-	txn     EditTransaction
+	journal             EditJournal
+	txn                 EditTransaction
+	mutationFailures    map[string]int
+	mutationSnapshotted map[string]bool
 }
 
 // actionSurface is the projection's view of what the runtime offered for one
@@ -4643,7 +4881,66 @@ func (l *Loop) dispatch(
 	// action boundary and the task closed as "a change was not observed" while
 	// the files had already been rewritten.
 	l.observeWorkspace(ctx, edit, out)
+	l.recordMutationFailureSnapshots(ctx, edit, out)
 	return out, l.takeAdmissionFailure()
+}
+
+// recordMutationFailureSnapshots asks the journal for an automatic workspace
+// snapshot after consecutive refused or failed mutation attempts on one
+// target. It runs after the batch's outcomes are known, so a later success in
+// the same batch resets the streak before the breaker counts it.
+func (l *Loop) recordMutationFailureSnapshots(ctx context.Context, edit *runEdit, outcomes []ToolOutcome) {
+	if l == nil || edit == nil || edit.journal == nil || len(outcomes) == 0 {
+		return
+	}
+	recorder, ok := edit.journal.(MutationFailureSnapshotRecorder)
+	if !ok {
+		return
+	}
+	if edit.mutationFailures == nil {
+		edit.mutationFailures = map[string]int{}
+		edit.mutationSnapshotted = map[string]bool{}
+	}
+	for _, outcome := range outcomes {
+		if !mutationAttemptOutcome(outcome) {
+			continue
+		}
+		target := CallTarget(outcome.ToolName, outcome.Args)
+		if target == "" {
+			target = outcome.ToolName
+		}
+		succeeded := !outcome.Refused() && !outcome.Result.IsError &&
+			(outcome.Result.Mutates || len(outcome.Result.StagedChanges) > 0)
+		if succeeded {
+			delete(edit.mutationFailures, target)
+			delete(edit.mutationSnapshotted, target)
+			continue
+		}
+		if !outcome.Refused() && !outcome.Result.IsError {
+			continue
+		}
+		edit.mutationFailures[target]++
+		if edit.mutationFailures[target] < MutationFailureSnapshotThreshold ||
+			edit.mutationSnapshotted[target] {
+			continue
+		}
+		reason := fmt.Sprintf("mutation failure circuit breaker: %d consecutive failures on %s",
+			edit.mutationFailures[target], target)
+		if err := recorder.RecordMutationFailureSnapshot(ctx, target, reason, edit.mutationFailures[target]); err == nil {
+			edit.mutationSnapshotted[target] = true
+		}
+	}
+}
+
+// mutationAttemptOutcome reports whether an outcome attempted a workspace
+// change.
+func mutationAttemptOutcome(outcome ToolOutcome) bool {
+	switch outcome.ToolName {
+	case "edit", "write", "delete":
+		return true
+	}
+	return outcome.Result.MutationAttempt || outcome.Result.Mutates ||
+		(outcome.Authorization != nil && outcome.Authorization.Mutates)
 }
 
 // hasTool reports whether the loop was constructed with a tool of this name.
@@ -5403,6 +5700,7 @@ func (l *Loop) execute(
 		CallID:            call.ID,
 		ToolName:          call.Name,
 		SessionID:         l.cfg.SessionID,
+		TaskID:            l.currentTaskID(),
 		ReadOnly:          decision != nil && decision.ReadOnly,
 		ConclusionMode:    l.cfg.ConclusionMode,
 		ConclusionFinal:   forcedConclusion,

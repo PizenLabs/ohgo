@@ -1054,6 +1054,10 @@ type State struct {
 	// badge belongs to the footer/verified strip; top chrome renders only the
 	// compact active marker. It is independent of needs_review.
 	AgentTxPending *AgentTxPendingState
+	// FinalSyntaxExternalJSFallback records the opt-in non-cgo JS/TS
+	// completion parser fallback. The host owns persistence and the checker
+	// reads the live setting, so a settings toggle affects the next completion.
+	FinalSyntaxExternalJSFallback bool
 	// AutoPruneEnabled and KeepRecentMax record the durable transcript
 	// cleanup preference. Pruning itself is owned by the host; these fields
 	// only make /settings render and edit the configured values.
@@ -2203,13 +2207,14 @@ func (s *State) Apply(event Event) {
 
 	case SettingsOpened:
 		s.SettingsModal = &SettingsState{
-			Autonomy:       normalizeAutonomyLabel(s.Status.Autonomy),
-			AgentTxPolicy:  s.AgentTxPolicy,
-			AgentTxStatus:  s.AgentTxStatus,
-			AgentTxLocked:  s.AgentTxLocked,
-			SuggestionMode: config.NormalizeSuggestionMode(s.SuggestionMode),
-			AutoPrune:      s.AutoPruneEnabled,
-			KeepRecent:     normalizeKeepRecent(s.KeepRecentMax),
+			Autonomy:            normalizeAutonomyLabel(s.Status.Autonomy),
+			AgentTxPolicy:       s.AgentTxPolicy,
+			AgentTxStatus:       s.AgentTxStatus,
+			AgentTxLocked:       s.AgentTxLocked,
+			SuggestionMode:      config.NormalizeSuggestionMode(s.SuggestionMode),
+			FinalSyntaxFallback: s.FinalSyntaxExternalJSFallback,
+			AutoPrune:           s.AutoPruneEnabled,
+			KeepRecent:          normalizeKeepRecent(s.KeepRecentMax),
 		}
 
 	case SettingsMoved:
@@ -2227,6 +2232,12 @@ func (s *State) Apply(event Event) {
 
 	case TaskRailToggled:
 		s.TaskRailDisabled = !e.Enabled
+
+	case FinalSyntaxFallbackChanged:
+		s.FinalSyntaxExternalJSFallback = e.Enabled
+		if s.SettingsModal != nil {
+			s.SettingsModal.FinalSyntaxFallback = e.Enabled
+		}
 
 	case AgentTxChanged:
 		policy := normalizeAgentTxPolicy(e.Policy)
@@ -5144,6 +5155,13 @@ type TaskRailToggled struct{ Enabled bool }
 
 func (TaskRailToggled) eventKind() string { return "task_rail_toggled" }
 
+// FinalSyntaxFallbackChanged applies the durable opt-in non-cgo JS/TS
+// completion parser fallback. The host owns persistence and the checker reads
+// the live setting.
+type FinalSyntaxFallbackChanged struct{ Enabled bool }
+
+func (FinalSyntaxFallbackChanged) eventKind() string { return "final_syntax_fallback_changed" }
+
 // AgentTxChanged publishes the agent-tx task-selection policy and effective
 // execution boundary after the host applies a settings toggle or resolves the
 // runtime status.
@@ -5997,6 +6015,10 @@ var Commands = []CommandSpec{
 	}},
 	{Name: "undo", Usage: "undo", Description: "revert the last agent edit", Category: CommandGroupControl},
 	{Name: "redo", Usage: "redo", Description: "restore an undone agent edit", Category: CommandGroupControl},
+	{Name: "restore", Usage: "restore [list|id]", Description: "restore a verified mutation-failure snapshot (confirmation required)", Category: CommandGroupControl, Subcommands: []CommandSubcommand{
+		{Usage: "list", Description: "list this session's mutation-failure snapshots"},
+		{Usage: "<id>", Description: "confirm and restore one snapshot"},
+	}},
 	{Name: "retry", Usage: "retry", Description: "re-send the last prompt", Category: CommandGroupControl},
 	{Name: "copy", Usage: "copy [-a|--all|-c|--context]", Description: "copy the latest answer, all of it, or the session context", Category: CommandGroupControl, Subcommands: []CommandSubcommand{
 		{Usage: "-a", Description: "copy the entire latest answer (alias --all)"},

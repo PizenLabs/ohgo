@@ -34,7 +34,7 @@ Two rules frame everything below:
 | `cache/<provider>-models.json` | provider/model discovery rosters, `schema_version`-stamped | `catalog` | machine; **derived**, rebuildable |
 | `cache/structural/` | structural analysis result cache keyed by schema, analyzer, snapshot, and request | `structural` | machine; **derived**, disposable |
 | `cache/retrieval/retrieval-index.gob` | persisted Okapi BM25 index stamped with schema, root, and options | `retrieval` | machine; **derived**, disposable; reconciled against the snapshot |
-| `recovery/<hash>/recovery.db` | per-repository undo/redo edit history (SQLite), keyed by repository identity | `recovery` | machine; authoritative for edit history; survives project deletion |
+| `recovery/<hash>/recovery.db` | per-repository undo/redo edit history and automatic mutation-failure snapshots (SQLite), keyed by repository identity | `recovery` | machine; authoritative for edit history; snapshots are content-addressed backups outside the undo timeline; survives project deletion |
 | `history` | prompt history (project and machine scopes), commands excluded; holds the full text of every submitted prompt, including offloaded ones | `history` | machine; durable recall, best-effort writes |
 | `experience/global.json` | cross-project execution experience, versioned and bounded; written only by an explicit validated `PromoteToGlobal` | `experience` | machine; advisory; never authority or evidence |
 | `update.json` | latest observed release, provenance, ETag, last error, TTL timestamps; `0600`, atomic | `update` | machine; **derived**, rebuildable, never authority |
@@ -273,6 +273,7 @@ never let global state become an accidental authority for project-local state.**
 | session history | `session` | `~/.ohgo/sessions.db` | authoritative | machine | backup DB |
 | session artifacts | `session` | `~/.ohgo/sessions.db` | authoritative | session | backup DB |
 | edit history (undo/redo) | `recovery` | `~/.ohgo/recovery/<hash>/recovery.db` | authoritative for edit history | machine | backup DB |
+| automatic mutation-failure snapshots | `recovery` | `~/.ohgo/recovery/<hash>/recovery.db` (`workspace_snapshots`) | recovery/backup evidence; never undo timeline or authority; explicit `/restore` overwrites drift after confirmation and keeps a pre-restore backup | machine | verify by tree hash; never model-reachable |
 | task identity and lifecycle | `task` | `<project>/.ohgo/progress.json` | authoritative | task | resume or archive |
 | task shared context (facts, hypotheses, evidence, questions) | `task` | `<project>/.ohgo/progress.json` (`context`) | authoritative | task | resume or archive |
 | role execution context (ASK/FUZZ/BUILD) | `task` | `<project>/.ohgo/progress.json` (`context.roles`) | authoritative for continuity; never authority | task | resume or archive |

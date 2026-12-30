@@ -82,6 +82,20 @@ CREATE TABLE IF NOT EXISTS pending_edits (
 
 CREATE INDEX IF NOT EXISTS pending_by_scope ON pending_edits(session_id, repository);
 
+CREATE TABLE IF NOT EXISTS workspace_snapshots (
+    id           TEXT PRIMARY KEY,
+    session_id   INTEGER NOT NULL,
+    repository   TEXT NOT NULL,
+    root         TEXT NOT NULL,
+    tree_hash    TEXT NOT NULL,
+    target       TEXT NOT NULL DEFAULT '',
+    reason       TEXT NOT NULL DEFAULT '',
+    failures     INTEGER NOT NULL DEFAULT 0,
+    created_at   TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS snapshots_by_scope ON workspace_snapshots(session_id, repository, created_at);
+
 CREATE TABLE IF NOT EXISTS inflight (
     session_id       INTEGER NOT NULL,
     repository       TEXT NOT NULL,

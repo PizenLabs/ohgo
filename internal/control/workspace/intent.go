@@ -1281,7 +1281,7 @@ var executePhrases = []string{
 // "fix the tests" is both.
 var mutationHeads = map[string]bool{
 	"implement": true, "fix": true, "modify": true, "change": true,
-	"support": true, "refactor": true, "restructure": true, "create": true, "add": true,
+	"support": true, "refactor": true, "restructure": true, "create": true, "make": true, "add": true,
 	"remove": true, "delete": true, "rename": true, "move": true,
 	"apply": true, "write": true, "patch": true, "edit": true,
 	"update": true, "upgrade": true, "install": true, "uninstall": true,
@@ -1302,6 +1302,55 @@ var mutationHeads = map[string]bool{
 	"redesign": true, "rework": true, "revamp": true, "restyle": true,
 	"redo": true, "overhaul": true, "modernize": true, "modernise": true,
 	"redraw": true, "reimplement": true, "rearchitect": true,
+}
+
+// clauseMutationHead reports whether a clause's leading verb asks for a
+// repository change.
+//
+// "make" is a creation verb ("make a game"), but a "make sure <observed>
+// works" clause is a verification outcome, not a change, and a bare "make"
+// names the build tool. "build" is creation only when it names the artifact
+// being produced ("build a site"); "build the project" is a compile request.
+func clauseMutationHead(text string) bool {
+	head := clauseHead(text)
+	switch head {
+	case "make":
+		return makeMutationClause(text)
+	case "build":
+		return buildArtifactClause(text)
+	}
+	return headMatches(mutationHeads, head)
+}
+
+// makeMutationClause reports whether a "make" clause asks for a deliverable
+// ("make a game") rather than naming the make tool, confirming an observable
+// outcome ("make sure the page loads"), or asking for an underspecified change
+// to a deictic object ("make this better"). A known mutation phrase such as
+// "make it work" still carries the clause through mutationPhrases.
+func makeMutationClause(text string) bool {
+	if verificationObservationPhrase(text) {
+		return false
+	}
+	fields := strings.Fields(text)
+	if len(fields) < 2 {
+		return false
+	}
+	switch fields[1] {
+	case "this", "that", "it", "these", "those", "them":
+		return false
+	}
+	return true
+}
+
+// buildArtifactPattern names the creation frame "build a/an <artifact>". The
+// indefinite article is what separates producing something new from compiling
+// the existing project ("build the project").
+var buildArtifactPattern = regexp.MustCompile(`(?i)^\s*build\s+(?:(?:me|us)\s+)?(?:a|an)\s+\w`)
+
+// buildArtifactClause reports whether a "build" clause creates an artifact
+// rather than compiling the existing project.
+func buildArtifactClause(text string) bool {
+	return buildArtifactPattern.MatchString(text)
 }
 
 // quantifiedMutationPattern names a change verb followed by a counted or
@@ -1509,8 +1558,8 @@ func instrumentalMutationClause(clause string) bool {
 		if fields[i] != "to" {
 			continue
 		}
-		token := strings.Trim(fields[i+1], ".,;:!?`\"'()[]{}")
-		if token != "" && headMatches(mutationHeads, token) {
+		remainder := strings.TrimSpace(strings.Join(fields[i+1:], " "))
+		if remainder != "" && clauseMutationHead(remainder) {
 			return true
 		}
 	}
@@ -1535,7 +1584,7 @@ func clauseRequestsMutation(entry clause) bool {
 		return true
 	}
 	head := clauseHead(entry.text)
-	if headMatches(mutationHeads, head) && !attributiveParticipleHead(entry.text) {
+	if clauseMutationHead(entry.text) && !attributiveParticipleHead(entry.text) {
 		return true
 	}
 	if !headMatches(readHeads, head) && quantifiedMutationPattern.MatchString(entry.text) {

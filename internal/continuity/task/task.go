@@ -280,6 +280,12 @@ type Task struct {
 	// conclusion says the objective was left UNRESOLVED and why. Completion,
 	// failure, and cancellation clear it because they own a different outcome.
 	Conclusion *agent.RunConclusion `json:"conclusion,omitempty"`
+	// SourceHashes records the SHA-256 of each named target file at the last
+	// review boundary. An explicit resume compares them with the live
+	// workspace before re-arming the tool surface, so a file that changed
+	// outside ohgo is reported instead of silently invalidating the model's
+	// next edit anchor. It is evidence, never authority.
+	SourceHashes map[string]string `json:"sourceHashes,omitempty"`
 	// UpdatedAt is when the task last changed. It is the checkpoint ordering
 	// key: a write carrying an older stamp must never overwrite a newer one.
 	UpdatedAt time.Time `json:"updatedAt"`
@@ -417,6 +423,12 @@ func (t Task) Clone() Task {
 	if t.Conclusion != nil {
 		cloned := *t.Conclusion
 		out.Conclusion = &cloned
+	}
+	if len(t.SourceHashes) > 0 {
+		out.SourceHashes = make(map[string]string, len(t.SourceHashes))
+		for path, hash := range t.SourceHashes {
+			out.SourceHashes[path] = hash
+		}
 	}
 	out.Timeline = make([]TimelineEvent, len(t.Timeline))
 	for i, event := range t.Timeline {
@@ -639,6 +651,7 @@ func (t *Task) Complete(at time.Time) error {
 	t.ReviewReason = ""
 	t.ReviewIssues = nil
 	t.ReviewProof = nil
+	t.SourceHashes = nil
 	t.SpecAdvisory = ""
 	return nil
 }
@@ -696,6 +709,7 @@ func (t *Task) UndoWorkspace(at time.Time) error {
 	t.ReviewReason = ""
 	t.ReviewIssues = nil
 	t.ReviewProof = nil
+	t.SourceHashes = nil
 	t.Conclusion = nil
 	t.Handoff = nil
 	t.SpecAdvisory = ""

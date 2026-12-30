@@ -49,8 +49,9 @@ type livenessAttempt struct {
 // repeated invocation refused before execution is still classified by the
 // failure it repeated.
 type livenessFailureMemory struct {
-	class         string
-	environmental bool
+	class          string
+	environmental  bool
+	stateDependent bool
 }
 
 // livenessTracker derives trajectory liveness from completed turns.
@@ -113,8 +114,11 @@ func (t *livenessTracker) observe(shape TaskShape, completed []agent.Turn, start
 func (t *livenessTracker) observeTurn(shape TaskShape, turn agent.Turn, turnNumber, novel int, boundaryChanged bool, stage Stage) {
 	t.observed = true
 	if isInvocationCorrectionTurn(turn) {
-		// Request-level argument correction is not a failed strategy turn and
-		// must not advance the liveness breaker.
+		// Request-level contract correction is not a failed strategy turn and
+		// must not advance the liveness breaker. Remember its classification:
+		// a later identical refused proposal is then still recognizable as a
+		// genuine repeated rejection rather than lost with the skipped turn.
+		t.rememberCorrectionRejections(turn)
 		return
 	}
 	progress := false
@@ -200,9 +204,10 @@ func (t *livenessTracker) outcomeProgress(shape TaskShape, outcome agent.ToolOut
 	if outcome.ToolName == agent.AnswerPlanToolName {
 		return false
 	}
-	if outcome.Result.Verifies {
-		return true
-	}
+	// A successful check counts as progress only when it advanced the
+	// contract boundary (handled by observeTurn's changedBoundary). A
+	// passing check that leaves a different obligation unmet must not reset
+	// suspicion and let the model alternate checks and failures forever.
 	if outcome.Result.Mutates || (outcome.Authorization != nil && outcome.Authorization.Mutates) {
 		return t.recordMutation(outcome)
 	}
@@ -282,6 +287,15 @@ func (t *livenessTracker) recordFailure(outcome agent.ToolOutcome) string {
 	return attempt.strategy
 }
 
+func (t *livenessTracker) rememberCorrectionRejections(turn agent.Turn) {
+	for _, outcome := range turn.Results {
+		if outcome.Refused() {
+			continue
+		}
+		_, _ = t.failureAttempt(outcome)
+	}
+}
+
 func (t *livenessTracker) failureAttempt(outcome agent.ToolOutcome) (livenessAttempt, bool) {
 	if outcome.Result.Exhausted != nil {
 		return livenessAttempt{}, false
@@ -292,7 +306,14 @@ func (t *livenessTracker) failureAttempt(outcome agent.ToolOutcome) (livenessAtt
 		}
 		id := strategyOf(outcome)
 		memory, ok := t.failureByStrategy[id.key]
-		if !ok || memory.environmental || memory.class == "" {
+		if !ok || memory.class == "" {
+			return livenessAttempt{}, false
+		}
+		// Provider/authority refusals stay outside model-loop attribution.
+		// A state-dependent ledger refusal is different: the runtime is
+		// telling the model the state did not move or the bounded retry
+		// budget is spent, and repeating it unchanged is a genuine loop.
+		if memory.environmental && !memory.stateDependent {
 			return livenessAttempt{}, false
 		}
 		if isControlFeedbackClass(memory.class) {
@@ -303,7 +324,8 @@ func (t *livenessTracker) failureAttempt(outcome agent.ToolOutcome) (livenessAtt
 	if !outcome.Result.IsError {
 		return livenessAttempt{}, false
 	}
-	class, _, external, _ := failureDetails(outcome)
+	details := failureDetails(outcome)
+	class, external := details.Class, details.External
 	classText := string(class)
 	if classText == "" {
 		classText = "unclassified"
@@ -312,11 +334,20 @@ func (t *livenessTracker) failureAttempt(outcome agent.ToolOutcome) (livenessAtt
 	if t.failureByStrategy == nil {
 		t.failureByStrategy = map[string]livenessFailureMemory{}
 	}
-	environmental := livenessEnvironmental(class, external, outcome)
+	environmental := details.StateDependent || livenessEnvironmental(class, external, outcome)
 	if len(t.failureByStrategy) >= livenessMutationWindow {
 		clear(t.failureByStrategy)
 	}
-	t.failureByStrategy[id.key] = livenessFailureMemory{class: classText, environmental: environmental}
+	t.failureByStrategy[id.key] = livenessFailureMemory{
+		class: classText, environmental: environmental, stateDependent: details.StateDependent,
+	}
+	if outcome.Result.ContractRejection() {
+		// One malformed or policy-rejected proposal is correction feedback,
+		// not a failed strategy. If the exact invocation is proposed again,
+		// the failure ledger refuses it; that refusal supplies the repeat
+		// evidence and can still confirm a genuine loop.
+		return livenessAttempt{}, false
+	}
 	if environmental || isControlFeedbackClass(classText) {
 		return livenessAttempt{}, false
 	}

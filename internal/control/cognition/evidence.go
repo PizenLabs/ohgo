@@ -761,6 +761,42 @@ func (s *EvidenceState) ResetRequirements() {
 	s.Requirements = nil
 }
 
+// RearmAfterResume clears transient control-plane state that must not lock a
+// resumed task out of its own repair.
+//
+// Observations, mutations, facts, and the user's rework instruction remain:
+// they are repository knowledge or explicit human intent. What is cleared is
+// the evidence of the previous run's closure — requirements derived against
+// an earlier shape, terminal conclusion marks, environment blockers, and
+// failure refusals. The next projection re-derives requirements from the
+// current shape/snapshot, the failure ledger allows a corrected or repeated
+// call to be attempted again, and the model is no longer told a closed
+// investigation verdict already owns the answer boundary.
+func (s *EvidenceState) RearmAfterResume() {
+	if s == nil {
+		return
+	}
+	s.Requirements = nil
+	s.EnvironmentBlocker = nil
+	s.VerificationGap = ""
+	for i := range s.Failures {
+		s.Failures[i].Resolved = true
+		s.Failures[i].Refusals = 0
+		s.Failures[i].StateStale = false
+		s.Failures[i].StateRearms = 0
+	}
+	if len(s.Items) > 0 {
+		kept := s.Items[:0]
+		for _, item := range s.Items {
+			if isConclusionObservation(item.ID) {
+				continue
+			}
+			kept = append(kept, item)
+		}
+		s.Items = kept
+	}
+}
+
 // Clone returns a deep copy, so a checkpoint cannot alias the live state.
 func (s *EvidenceState) Clone() *EvidenceState {
 	if s == nil {
@@ -889,6 +925,21 @@ func (s *EvidenceState) Missing(execution ExecutionState) []Requirement {
 		out = append(out, requirement)
 	}
 	return out
+}
+
+// Requires reports whether the current projection carries the named
+// requirement. It is the presence check; Satisfied answers whether the
+// requirement has evidence.
+func (s *EvidenceState) Requires(key string) bool {
+	if s == nil {
+		return false
+	}
+	for _, requirement := range s.Requirements {
+		if requirement.Key == key {
+			return true
+		}
+	}
+	return false
 }
 
 // Satisfied reports whether one requirement key has adequate evidence.
@@ -1664,6 +1715,7 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 	defer s.trim()
 	s.Seq++
 	seq := s.Seq
+	s.markStateDependentStale(outcome, seq)
 	s.resolveVerificationConflict(outcome, seq)
 	details := detailsMap(outcome.Result.Details)
 	path := detailString(details, "path")

@@ -9,6 +9,13 @@ type processStopper interface {
 	StopJobs() int
 }
 
+// taskProcessStopper is the task-boundary seam for detached processes. It
+// stops only processes owned by the task, so ending one task cannot kill a
+// concurrent task's server.
+type taskProcessStopper interface {
+	StopTaskJobs(taskID string) int
+}
+
 // StopToolProcesses terminates detached processes owned by a tool set.
 //
 // It is called at session shutdown, not at a turn boundary: an explicit
@@ -21,6 +28,24 @@ func StopToolProcesses(toolSet []agent.Tool) int {
 	for _, tool := range toolSet {
 		if stopper, ok := tool.(processStopper); ok {
 			stopped += stopper.StopJobs()
+		}
+	}
+	return stopped
+}
+
+// StopTaskProcesses terminates detached processes owned by one durable task.
+//
+// It is called when the task leaves RUNNING (complete, pause, review, fail,
+// cancel, or detach). A job from another task or an unattached run is left
+// alone; session shutdown still stops every remaining process.
+func StopTaskProcesses(toolSet []agent.Tool, taskID string) int {
+	if taskID == "" {
+		return 0
+	}
+	stopped := 0
+	for _, tool := range toolSet {
+		if stopper, ok := tool.(taskProcessStopper); ok {
+			stopped += stopper.StopTaskJobs(taskID)
 		}
 	}
 	return stopped

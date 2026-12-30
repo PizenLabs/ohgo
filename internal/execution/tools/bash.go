@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -150,7 +152,7 @@ func NewBashTool(root string) *BashTool {
 				},
 				"background": map[string]any{
 					"type":        "boolean",
-					"description": "Start the command as a background job and return its id immediately; collect output with wait.",
+					"description": "Start the command as a background job and return its id immediately; collect output with wait and stop it with wait {jobId, stop:true}.",
 				},
 			},
 			"required": []string{"command"},
@@ -182,6 +184,16 @@ func (t *BashTool) StopJobs() int {
 		return 0
 	}
 	return t.jobs.StopAll()
+}
+
+// StopTaskJobs terminates running background jobs owned by taskID. Task
+// lifecycle transitions call it through StopTaskProcesses so a completed,
+// paused, reviewed, or detached task cannot leave a server holding a port.
+func (t *BashTool) StopTaskJobs(taskID string) int {
+	if t == nil || t.jobs == nil {
+		return 0
+	}
+	return t.jobs.StopTask(taskID)
 }
 
 // Exclusive implements agent.Tool: concurrent foreground shell commands
@@ -385,6 +397,17 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 				"command refused: %q discards uncommitted workspace changes. That work may be the user's "+
 					"or a previous run's; edit the files the task asks for directly, or ask the human to revert explicitly.",
 				segment),
+			IsError:      true,
+			Refused:      true,
+			FailureClass: agent.ToolFailureAuthorization,
+		}
+	}
+	// Process cleanup belongs to the job table, not a host-wide process
+	// search. pkill/killall can terminate another task's server, and a kill of
+	// an unowned pid bypasses the same boundary.
+	if refusal := processKillRefusal(command, t.Jobs(), ctx.TaskID); refusal != "" {
+		return agent.Result{
+			Text:         refusal,
 			IsError:      true,
 			Refused:      true,
 			FailureClass: agent.ToolFailureAuthorization,
@@ -1014,6 +1037,79 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	}
 }
 
+// processKillRefusal reports why a shell command's process termination must
+// not run. pkill/killall are host-wide and can hit another task's server;
+// kill is allowed only for a positive pid owned by the caller's task in this
+// job table, so wait stop:true stays the safe per-job control.
+func processKillRefusal(command string, jobs *BackgroundJobs, taskID string) string {
+	if jobs == nil {
+		return ""
+	}
+	for _, segment := range shellSegments(command) {
+		program, args := programAndArgs(shellWords(segment))
+		if program == "" {
+			continue
+		}
+		switch path.Base(program) {
+		case "pkill", "killall":
+			return fmt.Sprintf(
+				"command refused: %s can terminate processes owned by another task or session; "+
+					"stop a background job with wait jobId=<id> stop:true instead",
+				path.Base(program))
+		case "kill":
+			targets := killCommandTargets(args)
+			if len(targets) == 0 {
+				return "command refused: kill must name an explicit positive pid owned by this task; " +
+					"stop a background job with wait jobId=<id> stop:true instead"
+			}
+			for _, pid := range targets {
+				if !jobs.OwnsProcess(pid, taskID) {
+					return fmt.Sprintf(
+						"command refused: kill target %d is not a background job owned by this task; "+
+							"stop a background job with wait jobId=<id> stop:true instead",
+						pid)
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// killCommandTargets extracts positive pids from a kill invocation, skipping
+// signal flags. Non-numeric or negative targets are not accepted: a negative
+// pid names a process group that the caller may not own, and the job table is
+// the only authority for owned groups.
+func killCommandTargets(args []string) []int {
+	targets := make([]int, 0, len(args))
+	skipNext := false
+	afterDash := false
+	for _, arg := range args {
+		if skipNext {
+			skipNext = false
+			continue
+		}
+		if !afterDash {
+			switch arg {
+			case "--":
+				afterDash = true
+				continue
+			case "-s", "-n":
+				skipNext = true
+				continue
+			}
+			if strings.HasPrefix(arg, "-") {
+				continue
+			}
+		}
+		pid, err := strconv.Atoi(arg)
+		if err != nil || pid <= 0 {
+			return nil
+		}
+		targets = append(targets, pid)
+	}
+	return targets
+}
+
 // shellRewriteHint tells the model the concrete recovery after a failed
 // inline file rewrite. The command output usually names the script's own
 // assertion or syntax error, which explains the failure but not the better
@@ -1100,7 +1196,8 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 	}
 
 	jobs := t.Jobs()
-	id, err := jobs.reserve(command, hostMutates, verifyRoot)
+	taskID := strings.TrimSpace(ctx.TaskID)
+	id, err := jobs.reserve(command, hostMutates, verifyRoot, taskID)
 	if err != nil {
 		return agent.ErrorResult("%v", err)
 	}
@@ -1314,6 +1411,7 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 			"job":     id,
 			"command": command,
 			"pid":     pid,
+			"task":    taskID,
 		},
 	}
 }

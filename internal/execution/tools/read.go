@@ -8,6 +8,7 @@ import (
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
+	"github.com/PizenLabs/ohgo/internal/edit"
 	"github.com/PizenLabs/ohgo/internal/execution/agenttx"
 )
 
@@ -84,8 +85,7 @@ func (t *ReadTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		return targetError("resolve path: %v", err)
 	}
 	if isProjectState(root, path) {
-		return targetError("%s is this run's own task state (objective, plan, progress), not project source; "+
-			"it is already part of your context. Read the project files the change needs instead.", raw)
+		return projectStateRefusal(raw)
 	}
 
 	info, err := os.Stat(path)
@@ -319,10 +319,18 @@ func (t *WriteTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 		return targetError("read %q: %v", raw, err)
 	}
 
+	if drift := edit.SyntaxDrift(raw, oldContent, content); drift != "" {
+		return targetError(
+			"write refused for %s: the content is structurally invalid (%s); write a complete file or repair it first",
+			raw, drift)
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return targetError("create parent directory: %v", err)
 	}
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+	existed := op == agent.MutationModify
+	sourceHash := contentHash([]byte(oldContent))
+	resultHash, err := atomicReplaceVerified(path, []byte(oldContent), existed, []byte(content), modeForPath(path))
+	if err != nil {
 		return targetError("write %q: %v", raw, err)
 	}
 
@@ -351,6 +359,8 @@ func (t *WriteTool) Execute(ctx agent.Context, args map[string]any) agent.Result
 		"unsupported":       p.Unsupported,
 		"result":            "success",
 		"status":            "success",
+		"source_hash":       sourceHash,
+		"result_hash":       resultHash,
 		"mutation_evidence": ev,
 	}
 	if inTx {
