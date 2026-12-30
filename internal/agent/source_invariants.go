@@ -55,6 +55,8 @@ func redactionPlaceholderIssue(root string, paths []string) string {
 // pre-existing script that leaves its event handlers untouched did not
 // introduce a stateful control, so it must not demand a click test for
 // unrelated work.
+const interactionRequiredPrefix = "the changed source implements stateful UI controls"
+
 func statefulUIInteractionIssue(root string, paths []string, evidence completionEvidence, turns []Turn, provenance MutationProvenance) string {
 	if strings.TrimSpace(root) == "" {
 		return ""
@@ -95,7 +97,7 @@ func statefulUIInteractionIssue(root string, paths []string, evidence completion
 		label += fmt.Sprintf(" (+%d more)", len(stateful)-maxNamed)
 	}
 	return fmt.Sprintf(
-		"the changed source implements stateful UI controls (%s) but no live interaction assertion verified their state transition; "+
+		interactionRequiredPrefix+" (%s) but no live interaction assertion verified their state transition; "+
 			"use browser_live to act on a control and assert the resulting state", label)
 }
 
@@ -237,4 +239,24 @@ func fileMatches(path string, match func([]byte) bool) bool {
 			return false
 		}
 	}
+}
+
+// InteractionBlockedByEnvironment reports that a stateful-UI interaction
+// requirement could not be verified because the browser runner is unavailable.
+// It never lets a static check stand in for the interaction: the caller maps
+// this to a resumable BLOCKED_ENV outcome with the missing-runner reason.
+func InteractionBlockedByEnvironment(reason string, turns []Turn) (string, bool) {
+	if !strings.Contains(reason, interactionRequiredPrefix) &&
+		!strings.Contains(strings.ToLower(reason), "interaction") {
+		return "", false
+	}
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			if outcome.ToolName == "browser_live" &&
+				outcome.Result.FailureClass == ToolFailureEnvironmentUnavailable {
+				return strings.TrimSpace(outcome.Result.Text), true
+			}
+		}
+	}
+	return "", false
 }

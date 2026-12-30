@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/execution/tools"
 	"github.com/PizenLabs/ohgo/internal/tui"
+	"github.com/PizenLabs/ohgo/internal/vcs"
 )
 
 // installTaskContinuity wires the durable task continuity layer behind the
@@ -184,6 +186,7 @@ func installTaskContinuity(program *tui.Program, root string, toolSet []agent.To
 			recorded, err := controller.MarkUndone(id, reason)
 			return taskProjection(recorded, err)
 		},
+		PruneArchived: controller.PruneArchived,
 		PreviewHandoff: func(target workspace.Workspace) (tui.HandoffView, error) {
 			recorded, err := controller.PreviewHandoff(task.HandoffInput{To: target})
 			return handoffView(recorded), err
@@ -635,6 +638,33 @@ func todoSnapshot(todo *tools.TodoTool) []task.Todo {
 	return out
 }
 
+// configureTaskPlanSources installs the host-owned model and git HEAD readers
+// used by plan recording and stale detection. Both are read-only metadata;
+// nil callbacks leave the respective feature disabled.
+func configureTaskPlanSources(controller *task.Controller, root string, model func() string) {
+	if controller == nil {
+		return
+	}
+	if model != nil {
+		controller.SetModelSource(model)
+	}
+	controller.SetBaseCommitSource(func() string { return currentHeadCommit(root) })
+}
+
+// currentHeadCommit returns the repository HEAD commit, or "" outside a git
+// repository or on an unborn branch.
+func currentHeadCommit(root string) string {
+	repo, err := vcs.Discover(root)
+	if err != nil || repo == nil {
+		return ""
+	}
+	sha, err := repo.HeadSHA(context.Background())
+	if err != nil {
+		return ""
+	}
+	return sha
+}
+
 // headlessTaskHost wires the same durable task controller behind the plain
 // REPL and one-shot entrypoints that the TUI uses. The UI is only a
 // presentation layer: beginning a task, folding observations, and recording
@@ -660,6 +690,7 @@ func newHeadlessTaskHost(root string, toolSet []agent.Tool, role func() workspac
 	if role != nil {
 		controller.SetRoleSource(role)
 	}
+	configureTaskPlanSources(controller, root, nil)
 	// A checkpoint in the live slot belongs to a prior process. Startup makes
 	// it resumable history so a fresh invocation never inherits an old task's
 	// review, environment blocker, or objective binding.

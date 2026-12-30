@@ -267,6 +267,18 @@ nothing may render one (§9).
 
 ---
 
+## 3.9 Automatic handoff budget and plan gate
+
+An automatic BUILD ↔ FUZZ handoff is recorded with a reason code, an expected
+exit condition, and an evidence mark. Two consecutive automatic handoffs with
+no new evidence are allowed; a third is refused and the durable task is paused
+as resumable (`PAUSED`) rather than failed. New evidence resets the streak.
+
+A plan recorded under ASK is approved by the human authority move to BUILD. If
+the repository base commit has diverged when BUILD initiates, the plan is
+marked stale and the host asks for confirmation before proceeding; the plan
+stays advisory either way and never widens authority.
+
 ## 4. Transition policy
 
 Capability, not intent-handler equality, decides whether the current workspace

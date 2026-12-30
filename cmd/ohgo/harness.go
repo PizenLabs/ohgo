@@ -1792,6 +1792,21 @@ func (h *harness) activeContract() workspace.ExecutionContract {
 	return workspace.ContractFor(h.activeWorkspace())
 }
 
+// roleModelRef reports the model reference configured for a role without
+// applying it. It is display metadata for an automatic handoff signpost;
+// SwitchWorkspace remains the only authority that actually rebinds the model.
+func (h *harness) roleModelRef(ws workspace.Workspace) string {
+	if h == nil || !ws.Valid() {
+		return ""
+	}
+	if h.settings != nil {
+		if ref, _, _ := h.settings.RoleModel(strings.ToLower(ws.String())); strings.TrimSpace(ref) != "" {
+			return ref
+		}
+	}
+	return h.model.Ref()
+}
+
 // activeWorkspace parses the harness's workspace label.
 //
 // An unset or unknown label resolves to BUILD, mirroring options.authority():

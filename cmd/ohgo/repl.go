@@ -495,10 +495,31 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 				_, _ = fmt.Fprintln(out, "the context audit is available in the full-screen UI; set OHGO_DEBUG_CONTEXT=1 to print projection decisions in stateless runs")
 				continue
 			case "ask", "fuzz", "build":
+				from := h.activeWorkspace()
+				target, parseErr := workspace.Parse(command.Name)
+				if parseErr != nil {
+					_, _ = fmt.Fprintf(out, "workspace: %v\n", parseErr)
+					continue
+				}
+				if target == workspace.Build && from != workspace.Build && h.tasks != nil && h.tasks.controller != nil {
+					if stale, newly, detail, err := h.tasks.controller.CheckPlanStale(); err != nil {
+						_, _ = fmt.Fprintf(out, "plan check: %v\n", err)
+					} else if newly {
+						_, _ = fmt.Fprintf(out, "plan stale: %s; run /build again to confirm\n", detail)
+						continue
+					} else if stale {
+						_, _ = fmt.Fprintf(out, "plan stale: %s\n", detail)
+					}
+				}
 				ws, err := h.SwitchWorkspace(command.Name)
 				if err != nil {
 					_, _ = fmt.Fprintf(out, "workspace: %v\n", err)
 					continue
+				}
+				if h.tasks != nil && h.tasks.controller != nil {
+					if err := h.tasks.controller.RecordWorkspaceSwitch(from, ws, ""); err != nil {
+						_, _ = fmt.Fprintf(out, "task continuity: %v\n", err)
+					}
 				}
 				_, _ = fmt.Fprintf(out, "switched to %s.\n", ws.Label())
 				if len(command.Args) > 0 {
@@ -550,9 +571,21 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 			switch {
 			case decision.Automatic():
 				from := h.activeWorkspace()
+				if h.tasks != nil && h.tasks.controller != nil {
+					if err := h.tasks.controller.CheckAutomaticSwitch(); err != nil {
+						_, _ = h.tasks.controller.Pause(err.Error())
+						_, _ = fmt.Fprintf(out, "handoff blocked: %v\n", err)
+						continue
+					}
+				}
 				if _, err := h.SwitchWorkspace(decision.Target.String()); err != nil {
 					_, _ = fmt.Fprintf(out, "workspace: %v\n", err)
 					continue
+				}
+				if h.tasks != nil && h.tasks.controller != nil {
+					if err := h.tasks.controller.RecordAutomaticSwitch(from, decision.Target, decision.Reason, ""); err != nil {
+						_, _ = fmt.Fprintf(out, "task continuity: %v\n", err)
+					}
 				}
 				_, _ = fmt.Fprintf(out, "workspace %s -> %s: %s\n",
 					from.Label(), decision.Target.Label(), decision.Reason)

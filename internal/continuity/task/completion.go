@@ -460,6 +460,9 @@ func (c *Controller) CompleteWithEvidence(in CompletionEvidence) (Task, error) {
 	// proof exists. Persist would do this later, but the completion check must
 	// see the same evidence the projection will write.
 	c.projectTaskContext()
+	if blocked := c.planBlocksCompletion(); blocked != "" {
+		return c.task.Clone(), fmt.Errorf("%w: %s", ErrUnprovenCompletion, blocked)
+	}
 	if !in.Complete {
 		reason := strings.TrimSpace(in.Reason)
 		if reason == "" {

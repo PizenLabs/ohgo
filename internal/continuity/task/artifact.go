@@ -29,6 +29,9 @@ func (c *Controller) RecordArtifact(artifact workspace.Artifact) error {
 	}
 	before := c.snapshotState()
 	now := c.now().UTC()
+	if artifact.Kind == workspace.KindPlan {
+		c.applyPlanArtifact(artifact, now)
+	}
 	if artifact.Kind == workspace.KindFinding {
 		text := findingHypothesisText(artifact)
 		hypothesisID := c.hypothesisIDByText(text)

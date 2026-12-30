@@ -598,7 +598,7 @@ func TestLiveBrowserActStopsOnCancel(t *testing.T) {
 	}
 }
 
-// A missing browser binary is a capability start fault surfaced once, not
+// A missing browser binary is an environment-blocker fault surfaced once, not
 // retried into a hang. Deterministic on every host.
 func TestLiveBrowserMissingBinaryFailsFast(t *testing.T) {
 	tool := NewLiveBrowserTool(LiveBrowserConfig{
@@ -609,8 +609,8 @@ func TestLiveBrowserMissingBinaryFailsFast(t *testing.T) {
 	if !result.IsError {
 		t.Fatal("open with a missing binary succeeded")
 	}
-	if result.FailureClass != agent.ToolFailureStart {
-		t.Fatalf("missing-binary class = %q, want %q", result.FailureClass, agent.ToolFailureStart)
+	if result.FailureClass != agent.ToolFailureEnvironmentUnavailable {
+		t.Fatalf("missing-binary class = %q, want %q", result.FailureClass, agent.ToolFailureEnvironmentUnavailable)
 	}
 }
 

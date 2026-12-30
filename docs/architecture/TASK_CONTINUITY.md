@@ -33,6 +33,7 @@ workspace, completes a task, or promotes model output into verified fact.
 | Turn authority (role a continuation runs under) | `task.Task.TurnRole` | never (derived from `executionContract` + `activeRole`) | turn boundary, live gate, TUI chrome |
 | Verified facts, hypotheses, evidence, questions | `task.Task.Context` | `progress.json` (`context`) | `task.ContextFor` |
 | Role-specific execution context | `task.Task.Context.Roles` | `progress.json` (`context.roles`) | `task.ContextFor` |
+| ASK-authored plan and deviations | `task.Task.Plan` | `progress.json` (`plan`) | `task.ContextFor` (BUILD only), timeline |
 | Role handoff and its disposition | `task.Task.Handoff` | `progress.json` (`handoff`) | `task.ContextFor`, TUI transition card |
 | Task progression timeline | `task.Task.Timeline` | `progress.json` (`timeline`) | `task.ContextFor`, `/task timeline` |
 | Completion proof | `task.Task.Completion` | `progress.json` (`completion`) | `task.ObjectiveState`, `/task status` |
@@ -775,6 +776,28 @@ regressions live in `internal/continuity/task/phase3_corrections_test.go`.
 ---
 
 ## 8. Handoff (Phase 2)
+
+### 8.0 Plan and handoff extensions (checkpoint version 10)
+
+`Task.Plan` is bounded advisory state authored under ASK as a structured plan
+artifact. A human authority move to BUILD approves it; BUILD receives the plan
+as bounded context and never as authority or completion evidence. A base-commit
+divergence marks the plan `stale` and requires a second confirmation before the
+BUILD move proceeds. File changes outside the plan's file map are recorded as
+`plan_deviation` in the review reason; an invariant drop marks the plan
+`drifted`, forces `NEEDS_REVIEW`, and blocks completion until settled. Plan
+events (`plan_approved`, `plan_drifted`, `plan_superseded`, `plan_stale`) belong
+to `Task.Timeline`, not `ledger.jsonl`.
+
+`Task.Handoff` additionally carries a reason code (`repro_needed`,
+`root_cause_found`, `verify_patch`), an expected-exit condition, and the
+evidence mark used by the automatic-handoff bounce budget. Two consecutive
+automatic BUILD ↔ FUZZ handoffs without new evidence are allowed; a third is
+refused with `ErrHandoffBudget`, the task is paused as resumable, and the
+authority does not move. New evidence resets the consecutive count.
+
+`/task prune [keep]` explicitly removes terminal archives beyond the retained
+newest count. It never removes non-terminal resumable tasks.
 
 ### 8.1 Ownership
 

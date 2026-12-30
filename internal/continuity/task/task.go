@@ -216,6 +216,10 @@ type Task struct {
 	// written before it existed derives a conservative contract from the
 	// restored role.
 	ExecutionContract workspace.ExecutionContract `json:"executionContract,omitempty"`
+	// Plan is the bounded ASK-authored plan, when one exists. It is advisory
+	// metadata: it is never authority, never completion evidence, and never
+	// overrides the persisted completion contract.
+	Plan *Plan `json:"plan,omitempty"`
 	// Handoff is the task's current cross-role transition record, when one
 	// exists. It is continuity and recovery metadata: a pending handoff makes
 	// an interrupted approval diagnosable, and an applied handoff names the
@@ -349,6 +353,11 @@ func (t Task) Validate() error {
 	if t.ExecutionContract.Mutate && !t.ExecutionContract.Execute {
 		return fmt.Errorf("%w: mutation authority without execution authority", ErrInvalidTask)
 	}
+	if t.Plan != nil {
+		if err := t.Plan.Validate(); err != nil {
+			return fmt.Errorf("%w: %w", ErrInvalidTask, err)
+		}
+	}
 	if t.Handoff != nil {
 		if err := t.Handoff.Validate(t); err != nil {
 			return fmt.Errorf("%w: %w", ErrInvalidTask, err)
@@ -411,6 +420,10 @@ func (t Task) Clone() Task {
 	if t.Snapshot != nil {
 		cloned := cloneSnapshot(*t.Snapshot)
 		out.Snapshot = &cloned
+	}
+	if t.Plan != nil {
+		cloned := t.Plan.Clone()
+		out.Plan = &cloned
 	}
 	if t.Handoff != nil {
 		cloned := t.Handoff.Clone()

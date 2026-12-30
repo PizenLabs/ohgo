@@ -747,6 +747,9 @@ type TurnTransition struct {
 	Question string
 	// Reason is the one-line explanation under the heading.
 	Reason string
+	// Model is the target role's model reference for an automatic handoff
+	// signpost. Empty when the host could not resolve it.
+	Model string
 	// Automatic means the control plane already selected this execution
 	// workspace handoff and the program may apply it without asking. The
 	// policy decides it; the program only calls the owner seam.
@@ -5823,6 +5826,9 @@ func (p *Program) startAutomaticTurn(text string, proposed TurnTransition) tea.C
 	if reason := strings.TrimSpace(proposed.Reason); reason != "" {
 		label += ": " + reason
 	}
+	if model := strings.TrimSpace(proposed.Model); model != "" {
+		label += " (model " + model + ")"
+	}
 	p.state.Apply(Notice{Text: label})
 	return p.startTurn(text)
 }
@@ -7845,6 +7851,16 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 			synthesized := runtimeFinalizationConclusionWithClosure(
 				reason, turns, proof, taskID, activeAuthority, closure)
 			conclusion = &synthesized
+		}
+		if detail, blocked := agent.InteractionBlockedByEnvironment(reason, turns); blocked {
+			// A missing browser runner is a resumable environment blocker, not a
+			// failed interaction assertion. The interaction requirement stays
+			// strict; the task records why it could not be observed.
+			conclusion = &agent.RunConclusion{
+				Status:  agent.ConclusionBlockedEnvironment,
+				Reason:  agent.ConclusionEnvironmentBlocked,
+				Summary: "The UI interaction check could not run because no browser runner is available: " + detail + ". Install a supported browser and resume the task.",
+			}
 		}
 		if conclusion != nil && conclusion.Reason == agent.ConclusionToolSurfaceClosed {
 			p.trace(surfaceClosureTraceEvent(taskID, turnSessID, *conclusion, reason))

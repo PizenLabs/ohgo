@@ -141,6 +141,9 @@ func ContextFor(t Task, role workspace.Workspace, lastAction string) []string {
 	} else {
 		b.addBlock("Authority", "unresolved (context only; no execution role active)")
 	}
+	if role == workspace.Build && t.Plan != nil && (t.Plan.Status == PlanApproved || t.Plan.Status == PlanStale) {
+		b.addBlock("Plan", renderPlan(*t.Plan))
+	}
 	if t.Handoff != nil {
 		b.addBlock("Handoff", renderHandoff(*t.Handoff))
 	}
@@ -512,6 +515,12 @@ func renderHandoff(handoff Handoff) string {
 	if handoff.Workspace != "" {
 		entry += " (workspace: " + truncate(handoff.Workspace, 120) + ")"
 	}
+	if handoff.ReasonCode != "" {
+		entry += " (" + string(handoff.ReasonCode) + ")"
+	}
+	if handoff.ExpectedExit != "" {
+		entry += " — expected exit: " + truncate(handoff.ExpectedExit, 160)
+	}
 	if handoff.Failure != "" {
 		entry += " — " + truncate(handoff.Failure, 200)
 	}
@@ -549,7 +558,8 @@ func recentTimeline(t Task, limit int) string {
 		switch event.Kind {
 		case TimelineCreated, TimelineResumed, TimelineCheckpoint, TimelinePaused,
 			TimelineReview, TimelineCompleted, TimelineFailed, TimelineCancelled,
-			TimelineUndone, TimelineDetached, TimelineHandoff:
+			TimelineUndone, TimelineDetached, TimelineHandoff,
+			TimelinePlanApproved, TimelinePlanDrifted, TimelinePlanSuperseded, TimelinePlanStale:
 		default:
 			continue
 		}

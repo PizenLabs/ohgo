@@ -61,6 +61,33 @@ func (s HandoffStatus) Terminal() bool {
 	}
 }
 
+// HandoffReason is the machine-readable reason a role transition is needed.
+type HandoffReason string
+
+// Handoff reasons.
+const (
+	// HandoffReasonReproNeeded means the target role must reproduce or probe a behavior.
+	HandoffReasonReproNeeded HandoffReason = "repro_needed"
+	// HandoffReasonRootCauseFound means investigation identified a cause that needs a change or verification.
+	HandoffReasonRootCauseFound HandoffReason = "root_cause_found"
+	// HandoffReasonVerifyPatch means the target role must verify a change or patch.
+	HandoffReasonVerifyPatch HandoffReason = "verify_patch"
+)
+
+// Valid reports whether the reason is defined. Empty is allowed for a generic transition.
+func (r HandoffReason) Valid() bool {
+	switch r {
+	case "", HandoffReasonReproNeeded, HandoffReasonRootCauseFound, HandoffReasonVerifyPatch:
+		return true
+	default:
+		return false
+	}
+}
+
+// ErrHandoffBudget means automatic BUILD <-> FUZZ transitions produced no new
+// evidence for too many consecutive rounds. The task is paused, not failed.
+var ErrHandoffBudget = errors.New("task: automatic handoff bounce budget exhausted")
+
 // Bounds for the handoff record. The record carries references, never copied
 // payloads, and one transition is never allowed to become a second task brief.
 const (
@@ -108,6 +135,16 @@ type Handoff struct {
 	Status HandoffStatus `json:"status"`
 	// Reason explains why the handoff is needed.
 	Reason string `json:"reason,omitempty"`
+	// ReasonCode classifies the transition reason. It is audit metadata, never authority.
+	ReasonCode HandoffReason `json:"reasonCode,omitempty"`
+	// ExpectedExit is the condition required to return control to the source role.
+	ExpectedExit string `json:"expectedExit,omitempty"`
+	// EvidenceMark fingerprints the evidence set at the transition so the
+	// bounce budget can detect consecutive transitions without new evidence.
+	EvidenceMark string `json:"evidenceMark,omitempty"`
+	// ConsecutiveNoEvidence counts consecutive automatic handoffs that produced
+	// no new evidence. Two are allowed; a third pauses the task.
+	ConsecutiveNoEvidence int `json:"consecutiveNoEvidence,omitempty"`
 	// Summary is the concise transition description shown to the target role.
 	Summary string `json:"summary,omitempty"`
 	// Constraints are the task limits the target must continue to respect.
@@ -193,6 +230,9 @@ func (h Handoff) Validate(t Task) error {
 	if len(h.ApprovedObjective) > maxApprovedObjective {
 		return fmt.Errorf("%w: the approved objective is too large to record", ErrInvalidHandoff)
 	}
+	if !h.ReasonCode.Valid() {
+		return fmt.Errorf("%w: unknown reason code %q", ErrInvalidHandoff, h.ReasonCode)
+	}
 	return nil
 }
 
@@ -248,8 +288,33 @@ func (c *Controller) RecordAutomaticSwitch(from, to workspace.Workspace, reason,
 	if reason == "" {
 		reason = "control-plane workspace transition"
 	}
+	if err := c.CheckAutomaticSwitch(); err != nil {
+		return err
+	}
 	return c.recordWorkspaceSwitch(from, to, reason, "control-plane",
 		"workspace switched by the control plane: "+reason, workspaceState)
+}
+
+// CheckAutomaticSwitch reports whether another automatic BUILD <-> FUZZ
+// transition is within the bounce budget. Two consecutive automatic handoffs
+// without new evidence are allowed; the next one returns ErrHandoffBudget.
+// The check is read-only: the caller pauses the task and refuses the move.
+func (c *Controller) CheckAutomaticSwitch() error {
+	if err := c.ensureLoaded(); err != nil {
+		return err
+	}
+	if c.task.ID == "" || c.task.Status.IsTerminal() {
+		return nil
+	}
+	prev := c.task.Handoff
+	if prev == nil || prev.ApprovedBy != "control-plane" || prev.EvidenceMark == "" {
+		return nil
+	}
+	if prev.ConsecutiveNoEvidence >= 2 && prev.EvidenceMark == c.evidenceMark() {
+		return fmt.Errorf("%w: %d consecutive automatic handoffs produced no new evidence",
+			ErrHandoffBudget, prev.ConsecutiveNoEvidence)
+	}
+	return nil
 }
 
 // recordWorkspaceSwitch is the shared recording path for an already-applied
@@ -322,6 +387,29 @@ func (c *Controller) recordWorkspaceSwitch(from, to workspace.Workspace, reason,
 	if err != nil {
 		return err
 	}
+	if approvedBy == "control-plane" {
+		mark := c.evidenceMark()
+		count := 0
+		if prev := c.task.Handoff; prev != nil && prev.ApprovedBy == "control-plane" &&
+			prev.EvidenceMark != "" && prev.EvidenceMark == mark {
+			count = prev.ConsecutiveNoEvidence + 1
+		}
+		handoff.EvidenceMark = mark
+		handoff.ConsecutiveNoEvidence = count
+		if handoff.ReasonCode == "" {
+			switch to {
+			case workspace.Fuzz:
+				handoff.ReasonCode = HandoffReasonReproNeeded
+				handoff.ExpectedExit = "return to BUILD when a reproduction, root cause, or supporting evidence is recorded"
+			case workspace.Build:
+				handoff.ReasonCode = HandoffReasonVerifyPatch
+				handoff.ExpectedExit = "return to FUZZ if verification fails and requires further reproduction"
+			}
+		}
+	}
+	if approvedBy == "human" && to == workspace.Build {
+		c.approvePlanLocked(now)
+	}
 	handoff.Status = HandoffApplied
 	handoff.ApprovedBy = approvedBy
 	handoff.AppliedAt = now
@@ -358,6 +446,10 @@ type HandoffInput struct {
 	To workspace.Workspace
 	// Reason explains why authority must move.
 	Reason string
+	// ReasonCode classifies why authority must move.
+	ReasonCode HandoffReason
+	// ExpectedExit is the condition required to return control to the source role.
+	ExpectedExit string
 	// Summary is the concise transition description for the target role.
 	Summary string
 	// Workspace is the measured workspace state, when the host has one.
@@ -452,17 +544,19 @@ func (c *Controller) snapshotHandoff(from workspace.Workspace, in HandoffInput, 
 		return Handoff{}, err
 	}
 	handoff := Handoff{
-		ID:        id,
-		TaskID:    c.task.ID,
-		From:      from,
-		To:        in.To,
-		Objective: c.task.Objective,
-		Status:    HandoffProposed,
-		Reason:    boundText(strings.TrimSpace(in.Reason), maxHandoffText),
-		Summary:   boundText(strings.TrimSpace(in.Summary), maxHandoffText),
-		Workspace: boundText(strings.TrimSpace(in.Workspace), maxHandoffText),
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:           id,
+		TaskID:       c.task.ID,
+		From:         from,
+		To:           in.To,
+		Objective:    c.task.Objective,
+		Status:       HandoffProposed,
+		Reason:       boundText(strings.TrimSpace(in.Reason), maxHandoffText),
+		ReasonCode:   in.ReasonCode,
+		ExpectedExit: boundText(strings.TrimSpace(in.ExpectedExit), maxHandoffText),
+		Summary:      boundText(strings.TrimSpace(in.Summary), maxHandoffText),
+		Workspace:    boundText(strings.TrimSpace(in.Workspace), maxHandoffText),
+		CreatedAt:    now,
+		UpdatedAt:    now,
 	}
 	// The approving turn's objective is recorded only when it is a different
 	// objective. A transition that preserves the task's objective says so by
@@ -859,6 +953,14 @@ func sanitizeHandoff(h *Handoff, t Task) (*Handoff, int, string) {
 	out.Objective = strings.TrimSpace(out.Objective)
 	out.ApprovedObjective = strings.TrimSpace(out.ApprovedObjective)
 	out.Reason = boundText(strings.TrimSpace(out.Reason), maxHandoffText)
+	out.ExpectedExit = boundText(strings.TrimSpace(out.ExpectedExit), maxHandoffText)
+	out.EvidenceMark = strings.TrimSpace(out.EvidenceMark)
+	if len(out.EvidenceMark) > 64 {
+		out.EvidenceMark = out.EvidenceMark[:64]
+	}
+	if !out.ReasonCode.Valid() {
+		out.ReasonCode = ""
+	}
 	out.Summary = boundText(strings.TrimSpace(out.Summary), maxHandoffText)
 	out.Workspace = boundText(strings.TrimSpace(out.Workspace), maxHandoffText)
 	out.ApprovedBy = boundText(strings.TrimSpace(out.ApprovedBy), maxHandoffText)

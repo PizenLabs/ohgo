@@ -48,6 +48,10 @@ func turnTransition(held *harness, contract workspace.ExecutionContract, text st
 			// but only the human can approve stronger authority.
 			kind = tui.TransitionKindHandoff
 		}
+		model := ""
+		if decision.Automatic() {
+			model = held.roleModelRef(decision.Target)
+		}
 		return tui.TurnTransition{
 			Kind:           kind,
 			Current:        current.Label,
@@ -58,6 +62,7 @@ func turnTransition(held *harness, contract workspace.ExecutionContract, text st
 			Strength:       string(requirement.Strength),
 			Question:       decision.Question,
 			Reason:         decision.Reason,
+			Model:          model,
 			Automatic:      decision.Automatic(),
 		}, true
 	}

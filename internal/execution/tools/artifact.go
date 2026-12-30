@@ -2,6 +2,7 @@ package tools
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
@@ -180,6 +181,9 @@ func (t *ArtifactTool) Execute(ctx agent.Context, args map[string]any) agent.Res
 		Reproduction: reproduction,
 		Evidence:     evidence,
 	}
+	if plan := parseArtifactPlan(args["plan"]); plan != nil {
+		artifact.Plan = plan
+	}
 	if err := artifact.Validate(); err != nil {
 		return agent.ErrorResult("%v", err)
 	}
@@ -222,4 +226,53 @@ func producerOf(kind workspace.ArtifactKind) workspace.Workspace {
 		return workspace.Build
 	}
 	return ""
+}
+
+// parseArtifactPlan reads the optional structured plan object. Malformed
+// fields are ignored rather than guessed at: the artifact still validates on
+// its kind and target, and the plan fields stay bounded by the task layer.
+func parseArtifactPlan(raw any) *workspace.ArtifactPlan {
+	object, ok := raw.(map[string]any)
+	if !ok || len(object) == 0 {
+		return nil
+	}
+	plan := &workspace.ArtifactPlan{Goal: artifactString(object["goal"])}
+	if files, ok := object["files"].([]any); ok {
+		for _, entry := range files {
+			file, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			path := artifactString(file["path"])
+			if path == "" {
+				continue
+			}
+			plan.Files = append(plan.Files, workspace.ArtifactPlanFile{
+				Path: path, Change: artifactString(file["change"]),
+			})
+		}
+	}
+	plan.Invariants = artifactStrings(object["invariants"])
+	plan.NonGoals = artifactStrings(object["non_goals"])
+	plan.VerificationContract = artifactStrings(object["verification_contract"])
+	return plan
+}
+
+func artifactString(value any) string {
+	text, _ := value.(string)
+	return strings.TrimSpace(text)
+}
+
+func artifactStrings(value any) []string {
+	items, ok := value.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if text := artifactString(item); text != "" {
+			out = append(out, text)
+		}
+	}
+	return out
 }

@@ -192,6 +192,15 @@ func projectRun(root string, sourceSyntax func(root string, paths []string) []ag
 		outcome.Advisory = classified.Advisory
 		return outcome
 	case agent.RunNeedsReview:
+		if detail, blocked := agent.InteractionBlockedByEnvironment(reason, turns); blocked {
+			outcome := newOutcome(runBlockedEnvironment, reason)
+			outcome.Conclusion = &agent.RunConclusion{
+				Status:  agent.ConclusionBlockedEnvironment,
+				Reason:  agent.ConclusionEnvironmentBlocked,
+				Summary: "The UI interaction check could not run because no browser runner is available: " + detail + ". Install a supported browser and resume the task.",
+			}
+			return outcome
+		}
 		return newOutcome(runNeedsReview, reason)
 	case agent.RunPaused:
 		return newOutcome(runPaused, reason)

@@ -204,7 +204,7 @@ func editMatchError(raw, original string, found edit.Outcome) error {
 		line := found.Closest.StartLine
 		span := strings.Count(found.Closest.ActualText, "\n") + 1
 		message := fmt.Sprintf(
-			"old_string not found in %q; closest match was line %d (confidence %.2f)",
+			"old_string not found in %q; closest match was line %d (confidence %.2f); re-read that line range before retrying",
 			raw, line, found.Closest.Confidence)
 		if snippet := editLineSnippet(original, line-2, line+span+1); snippet != "" {
 			message += ":\n" + snippet

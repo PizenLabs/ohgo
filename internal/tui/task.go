@@ -297,6 +297,10 @@ type TaskHooks struct {
 	// reverted. The task becomes terminal and is never resumable. Nil leaves
 	// the task state untouched; recovery still restores the workspace.
 	MarkUndone func(id, reason string) TaskProjection
+	// PruneArchived removes terminal detached tasks beyond the retained newest
+	// keep. Non-terminal resumable tasks are never removed. Nil disables the
+	// explicit /task prune command.
+	PruneArchived func(keep int) (int, error)
 	// PreviewHandoff describes the transition that would be recorded for a
 	// target role, without creating it. It is used to show what will be
 	// carried before the human approves. Nil disables the preview, not the
@@ -471,6 +475,10 @@ func (p *Program) syncTaskForTurn(seq int) {
 // taskListLimit keeps /task list from pushing the working state off screen.
 // The full set remains reachable through the /task resume picker.
 const taskListLimit = 10
+
+// taskPruneKeep is the default number of terminal archives `/task prune`
+// retains when the operator names no count.
+const taskPruneKeep = 10
 
 // taskListNotice renders a bounded summary of resumable tasks.
 func taskListNotice(resumable []TaskResume) string {
@@ -682,6 +690,28 @@ func (p *Program) taskCommand(args []string) {
 		p.PublishTask(p.task.Cancel("cancelled by user"))
 		p.state.Apply(Notice{Text: "task cancelled; the next prompt starts a new task"})
 		return
+	case "prune":
+		if p.task.PruneArchived == nil {
+			p.state.Apply(Notice{Text: "task pruning is unavailable"})
+			return
+		}
+		keep := taskPruneKeep
+		if len(rest) > 0 {
+			if parsed, err := parsePositiveInt(rest[0]); err == nil {
+				keep = parsed
+			}
+		}
+		removed, err := p.task.PruneArchived(keep)
+		if err != nil {
+			p.state.Apply(Notice{Text: "task prune: " + err.Error()})
+			return
+		}
+		if removed == 0 {
+			p.state.Apply(Notice{Text: fmt.Sprintf("no terminal archives beyond the newest %d", keep)})
+			return
+		}
+		p.state.Apply(Notice{Text: fmt.Sprintf("pruned %d terminal task archive(s); kept newest %d", removed, keep)})
+		return
 	case "status":
 		current, ok := p.task.Current()
 		if ok && p.taskIsParked(current) {
@@ -728,7 +758,7 @@ func (p *Program) taskCommand(args []string) {
 		p.state.Apply(Notice{Text: "review closed without completion; the next prompt starts a new task"})
 		return
 	default:
-		p.state.Apply(Notice{Text: "usage: /task [status|list|history|show [id]|timeline [n]|lineage [id]|resume [id]|cancel [id]|accept]"})
+		p.state.Apply(Notice{Text: "usage: /task [status|list|history|show [id]|timeline [n]|lineage [id]|resume [id]|cancel [id]|accept|prune [keep]]"})
 	}
 }
 

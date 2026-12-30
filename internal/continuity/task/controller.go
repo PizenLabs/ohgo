@@ -67,6 +67,12 @@ type Controller struct {
 	// roleSource reads the live execution role at a turn boundary. It is a
 	// function field so the controller does not import the host's state.
 	roleSource func() workspace.Workspace
+	// modelSource reports the model that authored a plan. It is audit
+	// metadata only and never drives policy.
+	modelSource func() string
+	// baseCommitSource reports the repository HEAD commit for plan stale
+	// detection. The host owns git access; nil disables the check.
+	baseCommitSource func() string
 
 	// budgetLimits is the grant a new task starts under. The controller owns
 	// the durable ledger, never enforcement: the root loop and its
@@ -110,6 +116,18 @@ func NewController(store *Store, source Source) *Controller {
 // authority and a nil source keeps the pre-Phase-1 BUILD default.
 func (c *Controller) SetRoleSource(source func() workspace.Workspace) {
 	c.roleSource = source
+}
+
+// SetModelSource installs the model-reference reader used when recording a
+// plan. It is audit metadata only; the controller never selects a model.
+func (c *Controller) SetModelSource(source func() string) {
+	c.modelSource = source
+}
+
+// SetBaseCommitSource installs the repository HEAD reader used for plan
+// stale detection. The host owns git access; nil disables the check.
+func (c *Controller) SetBaseCommitSource(source func() string) {
+	c.baseCommitSource = source
 }
 
 // SetTodoResetter installs the callback that clears the runtime's
@@ -897,6 +915,25 @@ func (c *Controller) reviewBoundary(reason string, conclusion *agent.RunConclusi
 	}
 	before, beforeAction := c.task.Clone(), c.lastAction
 	c.syncTodos()
+	now := c.now().UTC()
+	if detail := c.detectPlanFileDeviation(now); detail != "" {
+		reason = strings.TrimSpace(reason)
+		if reason == "" {
+			reason = "plan deviation: " + detail
+		} else {
+			reason += "; plan deviation: " + detail
+		}
+	}
+	if c.task.Plan != nil && c.task.Plan.Deviation != "" && (target == StatusNeedsReview || target == StatusBlockedEnvironment) {
+		reason = strings.TrimSpace(reason)
+		if !strings.Contains(reason, c.task.Plan.Deviation) {
+			if reason == "" {
+				reason = "plan deviation: " + c.task.Plan.Deviation
+			} else {
+				reason += "; plan deviation: " + c.task.Plan.Deviation
+			}
+		}
+	}
 	if reviewed := strings.TrimSpace(reason); reviewed != "" {
 		c.task.ReviewReason = reviewed
 	}
@@ -913,9 +950,9 @@ func (c *Controller) reviewBoundary(reason string, conclusion *agent.RunConclusi
 	if c.task.Status != target {
 		var err error
 		if target == StatusBlockedEnvironment {
-			err = c.task.BlockedEnvironment(c.now().UTC())
+			err = c.task.BlockedEnvironment(now)
 		} else {
-			err = c.task.NeedsReview(c.now().UTC())
+			err = c.task.NeedsReview(now)
 		}
 		if err != nil {
 			return c.task.Clone(), err

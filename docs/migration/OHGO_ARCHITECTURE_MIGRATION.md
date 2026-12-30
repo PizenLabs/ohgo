@@ -344,3 +344,16 @@ execution context. The change is additive and does not move ownership:
 * The task package now imports `control/workspace` to name the three execution
   roles. The edge points downward, and no authority decision moved into the
   task layer.
+
+
+## Task checkpoint v10
+
+`progress.json` schema version 10 adds the nullable ASK-authored `plan` and the
+handoff `reasonCode`, `expectedExit`, `evidenceMark`, and
+`consecutiveNoEvidence` fields. Older readers refuse the newer version; the
+v10 reader loads versions 1–9 with no plan and empty handoff extensions. The
+archive file mirrors the same fields through the single `task.Store` writer.
+Plan lifecycle events use `Task.Timeline`; no `ledger.jsonl` schema changed.
+Automatic BUILD ↔ FUZZ transitions are bounded to two consecutive handoffs
+without new evidence, and `/task prune` removes only terminal archives beyond
+the retained newest count.

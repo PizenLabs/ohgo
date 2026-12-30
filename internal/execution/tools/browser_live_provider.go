@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image/png"
 	"net"
@@ -687,7 +688,7 @@ func (p *liveProvider) ensureLaunched(ctx context.Context) *liveFault {
 	}
 	binary, err := browserBinaryPath(p.cfg.BrowserPath)
 	if err != nil {
-		return &liveFault{class: agent.ToolFailureStart, message: err.Error()}
+		return &liveFault{class: agent.ToolFailureEnvironmentUnavailable, message: err.Error()}
 	}
 	dir, err := os.MkdirTemp("", "ohgo-livebrowser-")
 	if err != nil {
@@ -700,7 +701,11 @@ func (p *liveProvider) ensureLaunched(ctx context.Context) *liveFault {
 	if err != nil {
 		cancel()
 		_ = os.RemoveAll(dir)
-		return &liveFault{class: agent.ToolFailureStart, message: fmt.Sprintf("start browser %q: %v", binary, err)}
+		class := agent.ToolFailureStart
+		if errors.Is(err, os.ErrNotExist) {
+			class = agent.ToolFailureEnvironmentUnavailable
+		}
+		return &liveFault{class: class, message: fmt.Sprintf("start browser %q: %v", binary, err)}
 	}
 	opCtx, opCancel := context.WithTimeout(ctx, p.cfg.OperationTimeout)
 	defer opCancel()

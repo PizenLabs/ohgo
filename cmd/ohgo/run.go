@@ -319,6 +319,7 @@ func runOnce(cmd *cobra.Command, text string) error {
 
 	tasks := newHeadlessTaskHost(opts.root, loop.Tools(), func() workspace.Workspace { return opts.authority() })
 	if tasks != nil {
+		configureTaskPlanSources(tasks.controller, opts.root, func() string { return opts.model.Ref() })
 		loop.SetTaskIDSource(tasks.taskID)
 	}
 	outcome, turns := runHeadlessTurnWithSettings(ctx, loop, opts.root, out, text, history, route.Active.String(), tasks, opts.settings.VerificationBoundaryTurns, sourceSyntaxCheckerForSettings(&opts.settings))
@@ -509,6 +510,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 		controller := installTaskContinuity(program, opts.root, loop.Tools(), func() workspace.Workspace {
 			return opts.authority()
 		}, opts.budget)
+		configureTaskPlanSources(controller, opts.root, func() string { return opts.model.Ref() })
 		if controller != nil {
 			loop.SetTaskIDSource(func() string {
 				if current, ok := controller.Current(); ok {
@@ -847,6 +849,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 	plain.updateNotice = updateAlert
 	plain.tasks = newHeadlessTaskHost(opts.root, plain.loop.Tools(), func() workspace.Workspace { return plain.activeWorkspace() })
 	if plain.tasks != nil {
+		configureTaskPlanSources(plain.tasks.controller, opts.root, func() string { return plain.model.Ref() })
 		plain.loop.SetTaskIDSource(plain.tasks.taskID)
 	}
 	// A plain-REPL prompt is one run, exactly like a TUI turn: it starts a
@@ -870,9 +873,21 @@ func runSession(cmd *cobra.Command, args []string) error {
 			return false
 		}
 		from := plain.activeWorkspace()
+		if plain.tasks != nil && plain.tasks.controller != nil {
+			if err := plain.tasks.controller.CheckAutomaticSwitch(); err != nil {
+				_, _ = plain.tasks.controller.Pause(err.Error())
+				_, _ = fmt.Fprintf(out, "handoff blocked: %v\n", err)
+				return false
+			}
+		}
 		if _, err := plain.SwitchWorkspace(decision.Target.String()); err != nil {
 			_, _ = fmt.Fprintf(out, "workspace: %v\n", err)
 			return false
+		}
+		if plain.tasks != nil && plain.tasks.controller != nil {
+			if err := plain.tasks.controller.RecordAutomaticSwitch(from, decision.Target, decision.Reason, ""); err != nil {
+				_, _ = fmt.Fprintf(out, "task continuity: %v\n", err)
+			}
 		}
 		_, _ = fmt.Fprintf(out, "workspace %s -> %s: %s\n",
 			from.Label(), decision.Target.Label(), decision.Reason)
