@@ -466,6 +466,10 @@ type openAIAccumulator struct {
 	// OpenAI-compatible gateways put the reasoning trace in the answer
 	// channel instead of a reasoning extension field.
 	think thinkSplitter
+	// finishReason is the provider's final finish_reason verbatim. It is
+	// nil-derived evidence for whether an incomplete call was a true
+	// output-limit stop or a stream that ended without one.
+	finishReason string
 }
 
 func newOpenAIAccumulator(msg *AssistantMessage) *openAIAccumulator {
@@ -576,6 +580,7 @@ func (a *openAIAccumulator) apply(event sseEvent) error {
 			}
 		}
 		if choice.FinishReason != nil {
+			a.finishReason = *choice.FinishReason
 			a.msg.StopReason = mapOpenAIFinishReason(*choice.FinishReason)
 		}
 	}
@@ -821,7 +826,7 @@ func (a *openAIAccumulator) finalize() ([]ToolCall, error) {
 		}
 		args, err := decodeJSONArgs(call.argumentsJSON)
 		if err != nil {
-			return nil, classifyToolArgumentError(call.Name, a.msg.StopReason, err)
+			return nil, classifyToolArgumentErrorWithFinish(call.Name, a.msg.StopReason, a.finishReason, err)
 		}
 		call.Arguments = args
 		call.argumentsJSON = ""

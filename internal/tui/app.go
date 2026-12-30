@@ -4776,6 +4776,9 @@ func (p *Program) adoptSession(sess *session.Session, opened OpenedSession) {
 	p.mu.Unlock()
 	if sessionChanged {
 		p.detachTaskForNewSession()
+		if p.loop != nil {
+			p.loop.ResetToolArgumentGuard()
+		}
 		if p.agentTxGuard.Reset != nil {
 			p.agentTxGuard.Reset()
 		}
@@ -8114,6 +8117,10 @@ func runtimeFinalizationConclusionWithClosure(reason string, turns []agent.Turn,
 	state := agent.ConclusionToolSurfaceClosed
 	next := "Resolve the named blocker, or refine the request; /new starts fresh."
 	switch {
+	case strings.Contains(lower, "tool_call_incomplete") ||
+		(strings.Contains(lower, "incomplete") && (strings.Contains(lower, "argument") || strings.Contains(lower, "tool call"))):
+		state = agent.ConclusionToolCallIncomplete
+		next = "Re-emit the tool call with complete arguments; if a large file exceeded the output limit, create a small complete skeleton first and add the remaining content with smaller edits, then resume."
 	case strings.Contains(lower, "baseline"):
 		state = agent.ConclusionBaselineNotEstablished
 		next = "Run the required check on a target that currently lacks the behavior; if the page is already served, call verify without a service block against that URL, then apply the change and run the same check again."
@@ -8152,6 +8159,8 @@ func runtimeFinalizationConclusionWithClosure(reason string, turns []agent.Turn,
 	completed := reviewProgress(turns)
 	if completed == "" {
 		completed = "No completed tool work was recorded."
+	} else {
+		completed = "This turn — " + completed
 	}
 	switch proof.Tier {
 	case agent.ProofVisualVerified:
@@ -8166,6 +8175,9 @@ func runtimeFinalizationConclusionWithClosure(reason string, turns []agent.Turn,
 		blocked = "the runtime reached an evidence boundary with no publishable final answer"
 	}
 	blocked = operatorBlockedReason(blocked, closure)
+	if state == agent.ConclusionToolCallIncomplete {
+		blocked = "the previous tool call did not complete because its argument JSON was incomplete; nothing from that call ran."
+	}
 	conclusion := agent.RunConclusion{
 		Status:  agent.ConclusionUnresolved,
 		Reason:  state,

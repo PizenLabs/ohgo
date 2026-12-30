@@ -85,6 +85,8 @@ func humanConclusionBlock(conclusion agent.RunConclusion) string {
 			By:     conclusion.SurfaceClosedBy,
 			Reason: conclusion.SurfaceClosureReason,
 		})
+	case agent.ConclusionToolCallIncomplete:
+		return "the previous tool call did not complete because its argument JSON was incomplete; nothing from that call ran."
 	case agent.ConclusionChangeNotApplied:
 		return "the requested change was not applied; the edit or shell attempt was refused."
 	case agent.ConclusionVerificationNotEstablished:

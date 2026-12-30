@@ -84,6 +84,12 @@ const (
 	// submit a valid correction. It is distinct from a closed surface: the
 	// model's calls failed request validation, not a gate that withdrew tools.
 	ConclusionInvocationRejected = "invocation_rejected"
+	// ConclusionToolCallIncomplete means a streamed tool call closed with
+	// incomplete or malformed argument JSON and the bounded recovery did not
+	// produce a complete call. Nothing from that call executed; the task and
+	// earlier mutations remain resumable, and this is not a closed tool
+	// surface.
+	ConclusionToolCallIncomplete = "tool_call_incomplete"
 )
 
 // Resolution distinguishes a clean outcome from a recoverable gap and a real
@@ -109,7 +115,8 @@ func (c RunConclusion) Resolution() Resolution {
 		return ResolutionPartialWithGaps
 	}
 	switch c.Reason {
-	case ConclusionVerificationNotEstablished, ConclusionBaselineNotEstablished:
+	case ConclusionVerificationNotEstablished, ConclusionBaselineNotEstablished,
+		ConclusionToolCallIncomplete:
 		return ResolutionPartialWithGaps
 	default:
 		return ResolutionUnresolved

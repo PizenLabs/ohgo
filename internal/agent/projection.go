@@ -57,6 +57,12 @@ type ProjectionRequest struct {
 	// tools instead of the closed answer boundary the projector would
 	// otherwise render beside a live tool block.
 	PlanEvidenceOpen bool
+	// ProtocolRetry reports that the previous request produced no completed
+	// turn because its streamed tool call was incomplete or malformed. The
+	// loop is repeating the same request with a corrective directive, not
+	// advancing the task; the projector must not charge turn-based windows
+	// or close the action surface as if the model had spent a turn observing.
+	ProtocolRetry bool
 }
 
 // ProjectionResult is the view of the next request a projector returns.

@@ -2,11 +2,14 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -78,6 +81,294 @@ func TestIncompleteToolArgumentsRecoverWithoutExecutingThePartialCall(t *testing
 	}
 	if !requestContainsRuntimeText(requests[1], "recover with complete arguments") {
 		t.Fatal("the recovery request did not carry the argument directive")
+	}
+}
+
+// An output-limit truncation gets the split directive and a bounded second
+// attempt; the recovery request is marked as a protocol retry so the control
+// plane does not charge a turn or close the surface while correcting it.
+func TestOutputLimitRecoveryUsesSplitDirectiveAndProtocolRetry(t *testing.T) {
+	tool := newScriptedTool("write", "wrote")
+	var (
+		mu       sync.Mutex
+		requests []ai.Request
+		retries  []bool
+		attempt  int
+	)
+	streamFn := func(ctx context.Context, req ai.Request) (*ai.Stream, error) {
+		mu.Lock()
+		requests = append(requests, req)
+		position := attempt
+		attempt++
+		mu.Unlock()
+		switch position {
+		case 0, 1:
+			return ai.NewFailedStream(ai.AssistantMessage{
+				Content: []ai.ContentBlock{ai.ToolCall{ID: "partial", Name: "write"}},
+			}, &ai.ToolCallArgumentError{Tool: "write", Incomplete: true, OutputLimit: true}), nil
+		case 2:
+			return ai.NewCompletedStream(ai.AssistantMessage{
+				Content: []ai.ContentBlock{ai.ToolCall{
+					ID: "call-2", Name: "write", Arguments: map[string]any{"value": "small"},
+				}},
+				StopReason: ai.StopToolUse,
+			}), nil
+		default:
+			return ai.NewCompletedStream(ai.AssistantMessage{
+				Content:    []ai.ContentBlock{ai.TextContent{Text: "finished"}},
+				StopReason: ai.StopEndTurn,
+			}), nil
+		}
+	}
+	loop, err := New(Config{
+		Model:                          catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream:                         streamFn,
+		Tools:                          []Tool{tool},
+		MaxTurns:                       5,
+		ToolArgumentRecoveryRequest:    "generic recovery",
+		ToolArgumentOutputLimitRequest: "split the write into a skeleton and edits",
+		Project: func(req ProjectionRequest) ProjectionResult {
+			retries = append(retries, req.ProtocolRetry)
+			return ProjectionResult{}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "write the page"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(turns) != 2 || len(tool.invoked()) != 1 {
+		t.Fatalf("turns=%d invocations=%d, want one recovered write and the answer", len(turns), len(tool.invoked()))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(requests) != 4 {
+		t.Fatalf("provider requests = %d, want initial + two retries + final answer", len(requests))
+	}
+	for i := 1; i <= 2; i++ {
+		if !requestContainsRuntimeText(requests[i], "split the write into a skeleton and edits") {
+			t.Fatalf("request %d missing split directive", i)
+		}
+	}
+	if len(retries) != 4 || retries[0] || !retries[1] || !retries[2] || retries[3] {
+		t.Fatalf("protocol retry flags = %v, want [false true true false]", retries)
+	}
+
+	// The third truncation is bounded: malformed or oversized payloads cannot
+	// spend unlimited requests.
+	always := func(ctx context.Context, req ai.Request) (*ai.Stream, error) {
+		return ai.NewFailedStream(ai.AssistantMessage{
+			Content: []ai.ContentBlock{ai.ToolCall{ID: "partial", Name: "write"}},
+		}, &ai.ToolCallArgumentError{Tool: "write", Incomplete: true, OutputLimit: true}), nil
+	}
+	bounded, err := New(Config{
+		Model:                          catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream:                         always,
+		Tools:                          []Tool{tool},
+		MaxTurns:                       8,
+		ToolArgumentOutputLimitRequest: "split the write",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bounded.Run(context.Background(), []Message{UserMessage{Text: "write"}}); !errors.Is(err, ErrToolCallIncomplete) {
+		t.Fatalf("err = %v, want ErrToolCallIncomplete after the bounded retries", err)
+	}
+	if got := len(tool.invoked()); got != 1 {
+		t.Fatalf("tool invocations = %d after bounded failure, want no new execution", got)
+	}
+}
+
+// The post-failure cap is scoped to one model/session/task state. A new
+// task, an explicit reset, a model switch, and a session change all clear it
+// so a later healthy model or fresh conversation is not penalized.
+func TestToolArgumentGuardResetsOnModelSessionAndTaskChange(t *testing.T) {
+	loop, err := New(Config{
+		Model:                     ai.Model{ID: "m", Provider: "p"},
+		Stream:                    func(context.Context, ai.Request) (*ai.Stream, error) { return nil, errors.New("unused") },
+		ToolArgumentRecoveryLimit: 512,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := &ai.ToolCallArgumentError{Tool: "write", Incomplete: true}
+	check := func(name string, taskID string, want int) {
+		t.Helper()
+		if got := loop.activeToolArgumentGuard(taskID); got != want {
+			t.Fatalf("%s: guard = %d, want %d", name, got, want)
+		}
+	}
+	loop.armToolArgumentGuard(failure, "task-a")
+	check("armed", "task-a", 512)
+	check("new task", "task-b", 0)
+	loop.armToolArgumentGuard(failure, "task-a")
+	loop.ResetToolArgumentGuard()
+	check("explicit reset", "task-a", 0)
+	loop.armToolArgumentGuard(failure, "task-a")
+	loop.SetModel(ai.Model{ID: "larger", Provider: "p", MaxOutputTokens: 32768})
+	check("model switch", "task-a", 0)
+	loop.armToolArgumentGuard(failure, "task-a")
+	loop.SetSessionID("session-2")
+	check("session switch", "task-a", 0)
+}
+
+// After a first incomplete write, a user `continue` reuses the same loop and
+// same task. The harness must arm a byte cap: a repeated oversized write is
+// cancelled at the cap instead of burning another output ceiling, and the
+// bounded retries stop. A subsequent small complete write under the cap still
+// succeeds, so the guard downgrades the approach rather than deadlocking work.
+func TestContinueAfterIncompleteWriteEnforcesArgumentCap(t *testing.T) {
+	const limit = 1024
+	tool := newScriptedTool("write", "wrote")
+	var (
+		mu         sync.Mutex
+		mode       = "incomplete"
+		smallCalls atomic.Int64
+		hugeCalls  atomic.Int64
+		smallStep  atomic.Int64
+	)
+	setMode := func(next string) {
+		mu.Lock()
+		mode = next
+		mu.Unlock()
+		smallCalls.Store(0)
+		hugeCalls.Store(0)
+		smallStep.Store(0)
+	}
+	getMode := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return mode
+	}
+	writeEvent := func(w http.ResponseWriter, payload any) {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal SSE payload: %v", err)
+		}
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		switch getMode() {
+		case "huge":
+			hugeCalls.Add(1)
+			writeEvent(w, map[string]any{"choices": []any{map[string]any{
+				"index": 0,
+				"delta": map[string]any{"tool_calls": []any{map[string]any{
+					"index": 0, "id": "call-huge", "type": "function",
+					"function": map[string]any{"name": "write", "arguments": `{"path":"game.js","content":"`},
+				}}},
+			}}})
+			for i := 0; i < 32; i++ {
+				writeEvent(w, map[string]any{"choices": []any{map[string]any{
+					"index": 0,
+					"delta": map[string]any{"tool_calls": []any{map[string]any{
+						"index": 0, "function": map[string]any{"arguments": strings.Repeat("x", 512)},
+					}}},
+				}}})
+			}
+			writeEvent(w, map[string]any{"choices": []any{map[string]any{
+				"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls",
+			}}})
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		case "small":
+			smallCalls.Add(1)
+			if smallStep.Add(1) == 1 {
+				writeEvent(w, map[string]any{"choices": []any{map[string]any{
+					"index": 0,
+					"delta": map[string]any{"tool_calls": []any{map[string]any{
+						"index": 0, "id": "call-small", "type": "function",
+						"function": map[string]any{
+							"name":      "write",
+							"arguments": `{"path":"game.js","content":"ok"}`,
+						},
+					}}},
+					"finish_reason": "tool_calls",
+				}}})
+			} else {
+				writeEvent(w, map[string]any{"choices": []any{map[string]any{
+					"index": 0, "delta": map[string]any{"content": "done"},
+					"finish_reason": "stop",
+				}}})
+			}
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		}
+	}))
+	defer server.Close()
+
+	provider := ai.NewOpenAIProvider("sk-test")
+	provider.BaseURL = server.URL
+	provider.Client = &http.Client{Timeout: 5 * time.Second}
+	streamFn := func(ctx context.Context, req ai.Request) (*ai.Stream, error) {
+		switch getMode() {
+		case "incomplete":
+			return ai.NewFailedStream(ai.AssistantMessage{
+				Content: []ai.ContentBlock{ai.ToolCall{ID: "partial", Name: "write"}},
+			}, &ai.ToolCallArgumentError{
+				Tool: "write", Incomplete: true, ArgumentBytes: 12000,
+			}), nil
+		default:
+			return provider.Stream(ctx, req)
+		}
+	}
+	loop, err := New(Config{
+		Model:                          catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream:                         streamFn,
+		Tools:                          []Tool{tool},
+		MaxTurns:                       8,
+		ToolArgumentRecoveryLimit:      limit,
+		ToolArgumentRecoveryRequest:    "recover with complete arguments",
+		ToolArgumentOutputLimitRequest: "split the payload",
+		ToolArgumentLimitRequest:       "stay at or below {{limit}} bytes",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// First run: the model emits an oversized incomplete write repeatedly.
+	setMode("incomplete")
+	_, err = loop.Run(context.Background(), []Message{UserMessage{Text: "write the game"}})
+	if !errors.Is(err, ErrToolCallIncomplete) {
+		t.Fatalf("first run err = %v, want %v", err, ErrToolCallIncomplete)
+	}
+	if got := len(tool.invoked()); got != 0 {
+		t.Fatalf("incomplete write executed %d times", got)
+	}
+
+	// User continuation: the same oversized write is now cancelled at the
+	// hard cap, not left to truncate again at the model's full output limit.
+	setMode("huge")
+	_, err = loop.Run(context.Background(), []Message{UserMessage{Text: "continue"}})
+	if !errors.Is(err, ErrToolCallIncomplete) {
+		t.Fatalf("continued run err = %v, want %v", err, ErrToolCallIncomplete)
+	}
+	if got := hugeCalls.Load(); got != 3 {
+		t.Fatalf("huge provider requests = %d, want initial attempt plus two bounded retries", got)
+	}
+	if !strings.Contains(err.Error(), "1024-byte recovery limit") {
+		t.Fatalf("error = %v, want the enforced cap named", err)
+	}
+	if got := len(tool.invoked()); got != 0 {
+		t.Fatalf("oversized write executed %d times", got)
+	}
+
+	// A model that respects the cap can still complete the work.
+	setMode("small")
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "continue with a small skeleton"}})
+	if err != nil {
+		t.Fatalf("small continuation err = %v", err)
+	}
+	if len(turns) != 2 {
+		t.Fatalf("small continuation turns = %d, want write turn plus answer", len(turns))
+	}
+	if got := len(tool.invoked()); got != 1 {
+		t.Fatalf("small continuation invocations = %d, want 1", got)
 	}
 }
 

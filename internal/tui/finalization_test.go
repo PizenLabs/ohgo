@@ -116,6 +116,36 @@ func TestRuntimeFinalizationConclusionIsStructured(t *testing.T) {
 	}
 }
 
+// An incomplete streamed tool call is a recoverable protocol failure, not a
+// closed tool surface. The conclusion must name that reason and keep the task
+// resumable through an ordinary continuation.
+func TestIncompleteToolCallConclusionIsNotClosedSurface(t *testing.T) {
+	conclusion := runtimeFinalizationConclusion(
+		`TOOL_CALL_INCOMPLETE: ai: tool call "write": its argument JSON is incomplete (the response hit the model's output limit)`,
+		nil, agent.Proof{}, "task-1", "BUILD")
+	if conclusion.Reason != agent.ConclusionToolCallIncomplete {
+		t.Fatalf("reason = %q, want %q", conclusion.Reason, agent.ConclusionToolCallIncomplete)
+	}
+	if conclusion.Resolution() != agent.ResolutionPartialWithGaps {
+		t.Fatalf("resolution = %q, want PARTIAL_WITH_GAPS", conclusion.Resolution())
+	}
+	if strings.Contains(conclusion.Summary, "surface closed") {
+		t.Fatalf("incomplete tool call was reported as a closed surface: %s", conclusion.Summary)
+	}
+	for _, want := range []string{"incomplete", "skeleton", "/task resume", "This turn"} {
+		if !strings.Contains(conclusion.Summary, want) {
+			t.Fatalf("summary missing %q: %s", want, conclusion.Summary)
+		}
+	}
+	if deadlockedBoundary(TaskResume{
+		Status: "NEEDS_REVIEW", Conclusion: &agent.RunConclusion{
+			Status: conclusion.Status, Reason: conclusion.Reason,
+		},
+	}) {
+		t.Fatal("incomplete tool call was classified as a deadlocked closed surface")
+	}
+}
+
 // A tool_surface_closed review records which gate or invariant locked the
 // surface and the last structural generation the run observed, and the debug
 // line carries the task identity alongside them. A model rejection without a

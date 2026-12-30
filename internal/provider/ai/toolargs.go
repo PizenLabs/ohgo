@@ -27,6 +27,21 @@ type ToolCallArgumentError struct {
 	// model's output ceiling. It is evidence that retrying the identical
 	// payload would truncate again, so the recovery must reduce or split it.
 	OutputLimit bool
+	// LimitExceeded reports that the runtime aborted the stream because the
+	// argument payload crossed the post-failure hard byte cap. It is a
+	// harness-enforced bound, distinct from a provider finish reason.
+	LimitExceeded bool
+	// ArgumentBytes is the accumulated raw argument JSON size observed for
+	// this call, or the partial size when decoding failed. It makes truncation
+	// diagnostics distinguish a small malformed call from an oversized one.
+	ArgumentBytes int
+	// FinishReason is the provider's raw stop/finish reason when it reported
+	// one. Empty means the stream ended without one, which is itself evidence:
+	// an incomplete payload then was not necessarily a provider output-limit
+	// stop.
+	FinishReason string
+	// Limit is the hard byte cap that triggered LimitExceeded.
+	Limit int
 	// Err is the underlying decode error, retained for diagnostics.
 	Err error
 }
@@ -40,8 +55,18 @@ func (e *ToolCallArgumentError) Error() string {
 	if e.Incomplete {
 		reason = "its argument JSON is incomplete"
 	}
+	if e.LimitExceeded {
+		reason = fmt.Sprintf("its argument JSON exceeded the %d-byte recovery limit at %d bytes", e.Limit, e.ArgumentBytes)
+	}
 	if e.OutputLimit {
 		reason += " (the response hit the model's output limit)"
+	}
+	if e.ArgumentBytes > 0 || e.FinishReason != "" || e.LimitExceeded {
+		finish := e.FinishReason
+		if finish == "" {
+			finish = "unset"
+		}
+		reason += fmt.Sprintf(" [%d argument bytes, finish_reason=%s]", e.ArgumentBytes, finish)
 	}
 	return "ai: " + name + ": " + reason
 }
@@ -66,7 +91,11 @@ func decodeJSONArgs(raw string) (map[string]any, error) {
 	var args map[string]any
 	if err := decoder.Decode(&args); err != nil {
 		incomplete := errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF)
-		return nil, &ToolCallArgumentError{Incomplete: incomplete, Err: err}
+		return nil, &ToolCallArgumentError{
+			Incomplete:    incomplete,
+			ArgumentBytes: len(raw),
+			Err:           err,
+		}
 	}
 	// A complete value followed by another token is not one argument object.
 	// It is a malformed envelope, not a truncation, and must not execute.
@@ -75,7 +104,11 @@ func decodeJSONArgs(raw string) (map[string]any, error) {
 		if err == nil {
 			err = errors.New("trailing data after the argument object")
 		}
-		return nil, &ToolCallArgumentError{Incomplete: false, Err: err}
+		return nil, &ToolCallArgumentError{
+			Incomplete:    false,
+			ArgumentBytes: len(raw),
+			Err:           err,
+		}
 	}
 	if args == nil {
 		args = map[string]any{}
@@ -87,12 +120,23 @@ func decodeJSONArgs(raw string) (map[string]any, error) {
 // output-limit verdict to a decode failure. It preserves an existing typed
 // error so the classification is created once.
 func classifyToolArgumentError(tool string, stopReason StopReason, err error) error {
+	return classifyToolArgumentErrorWithFinish(tool, stopReason, string(stopReason), err)
+}
+
+// classifyToolArgumentErrorWithFinish is the same classification when the
+// provider can supply its raw finish/stop reason. Keeping the raw value
+// separates a truncated provider response from a stream that ended without a
+// reason, which is the diagnostic question behind a repeated incomplete call.
+func classifyToolArgumentErrorWithFinish(tool string, stopReason StopReason, finishReason string, err error) error {
 	var argumentErr *ToolCallArgumentError
 	if !errors.As(err, &argumentErr) {
 		return err
 	}
 	if argumentErr.Tool == "" {
 		argumentErr.Tool = tool
+	}
+	if argumentErr.FinishReason == "" {
+		argumentErr.FinishReason = finishReason
 	}
 	argumentErr.OutputLimit = argumentErr.OutputLimit || stopReason == StopMaxTokens
 	return argumentErr

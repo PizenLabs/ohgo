@@ -910,7 +910,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// by the final conclusion, not by bookkeeping or re-reading trimmed files.
 	informational := shape.Kind == contract.ObjectiveInformational && !shape.Conversational()
 	if informational {
-		if !activity.seeded && !activity.onlyProtocolFailure && !activity.refusedOnly {
+		if !activity.seeded && !activity.onlyProtocolFailure && !activity.refusedOnly && !req.ProtocolRetry {
 			if novel > 0 || activity.executed || activity.mutated || activity.actionSucceeded {
 				p.noNewEvidenceTurns = 0
 			} else {
@@ -971,7 +971,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 			if p.conclusionTurns == 0 {
 				p.conclusionTurns = 1
 			}
-		} else if !activity.onlyProtocolFailure {
+		} else if !activity.onlyProtocolFailure && !req.ProtocolRetry {
 			if investigationObservationProgress(shape, activity, novel) && p.conclusionTurns < allowance {
 				p.conclusionTurns = 0
 			} else if !lastTurnWasConclusionProgress(req.Turns) {
@@ -1013,7 +1013,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		// it never saw. A pure read-only inspection is an observation and does
 		// count; only an execution that is the requested action or may change
 		// the workspace is exempt.
-		if !activity.onlyProtocolFailure && !activity.actionAttempt {
+		if !activity.onlyProtocolFailure && !activity.actionAttempt && !req.ProtocolRetry {
 			p.preActionTurns++
 			// Read the allowance from the grant snapshot that created this
 			// projector, not from the locally folded shape. The local shape
@@ -1058,7 +1058,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	if verificationTurns <= 0 {
 		verificationTurns = MaxVerifyObservationTurns
 	}
-	if suff.Stage == StageVerify && suff.Kind == BlockNone && !activity.onlyProtocolFailure && !activity.refusedOnly && !activity.failedActionOnly {
+	if suff.Stage == StageVerify && suff.Kind == BlockNone && !activity.onlyProtocolFailure && !activity.refusedOnly && !activity.failedActionOnly && !req.ProtocolRetry {
 		// The mutation that opens the verification wait is work, not a wait
 		// turn; charging it left only two real attempts in a three-turn
 		// window (failure, readiness probe, no room for the retry).
@@ -1104,7 +1104,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 			p.verificationActionTurns = 0
 		} else if activity.mutated || activity.action {
 			p.verificationActionTurns = 0
-		} else if !activity.onlyProtocolFailure {
+		} else if !activity.onlyProtocolFailure && !req.ProtocolRetry {
 			p.verificationActionTurns++
 		}
 		if p.verificationActionTurns > MaxVerificationActionTurns {

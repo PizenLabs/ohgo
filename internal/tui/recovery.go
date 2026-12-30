@@ -83,8 +83,15 @@ func (p *Program) recoverWorkspace(op recovery.Op) {
 		return
 	}
 	notice := FormatRecoveryResult(result)
-	if result.Verified() && result.Op == recovery.OpUndo && result.TaskID != "" {
-		notice += p.markUndoneTask(result.TaskID)
+	if result.Verified() {
+		// Undo/redo changes the workspace state that produced any previous
+		// incomplete write; do not carry the argument cap into a fresh state.
+		if p.loop != nil {
+			p.loop.ResetToolArgumentGuard()
+		}
+		if result.Op == recovery.OpUndo && result.TaskID != "" {
+			notice += p.markUndoneTask(result.TaskID)
+		}
 	}
 	p.state.Apply(Notice{Text: notice})
 }
@@ -195,6 +202,9 @@ func (p *Program) restoreSnapshot(snapshotID string) {
 	result := snapshotter.RestoreSnapshot(context.Background(), sessionID, snapshotID)
 	text := FormatRecoveryResult(result)
 	if result.Verified() {
+		if p.loop != nil {
+			p.loop.ResetToolArgumentGuard()
+		}
 		if p.task.Current != nil {
 			if current, ok := p.task.Current(); ok && taskStatusReviewBoundary(current.Status) {
 				text += "\ntask " + shortTaskID(current.ID) +

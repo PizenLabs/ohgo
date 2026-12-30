@@ -692,12 +692,42 @@ consumer use the same drain path.
 Streamed tool-call argument JSON is decoded once the call closes. A payload
 that ends before the JSON value does is not a generic transport error and not
 an execution failure: `ai.ToolCallArgumentError` records the tool, whether the
-payload was incomplete or malformed, and whether the provider reported its
-output ceiling. No call from that turn is dispatched. The agent loop spends one
-bounded recovery request asking for complete arguments, and the directive asks
-a truncated large payload to be split rather than repeated. If recovery is
-unavailable or spent, the run reports `TOOL_CALL_INCOMPLETE`, a non-terminal
-review, so earlier mutations and the task checkpoint remain authoritative.
+payload was incomplete or malformed, the raw accumulated size, the provider's
+raw finish/stop reason when one arrived (or `unset`), and whether the provider
+reported its output ceiling. No call from that turn is dispatched. The agent
+loop spends a bounded recovery request asking for complete arguments; an
+output-limit truncation uses a dedicated directive that forbids resending the
+oversized payload and requires a small complete skeleton followed by separate
+smaller edits, and gets one bounded second attempt.
+
+An incomplete tool call also arms a harness-enforced raw argument-JSON byte
+cap for the same session/task (`ToolArgumentRecoveryLimit`, default 8 KiB).
+The cap persists across `Run` calls within the task, so a user continuation
+cannot reset it and repeat the same oversized write. On subsequent requests
+the stream drain observes `EventToolCallDelta`; when a call crosses the cap it
+cancels the provider stream before the rest of the completion is produced, and
+returns a typed `LimitExceeded` argument error. That is a runtime bound, not
+model advice: the recovery directive names the byte limit and requires a
+complete call under it (skeleton first, then smaller edits). It gets a bounded
+attempt and then stops, so a model that ignores the directive cannot consume
+another full output ceiling or loop indefinitely. A small complete call under
+the cap still executes normally.
+
+The cap counts the raw argument JSON bytes of one call only (not a batch
+total): JSON escaping and UTF-8 bytes count as they appear on the wire, the
+same measure used by `ToolCallArgumentError.ArgumentBytes`. Its lifecycle is
+explicit: a new session, a new task, `SetModel`, `SetSessionID`, `/new`, and
+verified `/undo`, `/redo`, or snapshot restore clear it. Switching models or
+sessions therefore does not carry a previous model's output-cap incident into
+a fresh capacity or workspace state.
+
+The retry request carries `ProjectionRequest.ProtocolRetry`: a failed stream
+produced no completed turn, so the control plane must not charge the
+verification/observation windows or render a closed surface while the model is
+correcting the call. If recovery is unavailable or spent, the run reports
+`TOOL_CALL_INCOMPLETE`, a non-terminal review carrying the
+`tool_call_incomplete` conclusion (not a closed tool surface), so earlier
+mutations and the task checkpoint remain authoritative.
 
 Native tool calls and serialized tool calls inside assistant text are two
 transport representations of the same logical intent. Both converge on
