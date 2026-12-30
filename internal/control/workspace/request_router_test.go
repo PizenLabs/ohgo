@@ -125,3 +125,31 @@ func TestPlanEditRoutesToAskFromExecutionWorkspaces(t *testing.T) {
 		t.Fatalf("ASK plan edit decision = %+v, want stay", decision)
 	}
 }
+
+// A bare mutation follow-up refers to an earlier result the request does not
+// restate. Its contract requires at least a test-strength check; a static
+// parse/build check must not certify the fix as proven.
+func TestBareMutationFollowUpRequiresTestOrStrongerVerification(t *testing.T) {
+	for _, text := range []string{"ok, fix it", "fix it", "fix this"} {
+		intent := BuildIntentContract(text)
+		if intent.Kind != contract.ObjectiveMutation || !intent.Ambiguous {
+			t.Fatalf("%q contract = %+v, want ambiguous mutation", text, intent)
+		}
+		if !contractRequiresTestObservation(intent) {
+			t.Errorf("%q verification = %+v, want a test-or-stronger observation", text, intent.Verification)
+		}
+	}
+	ordinary := BuildIntentContract("Update the code to be more robust.")
+	if contractRequiresTestObservation(ordinary) {
+		t.Errorf("non-follow-up ambiguous mutation unexpectedly requires a test: %+v", ordinary.Verification)
+	}
+}
+
+func contractRequiresTestObservation(intent contract.IntentContract) bool {
+	for _, requirement := range intent.Verification {
+		if requirement.Observation == contract.ObserveTest {
+			return true
+		}
+	}
+	return intent.BehavioralObjective
+}

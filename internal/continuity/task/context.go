@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 )
 
@@ -17,7 +18,7 @@ import (
 // unknown JSON field; a newer reader refuses a context version it does not
 // understand instead of guessing at its shape, and the task remains
 // recoverable without the structured context.
-const ContextVersion = 1
+const ContextVersion = 2
 
 // Bounds keep task context a briefing, never a second transcript.
 const (
@@ -38,6 +39,10 @@ const (
 	maxEvidenceSummaryBytes = 512
 	// maxEvidenceRefBytes bounds a source, artifact, or dedup reference.
 	maxEvidenceRefBytes = 512
+	// maxCarryoverBytes bounds the predecessor findings a follow-up task
+	// carries. Findings are an investigation's evidence text, never authority
+	// or a completion claim.
+	maxCarryoverBytes = 4096
 )
 
 // ErrInvalidContext means the structured task context violates an invariant.
@@ -423,6 +428,35 @@ type SharedContext struct {
 	Roles []RoleContext `json:"roles,omitempty"`
 	// Questions are outstanding or answered questions about the objective.
 	Questions []Question `json:"questions,omitempty"`
+	// Carryover is the bounded finding from a completed FUZZ investigation
+	// that an immediate BUILD follow-up must repair. It is context for the
+	// follow-up, never authority, completion evidence, or a fact in the new
+	// task's ledger. Nil when no investigation preceded the task.
+	Carryover *Carryover `json:"carryover,omitempty"`
+}
+
+// Carryover is the bounded finding carried from a completed investigation
+// into an immediate BUILD follow-up task.
+type Carryover struct {
+	// FromTaskID identifies the completed investigation task.
+	FromTaskID string `json:"fromTaskId"`
+	// Role is the role that produced the finding. Only FUZZ findings cross.
+	Role workspace.Workspace `json:"role"`
+	// Verdict is the investigation conclusion that triggered carryover.
+	Verdict contract.ConclusionVerdict `json:"verdict"`
+	// Findings is the bounded conclusion evidence text, not model prose.
+	Findings string `json:"findings"`
+	// At is when the source task completed.
+	At time.Time `json:"at,omitempty"`
+}
+
+// Clone returns a deep copy.
+func (c *Carryover) Clone() *Carryover {
+	if c == nil {
+		return nil
+	}
+	cloned := *c
+	return &cloned
 }
 
 // EvidenceInput describes one observation to record.
@@ -522,13 +556,15 @@ func (c SharedContext) Clone() SharedContext {
 	}
 	out.Questions = make([]Question, len(c.Questions))
 	copy(out.Questions, c.Questions)
+	out.Carryover = c.Carryover.Clone()
 	return out
 }
 
 // Empty reports whether no structured context has been recorded.
 func (c SharedContext) Empty() bool {
 	return len(c.Facts) == 0 && len(c.Hypotheses) == 0 &&
-		len(c.Evidence) == 0 && len(c.Roles) == 0 && len(c.Questions) == 0
+		len(c.Evidence) == 0 && len(c.Roles) == 0 && len(c.Questions) == 0 &&
+		c.Carryover == nil
 }
 
 // Validate reports whether the context is internally consistent.
@@ -555,6 +591,11 @@ func (c SharedContext) Validate(taskID string) error {
 	}
 	if len(c.Questions) > MaxQuestions {
 		return fmt.Errorf("%w: %d questions > %d", ErrInvalidContext, len(c.Questions), MaxQuestions)
+	}
+	if c.Carryover != nil {
+		if err := validateCarryover(*c.Carryover); err != nil {
+			return err
+		}
 	}
 
 	evidence := make(map[string]EvidenceRecord, len(c.Evidence))
@@ -811,6 +852,14 @@ func validateRoleContext(role RoleContext, facts map[string]Fact, hypotheses map
 	return nil
 }
 
+func validateCarryover(c Carryover) error {
+	if strings.TrimSpace(c.FromTaskID) == "" || !c.Role.Valid() || !c.Verdict.Known() ||
+		strings.TrimSpace(c.Findings) == "" || len(c.Findings) > maxCarryoverBytes {
+		return fmt.Errorf("%w: invalid carried investigation findings", ErrInvalidContext)
+	}
+	return nil
+}
+
 func validateQuestion(question Question, taskID string) error {
 	if strings.TrimSpace(question.ID) == "" {
 		return fmt.Errorf("%w: empty question id", ErrInvalidContext)
@@ -865,6 +914,15 @@ func (c SharedContext) Sanitize(taskID string) (SharedContext, int) {
 		c.Questions = c.Questions[:MaxQuestions]
 	}
 	out := SharedContext{Version: ContextVersion}
+	if c.Carryover != nil {
+		carry := *c.Carryover
+		carry.Findings = boundText(strings.TrimSpace(carry.Findings), maxCarryoverBytes)
+		if err := validateCarryover(carry); err == nil {
+			out.Carryover = &carry
+		} else {
+			changes++
+		}
+	}
 
 	evidence := make(map[string]EvidenceRecord, len(c.Evidence))
 	for _, record := range c.Evidence {

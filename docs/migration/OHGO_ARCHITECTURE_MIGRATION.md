@@ -372,3 +372,14 @@ drop the revision on its next write, so the downgrade barrier moves to 12.
 Older checkpoints load with default revision 1. Plan edits reset approval and
 record the revision event on `Task.Timeline`; the archive mirrors the same plan
 record through the single `task.Store` writer.
+
+
+
+## Context subdocument v2
+
+Context version 2 adds `SharedContext.Carryover`: the bounded finding from a
+completed FUZZ `BUG` investigation, attached only to an immediate mutation
+follow-up such as `ok, fix it`. It is rendered to BUILD as target context and
+survives checkpoint restore. It never copies completion proof, authority, or
+the source task's evidence ledger into the new task. A version-1 reader refuses
+a version-2 context rather than silently dropping the finding.

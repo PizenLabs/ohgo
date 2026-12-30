@@ -596,7 +596,7 @@ requirement could be satisfied by a build. A version-9 reader reconciles an
 older contract from its persisted objective; an appearance request that only
 asks for the result stays advisory, while an explicit visual-verification
 request adds the required class. Structured context is an additive,
-self-versioned subdocument (`ContextVersion = 1`), and `activeRole`, `handoff`,
+self-versioned subdocument (`ContextVersion = 2`, adding the bounded predecessor finding), and `activeRole`, `handoff`,
 `timeline`, and `completion` are additive optional fields.
 
 A version-4 reader derives a conservative contract from the restored role for a
@@ -841,6 +841,21 @@ prevents a follow-up from becoming an informational read-only task after the
 model asked for the referent. Contract conflicts between an approved executable
 plan and an informational task contract are rejected at capability preflight
 before a model request is sent.
+
+A completed FUZZ investigation whose recorded verdict is `BUG` carries its
+bounded conclusion finding into the immediate mutation follow-up (`ok, fix it`)
+as `Context.Carryover`. The carryover names the source task, role, verdict, and
+finding, is rendered as a `Carried FUZZ findings` block only to BUILD, and
+survives checkpoint restore. The new task keeps its own identity, evidence
+ledger, and completion contract; the carryover is target context, never proof
+or authority, and unrelated prompt text does not receive it.
+
+A bare mutation follow-up (`ok, fix it`, `fix it`) names no outcome of its own,
+so its contract requires at least a test-strength verification observation. A
+static parse, build, or file-existence check cannot prove it and leaves the
+task in `NEEDS_REVIEW` instead of reporting it verified. The floor applies when
+a new task is created; a correction of an existing reviewed task preserves that
+task's own contract and evidence.
 
 `Task.Handoff` additionally carries a reason code (`repro_needed`,
 `root_cause_found`, `verify_patch`), an expected-exit condition, the evidence

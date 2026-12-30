@@ -558,7 +558,7 @@ func IsContinuation(text string) bool {
 // if it is related. The predicate decides attachment only; it grants no
 // authority, and the capability gate still evaluates every action.
 func IsTaskFollowUp(text string) bool {
-	normalized := normalizeRequest(text)
+	normalized := stripPoliteness(normalizeRequest(text))
 	if isTaskFollowUpCore(normalized) {
 		return true
 	}

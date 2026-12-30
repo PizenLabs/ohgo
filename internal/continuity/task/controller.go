@@ -83,6 +83,11 @@ type Controller struct {
 	// evidence is the durable knowledge acquired during the task. The
 	// projector updates it in place; persist checkpoints a bounded copy.
 	evidence *cognition.EvidenceState
+	// pendingCarryover is the finding captured when a completed FUZZ
+	// investigation is detached. It is consumed by the next new task only if
+	// that task is an immediate mutation follow-up, and is never persisted
+	// onto the predecessor or reused after one Begin.
+	pendingCarryover *Carryover
 	// audit is the last rendered projection, for the debug surface. It is
 	// diagnostic text, never authority. auditMu guards it because the loop
 	// records it on the turn goroutine while /audit reads it on the update
@@ -483,6 +488,14 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 		return Task{}, err
 	}
 	before := c.snapshotState()
+	carryover := c.pendingCarryover
+	c.pendingCarryover = nil
+	if carryover == nil {
+		// A caller may hand a terminal task directly to Begin instead of
+		// detaching first. Capture the same one-shot finding before the new
+		// task replaces it.
+		carryover = c.captureCarryover()
+	}
 	objective := strings.TrimSpace(intent.Objective)
 	previousStatus := c.task.Status
 	hadTask := c.task.ID != ""
@@ -570,6 +583,7 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 	resumeRequested := c.resumePending
 	c.resumePending = false
 	c.resuming = false
+	carryoverAttached := false
 	switch {
 	case c.task.ID != "" && !c.task.Status.IsTerminal():
 		c.planStale = false
@@ -666,6 +680,7 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 		created.ExecutionContract = workspace.ContractFor(c.role)
 		cloned := cloneContract(intent)
 		created.Contract = &cloned
+		carryoverAttached = attachCarryover(&created, carryover, intent)
 		if snapshot != nil {
 			clonedSnapshot := cloneSnapshot(*snapshot)
 			created.Snapshot = &clonedSnapshot
@@ -731,6 +746,16 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 			Role:    c.role,
 			Status:  string(c.task.Status),
 			Summary: "resumed " + describeObjective(c.task.Objective) + " from " + string(previousStatus),
+		})
+	}
+	if carryoverAttached && c.task.Context.Carryover != nil {
+		c.task.AppendEvent(TimelineEvent{
+			At:      now,
+			Kind:    TimelineCheckpoint,
+			Role:    workspace.Build,
+			Status:  string(c.task.Status),
+			Summary: "carried FUZZ findings from task " + c.task.Context.Carryover.FromTaskID,
+			Refs:    []string{c.task.Context.Carryover.FromTaskID},
 		})
 	}
 	return c.commitState(before)
@@ -1516,6 +1541,7 @@ func (c *Controller) Detach() (Task, bool, error) {
 		return Task{}, false, nil
 	}
 	c.projectTaskContext()
+	carryover := c.captureCarryover()
 	detached := c.task.Clone()
 	if detached.Status.IsTerminal() {
 		c.task.AppendEvent(TimelineEvent{
@@ -1558,6 +1584,7 @@ func (c *Controller) Detach() (Task, bool, error) {
 		c.hasReport = false
 		c.auditMu.Unlock()
 		c.lastAction = "detached terminal task"
+		c.pendingCarryover = carryover
 		_ = c.store.ClearActive()
 		c.notifyTaskBoundary(detached.ID)
 		return detached, false, nil
@@ -1609,6 +1636,7 @@ func (c *Controller) Detach() (Task, bool, error) {
 	c.hasReport = false
 	c.auditMu.Unlock()
 	c.lastAction = "detached: " + describeObjective(archived.Objective)
+	c.pendingCarryover = nil
 	if err := c.store.ClearActive(); err != nil {
 		return Task{}, false, err
 	}

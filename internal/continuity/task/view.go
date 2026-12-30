@@ -65,6 +65,11 @@ const contextTokenBudget = 1500
 // list must not crowd out the orientation that follows it.
 const contextFieldCap = 1200
 
+// contextCarryoverCap bounds one carried investigation finding. The finding is
+// the BUILD follow-up's target context, so it is allowed a larger block than an
+// ordinary field while still sharing the overall briefing budget.
+const contextCarryoverCap = 3000
+
 // contextRoleReserve reserves room for the active role's execution context.
 // The role section is the most execution-specific part of the briefing, so it
 // is not allowed to disappear merely because optional knowledge sections were
@@ -115,6 +120,10 @@ func ContextFor(t Task, role workspace.Workspace, lastAction string) []string {
 	b.addBlock("Objective", t.Objective)
 	if t.Status != "" {
 		b.addBlock("Status", string(t.Status))
+	}
+	if role == workspace.Build && t.Context.Carryover != nil {
+		b.addBlockLimitMessage("Carried FUZZ findings", renderCarryover(*t.Context.Carryover),
+			contextCarryoverCap, " (truncated; full finding retained in the predecessor task)")
 	}
 	// The resume directive is derived at the turn boundary from durable
 	// evidence. It is rendered inside the same budget as every other block, so
@@ -240,12 +249,16 @@ func (b *contextBuilder) addBlock(label, value string) {
 // truncation marker. Plan verification uses it so an oversized contract is
 // never silently shortened.
 func (b *contextBuilder) addBlockLimit(label, value string, limit int) {
+	b.addBlockLimitMessage(label, value, limit, " (truncated; full value recorded in the task plan)")
+}
+
+func (b *contextBuilder) addBlockLimitMessage(label, value string, limit int, marker string) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return
 	}
 	if len(value) > limit {
-		value = truncate(value, limit) + " (truncated; full value recorded in the task plan)"
+		value = truncate(value, limit) + marker
 	}
 	block := label + ": " + value
 	if b.canAdd(block) {

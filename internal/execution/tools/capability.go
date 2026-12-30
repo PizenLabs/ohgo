@@ -614,6 +614,13 @@ func absoluteLiterals(payload string) []string {
 	var out []string
 	for _, field := range strings.Fields(payload) {
 		field = strings.Trim(field, "\"'`;,()[]{}")
+		if strings.HasPrefix(field, "//") || strings.HasPrefix(field, "/*") {
+			// Inline scripts contain comments and regular-expression literals.
+			// Treating their leading slashes as a filesystem path refused
+			// ordinary workspace probes ("node -e" with a // comment) as
+			// reads of the host root.
+			continue
+		}
 		if strings.HasPrefix(field, "/") {
 			out = append(out, field)
 		}

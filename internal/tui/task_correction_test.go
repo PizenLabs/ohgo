@@ -236,3 +236,95 @@ func TestConversationalAcknowledgementDoesNotRefineAParkedReview(t *testing.T) {
 		}
 	}
 }
+
+// A bare fix follow-up refers to a result the request does not restate. A
+// change followed only by a static parse/existence check must stop at review,
+// not report the fix as verified; at least a test-strength observation is
+// required before completion.
+func TestBareFixFollowUpCannotCompleteOnStaticCheck(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "main.js"), []byte("let caught = 0;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := newReadinessRuntime(t, root, workspace.Build,
+		[]agent.Tool{
+			tools.NewReadTool(root), tools.NewWriteTool(root), tools.NewVerifyTool(root),
+		},
+		[]ai.AssistantMessage{
+			readinessToolCall("write-fix", "write", map[string]any{
+				"path": "main.js", "content": "let caughtCount = 0;\n",
+			}),
+			readinessToolCall("check-fix", "verify", map[string]any{
+				"checks": []any{map[string]any{
+					"kind": "command", "command": "test -f main.js",
+				}},
+			}),
+			readinessAnswer("renamed the variable"),
+		})
+	r.turn("ok, fix it")
+	current := r.currentTask()
+	if current.Contract == nil || current.Contract.Kind != contract.ObjectiveMutation {
+		t.Fatalf("contract = %+v, want mutation", current.Contract)
+	}
+	if current.ObjectiveState() == task.ObjectiveProven {
+		t.Fatalf("static-only check proved a bare fix follow-up: %s", current.CompletionSummary())
+	}
+	if current.ObjectiveState() != task.ObjectiveNeedsReview {
+		t.Fatalf("objective state = %s, want NEEDS_REVIEW", current.ObjectiveState())
+	}
+}
+
+// After a completed FUZZ investigation finds a defect, the immediate BUILD
+// follow-up inherits the recorded finding as target context instead of starting
+// cold from the deictic "ok, fix it".
+func TestCompletedFuzzBugCarriesFindingsIntoBuildFollowUpThroughRuntime(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "main.js"), []byte("let reeling = false;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "helper.js"), []byte("export const tensionLimit = 100;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	finding := "BUG 1 (high) — pointer reel never resets; BUG 2 (high) — line never breaks"
+	r := newReadinessRuntime(t, root, workspace.Fuzz,
+		[]agent.Tool{
+			tools.NewLsTool(root), tools.NewReadTool(root), tools.NewWriteTool(root),
+			tools.NewVerifyTool(root), tools.NewConcludeTool(),
+		},
+		[]ai.AssistantMessage{
+			readinessToolCall("ls-1", "ls", map[string]any{"path": "."}),
+			readinessToolCall("read-1", "read", map[string]any{"path": "main.js"}),
+			readinessToolCall("read-2", "read", map[string]any{"path": "helper.js"}),
+			readinessToolCall("conclude-1", "conclude", map[string]any{
+				"verdict": "BUG", "status": "FINAL", "evidence": finding,
+			}),
+			readinessAnswer("main.js has bugs; conclude BUG or SAFE: BUG — candidate finding (static, unverified): pointer reel never resets and line never breaks."),
+			readinessToolCall("write-fix", "write", map[string]any{
+				"path": "main.js", "content": "let reeling = false; let caught = 0;\n",
+			}),
+			readinessAnswer("Fixed part of the reported finding."),
+		})
+	r.turn("investigate main.js for bugs and conclude BUG or SAFE")
+	source := r.currentTask()
+	if source.Status != task.StatusCompleted || source.LastRole() != workspace.Fuzz {
+		report, _ := r.controller.LastProjection()
+		t.Fatalf("investigation task = status %s role %s reason %q summary %q shape %s tools %v, want COMPLETED FUZZ",
+			source.Status, source.LastRole(), source.ReviewReason, source.CompletionSummary(), report.Shape, report.ToolNames)
+	}
+	r.program.switchWorkspace("build")
+	r.turn("ok, fix it")
+	created := r.currentTask()
+	if created.ID == source.ID {
+		t.Fatal("the BUILD follow-up reused the completed FUZZ task")
+	}
+	if created.Context.Carryover == nil ||
+		!strings.Contains(created.Context.Carryover.Findings, "pointer reel never resets") ||
+		created.Context.Carryover.FromTaskID != source.ID {
+		t.Fatalf("carryover = %+v, want findings from task %s", created.Context.Carryover, source.ID)
+	}
+	brief := strings.Join(task.ContextFor(created, workspace.Build, ""), "\n")
+	if !strings.Contains(brief, "Carried FUZZ findings") ||
+		!strings.Contains(brief, "pointer reel never resets") {
+		t.Fatalf("BUILD briefing lost carried findings:\n%s", brief)
+	}
+}

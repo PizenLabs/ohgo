@@ -374,6 +374,14 @@ func BuildIntentContract(text string) IntentContract {
 				"the request does not name a verifiable target or behavioural check")
 		}
 	}
+	// A bare mutation follow-up ("ok, fix it", "do it") refers to an earlier
+	// result the request does not restate. A static syntax/build check cannot
+	// establish that such a change worked: require at least a test-strength
+	// observation so a one-line edit followed by a parse check is reported as
+	// incomplete verification instead of proven work.
+	if contract.Kind == ObjectiveMutation && contract.Ambiguous && IsTaskFollowUp(objective) {
+		contract = addOutcomeObservations(contract, []Observation{ObserveTest})
+	}
 	// The stated outcome decides what the check must observe, not merely that
 	// one ran. This applies to an execution objective too: "run the site and
 	// confirm the carousel loops" needs a measured cycle, not just a live

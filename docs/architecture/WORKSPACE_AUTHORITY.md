@@ -745,6 +745,10 @@ separately and enforced in three places from one rule
 - the `!` shell escape applies the identical check, so the human path and the
   agent path cannot disagree.
 
+Inline interpreter payloads (`node -e`, `python -c`) are part of the analysis,
+but leading `//` and `/*` tokens are source comments or regex literals, not host
+paths, and never count as a read of `/`.
+
 The analysis is a target parse, not a string filter: it resolves literal paths
 against the command's effective working directory, recognises the utilities
 whose positional arguments are files, treats `cd`/`pushd` out of the workspace
