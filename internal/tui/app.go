@@ -6536,6 +6536,8 @@ func (p *Program) requestRequirement(text string) workspace.Requirement {
 			case "draft", "approved", "stale":
 				ctx.PlanReady = true
 				ctx.PlanGoal = current.PlanGoal
+				ctx.PlanFiles = append([]string(nil), current.PlanFiles...)
+				ctx.PlanVerification = append([]string(nil), current.PlanVerification...)
 			}
 		}
 	} else if p.task.Current != nil {
@@ -6544,6 +6546,8 @@ func (p *Program) requestRequirement(text string) workspace.Requirement {
 			case "draft", "approved", "stale":
 				ctx.PlanReady = true
 				ctx.PlanGoal = recorded.PlanGoal
+				ctx.PlanFiles = append([]string(nil), recorded.PlanFiles...)
+				ctx.PlanVerification = append([]string(nil), recorded.PlanVerification...)
 			}
 		}
 	}

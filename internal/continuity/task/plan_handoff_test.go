@@ -76,6 +76,47 @@ func TestPlanArtifactPersistsApprovalAndArchive(t *testing.T) {
 	}
 }
 
+// Approving a plan must derive its executable contract from the plan's file
+// map and verification_contract, not from goal words that happen to sound
+// like a verification kind ("build a complete game" is not a build check).
+func TestApprovedPlanContractUsesPlanFilesAndVerification(t *testing.T) {
+	role := workspace.Ask
+	controller := planTestController(t, &role)
+	if _, err := controller.Begin(contract.IntentContract{Objective: "plan the game", Kind: contract.ObjectiveInformational}, nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if err := controller.RecordArtifact(workspace.Artifact{
+		ID: "plan-racing", Kind: workspace.KindPlan, Origin: workspace.Ask, Target: "build a racing game",
+		Plan: &workspace.ArtifactPlan{
+			Goal: "Design and build a complete racing game",
+			Files: []workspace.ArtifactPlanFile{
+				{Path: "index.html"}, {Path: "styles.css"}, {Path: "src/main.js"},
+			},
+			VerificationContract: []string{
+				"Serve the folder with a local static server and confirm the menu loads",
+				"Drive a full lap by keyboard and confirm the lap counter increments",
+			},
+		},
+	}); err != nil {
+		t.Fatalf("RecordArtifact: %v", err)
+	}
+	approved, err := controller.ApprovePlan()
+	if err != nil {
+		t.Fatalf("ApprovePlan: %v", err)
+	}
+	if approved.Contract == nil || approved.Contract.Kind != contract.ObjectiveMutation {
+		t.Fatalf("contract = %+v, want executable mutation", approved.Contract)
+	}
+	if len(approved.Contract.PlannedFiles) != 3 {
+		t.Fatalf("planned files = %v, want plan file map", approved.Contract.PlannedFiles)
+	}
+	for _, requirement := range approved.Contract.Verification {
+		if requirement.EffectiveCheck() == contract.CheckBuild {
+			t.Fatalf("goal prose became a build check: %+v", requirement)
+		}
+	}
+}
+
 func TestPlanBaseCommitDriftMarksStaleOnce(t *testing.T) {
 	role := workspace.Ask
 	controller := planTestController(t, &role)

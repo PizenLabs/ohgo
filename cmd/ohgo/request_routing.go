@@ -34,6 +34,11 @@ func hostRequestContext(controller *task.Controller, text, previousUser string) 
 					ctx.PlanFiles = append(ctx.PlanFiles, path)
 				}
 			}
+			for _, check := range current.Plan.VerificationContract {
+				if check := strings.TrimSpace(check); check != "" {
+					ctx.PlanVerification = append(ctx.PlanVerification, check)
+				}
+			}
 		}
 	}
 	if current.Status.IsTerminal() {

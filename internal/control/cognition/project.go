@@ -247,6 +247,7 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 	// such turns is exempt: a protocol failure next to a real observation is
 	// still a turn the model acted in.
 	semantic := false
+	substantive := false
 	sawOutcome := false
 	allRefused := true
 	action := false
@@ -264,6 +265,9 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 			continue
 		}
 		semantic = true
+		if !bookkeepingOnlyTurn(turn) {
+			substantive = true
+		}
 		for _, outcome := range turn.Results {
 			sawOutcome = true
 			if outcome.Refused() {
@@ -389,6 +393,7 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 	// verification window can exhaust the run before the model can retry the
 	// safe form. A batch that also contains real work still counts.
 	activity.refusedOnly = sawOutcome && allRefused
+	activity.bookkeepingOnly = semantic && !substantive
 	activity.action = action
 	activity.failedActionOnly = actionAttempts > 0 && !actionSucceeded && actionFailed
 	activity.actionSucceeded = actionSucceeded
@@ -418,6 +423,22 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 	tracker.kind = suff.Kind
 	p.liveness.observe(shape, completed, startTurn, novel, changedBoundary, suff.Stage, len(turns)-1)
 	return activity
+}
+
+// bookkeepingOnlyTurn reports whether a completed turn only maintained local
+// task bookkeeping. Todo updates are useful planning state but are not a
+// verification attempt or a task survey, so they must not charge the
+// verification boundary.
+func bookkeepingOnlyTurn(turn agent.Turn) bool {
+	if len(turn.Results) == 0 {
+		return false
+	}
+	for _, outcome := range turn.Results {
+		if outcome.ToolName != "todo" {
+			return false
+		}
+	}
+	return true
 }
 
 // onlyInvestigationConclusionMissing reports the one remaining requirement.
@@ -555,6 +576,10 @@ type turnActivity struct {
 	// finding or implemented change) that is meaningful progress rather than
 	// another verification retry.
 	verificationProgress bool
+	// bookkeepingOnly reports that every semantic turn in the batch only
+	// updated task bookkeeping (todo). It is not a verification attempt and
+	// must not consume the verification window.
+	bookkeepingOnly bool
 	// actionFailure is the last model-facing failure text, for the stop reason.
 	actionFailure string
 	// seeded reports that this projection established the progress baseline. A
@@ -1058,7 +1083,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	if verificationTurns <= 0 {
 		verificationTurns = MaxVerifyObservationTurns
 	}
-	if suff.Stage == StageVerify && suff.Kind == BlockNone && !activity.onlyProtocolFailure && !activity.refusedOnly && !activity.failedActionOnly && !req.ProtocolRetry {
+	if suff.Stage == StageVerify && suff.Kind == BlockNone && !activity.onlyProtocolFailure && !activity.refusedOnly && !activity.failedActionOnly && !activity.bookkeepingOnly && !req.ProtocolRetry {
 		// The mutation that opens the verification wait is work, not a wait
 		// turn; charging it left only two real attempts in a three-turn
 		// window (failure, readiness probe, no room for the retry).

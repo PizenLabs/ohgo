@@ -96,12 +96,17 @@ import (
 // next write, so the downgrade barrier is required; older checkpoints load with
 // revision 1.
 //
+// Version 13 adds the contract's planned file map. A version-12 reader would
+// drop it on its next write, collapsing implementation progress back into the
+// verification boundary, so the downgrade barrier is required; older
+// checkpoints load without planned files.
+//
 // Phase 9's evidenceState and audit fields are additive and optional. Phase 1's
 // structured context is an additive, self-versioned subdocument
 // (ContextVersion), and Phase 2's handoff record is additive in the same way.
 // None of them change the meaning of an existing field, so none of them move
 // the version on their own.
-const ProgressVersion = 12
+const ProgressVersion = 13
 
 // File names inside the project-local .ohgo directory.
 const (

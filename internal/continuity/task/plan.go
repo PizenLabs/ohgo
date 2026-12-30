@@ -528,7 +528,7 @@ func (c *Controller) ensurePlanExecutionContract() bool {
 	if objective == "" {
 		objective = plan.Goal
 	}
-	upgraded := workspace.PlanExecutionContract(*c.task.Contract, objective)
+	upgraded := workspace.PlanExecutionContractFor(*c.task.Contract, planExecutionSpec(plan, objective))
 	if sameIntentContract(*c.task.Contract, upgraded) {
 		return false
 	}
@@ -541,6 +541,23 @@ func (c *Controller) ensurePlanExecutionContract() bool {
 		c.resetSource()
 	}
 	return true
+}
+
+// planExecutionSpec adapts the durable plan tile into the workspace contract
+// input. Execution objective remains the human-approved goal, while files and
+// verification checks come from the plan itself rather than re-parsing prose.
+func planExecutionSpec(plan *Plan, objective string) workspace.PlanExecutionSpec {
+	spec := workspace.PlanExecutionSpec{Goal: objective}
+	if plan == nil {
+		return spec
+	}
+	for _, file := range plan.FileMap {
+		if path := strings.TrimSpace(file.Path); path != "" {
+			spec.Files = append(spec.Files, path)
+		}
+	}
+	spec.Verification = append([]string(nil), plan.VerificationContract...)
+	return spec
 }
 
 // ApprovePlan explicitly approves a draft plan for BUILD. The host calls this
@@ -819,7 +836,7 @@ func attachPlanExecution(created *Task, seed *Plan, intent contract.IntentContra
 	if created.Contract != nil {
 		base = *created.Contract
 	}
-	executable := workspace.PlanExecutionContract(base, objective)
+	executable := workspace.PlanExecutionContractFor(base, planExecutionSpec(&plan, objective))
 	created.Contract = &executable
 	return &plan
 }

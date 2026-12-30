@@ -389,6 +389,14 @@ func BuildIntentContract(text string) IntentContract {
 	if contract.Kind != ObjectiveInformational && expectedOracle {
 		contract = addOutcomeObservations(contract, expectedOutcomeObservations(objective))
 	}
+	// An execution request that explicitly sequences a browser interaction
+	// with an assertion ("click #start, assert #hud is visible") asks for the
+	// transition to be verified, not merely for the page to open. Browser
+	// open is behavioral-level evidence with page modality; only an assertion
+	// following the dispatched action satisfies the interaction observation.
+	if contract.Kind == ObjectiveExecution && interactionVerificationRequested(objective) {
+		contract = addOutcomeObservations(contract, []Observation{ObserveInteraction})
+	}
 	// An explicit visual-verification request is the one appearance case that
 	// is a hard obligation. A plain appearance request ("make the edge soft")
 	// only asks for the result; the evaluator records a limited proof when the
@@ -1220,6 +1228,49 @@ func stripProhibitionTail(clause string) string {
 		}
 	}
 	return strings.TrimSpace(clause[:cut])
+}
+
+// interactionVerificationRequested reports an explicit, non-negated
+// execution request that both acts on a control and asserts a result. A bare
+// page open cannot establish a click/type/select transition; the request's own
+// wording names the interaction observation the completion contract needs.
+var (
+	interactionActionPattern    = regexp.MustCompile(`(?i)\b(?:click(?:s|ing)?|press(?:es|ing)?|tap(?:s|ping)?|toggl(?:e|es|ing)|submit(?:s|ting)?|fill(?:s|ing)?|type(?:s|d|ing)?|select(?:s|ing)?|choos(?:e|es|ing)|drag(?:s|ging)?)\b\s+(\w+)`)
+	interactionAssertionPattern = regexp.MustCompile(`(?i)\bassert(?:s|ed|ing)?\b`)
+	interactionOutcomePattern   = regexp.MustCompile(`(?i)\b(?:verify|verifies|verified|confirm|confirms|confirmed|check|checks|expect|expects)\b[^.]{0,80}\b(?:visible|hidden|appears?|disappears?|opens?|closes?|changes?|becomes?|shows?|displays?|present|absent|enabled|disabled|checked|unchecked|text|value|works?|behav(?:e|es|ed))\b`)
+)
+
+// interactionActionNounSuffix keeps source-feature prose ("click handler",
+// "type check", "select event") from reading as an instruction to operate the
+// page. The action still needs an imperative object and an assertion below.
+var interactionActionNounSuffix = map[string]bool{
+	"handler": true, "handlers": true, "listener": true, "listeners": true,
+	"event": true, "events": true, "function": true, "functions": true,
+	"method": true, "methods": true, "bug": true, "bugs": true,
+	"behavior": true, "behaviour": true, "code": true, "implementation": true,
+	"logic": true, "path": true, "error": true, "errors": true, "check": true,
+	"checks": true, "test": true, "tests": true,
+}
+
+func interactionVerificationRequested(text string) bool {
+	request := positiveRequestText(text)
+	if request == "" {
+		return false
+	}
+	acted := false
+	for _, match := range interactionActionPattern.FindAllStringSubmatch(request, -1) {
+		if len(match) < 2 {
+			continue
+		}
+		if !interactionActionNounSuffix[strings.ToLower(match[1])] {
+			acted = true
+			break
+		}
+	}
+	if !acted {
+		return false
+	}
+	return interactionAssertionPattern.MatchString(request) || interactionOutcomePattern.MatchString(request)
 }
 
 // expectedOutcomePattern is one stated-result shape and the observation class

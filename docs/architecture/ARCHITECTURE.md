@@ -1266,10 +1266,13 @@ the model said. Two properties keep the loop honest and small:
   does not also count those turns, or four reads could close a run that is still
   implementing its change before the dedicated window ends. Reaching either
   window closes the surface with a report boundary rather than walking the turn
-  grant. The default verification window is `MaxVerifyObservationTurns = 3`
+  grant. The default verification window is `MaxVerifyObservationTurns = 5`
   (configurable through `ProjectorOptions.VerificationTurns` and the settings
   field `verificationBoundaryTurns`); a new change or a recorded task artifact
-  resets the wait. A filesystem walk is therefore bounded by task semantics,
+  resets the wait. A batch that only updates todo bookkeeping does not consume
+  the window. An approved plan's `PlannedFiles` keep the stage in `StageAct`
+  until every listed path has changed, so verification does not start while a
+  multi-file plan is still being implemented. A filesystem walk is therefore bounded by task semantics,
   not only by a wall-clock limit, and a legitimate first pass over a
   multi-file project is not cut short before its change. A task-specific
   repository check-script receipt (for example `scripts/release.sh check`)
@@ -1608,7 +1611,11 @@ the model said. Two properties keep the loop honest and small:
   `continue` cannot complete a browser task on a static syntax check alone.
   Browser assertions persist as verification evidence with their target
   modality intact, and both the projection and completion read that durable
-  record.
+  record. An execution-only request that sequences a live interaction with an
+  explicit assertion (for example "open … click #start, assert #hud becomes
+  visible") attaches the same `ObserveInteraction` requirement: a successful
+  page-open observation has page modality and cannot close the requested
+  click/assert obligation.
   The page-open observation still carries behavioral evidence for a rendered
   content claim when no stateful control was introduced.
 - **A verification PASS is classed by what it observed.** Every
@@ -2660,6 +2667,9 @@ tool / MCP / browser / shell / delegation result
   (`when its API key is present`, `available`, `configured`) are not secret
   values and are not redacted. Source comparisons (`key === value`, `key ==
   value`) are not key assignments and are never redacted as credential values.
+  Generic source constants such as `const KEY = 'cache-name'` are application
+  identifiers, not credentials; higher-confidence names (`API_KEY`, `SECRET_KEY`)
+  and token shapes still redact.
 - Structured findings carry path, kind, positions, confidence, and source only.
   The action ledger records detection/redaction/blocked status and unique
   kinds/paths/sources, never a secret value. A secret read does not create an

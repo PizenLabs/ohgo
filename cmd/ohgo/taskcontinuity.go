@@ -437,6 +437,12 @@ func taskResume(recorded task.Task) tui.TaskResume {
 	if recorded.Plan != nil {
 		resume.PlanStatus = string(recorded.Plan.Status)
 		resume.PlanGoal = recorded.Plan.Goal
+		for _, file := range recorded.Plan.FileMap {
+			if path := strings.TrimSpace(file.Path); path != "" {
+				resume.PlanFiles = append(resume.PlanFiles, path)
+			}
+		}
+		resume.PlanVerification = append(resume.PlanVerification, recorded.Plan.VerificationContract...)
 	}
 	if recorded.Contract != nil {
 		resume.Contract = *recorded.Contract

@@ -34,9 +34,11 @@ type RequestContext struct {
 	TaskContract *IntentContract
 	// PlanReady reports an open draft/approved/stale plan.
 	PlanReady bool
-	// PlanGoal and PlanFiles describe the recorded plan, when known.
-	PlanGoal  string
-	PlanFiles []string
+	// PlanGoal, PlanFiles, and PlanVerification describe the recorded plan,
+	// when known.
+	PlanGoal         string
+	PlanFiles        []string
+	PlanVerification []string
 }
 
 // RequestContract derives the completion contract for a request using the
@@ -47,7 +49,11 @@ func RequestContract(ctx RequestContext, previousUser string) IntentContract {
 	if ctx.PlanReady && ctx.PlanGoal != "" {
 		operation := ClassifyPlanOperation(text)
 		if operation == PlanOperationExecute || IsPlanExecutionFollowUp(text) {
-			return PlanExecutionContract(BuildIntentContract(ctx.PlanGoal), ctx.PlanGoal)
+			return PlanExecutionContractFor(BuildIntentContract(ctx.PlanGoal), PlanExecutionSpec{
+				Goal:         ctx.PlanGoal,
+				Files:        ctx.PlanFiles,
+				Verification: ctx.PlanVerification,
+			})
 		}
 	}
 	if ctx.TaskContract != nil && ctx.TaskContract.Kind == ObjectiveMutation &&

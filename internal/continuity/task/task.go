@@ -457,6 +457,7 @@ func cloneContract(in contract.IntentContract) contract.IntentContract {
 	out.Targets = append([]contract.Target(nil), in.Targets...)
 	out.ExpectedChanges = append([]contract.ExpectedChange(nil), in.ExpectedChanges...)
 	out.Verification = append([]contract.VerificationRequirement(nil), in.Verification...)
+	out.PlannedFiles = append([]string(nil), in.PlannedFiles...)
 	out.Issues = append([]string(nil), in.Issues...)
 	out.Grounding = cloneGrounding(in.Grounding)
 	return out

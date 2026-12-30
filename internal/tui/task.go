@@ -139,8 +139,10 @@ type TaskResume struct {
 	// PlanStatus and PlanGoal describe an owned plan for routing and handoff
 	// attachment. They are advisory task state, never authority or a completion
 	// contract.
-	PlanStatus string
-	PlanGoal   string
+	PlanStatus       string
+	PlanGoal         string
+	PlanFiles        []string
+	PlanVerification []string
 }
 
 // TimelineView is the UI projection of one durable task event.

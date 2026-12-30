@@ -1128,6 +1128,36 @@ func TestBuildIntentContractRequiresInteractionObservation(t *testing.T) {
 	}
 }
 
+// An execution request that explicitly acts on a control and asserts the
+// resulting state must require an interaction observation. A browser page
+// open is behavioral evidence but has page modality, so it cannot prove the
+// requested click/assert sequence completed.
+func TestExecutionInteractionRequestRequiresInteractionObservation(t *testing.T) {
+	request := "Run browser_live now: open http://127.0.0.1:8123/, click #btn-start, assert #hud becomes visible, then verify the countdown starts and pause/resume works. Report the observed selectors."
+	intent := BuildIntentContract(request)
+	if intent.Kind != ObjectiveExecution {
+		t.Fatalf("kind = %s, want execution: %+v", intent.Kind, intent)
+	}
+	found := false
+	for _, requirement := range intent.Verification {
+		if requirementObservation(requirement) == ObserveInteraction {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("execution interaction request lost its state-transition requirement: %+v", intent.Verification)
+	}
+
+	// Source-feature prose mentions the same words without asking for a live
+	// interaction; a static or test check must remain valid.
+	prose := BuildIntentContract("Run the tests for the click handler and verify the suite passes.")
+	for _, requirement := range prose.Verification {
+		if requirementObservation(requirement) == ObserveInteraction {
+			t.Fatalf("prose about a click handler acquired an interaction requirement: %+v", prose.Verification)
+		}
+	}
+}
+
 func TestGenericBugIssueSlashIsNotAPathTarget(t *testing.T) {
 	text := "Identify an appropriate open bug/issue in the repository and fix it."
 	intent := BuildIntentContract(text)

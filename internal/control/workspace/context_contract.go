@@ -79,6 +79,7 @@ func cloneIntentContract(in IntentContract) IntentContract {
 	out.Targets = append([]Target(nil), in.Targets...)
 	out.ExpectedChanges = append([]ExpectedChange(nil), in.ExpectedChanges...)
 	out.Verification = append([]VerificationRequirement(nil), in.Verification...)
+	out.PlannedFiles = append([]string(nil), in.PlannedFiles...)
 	out.Acceptance = append([]AcceptanceRequirement(nil), in.Acceptance...)
 	out.RequiredFacets = append([]RequiredFacet(nil), in.RequiredFacets...)
 	out.Issues = append([]string(nil), in.Issues...)

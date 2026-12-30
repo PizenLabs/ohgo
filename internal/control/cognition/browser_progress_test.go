@@ -143,6 +143,60 @@ func TestStatefulUISourceKeepsProjectionOpenForInteraction(t *testing.T) {
 	}
 }
 
+// An execution-only interaction request has the same act→assert obligation as
+// a mutation that adds a stateful UI control. Opening the page is behavioral
+// evidence with page modality; it must not satisfy the interaction proof.
+func TestExecutionInteractionRequestWaitsForInteractionAssertion(t *testing.T) {
+	shape := TaskShape{
+		Kind: contract.ObjectiveExecution,
+		Verification: []contract.VerificationRequirement{{
+			Kind:        contract.VerifyAny,
+			Observation: contract.ObserveInteraction,
+		}},
+	}
+	state := NewEvidenceState()
+	pageOpen := agent.Turn{Results: []agent.ToolOutcome{{
+		CallID: "open-1", ToolName: "browser_live",
+		Args: map[string]any{"operation": "open", "url": "http://127.0.0.1:8123/"},
+		Result: agent.Result{
+			Text:     "title: Racing",
+			Verifies: true,
+			Details:  map[string]any{"operation": "open", "url": "http://127.0.0.1:8123/"},
+			Verification: &agent.VerificationEvidence{
+				Command: "browser_live open", Check: contract.CheckAny, Class: agent.VerificationBehavioral,
+				Target: agent.TargetIdentity{Kind: "browser", Primary: "http://127.0.0.1:8123/", Modality: "page"},
+			},
+		},
+	}}}
+	state.ObserveTurns(shape, []agent.Turn{pageOpen})
+	execution := ExecutionFromEvidence(state)
+	if suff := evaluateSufficiency(shape, state, execution, false); suff.Stage != StageVerify ||
+		!containsString(suff.Missing, "verification:interaction") {
+		t.Fatalf("stage = %q missing = %v, want StageVerify waiting on verification:interaction",
+			suff.Stage, suff.Missing)
+	}
+
+	interactionAssert := agent.Turn{Results: []agent.ToolOutcome{{
+		CallID: "assert-1", ToolName: "browser_live",
+		Args: map[string]any{"operation": "assert", "selector": "#hud", "kind": "visible"},
+		Result: agent.Result{
+			Text:     "ASSERT PASS visible #hud",
+			Verifies: true,
+			Details:  map[string]any{"operation": "assert", "selector": "#hud", "kind": "visible", "verdict": "PASS"},
+			Verification: &agent.VerificationEvidence{
+				Command: "browser_live assert", Check: contract.CheckAny, Class: agent.VerificationBehavioral,
+				Target: agent.TargetIdentity{Kind: "browser", Primary: "#hud", Modality: "interaction"},
+			},
+		},
+	}}}
+	state.ObserveTurns(shape, []agent.Turn{interactionAssert})
+	execution = ExecutionFromEvidence(state)
+	if suff := evaluateSufficiency(shape, state, execution, false); suff.Stage != StageComplete {
+		t.Fatalf("stage = %q missing = %v, want StageComplete after interaction assertion",
+			suff.Stage, suff.Missing)
+	}
+}
+
 // A passed browser assertion is a check after the change, exactly like a
 // verify plan. The sufficiency evaluator credits it from the raw turns, but
 // the projector reads ExecutionFromEvidence, which only sees verification

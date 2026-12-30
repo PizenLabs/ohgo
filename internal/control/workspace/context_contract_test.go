@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -57,5 +58,44 @@ func TestPlanExecutionContractIsExecutableMutation(t *testing.T) {
 	}
 	if strings.TrimSpace(got.Grounding.Objective) == "" {
 		t.Fatal("grounding objective is empty")
+	}
+}
+
+// A goal word such as "build a game" is the objective, not a request for a
+// build check. Only the plan's explicit verification_contract supplies check
+// kinds; prose browser checks fall back to VerifyAny.
+func TestPlanExecutionContractDoesNotMistakeGoalVerbForBuildCheck(t *testing.T) {
+	base := contract.IntentContract{Objective: "plan the racing game", Kind: contract.ObjectiveInformational}
+	got := PlanExecutionContractFor(base, PlanExecutionSpec{
+		Goal:  "Design and build a complete racing game",
+		Files: []string{"index.html", "./styles.css"},
+		Verification: []string{
+			"Serve the folder with a local static server and confirm the menu loads",
+			"Drive a full lap by keyboard and confirm the lap counter increments",
+		},
+	})
+	if !reflect.DeepEqual(got.PlannedFiles, []string{"index.html", "styles.css"}) {
+		t.Fatalf("planned files = %v, want canonical file map", got.PlannedFiles)
+	}
+	if len(got.Verification) == 0 {
+		t.Fatal("plan contract has no verification requirement")
+	}
+	for _, requirement := range got.Verification {
+		if requirement.EffectiveCheck() == contract.CheckBuild {
+			t.Fatalf("plan goal verb became a build check: %+v", requirement)
+		}
+	}
+	if !got.Grounding.HasAction(contract.GroundingMutate) {
+		t.Fatalf("grounding = %+v, want mutation action", got.Grounding)
+	}
+
+	explicit := PlanExecutionContractFor(base, PlanExecutionSpec{
+		Goal:         "fix the package",
+		Verification: []string{"go test ./internal/continuity/task"},
+	})
+	if len(explicit.Verification) != 1 ||
+		explicit.Verification[0].EffectiveCheck() != contract.CheckTest ||
+		explicit.Verification[0].Scope != "internal/continuity/task" {
+		t.Fatalf("explicit plan verification = %+v, want scoped test check", explicit.Verification)
 	}
 }

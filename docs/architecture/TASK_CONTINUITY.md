@@ -571,7 +571,7 @@ failure leaves the task state and working conversation unchanged.
 
 ## 6. Persistence and compatibility
 
-`ProgressVersion` is **9**. Version 2 added the persisted completion contract,
+`ProgressVersion` is **13**. Version 2 added the persisted completion contract,
 pre-run target snapshot, and review reason; version 3 is a **downgrade
 barrier**, not a shape change; version 4 adds `executionContract` (origin and
 human-authorized capabilities) and is also a downgrade barrier, because a
@@ -594,8 +594,12 @@ it is a downgrade barrier. Version 9 adds the `VISUAL` observation and class;
 a version-8 reader would read the unknown class as static, so an appearance
 requirement could be satisfied by a build. A version-9 reader reconciles an
 older contract from its persisted objective; an appearance request that only
-asks for the result stays advisory, while an explicit visual-verification
-request adds the required class. Structured context is an additive,
+asking for the result stays advisory, while an explicit visual-verification
+request adds the required class. Versions 10–12 add the bounded ASK plan,
+plan-execution state, handoff evidence, and plan revision identity; each is a
+downgrade barrier. Version 13 adds the contract's `plannedFiles`, so a version-12
+reader cannot silently erase the progress coordinates that keep a multi-file
+plan in `StageAct` until implementation is complete. Structured context is an additive,
 self-versioned subdocument (`ContextVersion = 2`, adding the bounded predecessor finding), and `activeRole`, `handoff`,
 `timeline`, and `completion` are additive optional fields.
 
@@ -1381,8 +1385,13 @@ task as resumable; a repeated objective does not auto-attach an archived
 `NEEDS_REVIEW` or `BLOCKED_ENV` task, which stays available through explicit
 `/task resume`. A shared subagent inherits the parent's transaction pointer and
 does not reset parent tool run state. The
-verification boundary itself has a strict turn budget (default 3, configurable
-through `ProjectorOptions.VerificationTurns` / `verificationBoundaryTurns`).
+verification boundary itself has a strict turn budget (default 5, configurable
+through `ProjectorOptions.VerificationTurns` / `verificationBoundaryTurns`);
+todo bookkeeping turns do not consume it. An approved plan's file map is copied
+into the completion contract as `PlannedFiles`, so verification waits until
+every planned path has changed, and plan verification checks are derived from
+the plan's explicit `verification_contract` rather than from verification-like
+words in the plan goal.
 Repeated failures naming the same pre-existing missing path outside the active
 change close the boundary early with an actionable environment-blocker
 remediation, and a task-specific repository check-script receipt (for example
