@@ -476,6 +476,97 @@ func TestSpawnerPropagatesTheParentDeadline(t *testing.T) {
 	}
 }
 
+// A specialized read-only mode routes to the research role model and gets its
+// own role prompt, while ordinary delegation keeps the parent model.
+func TestSpecializedSubagentUsesResearchRoleModel(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		parents     int
+		children    int
+		childBodies []string
+		parentBody  []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		buf, _ := io.ReadAll(r.Body)
+		body := string(buf)
+		isChild := strings.Contains(body, subagentPromptMarker)
+		mu.Lock()
+		parentCount := parents
+		if isChild {
+			children++
+			childBodies = append(childBodies, body)
+		} else {
+			parents++
+			parentBody = append(parentBody, body)
+		}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch {
+		case isChild:
+			_, _ = io.WriteString(w, anthropicTextStream("research evidence found"))
+		case parentCount == 0:
+			_, _ = io.WriteString(w, anthropicToolCallStream("call_1", "task",
+				`{"prompt":"inspect the parser","mode":"research"}`))
+		default:
+			_, _ = io.WriteString(w, anthropicTextStream("done"))
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("ANTHROPIC_API_KEY", "test-key")
+
+	opts := testOptions(t, t.TempDir(), 2)
+	opts.settings.Roles = map[string]config.Profile{
+		string(config.RoleResearch): {Model: "anthropic/claude-haiku-4-5"},
+	}
+	registry := ai.NewRegistry()
+	registry.SetBaseURL("anthropic", server.URL)
+	loop, err := buildLoop(opts, registry, io.Discard, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("buildLoop: %v", err)
+	}
+	if _, err := loop.Run(context.Background(), []agent.Message{
+		agent.UserMessage{Text: "collect evidence about the parser"},
+	}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if children != 1 {
+		t.Fatalf("child requests = %d, want 1", children)
+	}
+	if len(parentBody) < 2 {
+		t.Fatalf("parent requests = %d, want 2", len(parentBody))
+	}
+	if !strings.Contains(parentBody[0], `"model":"claude-sonnet-4-5"`) {
+		t.Fatalf("parent request did not use the session model:\n%s", parentBody[0])
+	}
+	if !strings.Contains(childBodies[0], `"model":"claude-haiku-4-5"`) {
+		t.Fatalf("research child did not use the research role model:\n%s", childBodies[0])
+	}
+	if !strings.Contains(childBodies[0], "Your mode is RESEARCH") {
+		t.Fatalf("research child did not receive the research prompt:\n%s", childBodies[0])
+	}
+}
+
+// With no research role binding, a specialized child keeps the parent model
+// instead of silently switching to a catalog default.
+func TestSpecializedSubagentFallsBackToParentModel(t *testing.T) {
+	opts := testOptions(t, t.TempDir(), 2)
+	registry := ai.NewRegistry()
+	model, err := subagentModelFor(opts, registry, tools.TaskModeResearch)
+	if err != nil {
+		t.Fatalf("subagentModelFor: %v", err)
+	}
+	if model.Ref() != opts.model.Ref() {
+		t.Fatalf("research model = %q, want parent %q", model.Ref(), opts.model.Ref())
+	}
+	general, err := subagentModelFor(opts, registry, tools.TaskModeGeneral)
+	if err != nil || general.Ref() != opts.model.Ref() {
+		t.Fatalf("general model = %q err=%v, want parent %q", general.Ref(), err, opts.model.Ref())
+	}
+}
+
 // A child inherits the parent's FUZZ authority. A write attempted by the child
 // is refused by the same security gate, and the child's reviewable result does
 // not let the parent claim success.

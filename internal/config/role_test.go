@@ -165,10 +165,10 @@ func TestSaveIsAtomicAndLeavesNoTempFiles(t *testing.T) {
 	}
 }
 
-// TestRoleNamesAreCanonicalAndValid keeps the vocabulary closed: the five
+// TestRoleNamesAreCanonicalAndValid keeps the vocabulary closed: the six
 // roles are recognised and nothing else is.
 func TestRoleNamesAreCanonicalAndValid(t *testing.T) {
-	want := []Role{RoleAsk, RoleFuzz, RoleBuild, RoleSup, RoleCommit}
+	want := []Role{RoleAsk, RoleFuzz, RoleBuild, RoleSup, RoleCommit, RoleResearch}
 	if got := RoleNames(); len(got) != len(want) {
 		t.Fatalf("RoleNames = %v, want %v", got, want)
 	}

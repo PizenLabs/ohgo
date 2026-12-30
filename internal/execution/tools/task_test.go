@@ -26,8 +26,8 @@ func (s *scriptedSpawner) Spawn(ctx context.Context, spec agent.SubagentSpec) (a
 }
 
 func testTaskTool(spawn Spawner) *TaskTool {
-	return NewTaskTool(spawn, 0, 1, func(task string) []ai.SystemPromptBlock {
-		return []ai.SystemPromptBlock{{Text: "You are a subagent. Assignment: " + task}}
+	return NewTaskTool(spawn, 0, 1, func(mode TaskMode, task string) []ai.SystemPromptBlock {
+		return []ai.SystemPromptBlock{{Text: "You are a subagent (" + string(mode) + "). Assignment: " + task}}
 	})
 }
 
@@ -335,7 +335,7 @@ func TestTaskToolRequiresBothDependencies(t *testing.T) {
 // TestTaskToolRejectsAnEmptySystemPrompt catches a builder that returned nothing.
 func TestTaskToolRejectsAnEmptySystemPrompt(t *testing.T) {
 	tool := NewTaskTool(&scriptedSpawner{result: agent.SubagentResult{Text: "ok"}},
-		0, 1, func(string) []ai.SystemPromptBlock { return nil })
+		0, 1, func(TaskMode, string) []ai.SystemPromptBlock { return nil })
 
 	result := tool.Execute(agent.Context{Ctx: context.Background()}, taskArgs("x"))
 	if !result.IsError || !strings.Contains(result.Text, "system prompt") {
@@ -401,9 +401,96 @@ func TestTaskToolSchemaRequiresThePrompt(t *testing.T) {
 		t.Fatal("no schema")
 	}
 	raw := string(schema.RawJSON())
-	for _, want := range []string{`"prompt"`, `"required"`} {
+	for _, want := range []string{`"prompt"`, `"required"`, `"mode"`, `"research"`, `"critique"`, `"ideate"`} {
 		if !strings.Contains(raw, want) {
 			t.Errorf("schema = %s, want it to contain %s", raw, want)
 		}
+	}
+}
+
+// TestTaskToolSpecializedModesForceReadOnlyAndSelectPrompt proves a review
+// subagent cannot write even when the caller omits or contradicts readOnly,
+// and that the mode reaches both the nonce prompt builder and the spawner.
+func TestTaskToolSpecializedModesForceReadOnlyAndSelectPrompt(t *testing.T) {
+	for _, mode := range []TaskMode{TaskModeResearch, TaskModeCritique, TaskModeIdeate} {
+		t.Run(string(mode), func(t *testing.T) {
+			spawner := &scriptedSpawner{result: agent.SubagentResult{Text: "found", ReadOnly: true}}
+			var seenMode TaskMode
+			tool := NewTaskTool(spawner, 0, 1, func(m TaskMode, task string) []ai.SystemPromptBlock {
+				seenMode = m
+				return []ai.SystemPromptBlock{{Text: "mode=" + string(m) + " task=" + task}}
+			})
+			result := tool.Execute(agent.Context{Ctx: context.Background()}, map[string]any{
+				"prompt":   "inspect the parser",
+				"mode":     string(mode),
+				"readOnly": false,
+			})
+			if result.IsError {
+				t.Fatalf("Execute: %s", result.Text)
+			}
+			if !spawner.spec.ReadOnly {
+				t.Fatalf("mode %q spawned a writable subagent", mode)
+			}
+			if spawner.spec.Mode != string(mode) {
+				t.Errorf("spec.Mode = %q, want %q", spawner.spec.Mode, mode)
+			}
+			if seenMode != mode {
+				t.Errorf("system builder mode = %q, want %q", seenMode, mode)
+			}
+			if spawner.spec.MutationIntent {
+				t.Errorf("mode %q claimed mutation intent", mode)
+			}
+			if !strings.Contains(result.Text, string(mode)) {
+				t.Errorf("result = %q, want the mode in the run summary", result.Text)
+			}
+		})
+	}
+}
+
+// TestTaskToolGeneralModeKeepsReadOnlyOptIn proves the new modes do not change
+// ordinary delegation: without mode, writable delegation remains the default
+// and an explicit readOnly request still reaches the spec.
+func TestTaskToolGeneralModeKeepsReadOnlyOptIn(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		args     map[string]any
+		readOnly bool
+	}{
+		{"default", map[string]any{"prompt": "fix the typo"}, false},
+		{"explicit general", map[string]any{"prompt": "fix the typo", "mode": "general"}, false},
+		{"read-only general", map[string]any{"prompt": "read the file", "mode": "general", "readOnly": true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spawner := &scriptedSpawner{result: agent.SubagentResult{Text: "ok"}}
+			if _, err := runTaskWithArgs(t, spawner, tc.args); err != nil {
+				t.Fatal(err)
+			}
+			if spawner.spec.ReadOnly != tc.readOnly {
+				t.Errorf("ReadOnly = %v, want %v", spawner.spec.ReadOnly, tc.readOnly)
+			}
+			if spawner.spec.Mode != string(TaskModeGeneral) {
+				t.Errorf("Mode = %q, want %q", spawner.spec.Mode, TaskModeGeneral)
+			}
+		})
+	}
+}
+
+// TestTaskToolRejectsUnknownMode refuses an unrecognized specialization
+// before a child is spawned, so a typo cannot silently fall back to writable
+// general delegation.
+func TestTaskToolRejectsUnknownMode(t *testing.T) {
+	spawner := &scriptedSpawner{result: agent.SubagentResult{Text: "ok"}}
+	result := testTaskTool(spawner).Execute(agent.Context{Ctx: context.Background()}, map[string]any{
+		"prompt": "inspect the parser",
+		"mode":   "reader",
+	})
+	if !result.IsError {
+		t.Fatal("an unknown mode was accepted")
+	}
+	if spawner.calls != 0 {
+		t.Fatalf("spawn calls = %d, want 0 for an unknown mode", spawner.calls)
+	}
+	if !strings.Contains(result.Text, "mode") {
+		t.Errorf("result = %q, want the refusal to name the mode", result.Text)
 	}
 }

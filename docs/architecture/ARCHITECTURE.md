@@ -1861,6 +1861,21 @@ is structural, not advisory (`internal/agent/subagent.go`,
   `OnTurn`, `OnToolProgress`, `TransformContext`, steering. It refuses: no
   system prompt (inheriting the parent's is an identity leak), an empty task,
   a write tool under a read-only request.
+- The `task` tool exposes typed modes: `general` keeps ordinary delegation,
+  while `research`, `critique`, and `ideate` are read-only specialists with
+  their own prompt contracts (`prompt.SubagentSystem`) and a filtered
+  observation-only tool set. The mode cannot widen to writable. Specialized
+  children route to the explicit `research` model role when it binds a model
+  (falling back to the parent session model otherwise), so a cheaper or
+  different researcher model can be assigned through the same role/profile
+  configuration as every other model role. The mode is a prompt and model
+  routing label, never an authority grant: the inherited gate and the child's
+  tool set still decide what may run.
+- The read-only tool set is the fail-safe allowlist `agent.ReadOnlyToolNames`.
+  It covers observation capabilities (read, search, structural investigation,
+  retrieval, web fetch/search, GET-only browser, and memory reads) and excludes
+  every tool that can execute commands, mutate the workspace, call arbitrary
+  MCP tools, or drive a mutable browser.
 - The depth bound is baked into the tool set: a subagent at the cap is
   built without a task tool, so it cannot delegate however prompted. The
   default `--max-depth 1` adds no `task` tool at all, so delegation is disabled;

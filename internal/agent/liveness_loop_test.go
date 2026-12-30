@@ -488,7 +488,7 @@ func TestTrajectoryLivenessContainsDelegatedChildAndParentRedelegation(t *testin
 		child:  cognition.NewProjector(shape, cognition.NewEvidenceState(), cognition.RepositoryFacts{Go: true}),
 		spawns: &atomic.Int64{},
 	}
-	taskTool := tools.NewTaskTool(spawner, 0, 1, func(task string) []ai.SystemPromptBlock {
+	taskTool := tools.NewTaskTool(spawner, 0, 1, func(_ tools.TaskMode, task string) []ai.SystemPromptBlock {
 		return []ai.SystemPromptBlock{{Text: "You are a subagent. Assignment: " + task}}
 	})
 	parentProjector := cognition.NewProjector(shape, cognition.NewEvidenceState(), cognition.RepositoryFacts{Go: true})

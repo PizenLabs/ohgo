@@ -190,7 +190,7 @@ func buildTools(opts options, registry *ai.Registry) []agent.Tool {
 	// session, where there would be nothing worth delegating.
 	if opts.maxDepth > 1 {
 		spawner := newSubagentSpawner(opts, registry, toolSet)
-		toolSet = append(toolSet, tools.NewTaskTool(spawner, 0, opts.maxDepth, buildSubagentPrompt(opts)))
+		toolSet = append(toolSet, tools.NewTaskTool(spawner, 0, opts.maxDepth, buildSubagentPrompt()))
 	}
 	return toolSet
 }
@@ -261,23 +261,16 @@ func attachWorkspaceTransactions(toolSet []agent.Tool, session *agenttx.Session)
 	}
 }
 
-// buildSubagentPrompt renders the prompt a subagent is given.
+// buildSubagentPrompt renders the role prompt and assignment a subagent is
+// given.
 //
-// It lives here rather than in the engine because it describes what *this*
-// deployment tells a subagent: a child in a coding agent is a researcher with
-// the same repository, not a separate product.
-func buildSubagentPrompt(opts options) tools.SystemBuilder {
-	return func(task string) []ai.SystemPromptBlock {
+// The text lives in the prompt package; this deployment chooses the block
+// shape and caches the role prefix so repeated reads in a child conversation
+// reuse it.
+func buildSubagentPrompt() tools.SystemBuilder {
+	return func(mode tools.TaskMode, task string) []ai.SystemPromptBlock {
 		return []ai.SystemPromptBlock{
-			{
-				Text: "You are a subagent working on one piece of a larger task " +
-					"assigned to you by the main agent. You cannot see that " +
-					"conversation, so answer from what you find in the repository " +
-					"and from the assignment alone. Be specific: name the files and " +
-					"lines you based your answer on. If you could not determine " +
-					"something, say so rather than guessing.",
-				Cache: true,
-			},
+			{Text: prompt.SubagentSystem(string(mode)), Cache: true},
 			{Text: "Your assignment:\n" + task},
 		}
 	}
@@ -411,6 +404,21 @@ func (f spawnFunc) Spawn(ctx context.Context, spec agent.SubagentSpec) (agent.Su
 // a request.
 func newSubagentSpawner(opts options, registry *ai.Registry, parentTools []agent.Tool) tools.Spawner {
 	return spawnFunc(func(ctx context.Context, spec agent.SubagentSpec) (agent.SubagentResult, error) {
+		mode, _ := tools.ParseTaskMode(spec.Mode)
+		if mode.ReadOnly() {
+			// The task tool already forces this; repeating it at the spawner
+			// keeps a direct caller of the spawner from getting a writable
+			// child under a read-only mode label.
+			spec.ReadOnly = true
+		}
+		childModel, err := subagentModelFor(opts, registry, mode)
+		if err != nil {
+			return agent.SubagentResult{}, err
+		}
+		childMaxTokens := opts.maxTokens
+		if childModel.Ref() != opts.model.Ref() {
+			childMaxTokens = resolveMaxTokens(opts.settings, childModel)
+		}
 		// A child must never run with a nil authorizer. Production installs one
 		// before building tools; this fallback keeps a direct caller (a test or
 		// an embedding host) fail-closed instead of silently admitting every
@@ -488,10 +496,10 @@ func newSubagentSpawner(opts options, registry *ai.Registry, parentTools []agent
 			childTools = readOnlyToolSet(childTools)
 		}
 		parent := agent.Config{
-			Model:                           opts.model,
+			Model:                           childModel,
 			Stream:                          registry.StreamFn(),
 			Tools:                           childTools,
-			MaxTokens:                       opts.maxTokens,
+			MaxTokens:                       childMaxTokens,
 			Budget:                          opts.ensureBudget().Get(),
 			Reasoning:                       opts.reasoning,
 			Admit:                           opts.admit(),
@@ -516,7 +524,7 @@ func newSubagentSpawner(opts options, registry *ai.Registry, parentTools []agent
 			MutationContinuationRequest:     prompt.MutationContinuationRequest,
 			CorrectionAnswerRequest:         prompt.CorrectionAnswerRequest,
 			Compaction:                      compactionFromSettings(opts.settings),
-			Summarize:                       newSummarizer(registry.StreamFn(), opts.model, opts.budget),
+			Summarize:                       newSummarizer(registry.StreamFn(), childModel, opts.budget),
 			// The spawner is a separate parent config from the top-level loop,
 			// so every bound the user set must be copied here too. Omitting the
 			// deadline would make the D-2 inheritance fix vacuous in production.
@@ -525,6 +533,33 @@ func newSubagentSpawner(opts options, registry *ai.Registry, parentTools []agent
 		}
 		return agent.RunSubagent(ctx, parent, spec)
 	})
+}
+
+// subagentModelFor selects the model for one delegated child.
+//
+// General delegation inherits the parent's session model. The read-only
+// specialized modes use the research role only when the user explicitly bound
+// a model to that role; otherwise they inherit the parent model, so enabling
+// delegation never silently switches a model. Resolution uses the same live
+// resolver as the rest of the host, so a configured endpoint works here too.
+func subagentModelFor(opts options, registry *ai.Registry, mode tools.TaskMode) (ai.Model, error) {
+	if mode == tools.TaskModeGeneral || !mode.ReadOnly() {
+		return opts.model, nil
+	}
+	profile, ok := opts.settings.Roles[string(config.RoleResearch)]
+	ref := strings.TrimSpace(profile.Model)
+	if !ok || ref == "" || ref == opts.model.Ref() {
+		return opts.model, nil
+	}
+	resolve := catalog.Resolve
+	if registry != nil {
+		resolve = dynamicResolver(context.Background(), registry)
+	}
+	model, err := resolve(ref)
+	if err != nil {
+		return ai.Model{}, fmt.Errorf("task: resolve %s model %q: %w", config.RoleResearch, ref, err)
+	}
+	return model, nil
 }
 
 // readOnlyToolSet keeps only tools that cannot change the workspace.
@@ -582,7 +617,7 @@ func childToolSet(opts options, registry *ai.Registry, parentTools []agent.Tool,
 	out := make([]agent.Tool, 0, len(parentTools)+1)
 	out = append(out, parentTools...)
 	return append(out, tools.NewTaskTool(
-		newSubagentSpawner(opts, registry, parentTools), depth, opts.maxDepth, buildSubagentPrompt(opts)))
+		newSubagentSpawner(opts, registry, parentTools), depth, opts.maxDepth, buildSubagentPrompt()))
 }
 
 // buildLoop constructs the agent loop for a session.

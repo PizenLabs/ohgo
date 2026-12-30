@@ -21,11 +21,56 @@ type Spawner interface {
 	Spawn(ctx context.Context, spec agent.SubagentSpec) (agent.SubagentResult, error)
 }
 
-// SystemBuilder renders the prompt a subagent is given for a task.
+// SystemBuilder renders the prompt a subagent is given for one mode and task.
 //
 // It lives in this package rather than in agent because it describes what *this
 // deployment* tells a subagent, which is a prompt concern, not an engine one.
-type SystemBuilder func(task string) []ai.SystemPromptBlock
+type SystemBuilder func(mode TaskMode, task string) []ai.SystemPromptBlock
+
+// TaskMode selects a subagent specialization.
+//
+// General delegates arbitrary work with the caller's tools. Research, critique,
+// and ideate are read-only: they get the observation-only tool surface and a
+// role prompt for evidence gathering, adversarial review, or option
+// generation. The mode is runtime metadata, not a new authority boundary.
+type TaskMode string
+
+// Delegation modes.
+const (
+	// TaskModeGeneral is ordinary delegation. It preserves the optional
+	// readOnly argument and the caller's model.
+	TaskModeGeneral TaskMode = "general"
+	// TaskModeResearch gathers and cites evidence without changing anything.
+	TaskModeResearch TaskMode = "research"
+	// TaskModeCritique adversarially reviews a proposal, plan, or claim.
+	TaskModeCritique TaskMode = "critique"
+	// TaskModeIdeate generates distinct, grounded options for a problem.
+	TaskModeIdeate TaskMode = "ideate"
+)
+
+// ParseTaskMode normalizes one task mode argument. Empty means general.
+func ParseTaskMode(value string) (TaskMode, bool) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "", "general":
+		return TaskModeGeneral, true
+	case "research":
+		return TaskModeResearch, true
+	case "critique":
+		return TaskModeCritique, true
+	case "ideate":
+		return TaskModeIdeate, true
+	default:
+		return "", false
+	}
+}
+
+// ReadOnly reports whether this mode forbids workspace changes.
+//
+// Specialized review modes are read-only by definition; the general mode
+// carries no opinion and leaves the decision to the caller's readOnly flag.
+func (m TaskMode) ReadOnly() bool {
+	return m == TaskModeResearch || m == TaskModeCritique || m == TaskModeIdeate
+}
 
 // TaskTool delegates a piece of work to a subagent with an isolated context.
 //
@@ -70,7 +115,10 @@ func NewTaskTool(spawn Spawner, depth, maxDepth int, system SystemBuilder) *Task
 			"with its own context and returns only its final answer, so the "+
 			"intermediate reads and searches it performs do not consume your "+
 			"context. Give it a task specific enough to complete without the "+
-			"surrounding conversation.",
+			"surrounding conversation. Use mode=research to gather grounded "+
+			"evidence, mode=critique to adversarially review a plan, claim, or "+
+			"proposal, and mode=ideate to generate distinct options; those three "+
+			"modes are read-only and use the research role model when configured.",
 		map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -81,11 +129,16 @@ func NewTaskTool(spawn Spawner, depth, maxDepth int, system SystemBuilder) *Task
 				},
 				"context": map[string]any{
 					"type":        "string",
-					"description": "Background the subagent needs but could not discover itself.",
+					"description": "Background the subagent needs but could not discover itself. For critique or ideate, include the proposal or problem here.",
 				},
 				"readOnly": map[string]any{
 					"type":        "boolean",
-					"description": "Restrict the subagent to read-only tools. Defaults to false.",
+					"description": "Restrict the subagent to read-only tools. Defaults to false for general mode; research, critique, and ideate are always read-only.",
+				},
+				"mode": map[string]any{
+					"type":        "string",
+					"description": "Optional specialization. research gathers cited evidence; critique adversarially reviews a proposal against repository evidence; ideate generates distinct grounded options. All three are read-only and use the research model role when configured. Omit or use general for ordinary delegation.",
+					"enum":        []any{"general", "research", "critique", "ideate"},
 				},
 			},
 			"required": []string{"prompt"},
@@ -141,7 +194,22 @@ func (t *TaskTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		return agent.ErrorResult("%v", err)
 	}
 
-	system := t.System(prompt)
+	modeArg, err := strArg(args, "mode", "")
+	if err != nil {
+		return agent.ErrorResult("%v", err)
+	}
+	mode, ok := ParseTaskMode(modeArg)
+	if !ok {
+		return agent.ErrorResult("task: unknown mode %q; use general, research, critique, or ideate", modeArg)
+	}
+	if mode.ReadOnly() {
+		// A specialized review mode cannot mutate. The argument cannot widen it
+		// to writable, and the spec records the forced restriction so the
+		// spawner filters the child's tool set.
+		readOnly = true
+	}
+
+	system := t.System(mode, prompt)
 	if len(system) == 0 {
 		return agent.ErrorResult("task: the system prompt builder returned no blocks")
 	}
@@ -157,6 +225,7 @@ func (t *TaskTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 
 	spec := agent.SubagentSpec{
 		Task:           prompt,
+		Mode:           string(mode),
 		System:         system,
 		Depth:          t.Depth + 1,
 		ReadOnly:       readOnly,
@@ -188,7 +257,7 @@ func (t *TaskTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	// cost a parent cannot tell a cheap success from one that spent its whole
 	// budget reading the repository.
 	body := result.Text
-	if meta := describeRun(result); meta != "" {
+	if meta := describeRun(mode, result); meta != "" {
 		body += "\n\n" + meta
 	}
 
@@ -223,8 +292,11 @@ func (t *TaskTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 // tells the parent that the answer was derived by observation alone — useful
 // when the child reported "the file does not exist" and the parent needs to
 // know whether that was checked or assumed.
-func describeRun(result agent.SubagentResult) string {
+func describeRun(mode TaskMode, result agent.SubagentResult) string {
 	var parts []string
+	if mode != "" && mode != TaskModeGeneral {
+		parts = append(parts, string(mode))
+	}
 	if result.ReadOnly {
 		parts = append(parts, "read-only")
 	}
