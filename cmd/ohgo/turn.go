@@ -34,11 +34,19 @@ func turnAuthority(held *harness, text string) tui.TurnAuthority {
 // handler or move the gate. The accepted or automatic move is applied later
 // through the workspace owner.
 func turnTransition(held *harness, contract workspace.ExecutionContract, text string) (tui.TurnTransition, bool) {
+	return turnTransitionWithPlan(held, contract, text, false)
+}
+
+// turnTransitionWithPlan is turnTransition for a request that may carry out an
+// already recorded task plan. The plan is context, not authority: the same
+// DecideTransition policy still decides whether the boundary is confirmed or
+// automatic.
+func turnTransitionWithPlan(held *harness, contract workspace.ExecutionContract, text string, planReady bool) (tui.TurnTransition, bool) {
 	active := held.activeWorkspace()
 	// A continuation of an open task is resolved by the task layer before
 	// prediction. A standalone "run the tests" is not a continuation, though:
 	// without task ownership it is an execution request and must be routed.
-	requirement := workspace.AnalyzeRequest(text)
+	requirement := workspace.AnalyzeRequestWithPlan(text, planReady)
 	decision := workspace.DecideTransition(active, contract, requirement)
 	if decision.Proposed() {
 		current, proposed := decision.Current.Style(), decision.Target.Style()

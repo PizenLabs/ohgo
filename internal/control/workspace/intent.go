@@ -273,6 +273,9 @@ func ClassifyPrediction(text string) Prediction {
 	if artifactLinkPlacement(text) {
 		executeClause = true
 	}
+	if planExecutionRequest(request) {
+		executeClause = true
+	}
 	requestedText := strings.Join(requested, " ")
 	investigate := phraseEvidence(investigateHead, containsPhrase(requestedText, investigatePhrases) || investigateVerb)
 	execute := phraseEvidence(executeHead, containsPhrase(requestedText, executePhrases) || executeClause)
@@ -1175,7 +1178,7 @@ func pluralHeadForm(heads map[string]bool, token string) bool {
 var executeHeads = map[string]bool{
 	"implement": true, "fix": true, "modify": true, "change": true,
 	"support": true, "refactor": true, "restructure": true, "create": true, "add": true,
-	"remove": true, "delete": true, "rename": true, "move": true,
+	"remove": true, "delete": true, "rename": true, "move": true, "split": true,
 	"apply": true, "run": true, "execute": true, "call": true, "invoke": true, "abort": true, "write": true,
 	"patch": true, "edit": true, "update": true, "upgrade": true,
 	"build": true, "rebuild": true, "install": true, "uninstall": true,
@@ -1282,7 +1285,7 @@ var executePhrases = []string{
 var mutationHeads = map[string]bool{
 	"implement": true, "fix": true, "modify": true, "change": true,
 	"support": true, "refactor": true, "restructure": true, "create": true, "make": true, "add": true,
-	"remove": true, "delete": true, "rename": true, "move": true,
+	"remove": true, "delete": true, "rename": true, "move": true, "split": true,
 	"apply": true, "write": true, "patch": true, "edit": true,
 	"update": true, "upgrade": true, "install": true, "uninstall": true,
 	"migrate": true, "commit": true, "revert": true, "replace": true,
@@ -1375,6 +1378,7 @@ var mutationPhrases = []string{
 	"make the change", "make the fix", "make it work",
 	"commit the", "revert the", "replace the", "replace it", "patch the",
 	"bump the", "install the", "migrate the",
+	"split the", "split this", "split it", "split into",
 	// A layout request often wraps the change in "I want to ...", so the head
 	// token is not a verb. The phrase is the only mutation signal in that
 	// clause, and the clause model keeps questions out.
@@ -1488,6 +1492,15 @@ func RequestsMutation(text string) bool {
 		// withheld from the change the user explicitly asked for.
 		return true
 	}
+	if planExecutionRequest(request) {
+		// The user approved the plan and asked to carry it out. The request
+		// may name no file or imperative verb of its own ("ok, let's do this
+		// game with the plan laid out"), so the plan reference plus the
+		// action cue is the mutation signal. Without it the classifier fell
+		// back to READ and ASK kept the turn read-only while the user
+		// repeated the instruction.
+		return true
+	}
 	// A visual change can put its verb and its surface noun in different
 	// clauses: "make the cards have a subtle, soft-edged appearance". The
 	// clause model must not lose the change because the comma split the
@@ -1495,6 +1508,73 @@ func RequestsMutation(text string) bool {
 	// ("position", "row") are also ordinary read objects, so the whole-request
 	// fallback would turn "describe the position…" into a mutation.
 	return visualMutationRequest(request)
+}
+
+// IsPlanExecutionRequest reports whether a request asks to carry out an
+// existing plan rather than review or discuss it. It is a vocabulary
+// predicate for task and workspace routing; it grants no authority by itself.
+func IsPlanExecutionRequest(text string) bool {
+	return planExecutionRequest(stripPoliteness(normalizeRequest(text)))
+}
+
+// planExecutionRequest recognizes the affirmative execution shapes that refer
+// to a plan: "let's do this ... with the plan laid out", "let's build it from
+// the plan", "follow the plan", "use the plan", "go ahead with the plan".
+// Planning requests ("make a plan", "write a plan", "review the plan") are
+// excluded: the plan itself is the object, not work to execute.
+func planExecutionRequest(request string) bool {
+	if request == "" || !containsPhrase(request, []string{"plan"}) {
+		return false
+	}
+	if containsPhrase(request, []string{
+		"build a plan", "build the plan", "make a plan", "make the plan",
+		"write a plan", "write the plan", "create a plan", "create the plan",
+		"draft a plan", "draft the plan", "record a plan", "record the plan",
+		"review the plan", "discuss the plan", "explain the plan", "analyze the plan",
+		"analyse the plan", "summarize the plan", "summarise the plan",
+	}) && !containsPhrase(request, []string{
+		"let's do this", "let us do this", "let's do that", "let us do that",
+		"let's do it", "let us do it", "follow the plan", "use the plan",
+	}) {
+		return false
+	}
+	for _, entry := range requestClauses(request) {
+		if entry.asked || negatedClause(entry.text) {
+			continue
+		}
+		if containsPhrase(entry.text, planExecutionPhrases) {
+			return true
+		}
+		// A clause that names the plan as the instrument of an action
+		// ("use the approved plan", "build the game from the plan") is an
+		// execution request even when the intervening words are not in the
+		// closed phrase list.
+		if containsPhrase(entry.text, []string{"plan"}) &&
+			!headMatches(readHeads, clauseHead(entry.text)) &&
+			containsPhrase(entry.text, planExecutionActions) {
+			return true
+		}
+	}
+	return false
+}
+
+var planExecutionActions = []string{
+	"use", "follow", "implement", "execute", "apply", "do", "build",
+	"create", "write", "go ahead with", "proceed with", "carry out",
+	"work", "run",
+}
+
+var planExecutionPhrases = []string{
+	"let's do this", "let us do this", "let's do that", "let us do that",
+	"let's do it", "let us do it", "let's do the plan", "let us do the plan",
+	"let's build", "let us build", "let's write", "let us write",
+	"let's create", "let us create", "let's implement", "let us implement",
+	"let's make", "let us make", "let's execute", "let us execute",
+	"let's apply", "let us apply", "let's follow", "let us follow",
+	"go ahead with", "proceed with", "carry out", "carry out the plan",
+	"execute the plan", "implement the plan", "apply the plan",
+	"follow the plan", "use the plan", "do the plan", "run the plan",
+	"build the plan", "write the plan", "work the plan", "according to the plan",
 }
 
 // artifactPlacementVerbPattern names verbs that place a supplied artifact link

@@ -129,6 +129,7 @@ func TestApprovedTransitionObjectiveOnlyTakesExecutableRequests(t *testing.T) {
 		"run the tests":                               true,
 		"what does this project do?":                  false,
 		"ok":                                          false,
+		"ok, let's do this game with the plan laid out": false,
 	}
 	for text, want := range cases {
 		got := approvedTransitionObjective(text) != ""
@@ -306,5 +307,35 @@ func TestInformationalQuestionAfterAHumanSwitchStartsANewTask(t *testing.T) {
 	if strings.Contains(runtimeState, "Continue this task from the recorded checkpoint") ||
 		strings.Contains(runtimeState, ".q") {
 		t.Fatalf("the new turn carried the stale task directive:\n%s", runtimeState)
+	}
+}
+
+// Plan execution is the human's approval of the task that owns the plan, not a
+// new targetless objective. The turn must remain attached to the task so the
+// approved plan reaches BUILD as context.
+func TestHumanApprovedPlanExecutionAttachesWithoutReScoping(t *testing.T) {
+	current := TaskResume{
+		Status:        "RUNNING",
+		Objective:     "create a complete fishing game",
+		Role:          "ask",
+		HandoffStatus: "APPROVED",
+		HandoffTo:     "build",
+		HandoffBy:     "human",
+		PlanStatus:    "draft",
+		PlanGoal:      "create a complete fishing game",
+		HasContract:   true,
+		Contract: contract.IntentContract{
+			Objective: "create a complete fishing game",
+			Kind:      contract.ObjectiveMutation,
+		},
+	}
+	const text = "ok, let's do this game with the plan laid out"
+	next := workspace.BuildIntentContract(text)
+	decision, owned := taskTurnDecision(current, text, "build", next)
+	if !owned || decision != "HANDOFF_CONTINUATION" {
+		t.Fatalf("plan execution decision = %q owned=%v, want HANDOFF_CONTINUATION", decision, owned)
+	}
+	if approved := approvedTransitionObjective(text); approved != "" {
+		t.Fatalf("plan execution re-scoped the task to %q", approved)
 	}
 }

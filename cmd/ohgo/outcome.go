@@ -276,7 +276,8 @@ func runHeadlessTurnWithTask(ctx context.Context, loop *agent.Loop, root string,
 // runHeadlessTurnWithSettings is runHeadlessTurnWithTask with the host's
 // configured verification-boundary turn cap and final source syntax checker.
 func runHeadlessTurnWithSettings(ctx context.Context, loop *agent.Loop, root string, out io.Writer, text string, history []agent.Message, authority string, tasks *headlessTaskHost, verificationTurns int, sourceSyntax func(root string, paths []string) []agent.SourceSyntaxIssue) (runOutcome, []agent.Turn) {
-	intent := workspace.BuildIntentContract(text)
+	previousUser, _ := agent.LastUserText(history)
+	intent := workspace.BuildIntentContractWithContext(text, previousUser)
 	resolver := structuralResolver(loop.Tools())
 
 	// The request's semantic contract is installed for this turn only. It

@@ -416,6 +416,16 @@ func (c *Controller) reconcileStaleState() bool {
 			changed = true
 		}
 	}
+	if c.task.Plan != nil && c.ensurePlanExecutionContract() {
+		c.task.AppendEvent(TimelineEvent{
+			At:      c.now().UTC(),
+			Kind:    TimelineCheckpoint,
+			Role:    c.role,
+			Status:  string(c.task.Status),
+			Summary: "approved plan execution contract derived for the persisted task",
+		})
+		changed = true
+	}
 	if !changed {
 		return false
 	}
@@ -487,6 +497,14 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 	// for this objective, so refusing its contract would run the previous task's
 	// work under the new authority.
 	adopted := false
+	// planContractUpgraded records that the persisted approved plan converted
+	// the task contract from informational to executable mutation. The incoming
+	// turn contract was derived before that conversion, so the durable
+	// executable contract must survive the same-intent check.
+	planContractUpgraded := false
+	if handoff := c.task.Handoff; handoff == nil || strings.TrimSpace(handoff.ApprovedObjective) == "" {
+		planContractUpgraded = c.ensurePlanExecutionContract()
+	}
 
 	// An approved handoff is applied at the turn boundary, where the live role
 	// is known and the task is being attached. Applying it here keeps identity
@@ -514,6 +532,11 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 				handoff.Failure = "the live role " + c.role.Label() + " does not match the approved target " + handoff.To.Label()
 				handoff.UpdatedAt = now
 			default:
+				var beforeContract *contract.IntentContract
+				if c.task.Contract != nil {
+					clonedBefore := cloneContract(*c.task.Contract)
+					beforeContract = &clonedBefore
+				}
 				if handoff.Objective != objective {
 					c.task.Objective = objective
 					handoff.Objective = objective
@@ -521,6 +544,10 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 				}
 				if err := c.applyApprovedHandoff(now); err != nil {
 					return Task{}, err
+				}
+				if beforeContract != nil && c.task.Contract != nil &&
+					!sameIntentContract(*beforeContract, *c.task.Contract) {
+					planContractUpgraded = true
 				}
 				handoff.Consumed = true
 			}
@@ -565,31 +592,38 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 				ErrObjectiveConflict, c.task.Objective)
 		}
 		if !sameIntentContract(*c.task.Contract, intent) {
-			if !adopted {
+			switch {
+			case planContractUpgraded:
+				// The human approved the plan for BUILD. The converted
+				// plan contract is the executable contract for this turn; the
+				// incoming turn contract still describes the earlier planning
+				// boundary and must not restore it.
+			case !adopted:
 				return Task{}, fmt.Errorf("%w: persisted %q, requested %q",
 					ErrObjectiveConflict, c.task.Contract.Objective, objective)
+			default:
+				// The human approved this objective under the new authority, so the
+				// task adopts its contract. Identity, observed evidence, and carried
+				// context survive; only the completion boundary changes, which is
+				// exactly what the approval decided. The previous objective's
+				// requirements no longer describe this task, so they are dropped
+				// while the observations that established repository facts stay.
+				cloned := cloneContract(intent)
+				c.task.Contract = &cloned
+				if c.evidence != nil {
+					c.evidence.ResetRequirements()
+				}
+				if c.resetSource != nil {
+					c.resetSource()
+				}
+				c.task.AppendEvent(TimelineEvent{
+					At:      now,
+					Kind:    TimelineHandoff,
+					Role:    c.role,
+					Status:  string(HandoffApplied),
+					Summary: "objective re-scoped by the approved transition: " + describeObjective(objective),
+				})
 			}
-			// The human approved this objective under the new authority, so the
-			// task adopts its contract. Identity, observed evidence, and carried
-			// context survive; only the completion boundary changes, which is
-			// exactly what the approval decided. The previous objective's
-			// requirements no longer describe this task, so they are dropped
-			// while the observations that established repository facts stay.
-			cloned := cloneContract(intent)
-			c.task.Contract = &cloned
-			if c.evidence != nil {
-				c.evidence.ResetRequirements()
-			}
-			if c.resetSource != nil {
-				c.resetSource()
-			}
-			c.task.AppendEvent(TimelineEvent{
-				At:      now,
-				Kind:    TimelineHandoff,
-				Role:    c.role,
-				Status:  string(HandoffApplied),
-				Summary: "objective re-scoped by the approved transition: " + describeObjective(objective),
-			})
 		}
 		// A paused, reviewable, or pending task resumes with its identity
 		// intact; a running one continues (a turn boundary, not a new task).
@@ -1413,6 +1447,10 @@ func (c *Controller) persist() error {
 	if c.task.ID == "" {
 		return nil
 	}
+	// A checkpoint is the boundary where observed mutations outside the
+	// approved plan file map become durable, not only when a later review
+	// happens to run.
+	c.detectPlanFileDeviation(c.now().UTC())
 	// A checkpoint is the host boundary where material observations become
 	// durable task context. Projection is best-effort: a full evidence log
 	// must not block the lifecycle transition it is describing.

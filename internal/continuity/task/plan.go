@@ -241,8 +241,11 @@ func renderPlan(p Plan) string {
 		parts = append(parts, "verification: "+strings.Join(p.VerificationContract, "; "))
 	}
 	head := "plan [" + string(p.Status) + "]"
-	if p.Status == PlanStale {
-		head += " (base commit changed; verify the file map against current state)"
+	switch p.Status {
+	case PlanApproved:
+		head += " (execute this approved plan: apply the listed files and run its verification instead of re-planning)"
+	case PlanStale:
+		head += " (base commit changed; verify the file map against current state before applying)"
 	}
 	if p.Deviation != "" {
 		head += " deviation: " + truncate(p.Deviation, 240)
@@ -336,20 +339,78 @@ func (c *Controller) applyPlanArtifact(artifact workspace.Artifact, now time.Tim
 	}
 }
 
+// enterPlanDriftReview moves the task to NEEDS_REVIEW when an approved plan
+// drops an invariant. The task transition is part of the same checkpoint as
+// the plan deviation; the caller owns the rollback point.
+func (c *Controller) enterPlanDriftReview(now time.Time, plan *Plan) error {
+	if plan == nil || c.task.Status.IsTerminal() || c.task.Status == StatusNeedsReview {
+		return nil
+	}
+	if err := c.task.NeedsReview(now); err != nil {
+		return err
+	}
+	c.task.ReviewReason = "plan invariant dropped: " + plan.Deviation
+	c.task.ReviewIssues = nil
+	c.task.ReviewProof = nil
+	c.task.Conclusion = nil
+	c.task.SourceHashes = captureSourceHashes(c.task)
+	c.noteRoleProgress(c.task.ReviewReason)
+	c.lastAction = c.task.ReviewReason
+	return nil
+}
+
 // approvePlanLocked marks a draft plan approved by a human authority move to
 // BUILD. It preserves a stale or drifted plan state instead of hiding it.
+//
+// Approval is also the point where the task's completion contract becomes the
+// executable plan contract. An informational contract authored while planning
+// must not keep BUILD read-only after the human approves execution.
 func (c *Controller) approvePlanLocked(now time.Time) {
 	plan := c.task.Plan
-	if plan == nil || plan.Status != PlanDraft {
+	if plan == nil {
 		return
 	}
-	plan.Status = PlanApproved
-	plan.UpdatedAt = now
-	c.task.AppendEvent(TimelineEvent{
-		At: now, Kind: TimelinePlanApproved, Role: c.currentRole(),
-		Status: string(PlanApproved), Summary: "plan approved for BUILD: " + plan.Goal,
-		Refs: []string{plan.ID},
-	})
+	if plan.Status == PlanDraft {
+		plan.Status = PlanApproved
+		plan.UpdatedAt = now
+		c.task.AppendEvent(TimelineEvent{
+			At: now, Kind: TimelinePlanApproved, Role: c.currentRole(),
+			Status: string(PlanApproved), Summary: "plan approved for BUILD: " + plan.Goal,
+			Refs: []string{plan.ID},
+		})
+	}
+	if handoff := c.task.Handoff; handoff == nil || strings.TrimSpace(handoff.ApprovedObjective) == "" {
+		c.ensurePlanExecutionContract()
+	}
+}
+
+// ensurePlanExecutionContract upgrades an approved or stale plan's task
+// contract to the executable mutation contract. It is idempotent and never
+// widens a draft plan; only the human approval paths above may approve it.
+func (c *Controller) ensurePlanExecutionContract() bool {
+	plan := c.task.Plan
+	if plan == nil || c.task.Contract == nil {
+		return false
+	}
+	if handoff := c.task.Handoff; handoff != nil && strings.TrimSpace(handoff.ApprovedObjective) != "" {
+		return false
+	}
+	if plan.Status != PlanApproved && plan.Status != PlanStale {
+		return false
+	}
+	upgraded := workspace.PlanExecutionContract(*c.task.Contract, plan.Goal)
+	if sameIntentContract(*c.task.Contract, upgraded) {
+		return false
+	}
+	cloned := cloneContract(upgraded)
+	c.task.Contract = &cloned
+	if c.evidence != nil {
+		c.evidence.ResetRequirements()
+	}
+	if c.resetSource != nil {
+		c.resetSource()
+	}
+	return true
 }
 
 // ApprovePlan explicitly approves a draft plan for BUILD. The host calls this
@@ -446,17 +507,11 @@ func (c *Controller) RecordPlanDeviation(kind PlanDeviationKind, detail string) 
 		Status: string(plan.Status), Summary: plan.Deviation,
 		Refs: []string{plan.ID},
 	})
-	if kind == PlanDeviationInvariant && !c.task.Status.IsTerminal() && c.task.Status != StatusNeedsReview {
-		if err := c.task.NeedsReview(now); err != nil {
+	if kind == PlanDeviationInvariant {
+		if err := c.enterPlanDriftReview(now, plan); err != nil {
+			c.restoreState(before)
 			return c.task.Clone(), err
 		}
-		c.task.ReviewReason = "plan invariant dropped: " + plan.Deviation
-		c.task.ReviewIssues = nil
-		c.task.ReviewProof = nil
-		c.task.Conclusion = nil
-		c.task.SourceHashes = captureSourceHashes(c.task)
-		c.noteRoleProgress(c.task.ReviewReason)
-		c.lastAction = c.task.ReviewReason
 	}
 	return c.commitState(before)
 }
@@ -467,6 +522,12 @@ func (c *Controller) RecordPlanDeviation(kind PlanDeviationKind, detail string) 
 func (c *Controller) detectPlanFileDeviation(now time.Time) string {
 	plan := c.task.Plan
 	if plan == nil || (plan.Status != PlanApproved && plan.Status != PlanStale) || len(plan.FileMap) == 0 || c.evidence == nil {
+		return ""
+	}
+	// A stale base commit is the stronger, already-recorded deviation. Do not
+	// replace it with a file-map advisory while the user still has to confirm
+	// the stale plan.
+	if plan.Status == PlanStale && plan.DeviationKind == PlanDeviationStale {
 		return ""
 	}
 	var outside []string

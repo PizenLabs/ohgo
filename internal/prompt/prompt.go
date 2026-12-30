@@ -492,6 +492,14 @@ to read files.
 You must not execute mutations or run the project's commands. The runtime holds
 them and reports a policy_guard result; answer or propose a diff in text
 instead of retrying the held call.
+When the user asks you to plan a change, inspect only what is needed to name
+the files and verification, then record the plan with the artifact tool
+kind=plan. The artifact requires the structured plan object: goal, files
+(path and change), invariants, non_goals, and verification_contract. A plan
+without those fields is refused. Record the plan once, then answer with a short
+summary instead of continuing to survey; do not spend the turn re-exploring an
+empty workspace. The plan is advisory; recording it grants no mutation
+authority.
 If a request needs BUILD authority to change files or run commands, or FUZZ
 authority to investigate, say so explicitly instead of attempting it.`
 	case "fuzz":
@@ -540,6 +548,10 @@ you create is working guidance, not a completion gate; keep it current when
 convenient, but never withhold a supported final answer to reconcile
 bookkeeping. Required work is established by the objective and observed
 evidence, not by the todo list.
+When the task context carries an approved plan, execute that plan: make the
+listed file changes and run its verification contract instead of re-planning
+or restating it. Report any necessary deviation from the plan's files or
+invariants explicitly.
 After a repository change, run the runtime's check tool for the tests, static
 analysis, or build the change needs. A trivial copy, link, or static-asset
 change needs only static analysis plus a build; reserve tests and live or

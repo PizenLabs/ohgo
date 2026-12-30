@@ -161,6 +161,38 @@ func TestHandoffThroughTurnEntrypointPreservesTaskAndAuthority(t *testing.T) {
 	}
 }
 
+// A completed FUZZ task cannot carry its context into a new mutation task.
+// The handoff decision may still ask for BUILD authority, but it must not show
+// a preview claiming artifacts and evidence will be carried.
+func TestCompletedTaskHandoffShowsNoCarriedPreview(t *testing.T) {
+	previewCalls := 0
+	program := NewProgram(scriptedLoop(t), "test", 0)
+	program.SetWorkspaceSwitcher(WorkspaceHooks{
+		Current: func() string { return "FUZZ" },
+		Predict: predictStandalone(func() workspace.Workspace { return workspace.Fuzz }),
+	})
+	program.SetTaskHooks(TaskHooks{
+		Current: func() (TaskResume, bool) {
+			return TaskResume{ID: "done-1", Status: "COMPLETED"}, true
+		},
+		PreviewHandoff: func(workspace.Workspace) (HandoffView, error) {
+			previewCalls++
+			return HandoffView{From: "FUZZ", To: "BUILD", Facts: 3, Artifacts: 2}, nil
+		},
+	})
+	program.state.Apply(InputChanged{Text: "fix the flaky test"})
+	if cmd := program.submit("fix the flaky test"); cmd != nil {
+		t.Fatal("the mutation ran before the FUZZ -> BUILD decision")
+	}
+	if program.state.Transition == nil {
+		t.Fatal("no FUZZ -> BUILD handoff decision was shown")
+	}
+	if previewCalls != 0 || program.state.Transition.Handoff != nil {
+		t.Fatalf("completed task handoff showed carried preview: calls=%d handoff=%+v",
+			previewCalls, program.state.Transition.Handoff)
+	}
+}
+
 // Declining a BUILD-boundary handoff from a standalone FUZZ task leaves
 // authority, task identity, and context untouched. The request is restored,
 // never run under BUILD just because the user declined the widening workspace.

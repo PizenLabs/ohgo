@@ -1,11 +1,34 @@
 package tools
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 )
+
+func TestArtifactToolSchemaExposesStructuredPlan(t *testing.T) {
+	tool := NewArtifactTool(func(workspace.Artifact) error { return nil }, fixedArtifactWorkspace(workspace.Ask))
+	var schema map[string]any
+	if err := json.Unmarshal(tool.Parameters().RawJSON(), &schema); err != nil {
+		t.Fatalf("decode artifact schema: %v", err)
+	}
+	properties, _ := schema["properties"].(map[string]any)
+	plan, _ := properties["plan"].(map[string]any)
+	if plan["type"] != "object" {
+		t.Fatalf("artifact plan property = %+v, want an object schema the model can see", plan)
+	}
+	planProperties, _ := plan["properties"].(map[string]any)
+	for _, field := range []string{"goal", "files", "invariants", "non_goals", "verification_contract"} {
+		if _, ok := planProperties[field]; !ok {
+			t.Errorf("artifact plan schema is missing %q", field)
+		}
+	}
+	if !strings.Contains(tool.Description(), "structured plan object") {
+		t.Errorf("artifact description does not advertise the structured plan: %q", tool.Description())
+	}
+}
 
 func TestArtifactToolRecordsStructuredPlan(t *testing.T) {
 	var recorded []workspace.Artifact
@@ -36,5 +59,25 @@ func TestArtifactToolRecordsStructuredPlan(t *testing.T) {
 	}
 	if strings.Contains(result.Text, "sample") {
 		t.Fatalf("unexpected plan result text: %s", result.Text)
+	}
+}
+
+func TestArtifactToolRefusesAPlanWithoutStructuredFields(t *testing.T) {
+	var recorded int
+	tool := NewArtifactTool(func(workspace.Artifact) error {
+		recorded++
+		return nil
+	}, fixedArtifactWorkspace(workspace.Ask))
+	for name, args := range map[string]map[string]any{
+		"target only": {"kind": "plan", "target": "build the game"},
+		"goal only":   {"kind": "plan", "target": "build the game", "plan": map[string]any{"goal": "build the game"}},
+	} {
+		result := runArtifact(t, tool, args)
+		if !result.IsError || !strings.Contains(result.Text, "structured plan object") {
+			t.Fatalf("%s: result = %+v, want refusal naming the structured plan fields", name, result)
+		}
+	}
+	if recorded != 0 {
+		t.Fatalf("recorded %d incomplete plans, want 0", recorded)
 	}
 }

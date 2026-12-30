@@ -691,6 +691,9 @@ func (c *Controller) applyApprovedHandoff(now time.Time) error {
 	c.role = handoff.To
 	c.roleKnown = true
 	c.task.UpdatedAt = now
+	if handoff.ApprovedBy == "human" && handoff.To == workspace.Build {
+		c.approvePlanLocked(now)
+	}
 	note := "resumed via handoff from " + handoff.From.Label()
 	if handoff.Summary != "" {
 		note += ": " + handoff.Summary

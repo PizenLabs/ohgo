@@ -133,7 +133,17 @@ func installWorkspaceHooks(program *tui.Program, held *harness, controller *task
 		SwitchWithReason: func(name, reason, workspaceState string) error { return switchTo(name, reason, workspaceState, true) },
 		PrepareTurn:      func(text string) tui.TurnAuthority { return turnAuthority(held, text) },
 		Predict: func(text string, taskOwned bool) (tui.TurnTransition, bool) {
-			return turnTransition(held, executionContractForTurn(held.activeWorkspace(), taskOwned, executionContract), text)
+			planReady := false
+			if controller != nil {
+				if current, ok := controller.Current(); ok && !current.Status.IsTerminal() &&
+					current.Plan != nil && strings.TrimSpace(current.Plan.Goal) != "" {
+					switch current.Plan.Status {
+					case task.PlanDraft, task.PlanApproved, task.PlanStale:
+						planReady = true
+					}
+				}
+			}
+			return turnTransitionWithPlan(held, executionContractForTurn(held.activeWorkspace(), taskOwned, executionContract), text, planReady)
 		},
 		ExecutionContract:    executionContract,
 		RestoreTaskAuthority: restoreTaskAuthority,

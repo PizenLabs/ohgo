@@ -430,6 +430,10 @@ func taskResume(recorded task.Task) tui.TaskResume {
 		resume.HandoffConsumed = recorded.Handoff.Consumed
 		resume.HandoffApprovedObjective = recorded.Handoff.ApprovedObjective
 	}
+	if recorded.Plan != nil {
+		resume.PlanStatus = string(recorded.Plan.Status)
+		resume.PlanGoal = recorded.Plan.Goal
+	}
 	if recorded.Contract != nil {
 		resume.Contract = *recorded.Contract
 		resume.HasContract = true

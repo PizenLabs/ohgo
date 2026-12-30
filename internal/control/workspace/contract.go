@@ -270,8 +270,10 @@ func BuildIntentContract(text string) IntentContract {
 		// produce; requiring ErrEmpty's own declaration to change makes a correct
 		// edit unsatisfiable. A direct mutation verb still wins: "Fix the issue
 		// with Store.Save" derives ChangeModify and keeps Store.Save.
-		if changeForAt(objective, target, targetStart(objective, value)) == ChangeAny &&
-			contextSymbolConnectors[previousWord(objective[:targetStart(objective, value)])] {
+		// Every occurrence must be context: a phrase may introduce the same
+		// symbol first as the subject of reproduction ("Reproduce the TestAdd
+		// failure") and later as the result of the edit ("so TestAdd passes").
+		if symbolMentionsAreContextOnly(objective, value) {
 			continue
 		}
 		add(target)
@@ -801,7 +803,7 @@ func changeForAt(text string, target Target, start int) ChangeOp {
 	}
 	prefix := strings.ToLower(text[:start])
 	cut := 0
-	for _, separator := range []string{",", ";", "\n", " and ", " then ", " plus ", " & "} {
+	for _, separator := range []string{",", ";", "\n", " and ", " then ", " plus ", " so ", " & "} {
 		if index := strings.LastIndex(prefix, separator); index >= 0 {
 			if next := index + len(separator); next > cut {
 				cut = next
@@ -2387,7 +2389,45 @@ var contextSymbolConnectors = map[string]bool{
 	"by": true, "to": true, "into": true, "from": true, "for": true,
 	"as": true, "in": true, "inside": true, "within": true, "under": true,
 	"on": true, "at": true, "of": true, "return": true, "returns": true,
-	"returning": true,
+	"returning": true, "so": true,
+	"the": true, "a": true, "an": true, "this": true, "that": true,
+}
+
+// symbolMentionsAreContextOnly reports whether every occurrence of value in
+// text is context rather than the declaration the request asks to change. A
+// direct mutation verb at any occurrence keeps the symbol as a target.
+func symbolMentionsAreContextOnly(text, value string) bool {
+	needle := strings.ToLower(strings.TrimSpace(value))
+	if needle == "" {
+		return false
+	}
+	lower := strings.ToLower(text)
+	found := false
+	for offset := 0; offset < len(lower); {
+		index := strings.Index(lower[offset:], needle)
+		if index < 0 {
+			break
+		}
+		position := offset + index
+		offset = position + len(needle)
+		if (position > 0 && identifierByte(lower[position-1])) ||
+			(offset < len(lower) && identifierByte(lower[offset])) {
+			continue
+		}
+		found = true
+		target := Target{Kind: TargetSymbol, Value: value}
+		if changeForAt(text, target, position) != ChangeAny {
+			return false
+		}
+		if !contextSymbolConnectors[previousWord(text[:position])] {
+			return false
+		}
+	}
+	return found
+}
+
+func identifierByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_'
 }
 
 // previousWord returns the last word before a symbol occurrence, skipping

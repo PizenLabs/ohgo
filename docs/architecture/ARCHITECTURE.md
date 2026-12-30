@@ -345,7 +345,11 @@ and it never participates in an authority decision.
 Before a turn executes, `workspace.BuildIntentContract` attaches a deterministic
 `contract.IntentGrounding` to the completion contract: action, named entities,
 scope, expected outcome, constraints, assumptions, and ambiguities. It is built
-from the user's text, never from model output, and grants nothing. The contract
+from the user's text, never from model output, and grants nothing. The host
+uses `BuildIntentContractWithContext` to resolve a bare deictic follow-up
+(`this project`) against an immediately preceding actionable request; the
+current prompt remains authoritative whenever it states its own action or
+question. The contract
 is consumed at three seams: `agent.Loop` semantic admission refuses an
 ungrounded mutating call before the security gate; `cognition` projects the
 entities, ambiguity, and evidence-derived claim classes into the runtime state

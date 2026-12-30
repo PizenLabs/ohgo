@@ -570,14 +570,18 @@ checks both, in this order:
 intent contract   → required capabilities   (contract.RequiredCapabilities)
 constructed tools → available operations    (agent.AvailableOperations)
 live authority    → permitted operations    (workspace.Workspace.Permits)
-                  → ready | capability_unavailable | authority_denied
+approved plan     → executable mutation requirement
+                  → ready | capability_unavailable | authority_denied | contract_conflict
 ```
 
 `workspace.PreflightTurn` answers this before the first model turn. When a
 mandatory capability is absent the turn is refused with **zero model turns**: no
 provider request, no tool call, no prose explaining the limit. The task is
 recorded as BLOCKED with the class `CAPABILITY_UNAVAILABLE`, which is distinct
-from a model failure, a verification failure, or a review.
+from a model failure, a verification failure, or a review. A task contract that
+says informational while its grounding or an approved plan requires repository
+mutation is a `CONTRACT_CONFLICT` and is refused before the model can see a
+read-only `mutation=forbidden` surface.
 
 The projection enforces the same invariant on every later request
 (`cognition.CapabilityGap` → `agent.ProjectionReport.MissingCapabilities`). A

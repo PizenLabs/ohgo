@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PizenLabs/ohgo/internal/control/cognition"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 )
@@ -140,6 +141,113 @@ func TestPlanInvariantDropForcesReviewAndBlocksCompletion(t *testing.T) {
 	}
 }
 
+func TestHumanApprovedHandoffApprovesPlanForBuild(t *testing.T) {
+	role := workspace.Ask
+	controller := planTestController(t, &role)
+	intent := contract.IntentContract{Objective: "fix the arithmetic bug", Kind: contract.ObjectiveInformational}
+	if _, err := controller.Begin(intent, nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if err := controller.RecordArtifact(workspace.Artifact{
+		ID: "plan-1", Kind: workspace.KindPlan, Origin: workspace.Ask, Target: "fix Add",
+		Plan: &workspace.ArtifactPlan{
+			Goal:  "fix Add and keep Mul unchanged",
+			Files: []workspace.ArtifactPlanFile{{Path: "calc.go", Change: "fix subtraction"}},
+		},
+	}); err != nil {
+		t.Fatalf("RecordArtifact: %v", err)
+	}
+	handoff, err := controller.ProposeHandoff(HandoffInput{To: workspace.Build, Reason: "implement the plan"})
+	if err != nil {
+		t.Fatalf("ProposeHandoff: %v", err)
+	}
+	if _, err := controller.ApproveHandoff(handoff.ID); err != nil {
+		t.Fatalf("ApproveHandoff: %v", err)
+	}
+	// The turn boundary applies the approved handoff when the live role has
+	// moved. That is the same path the TUI confirmation prompt uses.
+	role = workspace.Build
+	if _, err := controller.Begin(intent, nil); err != nil {
+		t.Fatalf("Begin BUILD: %v", err)
+	}
+	current, ok := controller.Current()
+	if !ok || current.Plan == nil || current.Plan.Status != PlanApproved {
+		t.Fatalf("plan = %+v, want approved after the human handoff", current.Plan)
+	}
+	if current.Contract == nil || current.Contract.Kind != contract.ObjectiveMutation {
+		t.Fatalf("contract = %+v, want executable mutation after approving the plan", current.Contract)
+	}
+	if current.Contract.Grounding == nil || !current.Contract.Grounding.MutationIntent ||
+		!current.Contract.Grounding.HasAction(contract.GroundingMutate) {
+		t.Fatalf("plan contract grounding = %+v, want mutation authority", current.Contract.Grounding)
+	}
+	contextText := strings.Join(controller.Context(), "\n")
+	if !strings.Contains(contextText, "plan [approved]") || !strings.Contains(contextText, "fix Add and keep Mul unchanged") {
+		t.Fatalf("BUILD context did not carry the approved plan:\n%s", contextText)
+	}
+}
+
+func TestReplacementPlanInvariantDropEntersReview(t *testing.T) {
+	role := workspace.Ask
+	controller := planTestController(t, &role)
+	if _, err := controller.Begin(contract.IntentContract{Objective: "change", Kind: contract.ObjectiveMutation}, nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if err := controller.RecordArtifact(workspace.Artifact{
+		ID: "plan-1", Kind: workspace.KindPlan, Origin: workspace.Ask, Target: "first",
+		Plan: &workspace.ArtifactPlan{Goal: "keep the API", Invariants: []string{"keep the public API"}},
+	}); err != nil {
+		t.Fatalf("RecordArtifact first plan: %v", err)
+	}
+	if _, err := controller.ApprovePlan(); err != nil {
+		t.Fatalf("ApprovePlan: %v", err)
+	}
+	if err := controller.RecordArtifact(workspace.Artifact{
+		ID: "plan-2", Kind: workspace.KindPlan, Origin: workspace.Ask, Target: "second",
+		Plan: &workspace.ArtifactPlan{Goal: "replace it with no invariants"},
+	}); err != nil {
+		t.Fatalf("RecordArtifact replacement plan: %v", err)
+	}
+	updated, _ := controller.Current()
+	if updated.Plan == nil || updated.Plan.Status != PlanDrifted || updated.Plan.DeviationKind != PlanDeviationInvariant {
+		t.Fatalf("replacement plan = %+v, want drifted on invariant drop", updated.Plan)
+	}
+	if updated.Status != StatusNeedsReview || !strings.Contains(updated.ReviewReason, "invariant") {
+		t.Fatalf("task status=%s reason=%q, want NEEDS_REVIEW naming the invariant", updated.Status, updated.ReviewReason)
+	}
+}
+
+func TestFileOutsidePlanMapRecordedAtCheckpoint(t *testing.T) {
+	role := workspace.Build
+	controller := planTestController(t, &role)
+	if _, err := controller.Begin(contract.IntentContract{Objective: "change", Kind: contract.ObjectiveMutation}, nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if err := controller.RecordArtifact(workspace.Artifact{
+		ID: "plan-1", Kind: workspace.KindPlan, Origin: workspace.Ask, Target: "change a.go",
+		Plan: &workspace.ArtifactPlan{Goal: "change only a.go", Files: []workspace.ArtifactPlanFile{{Path: "a.go"}}},
+	}); err != nil {
+		t.Fatalf("RecordArtifact: %v", err)
+	}
+	if _, err := controller.ApprovePlan(); err != nil {
+		t.Fatalf("ApprovePlan: %v", err)
+	}
+	controller.evidence = &cognition.EvidenceState{Seq: 2, Items: []cognition.EvidenceItem{{
+		ID: "mutation:b.go", Status: cognition.StatusKnown, Retention: cognition.RetentionExact,
+		Summary: "changed b.go", Source: cognition.Source{Path: "b.go"}, Seq: 2,
+	}}}
+	if _, err := controller.Sync(); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	current, _ := controller.Current()
+	if current.Plan == nil || current.Plan.DeviationKind != PlanDeviationFile || !strings.Contains(current.Plan.Deviation, "b.go") {
+		t.Fatalf("plan deviation = %+v, want b.go outside the file map", current.Plan)
+	}
+	if !current.HasEvent(TimelinePlanDrifted, "plan-1", string(PlanApproved)) {
+		t.Fatal("plan file deviation was not recorded in the timeline")
+	}
+}
+
 func TestBounceBudgetBlocksThirdNoEvidenceHandoff(t *testing.T) {
 	role := workspace.Build
 	controller := planTestController(t, &role)
@@ -227,3 +335,35 @@ func TestPruneArchivedRemovesOnlyTerminalBeyondKeep(t *testing.T) {
 }
 
 // tiny helpers keeping the evidence constructor readable in this file.
+
+func TestApprovedPlanContextDirectsExecution(t *testing.T) {
+	role := workspace.Ask
+	controller := planTestController(t, &role)
+	if _, err := controller.Begin(contract.IntentContract{Objective: "build the game", Kind: contract.ObjectiveMutation}, nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if err := controller.RecordArtifact(workspace.Artifact{
+		ID: "plan-1", Kind: workspace.KindPlan, Origin: workspace.Ask, Target: "build the game",
+		Plan: &workspace.ArtifactPlan{
+			Goal: "build the game", Files: []workspace.ArtifactPlanFile{{Path: "game.html", Change: "create the game"}},
+			VerificationContract: []string{"open game.html in a browser"},
+		},
+	}); err != nil {
+		t.Fatalf("RecordArtifact: %v", err)
+	}
+	if _, err := controller.ApprovePlan(); err != nil {
+		t.Fatalf("ApprovePlan: %v", err)
+	}
+	role = workspace.Build
+	contextText := strings.Join(controller.Context(), "\n")
+	for _, want := range []string{
+		"plan [approved]",
+		"execute this approved plan",
+		"game.html",
+		"open game.html in a browser",
+	} {
+		if !strings.Contains(contextText, want) {
+			t.Errorf("BUILD context missing %q:\n%s", want, contextText)
+		}
+	}
+}

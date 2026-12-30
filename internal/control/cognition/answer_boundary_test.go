@@ -86,3 +86,97 @@ func TestUnmeasurableActionRequirementIsAnAnswerBoundary(t *testing.T) {
 		t.Fatalf("the answer boundary did not name the limitation: %q", report.Runtime)
 	}
 }
+
+// An ASK plan artifact is control metadata, not evidence. It must stay
+// reachable for the single answer-boundary turn after the evidence closes, and
+// disappear once a successful artifact record exists so the final answer is
+// not delayed by a bookkeeping loop.
+func TestASKPlanArtifactStaysAvailableAtAnswerBoundaryUntilRecorded(t *testing.T) {
+	shape := broadShape(RepositoryFacts{Go: true})
+	evidence := NewEvidenceState()
+	observeReads(evidence, shape,
+		readEvidenceForTest("read-1", "README.md", "# Project"),
+		readEvidenceForTest("read-2", "main.go", "package main"),
+	)
+	suff := EvaluateSufficiency(shape, evidence, ExecutionState{}, false)
+	if suff.Stage != StageAnswer {
+		t.Fatalf("stage = %s, want answer", suff.Stage)
+	}
+	tools := []agent.Tool{
+		testTool{name: "read", tier: agent.TierRead},
+		testTool{name: "artifact", tier: agent.TierRead, classes: []agent.ActionClass{agent.ActionPlan}},
+	}
+	projector := NewProjector(shape, evidence, RepositoryFacts{Go: true})
+	projected := projector.Project(agent.ProjectionRequest{
+		Turn:     2,
+		Tools:    tools,
+		Messages: []agent.Message{agent.UserMessage{Text: shape.Objective}},
+	})
+	if projected.Report.AnswerEligible {
+		t.Fatal("answer boundary closed before the ASK plan artifact could be recorded")
+	}
+	if len(projected.Tools) != 1 || projected.Tools[0].Name() != "artifact" {
+		t.Fatalf("offered tools = %v, want only artifact", toolNames(projected.Tools))
+	}
+
+	recorded := projector.Project(agent.ProjectionRequest{
+		Turn:  2,
+		Tools: tools,
+		Turns: []agent.Turn{{Results: []agent.ToolOutcome{{
+			CallID: "artifact-1", ToolName: "artifact",
+			Result: agent.Result{Text: "recorded plan plan-1"},
+		}}}},
+		Messages: []agent.Message{agent.UserMessage{Text: shape.Objective}},
+	})
+	if !recorded.Report.AnswerEligible || len(recorded.Tools) != 0 {
+		t.Fatalf("after recording: eligible=%v tools=%v, want closed answer boundary",
+			recorded.Report.AnswerEligible, toolNames(recorded.Tools))
+	}
+}
+
+// The same answer-boundary metadata exception applies to the FUZZ finding
+// artifact: an investigation that reproduced a defect must be able to record
+// the finding before the surface closes for the answer.
+func TestFUZZFindingArtifactStaysAvailableAtAnswerBoundaryUntilRecorded(t *testing.T) {
+	shape := broadShape(RepositoryFacts{Go: true})
+	shape.Authority.Workspace = "fuzz"
+	evidence := NewEvidenceState()
+	observeReads(evidence, shape,
+		readEvidenceForTest("read-1", "README.md", "# Project"),
+		readEvidenceForTest("read-2", "main.go", "package main"),
+	)
+	suff := EvaluateSufficiency(shape, evidence, ExecutionState{}, false)
+	if suff.Stage != StageAnswer {
+		t.Fatalf("stage = %s, want answer", suff.Stage)
+	}
+	tools := []agent.Tool{
+		testTool{name: "bash", tier: agent.TierExec, classes: []agent.ActionClass{agent.ActionExecute}},
+		testTool{name: "artifact", tier: agent.TierRead, classes: []agent.ActionClass{agent.ActionPlan}},
+	}
+	projector := NewProjector(shape, evidence, RepositoryFacts{Go: true})
+	projected := projector.Project(agent.ProjectionRequest{
+		Turn:     2,
+		Tools:    tools,
+		Messages: []agent.Message{agent.UserMessage{Text: shape.Objective}},
+	})
+	if projected.Report.AnswerEligible {
+		t.Fatal("answer boundary closed before the FUZZ finding artifact could be recorded")
+	}
+	if len(projected.Tools) != 1 || projected.Tools[0].Name() != "artifact" {
+		t.Fatalf("offered tools = %v, want only artifact", toolNames(projected.Tools))
+	}
+
+	recorded := projector.Project(agent.ProjectionRequest{
+		Turn:  2,
+		Tools: tools,
+		Turns: []agent.Turn{{Results: []agent.ToolOutcome{{
+			CallID: "artifact-1", ToolName: "artifact",
+			Result: agent.Result{Text: "recorded finding finding-1"},
+		}}}},
+		Messages: []agent.Message{agent.UserMessage{Text: shape.Objective}},
+	})
+	if !recorded.Report.AnswerEligible || len(recorded.Tools) != 0 {
+		t.Fatalf("after recording: eligible=%v tools=%v, want closed answer boundary",
+			recorded.Report.AnswerEligible, toolNames(recorded.Tools))
+	}
+}

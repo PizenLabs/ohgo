@@ -108,7 +108,10 @@ func TestArtifactToolRefusesTheWrongKindForTheWorkspace(t *testing.T) {
 	if result := runArtifact(t, ask, map[string]any{"kind": "verification", "target": "x"}); !result.IsError {
 		t.Error("ASK authored a verification artifact")
 	}
-	if result := runArtifact(t, ask, map[string]any{"kind": "plan", "target": "the migration"}); result.IsError {
+	if result := runArtifact(t, ask, map[string]any{
+		"kind": "plan", "target": "the migration",
+		"plan": map[string]any{"goal": "migrate the schema", "files": []any{map[string]any{"path": "migrations/001.sql"}}},
+	}); result.IsError {
 		t.Errorf("ASK could not record a plan: %s", result.Text)
 	}
 }

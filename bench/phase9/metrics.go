@@ -127,6 +127,19 @@ type runMetrics struct {
 	ProjectionReports []agent.ProjectionReport `json:"projection_reports,omitempty"`
 	EvidenceBytes     int                      `json:"evidence_state_bytes"`
 	EvidenceItems     int                      `json:"evidence_items"`
+
+	// Phase F plan-vs-direct control fields. They are additive and empty for
+	// all other suites.
+	Arm            string `json:"arm,omitempty"`
+	PlanBuildTask  string `json:"plan_build_task,omitempty"`
+	PlanStatus     string `json:"plan_status,omitempty"`
+	PlanInjected   bool   `json:"plan_injected,omitempty"`
+	PlanFiles      int    `json:"plan_files,omitempty"`
+	PlanInvariants int    `json:"plan_invariants,omitempty"`
+	PlanModel      string `json:"plan_model,omitempty"`
+	CheckPassed    bool   `json:"check_passed,omitempty"`
+	CheckCommand   string `json:"check_command,omitempty"`
+	CheckOutput    string `json:"check_output,omitempty"`
 }
 
 // outcomeMetric is one tool outcome, bounded for the artifact.

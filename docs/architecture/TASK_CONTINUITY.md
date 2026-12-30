@@ -779,15 +779,43 @@ regressions live in `internal/continuity/task/phase3_corrections_test.go`.
 
 ### 8.0 Plan and handoff extensions (checkpoint version 10)
 
-`Task.Plan` is bounded advisory state authored under ASK as a structured plan
-artifact. A human authority move to BUILD approves it; BUILD receives the plan
-as bounded context and never as authority or completion evidence. A base-commit
+`Task.Plan` is bounded ASK-authored metadata produced by a structured plan
+artifact. The artifact tool requires the structured plan object for kind=plan
+(goal plus a file-map entry or verification check); an incomplete plan is
+refused so BUILD receives a usable file map and verification contract rather
+than a bare title. The ASK contract limits inspection to what the file map and
+verification need and asks the model to stop surveying after recording the
+plan. At the informational answer boundary the ASK plan artifact or FUZZ finding
+artifact remains offered for one boundary turn until a successful workspace
+artifact record exists, so evidence closure does not hide the requested plan or
+finding step. A human authority move to BUILD approves the plan, including the
+pending-handoff path applied at the next turn boundary, and converts the task's
+persisted completion contract to an executable mutation contract derived from
+the plan goal. An informational planning contract therefore cannot leave BUILD
+read-only after approval. BUILD receives the plan as bounded context, with an
+explicit execute-the-plan directive; the plan itself never grants authority or
+completes the objective. A plan-execution prompt ("ok, let's do this with the
+plan laid out", "use the plan", "do it" with an owned plan) is routed as a
+mutation request: from ASK it raises the human BUILD confirmation, and from
+FUZZ it moves to BUILD through the ordinary policy instead of leaving the
+prompt in a read-only workspace. Approving that prompt preserves the planned
+task's objective instead of re-scoping it to the deictic sentence. A base-commit
 divergence marks the plan `stale` and requires a second confirmation before the
 BUILD move proceeds. File changes outside the plan's file map are recorded as
-`plan_deviation` in the review reason; an invariant drop marks the plan
-`drifted`, forces `NEEDS_REVIEW`, and blocks completion until settled. Plan
+`plan_deviation` at the next checkpoint boundary and included in any review
+reason; an invariant drop in a replacement plan or runtime deviation marks the
+plan `drifted`, forces `NEEDS_REVIEW`, and blocks completion until settled. Plan
 events (`plan_approved`, `plan_drifted`, `plan_superseded`, `plan_stale`) belong
 to `Task.Timeline`, not `ledger.jsonl`.
+
+A bare deictic follow-up such as `this project` resolves against the immediately
+preceding user request when that request carried actionable mutation or
+execution work. The resolved contract keeps the prior actionable objective;
+the same current text with its own question or action is never replaced. This
+prevents a follow-up from becoming an informational read-only task after the
+model asked for the referent. Contract conflicts between an approved executable
+plan and an informational task contract are rejected at capability preflight
+before a model request is sent.
 
 `Task.Handoff` additionally carries a reason code (`repro_needed`,
 `root_cause_found`, `verify_patch`), an expected-exit condition, and the
@@ -1188,6 +1216,10 @@ Specific rules:
 - a malformed call never executed, so it is not an observation that can
   contradict a proof; completion ignores it for pending failures and
   outstanding work while the missing-evidence rules still decide the objective;
+- a terminal FINAL investigation conclusion absorbs the failing diagnostic
+  check it rests on: for informational and execution objectives, a failed
+  reproduction is diagnosis evidence rather than an unrecovered post-change
+  verification failure;
 - a runtime execution objective (`run this project`, `run it`, `run the app`,
   `npm run dev`) accepts only a projected live-runtime record; a command record,
   however successful, is not the requested execution and leaves the task

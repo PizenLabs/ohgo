@@ -1084,3 +1084,42 @@ func TestArtifactLinkPlacementStaysNonMutatingWithoutPlacement(t *testing.T) {
 		}
 	}
 }
+
+// An affirmative plan-execution request from ASK must produce the BUILD
+// confirmation boundary instead of falling back to READ and leaving the plan
+// unexecuted while the user repeats the prompt.
+func TestPlanExecutionRequestRoutesToBuild(t *testing.T) {
+	for _, text := range []string{
+		"ok, let's do this game with the plan laid out",
+		"ok, let's write code to this game with the plan laid out",
+		"follow the plan and implement it",
+		"use the approved plan",
+	} {
+		if !IsPlanExecutionRequest(text) {
+			t.Fatalf("IsPlanExecutionRequest(%q) = false, want true", text)
+		}
+		requirement := AnalyzeRequest(text)
+		if requirement.Capability != CapabilityMutate {
+			t.Errorf("AnalyzeRequest(%q).Capability = %s, want mutate", text, requirement.Capability)
+		}
+		decision := DecideTransition(Ask, ContractFor(Ask), requirement)
+		if !decision.NeedsConfirmation() || decision.Target != Build {
+			t.Errorf("ASK decision for %q = %+v, want confirmed BUILD", text, decision)
+		}
+		fuzz := DecideTransition(Fuzz, ContractFor(Fuzz), requirement)
+		if !fuzz.NeedsConfirmation() || fuzz.Target != Build {
+			t.Errorf("FUZZ decision for %q = %+v, want BUILD", text, fuzz)
+		}
+	}
+	for _, text := range []string{
+		"make a plan for the migration",
+		"write a plan for this page",
+		"review the plan laid out above",
+		"explain the plan to me",
+		"what is wrong with the plan?",
+	} {
+		if IsPlanExecutionRequest(text) {
+			t.Errorf("IsPlanExecutionRequest(%q) = true, want false", text)
+		}
+	}
+}

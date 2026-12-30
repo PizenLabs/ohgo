@@ -52,8 +52,10 @@ func NewArtifactTool(sink ArtifactSink, origin func() workspace.Workspace) *Arti
 	tool := &ArtifactTool{origin: origin, sink: sink}
 	tool.Base = NewBase("artifact",
 		"Record a structured artifact for handoff between workspaces: a plan "+
-			"(ask), a finding (fuzz), or a change/verification (build). A finding "+
-			"requires a reproduction and evidence.",
+			"(ask), a finding (fuzz), or a change/verification (build). A plan "+
+			"requires the structured plan object with goal and at least one files "+
+			"entry or verification_contract check (invariants and non_goals are "+
+			"also recorded). A finding requires a reproduction and evidence.",
 		map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -61,6 +63,49 @@ func NewArtifactTool(sink ArtifactSink, origin func() workspace.Workspace) *Arti
 					"type":        "string",
 					"enum":        []string{"plan", "finding", "change", "verification"},
 					"description": "The artifact kind, which must match the workspace.",
+				},
+				"plan": map[string]any{
+					"type":        "object",
+					"description": "Required for kind=plan: the structured plan object (goal and files or verification_contract; invariants and non_goals when relevant). Advisory only; it never grants authority.",
+					"properties": map[string]any{
+						"goal": map[string]any{
+							"type":        "string",
+							"description": "What the change should accomplish.",
+						},
+						"files": map[string]any{
+							"type":        "array",
+							"description": "Files or directories the plan expects to change.",
+							"items": map[string]any{
+								"type": "object",
+								"properties": map[string]any{
+									"path": map[string]any{
+										"type":        "string",
+										"description": "Repository-relative path or directory.",
+									},
+									"change": map[string]any{
+										"type":        "string",
+										"description": "Bounded description of the intended change.",
+									},
+								},
+								"required": []string{"path"},
+							},
+						},
+						"invariants": map[string]any{
+							"type":        "array",
+							"description": "Conditions the change must preserve.",
+							"items":       map[string]any{"type": "string"},
+						},
+						"non_goals": map[string]any{
+							"type":        "array",
+							"description": "Limits the change must respect.",
+							"items":       map[string]any{"type": "string"},
+						},
+						"verification_contract": map[string]any{
+							"type":        "array",
+							"description": "Checks that should establish the result.",
+							"items":       map[string]any{"type": "string"},
+						},
+					},
 				},
 				"target": map[string]any{
 					"type":        "string",
@@ -183,6 +228,12 @@ func (t *ArtifactTool) Execute(ctx agent.Context, args map[string]any) agent.Res
 	}
 	if plan := parseArtifactPlan(args["plan"]); plan != nil {
 		artifact.Plan = plan
+	}
+	if artifactKind == workspace.KindPlan {
+		if artifact.Plan == nil || strings.TrimSpace(artifact.Plan.Goal) == "" ||
+			(len(artifact.Plan.Files) == 0 && len(artifact.Plan.VerificationContract) == 0) {
+			return agent.ErrorResult("a plan artifact requires the structured plan object with a non-empty goal and at least one files entry or verification_contract check; supply plan.goal, plan.files, and plan.verification_contract")
+		}
 	}
 	if err := artifact.Validate(); err != nil {
 		return agent.ErrorResult("%v", err)

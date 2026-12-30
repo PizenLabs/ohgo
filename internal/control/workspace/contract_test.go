@@ -74,6 +74,14 @@ func TestBuildIntentContractDerivesOperationsFromDirectObjects(t *testing.T) {
 			}},
 		},
 		{
+			// "so TestAdd passes" states the result of the change, not a
+			// request to edit the TestAdd declaration itself.
+			text: "Fix Add in calc.go so TestAdd passes.",
+			want: []ExpectedChange{{
+				Target: Target{Kind: TargetPath, Value: "calc.go"}, Operation: ChangeAny,
+			}},
+		},
+		{
 			text: "Fix `NewHelper` in tools/grep.go.",
 			want: []ExpectedChange{
 				{Target: Target{Kind: TargetPath, Value: "tools/grep.go"}, Operation: ChangeAny},
@@ -935,6 +943,28 @@ func TestReconcileObservationRepairsTheRecordedLayoutSession(t *testing.T) {
 	reconciled, changed := ReconcileObservation(stale)
 	if !changed || reconciled.Ambiguous || !reconciled.BehavioralObjective {
 		t.Fatalf("reconciled = ambiguous:%v behavioral:%v changed:%v", reconciled.Ambiguous, reconciled.BehavioralObjective, changed)
+	}
+}
+
+// A symbol mentioned first in an investigative clause and later as the result
+// of the fix is context at every occurrence. Requiring TestAdd itself to change
+// made a correct calc.go edit end in NEEDS_REVIEW.
+func TestRepeatedContextSymbolMentionIsNotATarget(t *testing.T) {
+	contract := BuildIntentContract(
+		"Reproduce the TestAdd failure with go test ./..., then fix Add in calc.go so TestAdd passes and run go test ./... to verify.")
+	for _, target := range contract.Targets {
+		if target.Kind == TargetSymbol && target.Value == "TestAdd" {
+			t.Fatalf("context symbol became a mutation target: %+v", contract.Targets)
+		}
+	}
+	foundPath := false
+	for _, target := range contract.Targets {
+		if target.Kind == TargetPath && target.Value == "calc.go" {
+			foundPath = true
+		}
+	}
+	if !foundPath {
+		t.Fatalf("calc.go was not retained as the mutation target: %+v", contract.Targets)
 	}
 }
 

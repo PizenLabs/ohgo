@@ -306,6 +306,15 @@ func candidateExclusion(shape TaskShape, execution ExecutionState, tool agent.To
 	// a whole repository after the runtime already had enough to answer, and
 	// burn the turn budget without ever producing one.
 	if suff.Stage == StageComplete || actionAnswerBoundary(shape, suff) || informationalEvidenceBoundary(shape, suff) {
+		// The ASK plan artifact is control metadata, not evidence. The
+		// projector owns its single boundary turn after the evidence closes,
+		// so the model can record the plan the user asked for without reopening
+		// the observation surface.
+		if shape.Kind == contract.ObjectiveInformational &&
+			(shape.Authority.Workspace == "ask" || shape.Authority.Workspace == "fuzz") &&
+			suff.Stage == StageAnswer && tool.Name() == "artifact" {
+			return "", false
+		}
 		return "the objective's evidence is complete; answer without further tools", true
 	}
 	if shape.Kind == contract.ObjectiveMutation && shape.DiagnosisRequired &&

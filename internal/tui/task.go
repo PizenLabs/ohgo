@@ -136,6 +136,11 @@ type TaskResume struct {
 	// turn boundary routes it to behavioral investigation before another
 	// change.
 	VerificationConflict string
+	// PlanStatus and PlanGoal describe an owned plan for routing and handoff
+	// attachment. They are advisory task state, never authority or a completion
+	// contract.
+	PlanStatus string
+	PlanGoal   string
 }
 
 // TimelineView is the UI projection of one durable task event.
@@ -1184,6 +1189,11 @@ func handoffContinuation(current TaskResume, active, text string, next contract.
 	if strings.TrimSpace(current.HandoffApprovedObjective) != "" {
 		return true
 	}
+	if strings.EqualFold(strings.TrimSpace(current.HandoffTo), workspace.Build.String()) &&
+		current.PlanStatus != "" && current.PlanGoal != "" &&
+		(workspace.IsPlanExecutionRequest(text) || workspace.IsTaskFollowUp(text)) {
+		return true
+	}
 	return objectiveContinuation(current, next)
 }
 
@@ -1200,6 +1210,13 @@ func handoffContinuation(current TaskResume, active, text string, next contract.
 // verifiable completion boundary with a targetless one, which turns the
 // approved work into a review.
 func approvedTransitionObjective(text string) string {
+	if workspace.IsPlanExecutionRequest(text) {
+		// Approving a recorded plan for execution preserves the objective the
+		// plan was made for. Re-scoping the task to the deictic prompt ("let's
+		// do this game with the plan laid out") would replace the plan's
+		// bounded objective with a targetless one.
+		return ""
+	}
 	intent := workspace.BuildIntentContract(text)
 	switch intent.Kind {
 	case contract.ObjectiveMutation:
@@ -1635,7 +1652,7 @@ func (p *Program) reviewedTaskCandidate(text, active string) (TaskResume, bool) 
 	if parkedID == "" {
 		return TaskResume{}, false
 	}
-	next := workspace.BuildIntentContract(text)
+	next := p.intentContractForText(text)
 	candidates := p.task.ListResumable()
 	for i := len(candidates) - 1; i >= 0; i-- {
 		candidate := candidates[i]
@@ -1659,7 +1676,7 @@ func (p *Program) taskContinuationFor(text, active string) (TaskResume, string, 
 	if p.newTaskBoundaryActive() {
 		return TaskResume{}, "", false
 	}
-	next := workspace.BuildIntentContract(text)
+	next := p.intentContractForText(text)
 	current, ok := p.openTask()
 	if ok {
 		decision, owned := taskTurnDecision(current, text, active, next)
@@ -1922,7 +1939,7 @@ func (p *Program) ambiguousResumeMatches(text, active string) []TaskResume {
 		!workspace.IsVerificationContinuation(text) && !workspace.IsExecutionFollowUp(text) {
 		return nil
 	}
-	next := workspace.BuildIntentContract(text)
+	next := p.intentContractForText(text)
 	candidates := p.task.ListResumable()
 	var matches []TaskResume
 	for _, candidate := range candidates {

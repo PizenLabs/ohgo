@@ -60,6 +60,24 @@ type Requirement struct {
 	Conditional bool
 }
 
+// AnalyzeRequestWithPlan is AnalyzeRequest for an open task that owns a plan.
+// Follow-up and plan-execution phrasing ("do it", "use the plan", "let's do
+// this with the plan laid out") carries the plan's mutation intent even when
+// the prompt names no target of its own. It is a routing reading only: the
+// plan never grants authority, and crossing back to BUILD still follows the
+// ordinary confirmation/automatic decision.
+func AnalyzeRequestWithPlan(text string, planReady bool) Requirement {
+	if planReady && (IsPlanExecutionRequest(text) || IsTaskFollowUp(text)) {
+		return Requirement{
+			Capability: CapabilityMutate,
+			Intent:     IntentExecute,
+			Strength:   StrengthStrong,
+			Reason:     "the request carries out the recorded plan",
+		}
+	}
+	return AnalyzeRequest(text)
+}
+
 // AnalyzeRequest derives the workspace requirement for one request.
 //
 // The staged-conditional check comes first: a request that explicitly starts

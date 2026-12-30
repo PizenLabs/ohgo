@@ -179,6 +179,10 @@ type ProjectionReport struct {
 	// continuation after the answer, not new evidence. The loop refuses those
 	// calls instead of executing them.
 	AnswerEligible bool `json:"answer_eligible,omitempty"`
+	// ActionRequired reports that the task still owes a repository change or
+	// execution before an informational answer may close its tool surface.
+	// The answer-plan preflight must not close action tools while this is true.
+	ActionRequired bool `json:"action_required,omitempty"`
 	// Terminal reports that the runtime has closed the task. The loop must not
 	// start another unrestricted reasoning cycle after the current request.
 	Terminal bool `json:"terminal,omitempty"`

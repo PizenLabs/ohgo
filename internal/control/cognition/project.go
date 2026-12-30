@@ -1278,6 +1278,23 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		suff.Next = nil
 	}
 
+	artifactBoundaryOpen := false
+	if shape.Kind == contract.ObjectiveInformational &&
+		(shape.Authority.Workspace == "ask" || shape.Authority.Workspace == "fuzz") && suff.Stage == StageAnswer {
+		if artifact := toolNamed(candidates.Tools, "artifact"); artifact != nil {
+			if !req.ForceAnswer && !req.Correcting && !correctionSpent && !workspaceArtifactRecorded(req.Turns) {
+				candidates.Tools = []agent.Tool{artifact}
+				candidates.AnswerOnly = false
+				artifactBoundaryOpen = true
+			} else {
+				candidates.Tools = withoutTool(candidates.Tools, "artifact")
+				candidates.Excluded = append(candidates.Excluded, agent.CandidateExclusion{
+					Tool: "artifact", Reason: "the workspace artifact was already recorded or the answer boundary is closed",
+				})
+			}
+		}
+	}
+
 	// The answer-boundary verdict is derived once, before the runtime block is
 	// rendered: the block, the plan surface, and the report must not disagree
 	// about whether this request is still gathering evidence.
@@ -1289,6 +1306,9 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	}
 	if correctionSpent {
 		answerEligible = true
+	}
+	if artifactBoundaryOpen {
+		answerEligible = false
 	}
 	terminalNow := suff.Kind == BlockCapabilityFailure || suff.Kind == BlockProgressStalled ||
 		suff.Kind == BlockActionRefused || suff.Kind == BlockVerificationStalled
@@ -1409,6 +1429,12 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// The verdict computed above already accounts for a correction request
 	// (evidence gathering, not continuation) and a spent window (answer-only).
 	report.AnswerEligible = answerEligible
+	// A mutation or execution objective that is not yet satisfied still owes
+	// repository work. Keep that fact on the report so the answer-plan gate
+	// cannot close the tool surface for a plan claimed before the work ran.
+	report.ActionRequired = (shape.Kind == contract.ObjectiveMutation ||
+		shape.Kind == contract.ObjectiveExecution) &&
+		!shape.Phase && suff.Stage != StageComplete && suff.State != Sufficient
 	report.Terminal = terminalNow
 	report.ObjectiveComplete = suff.Stage == StageComplete
 	report.Missing = append([]string(nil), suff.Missing...)
@@ -1487,6 +1513,20 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		result.Runtime = []string{state}
 	}
 	return result
+}
+
+// workspaceArtifactRecorded reports whether this run already recorded a
+// workspace artifact successfully. A refused or failed call does not count:
+// the model may still record the plan or finding on the boundary turn.
+func workspaceArtifactRecorded(turns []agent.Turn) bool {
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			if outcome.ToolName == "artifact" && !outcome.Result.IsError && !outcome.Result.Refused {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // toolNamed returns the offered tool with name, or nil. It is used only for a

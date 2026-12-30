@@ -511,6 +511,7 @@ type answerPlanGateInput struct {
 	PlanPassed        bool
 	PlanAttempts      int
 	HasGaps           bool
+	ActionRequired    bool
 }
 
 // answerPlanGateDecision is the gate's effect on one request.
@@ -572,6 +573,25 @@ func (l *Loop) answerPlanGate(in answerPlanGateInput) answerPlanGateDecision {
 		// surface left the model with a directive to repair evidence but no
 		// tool that could observe it, producing reasoning-only empty answers.
 		if in.Correcting && !in.Closed && len(in.Active) > 0 {
+			return out
+		}
+		// An informational answer plan is not a repository action. While the
+		// objective still requires mutation or execution, keep the action
+		// surface open: closing it after a truncated read or an early plan
+		// would leave the model unable to finish the work.
+		if in.ActionRequired {
+			active := withoutToolNamed(in.Active, AnswerPlanToolName)
+			if len(active) == 0 {
+				active = withoutToolNamed(in.Evidence, AnswerPlanToolName)
+			}
+			out.Active = active
+			out.Closed = len(active) == 0
+			out.Applied = true
+			out.Withheld = "the accepted answer plan cannot close the surface while repository work remains"
+			if out.Reason != "" {
+				out.Reason += "; "
+			}
+			out.Reason += out.Withheld
 			return out
 		}
 		// The accepted plan is the preflight's terminal success: the only

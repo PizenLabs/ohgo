@@ -856,6 +856,10 @@ func runtimeResume(current task.Task) TaskResume {
 		resume.HandoffConsumed = current.Handoff.Consumed
 		resume.HandoffApprovedObjective = current.Handoff.ApprovedObjective
 	}
+	if current.Plan != nil {
+		resume.PlanStatus = string(current.Plan.Status)
+		resume.PlanGoal = current.Plan.Goal
+	}
 	if current.Contract != nil {
 		resume.Contract = *current.Contract
 		resume.HasContract = true

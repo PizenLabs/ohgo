@@ -2656,6 +2656,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				PlanPassed:        planPassed,
 				PlanAttempts:      planAttempts,
 				HasGaps:           len(planGaps) > 0,
+				ActionRequired:    report.ActionRequired,
 			})
 			if gate.Applied {
 				activeTools = gate.Active
@@ -2665,7 +2666,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				forceEvidenceChoice = gate.ForceEvidenceChoice
 				planWithheld = gate.Withheld
 				switch {
-				case planPassed:
+				case planPassed && gate.Closed:
 					closureBy, closureReason = "gate.answer_plan_accepted",
 						"the answer plan was accepted; the next output must be the final answer"
 				case gate.Closed && gate.Withheld != "":
@@ -2751,17 +2752,18 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			}
 			correcting := correctionPending || l.correctionActive.Load()
 			gate := l.answerPlanGate(answerPlanGateInput{
-				Built:         requestTools,
-				Active:        activeTools,
-				Evidence:      evidenceSurface,
-				BoundaryKnown: false,
-				Closed:        closed,
-				ForceAnswer:   forceAnswer,
-				Correcting:    correcting,
-				Terminal:      terminal,
-				PlanPassed:    planPassed,
-				PlanAttempts:  planAttempts,
-				HasGaps:       len(planGaps) > 0,
+				Built:          requestTools,
+				Active:         activeTools,
+				Evidence:       evidenceSurface,
+				BoundaryKnown:  false,
+				Closed:         closed,
+				ForceAnswer:    forceAnswer,
+				Correcting:     correcting,
+				Terminal:       terminal,
+				PlanPassed:     planPassed,
+				PlanAttempts:   planAttempts,
+				HasGaps:        len(planGaps) > 0,
+				ActionRequired: false,
 			})
 			if gate.Applied {
 				activeTools = gate.Active
@@ -2771,7 +2773,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				forceEvidenceChoice = gate.ForceEvidenceChoice
 				planWithheld = gate.Withheld
 				switch {
-				case planPassed:
+				case planPassed && gate.Closed:
 					closureBy, closureReason = "gate.answer_plan_accepted",
 						"the answer plan was accepted; the next output must be the final answer"
 				case gate.Closed && gate.Withheld != "":

@@ -104,3 +104,24 @@ func TestPortfolioWebsiteCreationUsesOnlyItsBuildProposal(t *testing.T) {
 		t.Fatalf("BUILD refused the explicit creation objective: %+v", route)
 	}
 }
+
+// A plan recorded under ASK stays inert until the user asks to carry it out.
+// The affirmative plan-execution prompt must propose the ASK -> BUILD handoff
+// instead of falling back to READ and leaving the plan unexecuted.
+func TestTurnTransitionPlanExecutionFromAskProposesBuild(t *testing.T) {
+	held := routedHarness(newAuthorityGate(workspace.Ask), nil, "ASK")
+	held.root = t.TempDir()
+	for _, request := range []string{
+		"ok, let's do this game with the plan laid out",
+		"ok, let's write code to this game with the plan laid out",
+		"do it",
+	} {
+		transition, ok := turnTransitionWithPlan(held, workspace.ContractFor(workspace.Ask), request, true)
+		if !ok || transition.Proposed != "BUILD" {
+			t.Errorf("plan execution %q = %+v, %v; want a BUILD handoff", request, transition, ok)
+		}
+		if transition.Automatic {
+			t.Errorf("plan execution %q crossed ASK automatically", request)
+		}
+	}
+}

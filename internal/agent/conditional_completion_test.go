@@ -128,3 +128,40 @@ func TestPureInvestigationCompletesWithoutMutation(t *testing.T) {
 		t.Fatalf("pure investigation = %s (%s), want COMPLETED", verdict.State, verdict.Reason)
 	}
 }
+
+// A FUZZ investigation that reproduced a defect with a failing check and
+// concluded FINAL BUG has produced its deliverable. The failed check is the
+// diagnosis the conclusion rests on, not an unrecovered post-change
+// verification failure that should park the task in NEEDS_REVIEW.
+func TestInvestigationTerminalConclusionAcceptsFailedReproduction(t *testing.T) {
+	intent := contract.IntentContract{
+		Objective: "Investigate why TestAdd fails in calc.go.",
+		Kind:      contract.ObjectiveInformational,
+	}
+	turns := []Turn{
+		{Results: []ToolOutcome{{
+			CallID: "bash-1", ToolName: "bash",
+			Args: map[string]any{"command": "go test ./..."},
+			Result: Result{
+				Text: "--- FAIL: TestAdd", IsError: true, Executes: true, Finished: true,
+				FailureClass: ToolFailureVerification,
+				Diagnosis:    &VerificationEvidence{Command: "go test ./...", Check: contract.CheckTest},
+			},
+		}}},
+		{Results: []ToolOutcome{{
+			CallID: "conclude-1", ToolName: "conclude",
+			Args: map[string]any{"verdict": "BUG", "status": "FINAL", "evidence": "go test ./... fails"},
+			Result: Result{
+				Text: "conclusion: BUG\nstatus: FINAL",
+				Details: map[string]any{
+					"status": "FINAL", "verdict": "BUG", "mode": "defect",
+				},
+			},
+		}}},
+		answerTurn("Investigation report — verdict: BUG.\n\ngo test ./... fails in TestAdd."),
+	}
+	verdict := EvaluateTaskCompletion(CompletionInput{Turns: turns, Contract: intent})
+	if !verdict.Complete() {
+		t.Fatalf("investigation completion = %s (%s), want COMPLETED", verdict.State, verdict.Reason)
+	}
+}

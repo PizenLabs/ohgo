@@ -5649,8 +5649,10 @@ func (p *Program) submit(text string) tea.Cmd {
 			if proposed.Kind == TransitionKindHandoff {
 				// The durable preview is filled before the decision is shown,
 				// so the human sees the objective and what will be carried.
-				// It is a read: nothing is recorded and no authority moves.
-				if p.task.PreviewHandoff != nil {
+				// It is a read: nothing is recorded and no authority moves. A
+				// completed task has no open handoff record to carry, so the
+				// preview would promise context the next task cannot inherit.
+				if p.task.PreviewHandoff != nil && p.hasOpenTask() {
 					if target, err := workspace.Parse(proposed.Proposed); err == nil {
 						if preview, err := p.task.PreviewHandoff(target); err == nil {
 							if preview.Summary == "" {
@@ -5905,7 +5907,7 @@ func (p *Program) resolveTransition(accept bool) (tea.Model, tea.Cmd) {
 					contract = p.workspace.ExecutionContract()
 				}
 			}
-			decision := workspace.DecideTransition(current, contract, workspace.AnalyzeRequest(text))
+			decision := workspace.DecideTransition(current, contract, workspace.AnalyzeRequestWithPlan(text, p.hasOpenPlan()))
 			allowed := decision.NeedsConfirmation() && decision.Target == target
 			if !allowed {
 				p.state.Apply(Notice{Text: "this transition is no longer authorized; resend the request"})
@@ -5974,6 +5976,24 @@ func (p *Program) handoffWorkspaceState() string {
 		return branch
 	default:
 		return status
+	}
+}
+
+// hasOpenPlan reports whether the open task owns a plan that can be executed.
+// It is a read of durable task state, never an authority grant.
+func (p *Program) hasOpenPlan() bool {
+	if p.task.Current == nil {
+		return false
+	}
+	current, ok := p.task.Current()
+	if !ok || current.ID == "" || taskStatusTerminal(current.Status) || strings.TrimSpace(current.PlanGoal) == "" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(current.PlanStatus)) {
+	case "draft", "approved", "stale":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -6483,6 +6503,25 @@ func (p *Program) beginTurn() int {
 	return p.turnSeq
 }
 
+// previousUserText returns the latest completed user prompt before the
+// current turn. It is the bounded conversational referent for elliptical
+// follow-ups; the current prompt itself has not been appended to history yet.
+func (p *Program) previousUserText() string {
+	p.mu.Lock()
+	history := append([]agent.Message(nil), p.history...)
+	p.mu.Unlock()
+	text, _ := agent.LastUserText(history)
+	return text
+}
+
+// intentContractForText derives the turn contract with bounded conversational
+// context. The router's own contract extractor remains the single owner of
+// the completion boundary; this only supplies the immediately preceding user
+// request for a bare deictic follow-up.
+func (p *Program) intentContractForText(text string) contract.IntentContract {
+	return workspace.BuildIntentContractWithContext(text, p.previousUserText())
+}
+
 // executeTurn runs one turn under the identity captured by beginTurn.
 //
 // newTask is set only when the human confirmed starting a fresh task from the
@@ -6539,8 +6578,11 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 
 	// The completion contract is extracted from the user's own text before any
 	// execution. It is the task's objective and the evidence boundary; the
-	// model cannot add to or reinterpret it.
-	intent := workspace.BuildIntentContract(text)
+	// model cannot add to or reinterpret it. A bare deictic follow-up resolves
+	// against the previous user request when that request still owns the work,
+	// so "this project" after a split request does not become a read-only
+	// informational turn.
+	intent := p.intentContractForText(text)
 
 	// abortTurn ends a turn that never started execution: it reports the
 	// reason and clears the cancellation handle. The durable task is left
@@ -6919,6 +6961,17 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	if p.task.Ephemeral != nil {
 		conversationalTurn = p.task.Ephemeral(intent, activeAuthority, facts)
 	}
+	// An approved plan handoff is executable task work even when the task's
+	// planning contract was informational. It must reach Begin so the plan
+	// approval can convert that contract before any turn is judged.
+	if taskOwned && p.task.Current != nil {
+		if current, ok := p.task.Current(); ok &&
+			strings.EqualFold(strings.TrimSpace(current.HandoffTo), workspace.Build.String()) &&
+			strings.TrimSpace(current.PlanStatus) != "" &&
+			strings.TrimSpace(current.PlanGoal) != "" {
+			conversationalTurn = false
+		}
+	}
 
 	// A turn is a task boundary: record (or resume) the durable task before
 	// any provider call, so an interruption during this turn has something to
@@ -6940,6 +6993,14 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 			abortTurn("task state was not recorded: " + projection.Err)
 			return
 		}
+		// The durable task owns the effective contract after Begin: a human
+		// approved plan may have converted an informational planning contract
+		// into an executable mutation contract.
+		if p.task.Current != nil {
+			if updated, ok := p.task.Current(); ok && updated.HasContract {
+				intent = updated.Contract
+			}
+		}
 		if !taskOwned {
 			// A new task owns the session now; an older parked review must not
 			// become the target of a later /retry.
@@ -6950,6 +7011,10 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 		if freshBoundary {
 			p.clearNewTaskBoundary(turnSessID)
 		}
+	}
+	if targetSnapshot == nil && p.completionRoot != "" &&
+		(intent.Kind == workspace.ObjectiveMutation || len(intent.Targets) > 0) {
+		targetSnapshot = agent.CaptureTargetsContext(ctx, p.completionRoot, intent, p.completionResolver)
 	}
 
 	// The budget is granted at the turn boundary, before any execution. The
@@ -6999,7 +7064,16 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	// against the shape phase, because a deferred objective legitimately needs
 	// nothing beyond reading under the current authority.
 	if authorityErr == nil {
-		preflight := workspace.PreflightTurn(parsedAuthority, shapeIntent, p.loop.Tools())
+		requiresMutation := false
+		if parsedAuthority == workspace.Build && p.task.Current != nil {
+			if current, ok := p.task.Current(); ok {
+				switch strings.ToLower(strings.TrimSpace(current.PlanStatus)) {
+				case "approved", "stale":
+					requiresMutation = true
+				}
+			}
+		}
+		preflight := workspace.PreflightTurn(parsedAuthority, shapeIntent, p.loop.Tools(), requiresMutation)
 		if !preflight.Ready() {
 			reason := preflight.Reason()
 			if p.task.Fail != nil {

@@ -403,3 +403,35 @@ func TestAnswerPlanGateDoesNotCloseReopenedCorrectionSurface(t *testing.T) {
 		t.Fatalf("closed wording revision reopened a surface: %+v", closed)
 	}
 }
+
+// An accepted answer plan is not a repository action. While the task still
+// requires mutation or execution, the gate must keep the action tools offered
+// and withhold only the accepted plan tool.
+func TestAnswerPlanGateKeepsActionSurfaceWhileRepositoryWorkRemains(t *testing.T) {
+	loop := &Loop{cfg: Config{AnswerPlanReview: func([]Turn, AnswerPlan) []contract.GroundingIssue {
+		return nil
+	}}}
+	read := gateOpenTool{}
+	write := &scriptedTool{name: "write"}
+	plan := &scriptedTool{name: AnswerPlanToolName}
+	out := loop.answerPlanGate(answerPlanGateInput{
+		Built:          []Tool{read, write, plan},
+		Active:         []Tool{read, write, plan},
+		Evidence:       []Tool{read, write},
+		BoundaryKnown:  true,
+		PlanPassed:     true,
+		ActionRequired: true,
+	})
+	if out.Closed {
+		t.Fatalf("accepted plan closed the action surface: %+v", out)
+	}
+	if toolNamed(out.Active, AnswerPlanToolName) != nil {
+		t.Fatalf("accepted plan stayed offered: %+v", toolNames(out.Active))
+	}
+	if toolNamed(out.Active, "read") == nil || toolNamed(out.Active, "write") == nil {
+		t.Fatalf("action tools were not retained: %+v", toolNames(out.Active))
+	}
+	if !strings.Contains(out.Withheld, "repository work remains") {
+		t.Fatalf("withheld reason = %q, want the remaining repository work named", out.Withheld)
+	}
+}
