@@ -221,7 +221,7 @@ func runSessionWizard(cmd *cobra.Command, opts options, registry *ai.Registry, o
 				current = &opened
 			}
 		}
-		return held.reasoningForWork(intent, workspace.AnalyzeRequest(text), current, facts)
+		return held.reasoningForWork(intent, hostRequestRequirement(controller, text, ""), current, facts)
 	})
 	program.SetJobsLister(func() []tui.JobItem {
 		for _, tool := range loop.Tools() {

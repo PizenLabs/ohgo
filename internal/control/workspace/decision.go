@@ -58,24 +58,12 @@ type Requirement struct {
 	// authorized mutation branch. BUILD can investigate and retain its mutation
 	// surface without losing mutation tools in a bidirectional workspace cycle.
 	Conditional bool
-}
-
-// AnalyzeRequestWithPlan is AnalyzeRequest for an open task that owns a plan.
-// Follow-up and plan-execution phrasing ("do it", "use the plan", "let's do
-// this with the plan laid out") carries the plan's mutation intent even when
-// the prompt names no target of its own. It is a routing reading only: the
-// plan never grants authority, and crossing back to BUILD still follows the
-// ordinary confirmation/automatic decision.
-func AnalyzeRequestWithPlan(text string, planReady bool) Requirement {
-	if planReady && (IsPlanExecutionRequest(text) || IsTaskFollowUp(text)) {
-		return Requirement{
-			Capability: CapabilityMutate,
-			Intent:     IntentExecute,
-			Strength:   StrengthStrong,
-			Reason:     "the request carries out the recorded plan",
-		}
-	}
-	return AnalyzeRequest(text)
+	// PlanOperation records an explicit plan operation when one was classified.
+	// It is routing context, never authority.
+	PlanOperation PlanOperation
+	// KeepInBuild prevents an automatic BUILD -> FUZZ move for work BUILD can
+	// serve directly, such as verifying an approved plan.
+	KeepInBuild bool
 }
 
 // AnalyzeRequest derives the workspace requirement for one request.
@@ -85,7 +73,7 @@ func AnalyzeRequestWithPlan(text string, planReady bool) Requirement {
 // conditional change. Within an ordinary request, an investigative classifier
 // result keeps investigation precedence over a later mutation clause, matching
 // the safety rule that a mixed request begins in the lower authority.
-func AnalyzeRequest(text string) Requirement {
+func analyzeRequestBase(text string) Requirement {
 	if IsConversationalAcknowledgement(text) {
 		// A greeting carries no capability evidence, so it does not justify a
 		// workspace change. An open task handles explicit continuation
@@ -341,7 +329,8 @@ func DecideTransition(active Workspace, contract ExecutionContract, requirement 
 		return confirmDecision(active, Build, requirement,
 			"This task has no repository mutation authority; approve BUILD to make the change.")
 	case requirement.Capability == CapabilityInvestigate && active == Build &&
-		requirement.Strength == StrengthStrong && !requirement.Conditional:
+		requirement.Strength == StrengthStrong && !requirement.Conditional &&
+		!requirement.KeepInBuild:
 		if CanAutoTransition(active, Fuzz, contract) {
 			return automaticDecision(active, Fuzz, requirement,
 				"The request needs autonomous investigation; FUZZ can reproduce and execute without changing source.")

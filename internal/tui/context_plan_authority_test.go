@@ -131,3 +131,85 @@ func TestApprovedPlanUpgradesInformationalTaskForBuild(t *testing.T) {
 		t.Fatalf("BUILD offered tools = %v, want write for the approved plan", report.ToolNames)
 	}
 }
+
+// A deictic "ok, let's do it" carries out an open plan just like an explicit
+// "use the plan": it proposes ASK -> BUILD and preserves the plan objective.
+func TestDeicticPlanExecutionPromptProposesBuild(t *testing.T) {
+	root := t.TempDir()
+	r := newReadinessRuntime(t, root, workspace.Ask,
+		[]agent.Tool{tools.NewReadTool(root), tools.NewWriteTool(root), tools.NewBashTool(root)},
+		[]ai.AssistantMessage{readinessAnswer("implemented the approved plan")})
+	if _, err := r.controller.Begin(contract.IntentContract{
+		Objective: "plan how to split the game", Kind: contract.ObjectiveInformational,
+	}, nil); err != nil {
+		t.Fatalf("Begin ASK: %v", err)
+	}
+	if err := r.controller.RecordArtifact(workspace.Artifact{
+		ID: "plan-deictic", Kind: workspace.KindPlan, Origin: workspace.Ask, Target: "split the game",
+		Plan: &workspace.ArtifactPlan{
+			Goal:  "Split the game into index.html, styles.css, and script.js",
+			Files: []workspace.ArtifactPlanFile{{Path: "index.html", Change: "shell"}},
+		},
+	}); err != nil {
+		t.Fatalf("RecordArtifact: %v", err)
+	}
+	if cmd := r.program.submit("ok, let's do it"); cmd != nil {
+		t.Fatal("deictic plan execution ran without the BUILD decision")
+	}
+	pending := r.program.state.Transition
+	if pending == nil || pending.Proposed != "BUILD" || pending.Automatic {
+		t.Fatalf("transition = %+v, want confirmed ASK -> BUILD", pending)
+	}
+	if *r.role != workspace.Ask {
+		t.Fatalf("pending decision moved authority to %s", *r.role)
+	}
+	_, cmd := r.program.resolveTransition(true)
+	if cmd == nil {
+		t.Fatal("approved deictic plan handoff did not release the BUILD turn")
+	}
+	if *r.role != workspace.Build {
+		t.Fatalf("live role = %s, want BUILD", *r.role)
+	}
+	cmd()
+	drainProgram(r.program)
+	current := r.currentTask()
+	if current.Plan == nil || current.Plan.Status != "approved" {
+		t.Fatalf("plan = %+v, want approved", current.Plan)
+	}
+	if current.Contract == nil || current.Contract.Kind != contract.ObjectiveMutation {
+		t.Fatalf("contract = %+v, want mutation after plan approval", current.Contract)
+	}
+	if current.Plan.ExecutionObjective == "" {
+		t.Fatal("approved plan did not record an execution objective")
+	}
+}
+
+// A reference-only phrase that mentions the plan must not raise a BUILD
+// confirmation from ASK.
+func TestPlanReferenceOnlyDoesNotProposeBuild(t *testing.T) {
+	root := t.TempDir()
+	r := newReadinessRuntime(t, root, workspace.Ask,
+		[]agent.Tool{tools.NewReadTool(root), tools.NewWriteTool(root)},
+		[]ai.AssistantMessage{readinessAnswer("the plan is for reference only")})
+	if _, err := r.controller.Begin(contract.IntentContract{
+		Objective: "plan how to split the game", Kind: contract.ObjectiveInformational,
+	}, nil); err != nil {
+		t.Fatalf("Begin ASK: %v", err)
+	}
+	if err := r.controller.RecordArtifact(workspace.Artifact{
+		ID: "plan-ref", Kind: workspace.KindPlan, Origin: workspace.Ask, Target: "split the game",
+		Plan: &workspace.ArtifactPlan{
+			Goal:  "Split the game into index.html, styles.css, and script.js",
+			Files: []workspace.ArtifactPlanFile{{Path: "index.html", Change: "shell"}},
+		},
+	}); err != nil {
+		t.Fatalf("RecordArtifact: %v", err)
+	}
+	_ = r.program.submit("use the plan as reference only, don't build yet")
+	if r.program.state.Transition != nil {
+		t.Fatalf("reference-only request raised a transition: %+v", r.program.state.Transition)
+	}
+	if *r.role != workspace.Ask {
+		t.Fatalf("reference-only request moved authority to %s", *r.role)
+	}
+}

@@ -777,7 +777,7 @@ regressions live in `internal/continuity/task/phase3_corrections_test.go`.
 
 ## 8. Handoff (Phase 2)
 
-### 8.0 Plan and handoff extensions (checkpoint version 10)
+### 8.0 Plan and handoff extensions (checkpoint version 11)
 
 `Task.Plan` is bounded ASK-authored metadata produced by a structured plan
 artifact. The artifact tool requires the structured plan object for kind=plan
@@ -795,18 +795,23 @@ the plan goal. An informational planning contract therefore cannot leave BUILD
 read-only after approval. BUILD receives the plan as bounded context, with an
 explicit execute-the-plan directive; the plan itself never grants authority or
 completes the objective. A plan-execution prompt ("ok, let's do this with the
-plan laid out", "use the plan", "do it" with an owned plan) is routed as a
-mutation request: from ASK it raises the human BUILD confirmation, and from
-FUZZ it moves to BUILD through the ordinary policy instead of leaving the
-prompt in a read-only workspace. Approving that prompt preserves the planned
-task's objective instead of re-scoping it to the deictic sentence. A base-commit
-divergence marks the plan `stale` and requires a second confirmation before the
-BUILD move proceeds. File changes outside the plan's file map are recorded as
-`plan_deviation` at the next checkpoint boundary and included in any review
-reason; an invariant drop in a replacement plan or runtime deviation marks the
-plan `drifted`, forces `NEEDS_REVIEW`, and blocks completion until settled. Plan
-events (`plan_approved`, `plan_drifted`, `plan_superseded`, `plan_stale`) belong
-to `Task.Timeline`, not `ledger.jsonl`.
+plan laid out", "use the plan", "ok, let's do it", "do it" with an owned plan)
+is routed as `execute_plan`: from ASK it raises the human BUILD confirmation,
+and from FUZZ it moves to BUILD through the ordinary policy instead of leaving
+the prompt in a read-only workspace. Plan reference, discussion, and editing
+are distinct read intents; "use the plan as reference only, don't build yet",
+"explain the plan", and "change step 2 of the plan" never become repository
+mutations. Approving execution records the plan's `ExecutionObjective` and
+converts the task contract to the executable plan contract; the planned task's
+objective is preserved instead of being re-scoped to the deictic sentence. A
+base-commit divergence marks the plan `stale` and requires a second confirmation
+before the BUILD move proceeds. File changes outside the plan's file map and
+invariant drops mark the plan `drifted`, enter `NEEDS_REVIEW`, name the deviation
+in the review reason, and block completion until settled. The verification
+contract is rendered in its own bounded block with an explicit truncation
+marker; it is not silently cut with the goal and file map. Plan events
+(`plan_approved`, `plan_drifted`, `plan_superseded`, `plan_stale`) belong to
+`Task.Timeline`, not `ledger.jsonl`.
 
 A bare deictic follow-up such as `this project` resolves against the immediately
 preceding user request when that request carried actionable mutation or
@@ -818,11 +823,14 @@ plan and an informational task contract are rejected at capability preflight
 before a model request is sent.
 
 `Task.Handoff` additionally carries a reason code (`repro_needed`,
-`root_cause_found`, `verify_patch`), an expected-exit condition, and the
-evidence mark used by the automatic-handoff bounce budget. Two consecutive
-automatic BUILD ↔ FUZZ handoffs without new evidence are allowed; a third is
-refused with `ErrHandoffBudget`, the task is paused as resumable, and the
-authority does not move. New evidence resets the consecutive count.
+`root_cause_found`, `verify_patch`), an expected-exit condition, the evidence
+mark used by the automatic-handoff bounce budget, handoff-safe source progress
+notes, and artifact references. Two consecutive automatic BUILD ↔ FUZZ handoffs
+without new progress are allowed; a third is refused with `ErrHandoffBudget`,
+the task is paused as resumable, and the authority does not move. The evidence
+mark is progress-sensitive: repository changes, verification outcomes, executed
+observations, and target-candidate movement reset the streak; repeated file
+reads and unchanged observations do not.
 
 `/task prune [keep]` explicitly removes terminal archives beyond the retained
 newest count. It never removes non-terminal resumable tasks.
@@ -905,7 +913,10 @@ The record snapshots references, never payloads:
 - open questions;
 - current evidence records;
 - task constraints;
-- artifact references from every role (patch, reproduction, benchmark);
+- artifact references from every role (patch, reproduction, benchmark), with
+  their IDs rendered to the target;
+- bounded source-role progress notes (the source role's private plan, scope,
+  strategy, and reasoning remain isolated to that role);
 - the source role, target role, objective, reason, and a concise summary;
 - the measured workspace state (branch and status) when the host has it.
 

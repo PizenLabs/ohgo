@@ -174,6 +174,9 @@ func TestHumanApprovedHandoffApprovesPlanForBuild(t *testing.T) {
 	if !ok || current.Plan == nil || current.Plan.Status != PlanApproved {
 		t.Fatalf("plan = %+v, want approved after the human handoff", current.Plan)
 	}
+	if current.Plan.ExecutionObjective != "fix Add and keep Mul unchanged" || current.Plan.ExecutionApprovedAt.IsZero() {
+		t.Fatalf("plan execution state = %+v, want explicit objective and approval time", current.Plan)
+	}
 	if current.Contract == nil || current.Contract.Kind != contract.ObjectiveMutation {
 		t.Fatalf("contract = %+v, want executable mutation after approving the plan", current.Contract)
 	}
@@ -243,7 +246,10 @@ func TestFileOutsidePlanMapRecordedAtCheckpoint(t *testing.T) {
 	if current.Plan == nil || current.Plan.DeviationKind != PlanDeviationFile || !strings.Contains(current.Plan.Deviation, "b.go") {
 		t.Fatalf("plan deviation = %+v, want b.go outside the file map", current.Plan)
 	}
-	if !current.HasEvent(TimelinePlanDrifted, "plan-1", string(PlanApproved)) {
+	if current.Plan.Status != PlanDrifted || current.Status != StatusNeedsReview {
+		t.Fatalf("file-map drift = plan %q / task %q, want drifted and NEEDS_REVIEW", current.Plan.Status, current.Status)
+	}
+	if !current.HasEvent(TimelinePlanDrifted, "plan-1", string(PlanDrifted)) {
 		t.Fatal("plan file deviation was not recorded in the timeline")
 	}
 }
@@ -278,8 +284,15 @@ func TestBounceBudgetBlocksThirdNoEvidenceHandoff(t *testing.T) {
 	if err := controller.CheckAutomaticSwitch(); !errors.Is(err, ErrHandoffBudget) {
 		t.Fatalf("third check error = %v, want ErrHandoffBudget", err)
 	}
-	// New evidence resets the consecutive no-evidence streak.
-	controller.evidence.Items = append(controller.evidence.Items, cognitionEvidenceItem("new-item"))
+	// A repeated file observation is not progress and must not reset the
+	// no-evidence streak.
+	controller.evidence.Items = append(controller.evidence.Items, cognitionEvidenceItem("file:repeated.go"))
+	controller.evidence.Seq++
+	if err := controller.CheckAutomaticSwitch(); !errors.Is(err, ErrHandoffBudget) {
+		t.Fatalf("repeated file observation reset the budget: %v", err)
+	}
+	// New progress evidence resets the consecutive no-evidence streak.
+	controller.evidence.Items = append(controller.evidence.Items, cognitionEvidenceItem("mutation:new-file.go"))
 	controller.evidence.Seq++
 	if err := controller.CheckAutomaticSwitch(); err != nil {
 		t.Fatalf("new evidence still blocked: %v", err)
@@ -365,5 +378,82 @@ func TestApprovedPlanContextDirectsExecution(t *testing.T) {
 		if !strings.Contains(contextText, want) {
 			t.Errorf("BUILD context missing %q:\n%s", want, contextText)
 		}
+	}
+}
+
+// The full verification contract is rendered as its own bounded block; the old
+// single-line plan block silently truncated it once goal/files/invariants used
+// the field cap.
+func TestPlanContextExposesCompleteVerificationContract(t *testing.T) {
+	role := workspace.Build
+	controller := planTestController(t, &role)
+	if _, err := controller.Begin(contract.IntentContract{Objective: "split the game", Kind: contract.ObjectiveMutation}, nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	checks := []string{
+		"open index.html and confirm the canvas renders",
+		"verify styles.css loads without a 404",
+		"verify script.js is requested from the page",
+		"confirm casting a line updates the score",
+		"confirm a fish can be caught",
+		"confirm the game loop continues after a catch",
+		"confirm touch controls respond on a narrow viewport",
+		"confirm no console error appears during a cast",
+	}
+	if err := controller.RecordArtifact(workspace.Artifact{
+		ID: "plan-verify", Kind: workspace.KindPlan, Origin: workspace.Ask, Target: "split the game",
+		Plan: &workspace.ArtifactPlan{
+			Goal:                 "Split the game into index.html, styles.css, and script.js",
+			Files:                []workspace.ArtifactPlanFile{{Path: "index.html", Change: "shell"}, {Path: "styles.css", Change: "styles"}, {Path: "script.js", Change: "script"}},
+			VerificationContract: checks,
+		},
+	}); err != nil {
+		t.Fatalf("RecordArtifact: %v", err)
+	}
+	if _, err := controller.ApprovePlan(); err != nil {
+		t.Fatalf("ApprovePlan: %v", err)
+	}
+	current, _ := controller.Current()
+	brief := strings.Join(ContextFor(current, workspace.Build, ""), "\n")
+	for _, check := range checks {
+		if !strings.Contains(brief, check) {
+			t.Fatalf("plan briefing omitted verification check %q:\n%s", check, brief)
+		}
+	}
+	if !strings.Contains(brief, "plan [approved]") || !strings.Contains(brief, "execute this approved plan") {
+		t.Fatalf("plan briefing lost its execution directive:\n%s", brief)
+	}
+}
+
+// A file outside the approved plan map is a real drift review boundary, not
+// merely an advisory line.
+func TestFileDeviationReviewReasonNamesThePlanDrift(t *testing.T) {
+	role := workspace.Build
+	controller := planTestController(t, &role)
+	if _, err := controller.Begin(contract.IntentContract{Objective: "change only a.go", Kind: contract.ObjectiveMutation}, nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if err := controller.RecordArtifact(workspace.Artifact{
+		ID: "plan-a", Kind: workspace.KindPlan, Origin: workspace.Ask, Target: "change a.go",
+		Plan: &workspace.ArtifactPlan{Goal: "change only a.go", Files: []workspace.ArtifactPlanFile{{Path: "a.go"}}},
+	}); err != nil {
+		t.Fatalf("RecordArtifact: %v", err)
+	}
+	if _, err := controller.ApprovePlan(); err != nil {
+		t.Fatalf("ApprovePlan: %v", err)
+	}
+	controller.evidence = &cognition.EvidenceState{Seq: 1, Items: []cognition.EvidenceItem{{
+		ID: "mutation:b.go", Status: cognition.StatusKnown, Retention: cognition.RetentionExact,
+		Summary: "changed b.go", Source: cognition.Source{Path: "b.go"}, Seq: 1,
+	}}}
+	if _, err := controller.Sync(); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	current, _ := controller.Current()
+	if current.Status != StatusNeedsReview || !strings.Contains(current.ReviewReason, "b.go") {
+		t.Fatalf("file deviation review = status %s reason %q, want NEEDS_REVIEW naming b.go", current.Status, current.ReviewReason)
+	}
+	if !strings.Contains(current.Plan.Deviation, "b.go") || current.Plan.Status != PlanDrifted {
+		t.Fatalf("plan = %+v, want drifted", current.Plan)
 	}
 }

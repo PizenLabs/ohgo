@@ -1,6 +1,9 @@
 package contract
 
-import "strings"
+import (
+	"strings"
+	"unicode"
+)
 
 // NoMutationRequested reports whether the request states an explicit limit on
 // the whole repository change, rather than a narrower instruction such as
@@ -67,6 +70,11 @@ var noMutationPhrases = []string{
 	"without changing anything", "without modifying anything",
 	"do not create a fix", "do not implement a fix", "do not apply a fix",
 	"do not create the fix", "do not implement the fix",
+	"do not build yet", "don t build yet", "dont build yet", "do not build",
+	"do not implement yet", "don t implement yet", "dont implement yet",
+	"do not execute yet", "don t execute yet", "dont execute yet",
+	"do not start yet", "don t start yet", "dont start yet",
+	"not build yet", "not implement yet", "not execute yet",
 	// A conductor/meta request assigns the work to another agent and forbids
 	// this session from solving it directly. The nested task text still names
 	// a fix, so without this the whole request acquired BUILD mutation
@@ -124,7 +132,7 @@ func normalizeConstraintText(text string) string {
 	b.Grow(len(text))
 	space := true
 	for _, r := range strings.ToLower(text) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			b.WriteRune(r)
 			space = false
 			continue

@@ -9,13 +9,11 @@ import (
 	"github.com/PizenLabs/ohgo/internal/tui"
 )
 
-// turnAuthority projects a harness route into the TUI's turn decision.
-//
-// It is the one place the router's vocabulary is translated for the UI, so the
-// full-screen path and the plain REPL cannot disagree about what a route
-// means.
-func turnAuthority(held *harness, text string) tui.TurnAuthority {
-	route := held.RouteTurn(text)
+// turnAuthorityForRequirement validates a requirement already classified by
+// the host router against the live workspace. It is the same guard as
+// RouteTurn, without reclassifying the prompt with less context.
+func turnAuthorityForRequirement(held *harness, requirement workspace.Requirement) tui.TurnAuthority {
+	route := workspace.RouteRequirement(held.activeWorkspace(), requirement)
 	return tui.TurnAuthority{
 		Active:  route.Active.Label(),
 		Intent:  strings.ToUpper(string(route.Intent)),
@@ -42,11 +40,16 @@ func turnTransition(held *harness, contract workspace.ExecutionContract, text st
 // DecideTransition policy still decides whether the boundary is confirmed or
 // automatic.
 func turnTransitionWithPlan(held *harness, contract workspace.ExecutionContract, text string, planReady bool) (tui.TurnTransition, bool) {
+	requirement := workspace.AnalyzeRequestWithContext(workspace.RequestContext{Text: text, PlanReady: planReady})
+	return turnTransitionWithRequirement(held, contract, text, requirement)
+}
+
+// turnTransitionWithRequirement projects a decision already classified through
+// the host's context-aware request router. The requirement carries the open
+// task, plan operation, and any context resolution; the authority policy still
+// decides the transition.
+func turnTransitionWithRequirement(held *harness, contract workspace.ExecutionContract, text string, requirement workspace.Requirement) (tui.TurnTransition, bool) {
 	active := held.activeWorkspace()
-	// A continuation of an open task is resolved by the task layer before
-	// prediction. A standalone "run the tests" is not a continuation, though:
-	// without task ownership it is an execution request and must be routed.
-	requirement := workspace.AnalyzeRequestWithPlan(text, planReady)
 	decision := workspace.DecideTransition(active, contract, requirement)
 	if decision.Proposed() {
 		current, proposed := decision.Current.Style(), decision.Target.Style()

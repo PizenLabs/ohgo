@@ -141,8 +141,8 @@ func ContextFor(t Task, role workspace.Workspace, lastAction string) []string {
 	} else {
 		b.addBlock("Authority", "unresolved (context only; no execution role active)")
 	}
-	if role == workspace.Build && t.Plan != nil && (t.Plan.Status == PlanApproved || t.Plan.Status == PlanStale) {
-		b.addBlock("Plan", renderPlan(*t.Plan))
+	if role == workspace.Build && t.Plan != nil && (t.Plan.Status == PlanApproved || t.Plan.Status == PlanStale || t.Plan.Status == PlanDrifted) {
+		b.addPlanContext(*t.Plan)
 	}
 	if t.Handoff != nil {
 		b.addBlock("Handoff", renderHandoff(*t.Handoff))
@@ -233,13 +233,59 @@ func (b *contextBuilder) release(charLimit, tokenLimit int) {
 // addBlock appends one labelled block. An oversized value is truncated rather
 // than dropped: the reader needs the beginning of the constraint, not nothing.
 func (b *contextBuilder) addBlock(label, value string) {
+	b.addBlockLimit(label, value, contextFieldCap)
+}
+
+// addBlockLimit is addBlock with an explicit section limit and a visible
+// truncation marker. Plan verification uses it so an oversized contract is
+// never silently shortened.
+func (b *contextBuilder) addBlockLimit(label, value string, limit int) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return
 	}
-	block := label + ": " + truncate(value, contextFieldCap)
+	if len(value) > limit {
+		value = truncate(value, limit) + " (truncated; full value recorded in the task plan)"
+	}
+	block := label + ": " + value
 	if b.canAdd(block) {
 		b.commit(block)
+	}
+}
+
+// addPlanContext renders the approved plan as separate bounded blocks. The old
+// single-line rendering silently cut verification checks as soon as goal, file
+// map, and invariants consumed the field cap.
+func (b *contextBuilder) addPlanContext(p Plan) {
+	head := renderPlanHead(p)
+	if b.canAdd(head) {
+		b.commit(head)
+	}
+	if p.Goal != "" {
+		b.addBlockLimit("Plan goal", p.Goal, contextFieldCap)
+	}
+	if len(p.FileMap) > 0 {
+		files := make([]string, 0, len(p.FileMap))
+		for _, file := range p.FileMap {
+			entry := file.Path
+			if file.Change != "" {
+				entry += " — " + truncate(file.Change, 160)
+			}
+			files = append(files, entry)
+		}
+		b.addBlockLimit("Plan files", strings.Join(files, "; "), 2048)
+	}
+	if len(p.Invariants) > 0 {
+		b.addBlockLimit("Plan invariants", strings.Join(p.Invariants, "; "), 2048)
+	}
+	if len(p.NonGoals) > 0 {
+		b.addBlockLimit("Plan non-goals", strings.Join(p.NonGoals, "; "), 2048)
+	}
+	if len(p.VerificationContract) > 0 {
+		b.addBlockLimit("Plan verification", strings.Join(p.VerificationContract, "; "), 4096)
+	}
+	if p.ExecutionObjective != "" {
+		b.addBlockLimit("Plan execution objective", p.ExecutionObjective, contextFieldCap)
 	}
 }
 
@@ -511,6 +557,12 @@ func renderHandoff(handoff Handoff) string {
 	}
 	if handoff.Summary != "" {
 		entry += " — " + truncate(handoff.Summary, 240)
+	}
+	if len(handoff.SourceNotes) > 0 {
+		entry += " — source: " + truncate(strings.Join(handoff.SourceNotes, "; "), 360)
+	}
+	if len(handoff.Artifacts) > 0 {
+		entry += " — artifacts: " + truncate(strings.Join(handoff.Artifacts, ", "), 180)
 	}
 	if handoff.Workspace != "" {
 		entry += " (workspace: " + truncate(handoff.Workspace, 120) + ")"

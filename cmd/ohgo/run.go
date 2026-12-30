@@ -140,8 +140,19 @@ func runOnce(cmd *cobra.Command, text string) error {
 	// may move BUILD -> FUZZ for investigation, but the authority the run was
 	// started under does not move with it: the later write still needs the
 	// mutation grant the caller gave this run.
+	var history []agent.Message
+	if sess != nil && resumeID > 0 {
+		history, err = loadHistory(store, sess)
+		if err != nil {
+			return err
+		}
+	}
+	previousUser, _ := agent.LastUserText(history)
+	requestContext := workspace.RequestContext{Text: text, PreviousUser: previousUser}
+	requirement := workspace.AnalyzeRequestWithContext(requestContext)
+	requestContract := workspace.RequestContract(requestContext, previousUser)
 	contract := workspace.ContractFor(opts.authority())
-	decision := workspace.DecideTransition(opts.authority(), contract, workspace.AnalyzeRequest(text))
+	decision := workspace.DecideTransition(opts.authority(), contract, requirement)
 	switch {
 	case decision.Automatic():
 		opts.setAuthority(decision.Target)
@@ -191,17 +202,10 @@ func runOnce(cmd *cobra.Command, text string) error {
 	// The capability guard still validates the selected authority: an
 	// automatic move that could not be applied, or an unresolved workspace,
 	// never reaches the model.
-	route := workspace.RouteTurn(opts.authority(), text)
+	route := workspace.RouteRequirement(opts.authority(), requirement)
 	if !route.Allowed() {
 		outcome := refuseHeadless(out, route)
 		return &headlessExit{outcome: outcome}
-	}
-	var history []agent.Message
-	if sess != nil && resumeID > 0 {
-		history, err = loadHistory(store, sess)
-		if err != nil {
-			return err
-		}
 	}
 
 	// One-shot runs are a session like any other: the provider reports usage
@@ -228,8 +232,8 @@ func runOnce(cmd *cobra.Command, text string) error {
 	if len(history) > 0 {
 		history, _ = loop.CompactHistoryToolResults(history)
 	}
-	reasoningIntent := workspace.BuildIntentContract(text)
-	reasoningRequirement := workspace.AnalyzeRequest(text)
+	reasoningIntent := requestContract
+	reasoningRequirement := requirement
 	reasoningRequest := append(append([]agent.Message(nil), history...), agent.UserMessage{Text: text})
 	reasoningEnabled, reasoningLevel := reasoningHost.reasoningForWork(
 		reasoningIntent, reasoningRequirement, nil, loop.RequestFacts(reasoningRequest))
@@ -240,7 +244,7 @@ func runOnce(cmd *cobra.Command, text string) error {
 	defer loop.SetReasoningPolicy(nil)
 	// A one-shot run has no task controller, so its own intent is the scope
 	// bound for adaptive writes.
-	runIntent := workspace.BuildIntentContract(text)
+	runIntent := requestContract
 	if opts.security == nil {
 		opts.security = opts.newSecurityGate(nil)
 	}
@@ -294,7 +298,7 @@ func runOnce(cmd *cobra.Command, text string) error {
 	// interactive path installs. Without it a shell mutation such as
 	// create-next-app has no attributable paths and completion would have to
 	// report it as unattributed.
-	if workspace.BuildIntentContract(text).Kind == workspace.ObjectiveMutation {
+	if runIntent.Kind == workspace.ObjectiveMutation {
 		recoveryHost := openRecoveryService(opts.root)
 		defer func() { _ = recoveryHost.Close() }()
 		var sessionID int64
@@ -600,7 +604,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 					current = &opened
 				}
 			}
-			return held.reasoningForWork(intent, workspace.AnalyzeRequest(text), current, facts)
+			return held.reasoningForWork(intent, hostRequestRequirement(controller, text, ""), current, facts)
 		})
 
 		// A resumed session replays its transcript, so the UI continues rather

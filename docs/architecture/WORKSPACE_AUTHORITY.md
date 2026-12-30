@@ -270,9 +270,11 @@ nothing may render one (§9).
 ## 3.9 Automatic handoff budget and plan gate
 
 An automatic BUILD ↔ FUZZ handoff is recorded with a reason code, an expected
-exit condition, and an evidence mark. Two consecutive automatic handoffs with
-no new evidence are allowed; a third is refused and the durable task is paused
-as resumable (`PAUSED`) rather than failed. New evidence resets the streak.
+exit condition, and a progress-sensitive evidence mark. Two consecutive
+automatic handoffs with no new progress are allowed; a third is refused and the
+durable task is paused as resumable (`PAUSED`) rather than failed. Repository
+changes, verification outcomes, executed observations, and candidate movement
+reset the streak; repeated reads do not.
 
 A plan recorded under ASK is approved by the human authority move to BUILD. If
 the repository base commit has diverged when BUILD initiates, the plan is
@@ -282,8 +284,15 @@ stays advisory either way and never widens authority.
 ## 4. Transition policy
 
 Capability, not intent-handler equality, decides whether the current workspace
-can serve a request. `workspace.AnalyzeRequest` maps the request to one of four
-capabilities:
+can serve a request. `workspace.AnalyzeRequestWithContext` maps the request to
+one of four capabilities using the open task objective, plan state, and bounded
+prior-user context; `workspace.AnalyzeRequest` is the context-free form. Plan
+operations are classified as `execute_plan`, `edit_plan`, `reference_plan`, or
+`discuss_plan`; only execution is a mutation. Verification of an approved plan
+keeps BUILD authority instead of bouncing to FUZZ solely on a strong keyword.
+Unicode letters are preserved during normalization and common non-English
+mutation verbs route as mutation. The TUI, REPL, and headless paths share this
+context-aware router seam.
 
 | Capability | Meaning | ASK | FUZZ | BUILD |
 | --- | --- | --- | --- | --- |
@@ -382,7 +391,9 @@ inspection already covers. The classification is routing evidence only: the
 `bash` tool is still held in ASK by admission, and the native read, ls, glob, and
 grep tools perform the inspection.
 
-`workspace.RouteTurn` is the capability guard, not the transition policy:
+`workspace.RouteTurn` and its context-aware counterpart
+`workspace.RouteRequirement` are the capability guard, not the transition
+policy:
 
 ```text
 ASK   READ                           allowed

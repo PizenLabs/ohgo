@@ -1450,7 +1450,13 @@ func (c *Controller) persist() error {
 	// A checkpoint is the boundary where observed mutations outside the
 	// approved plan file map become durable, not only when a later review
 	// happens to run.
-	c.detectPlanFileDeviation(c.now().UTC())
+	if detail := c.detectPlanFileDeviation(c.now().UTC()); detail != "" && c.task.Plan != nil &&
+		c.task.Status != StatusNeedsReview && c.task.Status != StatusBlockedEnvironment &&
+		!c.task.Status.IsTerminal() {
+		// A file outside the approved plan map is a plan drift, not a silent
+		// advisory: record the review boundary in the same checkpoint.
+		_ = c.enterPlanDriftReview(c.now().UTC(), c.task.Plan)
+	}
 	// A checkpoint is the host boundary where material observations become
 	// durable task context. Projection is best-effort: a full evidence log
 	// must not block the lifecycle transition it is describing.

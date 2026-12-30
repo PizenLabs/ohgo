@@ -143,6 +143,20 @@ func BuildIntentContract(text string) IntentContract {
 	if noMutation && !ConditionalWorkflow(objective) {
 		mutation = false
 	}
+	// Plan operations have one contract shape each: execution is a mutation,
+	// while reference, discussion, and plan editing are informational even
+	// when the sentence contains an execution-looking verb ("use the plan as
+	// reference only", "change step 2 of the plan").
+	switch planOperation := ClassifyPlanOperation(objective); planOperation {
+	case PlanOperationReference, PlanOperationEdit, PlanOperationDiscuss:
+		mutation = false
+		noMutation = true
+		actionDirective = false
+		intent = IntentRead
+	case PlanOperationExecute:
+		mutation = true
+		intent = IntentExecute
+	}
 	// A staged conditional request keeps the change as its objective so the
 	// semantics, targets, and verification survive for the branch, but records
 	// that the change is deferred until the investigation finds a reason for it.

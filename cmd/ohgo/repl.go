@@ -564,7 +564,9 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 		// asked. BUILD <-> FUZZ cooperation is automatic; crossing ASK is a
 		// human decision, and the line-oriented REPL has no decision surface,
 		// so leaving ASK remains an explicit /ask, /fuzz, or /build command.
-		requirement := workspace.AnalyzeRequest(text)
+		previousUser, _ := agent.LastUserText(history)
+		requirement := headlessRequestRequirement(h.tasks, text, previousUser)
+		requestContract := headlessRequestContract(h.tasks, text, previousUser)
 		authority := ""
 		if h.loop != nil {
 			decision := workspace.DecideTransition(h.activeWorkspace(), h.activeContract(), requirement)
@@ -598,7 +600,7 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 					decision.Target.Label(), decision.Target.String())
 				continue
 			}
-			route := h.RouteTurn(text)
+			route := workspace.RouteRequirement(h.activeWorkspace(), requirement)
 			if !route.Allowed() {
 				_ = refuseHeadless(out, route)
 				continue
@@ -632,7 +634,7 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 				}
 			}
 			if label := applyAgentTxRun(h.root, h.settings, h.loop.Tools(),
-				workspace.BuildIntentContract(text), authority); label != "" {
+				requestContract, authority); label != "" {
 				_, _ = fmt.Fprintln(out, label)
 			}
 		}
@@ -686,8 +688,8 @@ func repl(h *harness, out io.Writer, in io.Reader, history []agent.Message) erro
 		// policy is consulted before every provider request after the fresh
 		// grant is installed,
 		// and the automatic BUILD <-> FUZZ handoff changes the model under it.
-		reasoningIntent := workspace.BuildIntentContract(text)
-		reasoningRequirement := workspace.AnalyzeRequest(text)
+		reasoningIntent := requestContract
+		reasoningRequirement := requirement
 		reasoningEnabled, reasoningLevel := h.reasoningForWork(
 			reasoningIntent, reasoningRequirement, nil, h.loop.RequestFacts(request))
 		h.loop.SetReasoning(reasoningEnabled, reasoningLevel)

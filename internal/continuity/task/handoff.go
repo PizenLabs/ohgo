@@ -158,6 +158,9 @@ type Handoff struct {
 	// Artifacts are the source role's artifact references, e.g. a patch or a
 	// reproduction. They are references, not payloads.
 	Artifacts []string `json:"artifacts,omitempty"`
+	// SourceNotes are bounded source-role plan, strategy, and progress notes
+	// for the target role. They are orientation, never authority.
+	SourceNotes []string `json:"sourceNotes,omitempty"`
 	// Workspace is the measured workspace state at proposal time, e.g. "main;
 	// 3 modified, 1 untracked". Empty means the host could not measure it; the
 	// runtime must not invent a clean tree.
@@ -197,6 +200,7 @@ func (h Handoff) Clone() Handoff {
 	out.QuestionIDs = append([]string(nil), h.QuestionIDs...)
 	out.EvidenceIDs = append([]string(nil), h.EvidenceIDs...)
 	out.Artifacts = append([]string(nil), h.Artifacts...)
+	out.SourceNotes = append([]string(nil), h.SourceNotes...)
 	return out
 }
 
@@ -616,6 +620,21 @@ func (c *Controller) snapshotHandoff(from workspace.Workspace, in HandoffInput, 
 			handoff.Artifacts = appendBound(handoff.Artifacts, artifact)
 		}
 	}
+	if roleCtx, ok := c.task.Context.Role(from); ok {
+		// Progress is the handoff-safe source summary. The source role's plan,
+		// scope, strategy, and reasoning stay private to that role; the target
+		// receives its own context plus shared records and artifact references.
+		for _, note := range recentRoleNotes(roleCtx.Progress) {
+			note = strings.TrimSpace(note)
+			if note == "" {
+				continue
+			}
+			entry := "progress: " + truncate(note, 320)
+			if !handoffContainsString(handoff.SourceNotes, entry) {
+				handoff.SourceNotes = appendBound(handoff.SourceNotes, entry)
+			}
+		}
+	}
 	if err := handoff.Validate(c.task); err != nil {
 		return Handoff{}, err
 	}
@@ -938,6 +957,15 @@ func handoffStatusLabel(h Handoff) string {
 	return h.From.Label() + " -> " + h.To.Label() + " " + string(h.Status)
 }
 
+func handoffContainsString(list []string, value string) bool {
+	for _, item := range list {
+		if item == value {
+			return true
+		}
+	}
+	return false
+}
+
 // sanitizeHandoff repairs a loaded record.
 //
 // A proposal that was never approved cannot have moved authority, so it is
@@ -968,6 +996,16 @@ func sanitizeHandoff(h *Handoff, t Task) (*Handoff, int, string) {
 	out.Workspace = boundText(strings.TrimSpace(out.Workspace), maxHandoffText)
 	out.ApprovedBy = boundText(strings.TrimSpace(out.ApprovedBy), maxHandoffText)
 	out.Failure = boundText(strings.TrimSpace(out.Failure), maxHandoffText)
+	notes := make([]string, 0, len(out.SourceNotes))
+	for _, note := range out.SourceNotes {
+		if note = boundText(strings.TrimSpace(note), 384); note != "" {
+			notes = append(notes, note)
+		}
+	}
+	if len(notes) > maxHandoffRefs {
+		notes = notes[:maxHandoffRefs]
+	}
+	out.SourceNotes = notes
 	if out.TaskID != t.ID {
 		return nil, changes + 1, "the handoff record belongs to a different task"
 	}

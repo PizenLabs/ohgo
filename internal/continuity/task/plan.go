@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PizenLabs/ohgo/internal/control/cognition"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 )
 
@@ -92,6 +93,12 @@ type Plan struct {
 	NonGoals []string `json:"nonGoals,omitempty"`
 	// VerificationContract lists the checks that should establish the result.
 	VerificationContract []string `json:"verificationContract,omitempty"`
+	// ExecutionObjective is the objective the human approved for BUILD. It
+	// is recorded explicitly at approval so execution does not depend on
+	// re-deriving intent from a deictic follow-up later.
+	ExecutionObjective string `json:"executionObjective,omitempty"`
+	// ExecutionApprovedAt is when the human approved plan execution.
+	ExecutionApprovedAt time.Time `json:"executionApprovedAt,omitempty"`
 	// Deviation records the latest observed deviation from this plan.
 	Deviation string `json:"deviation,omitempty"`
 	// DeviationKind classifies Deviation.
@@ -172,6 +179,7 @@ func sanitizePlan(p *Plan) (*Plan, int, string) {
 		changes++
 	}
 	out.Deviation = boundText(strings.TrimSpace(out.Deviation), maxPlanTextBytes)
+	out.ExecutionObjective = boundText(strings.TrimSpace(out.ExecutionObjective), maxPlanTextBytes)
 	if len(out.FileMap) > MaxPlanFiles {
 		out.FileMap = out.FileMap[:MaxPlanFiles]
 		changes++
@@ -215,42 +223,20 @@ func boundPlanList(values []string, limit int, changes int) ([]string, int) {
 
 // renderPlan renders the bounded BUILD-phase advisory block. It never carries
 // sample code or raw tool payloads.
-func renderPlan(p Plan) string {
-	var parts []string
-	if p.Goal != "" {
-		parts = append(parts, "goal: "+truncate(p.Goal, 400))
-	}
-	if len(p.FileMap) > 0 {
-		files := make([]string, 0, len(p.FileMap))
-		for _, file := range p.FileMap {
-			entry := file.Path
-			if file.Change != "" {
-				entry += " — " + truncate(file.Change, 160)
-			}
-			files = append(files, entry)
-		}
-		parts = append(parts, "files: "+strings.Join(files, "; "))
-	}
-	if len(p.Invariants) > 0 {
-		parts = append(parts, "invariants: "+strings.Join(p.Invariants, "; "))
-	}
-	if len(p.NonGoals) > 0 {
-		parts = append(parts, "non-goals: "+strings.Join(p.NonGoals, "; "))
-	}
-	if len(p.VerificationContract) > 0 {
-		parts = append(parts, "verification: "+strings.Join(p.VerificationContract, "; "))
-	}
-	head := "plan [" + string(p.Status) + "]"
+func renderPlanHead(p Plan) string {
+	head := "Plan: plan [" + string(p.Status) + "]"
 	switch p.Status {
 	case PlanApproved:
 		head += " (execute this approved plan: apply the listed files and run its verification instead of re-planning)"
 	case PlanStale:
 		head += " (base commit changed; verify the file map against current state before applying)"
+	case PlanDrifted:
+		head += " (plan drifted; review the deviation before continuing)"
 	}
 	if p.Deviation != "" {
 		head += " deviation: " + truncate(p.Deviation, 240)
 	}
-	return head + ": " + strings.Join(parts, ". ")
+	return head
 }
 
 // evidenceMark fingerprints the current task evidence set so consecutive
@@ -259,13 +245,48 @@ func (c *Controller) evidenceMark() string {
 	if c == nil || c.evidence == nil || c.evidence.Empty() {
 		return "none"
 	}
+	// Only progress-bearing observations reset the no-evidence bounce budget:
+	// repository changes, verification outcomes, executed observations, and
+	// target-candidate movement. Repeated file reads or unchanged inventory
+	// observations must not keep resetting a low-progress ping-pong.
 	h := sha256.New()
-	_, _ = fmt.Fprintf(h, "seq:%d;items:%d\n", c.evidence.Seq, len(c.evidence.Items))
+	wrote := false
 	for _, item := range c.evidence.Items {
-		_, _ = fmt.Fprintf(h, "%s|%s|%s|%d\n", item.ID, item.Status, item.Digest, item.Seq)
+		if !progressEvidenceItem(item) {
+			continue
+		}
+		wrote = true
+		_, _ = fmt.Fprintf(h, "%s|%s|%s|%s|%s|%s|%d\n",
+			item.ID, item.Status, item.Digest, item.Summary,
+			item.Source.Path, item.Source.Check, item.Seq)
+	}
+	for _, candidate := range c.evidence.Candidates {
+		wrote = true
+		_, _ = fmt.Fprintf(h, "candidate:%s|%s|%s\n", candidate.ID, candidate.Selector, candidate.Source)
+	}
+	if !wrote {
+		return "none"
 	}
 	sum := h.Sum(nil)
 	return hex.EncodeToString(sum[:8])
+}
+
+// progressEvidenceItem reports whether an item is progress rather than a
+// repeatable observation of already-known state.
+func progressEvidenceItem(item cognition.EvidenceItem) bool {
+	if item.Status != cognition.StatusKnown {
+		return false
+	}
+	if strings.HasPrefix(item.ID, "mutation:") || strings.HasPrefix(item.ID, "verification:") {
+		return true
+	}
+	if item.Executed || item.Runtime || item.Source.Check != "" {
+		return true
+	}
+	if item.Source.Target != "" && item.Source.CandidateID != "" {
+		return true
+	}
+	return false
 }
 
 // applyPlanArtifact converts an ASK plan artifact into durable task state. It
@@ -349,7 +370,14 @@ func (c *Controller) enterPlanDriftReview(now time.Time, plan *Plan) error {
 	if err := c.task.NeedsReview(now); err != nil {
 		return err
 	}
-	c.task.ReviewReason = "plan invariant dropped: " + plan.Deviation
+	prefix := "plan drifted: "
+	switch plan.DeviationKind {
+	case PlanDeviationInvariant:
+		prefix = "plan invariant dropped: "
+	case PlanDeviationFile:
+		prefix = "plan file deviation: "
+	}
+	c.task.ReviewReason = prefix + plan.Deviation
 	c.task.ReviewIssues = nil
 	c.task.ReviewProof = nil
 	c.task.Conclusion = nil
@@ -379,6 +407,14 @@ func (c *Controller) approvePlanLocked(now time.Time) {
 			Refs: []string{plan.ID},
 		})
 	}
+	if plan.Status == PlanApproved || plan.Status == PlanStale {
+		if strings.TrimSpace(plan.ExecutionObjective) == "" {
+			plan.ExecutionObjective = plan.Goal
+		}
+		if plan.ExecutionApprovedAt.IsZero() {
+			plan.ExecutionApprovedAt = now
+		}
+	}
 	if handoff := c.task.Handoff; handoff == nil || strings.TrimSpace(handoff.ApprovedObjective) == "" {
 		c.ensurePlanExecutionContract()
 	}
@@ -398,7 +434,11 @@ func (c *Controller) ensurePlanExecutionContract() bool {
 	if plan.Status != PlanApproved && plan.Status != PlanStale {
 		return false
 	}
-	upgraded := workspace.PlanExecutionContract(*c.task.Contract, plan.Goal)
+	objective := strings.TrimSpace(plan.ExecutionObjective)
+	if objective == "" {
+		objective = plan.Goal
+	}
+	upgraded := workspace.PlanExecutionContract(*c.task.Contract, objective)
 	if sameIntentContract(*c.task.Contract, upgraded) {
 		return false
 	}
@@ -498,7 +538,7 @@ func (c *Controller) RecordPlanDeviation(kind PlanDeviationKind, detail string) 
 	}
 	plan.DeviatedAt = now
 	plan.UpdatedAt = now
-	if kind == PlanDeviationInvariant {
+	if kind == PlanDeviationInvariant || kind == PlanDeviationFile {
 		plan.Status = PlanDrifted
 	}
 	c.task.UpdatedAt = now
@@ -507,7 +547,7 @@ func (c *Controller) RecordPlanDeviation(kind PlanDeviationKind, detail string) 
 		Status: string(plan.Status), Summary: plan.Deviation,
 		Refs: []string{plan.ID},
 	})
-	if kind == PlanDeviationInvariant {
+	if kind == PlanDeviationInvariant || kind == PlanDeviationFile {
 		if err := c.enterPlanDriftReview(now, plan); err != nil {
 			c.restoreState(before)
 			return c.task.Clone(), err
@@ -556,6 +596,7 @@ func (c *Controller) detectPlanFileDeviation(now time.Time) string {
 	plan.Deviation = boundText(detail, maxPlanTextBytes)
 	plan.DeviatedAt = now
 	plan.UpdatedAt = now
+	plan.Status = PlanDrifted
 	c.task.AppendEvent(TimelineEvent{
 		At: now, Kind: TimelinePlanDrifted, Role: c.currentRole(),
 		Status: string(plan.Status), Summary: plan.Deviation,
@@ -571,8 +612,11 @@ func (c *Controller) planBlocksCompletion() string {
 	if plan == nil {
 		return ""
 	}
-	if plan.DeviationKind == PlanDeviationInvariant && plan.Status == PlanDrifted {
-		return "the approved plan dropped an invariant: " + plan.Deviation
+	if plan.Status == PlanDrifted || plan.DeviationKind == PlanDeviationInvariant || plan.DeviationKind == PlanDeviationFile {
+		if plan.DeviationKind == PlanDeviationInvariant {
+			return "the approved plan dropped an invariant: " + plan.Deviation
+		}
+		return "the approved plan drifted from its file map: " + plan.Deviation
 	}
 	return ""
 }

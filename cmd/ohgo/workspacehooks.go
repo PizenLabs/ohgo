@@ -131,19 +131,23 @@ func installWorkspaceHooks(program *tui.Program, held *harness, controller *task
 		Current:          func() string { return held.workspace },
 		Switch:           func(name string) error { return switchTo(name, "", "", false) },
 		SwitchWithReason: func(name, reason, workspaceState string) error { return switchTo(name, reason, workspaceState, true) },
-		PrepareTurn:      func(text string) tui.TurnAuthority { return turnAuthority(held, text) },
+		PrepareTurn: func(text string) tui.TurnAuthority {
+			return turnAuthorityForRequirement(held, hostRequestRequirement(controller, text, ""))
+		},
 		Predict: func(text string, taskOwned bool) (tui.TurnTransition, bool) {
-			planReady := false
-			if controller != nil {
-				if current, ok := controller.Current(); ok && !current.Status.IsTerminal() &&
-					current.Plan != nil && strings.TrimSpace(current.Plan.Goal) != "" {
-					switch current.Plan.Status {
-					case task.PlanDraft, task.PlanApproved, task.PlanStale:
-						planReady = true
-					}
-				}
-			}
-			return turnTransitionWithPlan(held, executionContractForTurn(held.activeWorkspace(), taskOwned, executionContract), text, planReady)
+			requirement := hostRequestRequirement(controller, text, "")
+			return turnTransitionWithRequirement(
+				held,
+				executionContractForTurn(held.activeWorkspace(), taskOwned, executionContract),
+				text,
+				requirement,
+			)
+		},
+		RequestRequirement: func(text, previousUser string) workspace.Requirement {
+			return hostRequestRequirement(controller, text, previousUser)
+		},
+		RequestContract: func(text, previousUser string) workspace.IntentContract {
+			return hostRequestContract(controller, text, previousUser)
 		},
 		ExecutionContract:    executionContract,
 		RestoreTaskAuthority: restoreTaskAuthority,

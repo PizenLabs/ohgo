@@ -1191,7 +1191,7 @@ func handoffContinuation(current TaskResume, active, text string, next contract.
 	}
 	if strings.EqualFold(strings.TrimSpace(current.HandoffTo), workspace.Build.String()) &&
 		current.PlanStatus != "" && current.PlanGoal != "" &&
-		(workspace.IsPlanExecutionRequest(text) || workspace.IsTaskFollowUp(text)) {
+		(workspace.IsPlanExecutionRequest(text) || workspace.IsPlanExecutionFollowUp(text) || workspace.IsTaskFollowUp(text)) {
 		return true
 	}
 	return objectiveContinuation(current, next)
@@ -1210,7 +1210,7 @@ func handoffContinuation(current TaskResume, active, text string, next contract.
 // verifiable completion boundary with a targetless one, which turns the
 // approved work into a review.
 func approvedTransitionObjective(text string) string {
-	if workspace.IsPlanExecutionRequest(text) {
+	if workspace.IsPlanExecutionRequest(text) || workspace.IsPlanExecutionFollowUp(text) {
 		// Approving a recorded plan for execution preserves the objective the
 		// plan was made for. Re-scoping the task to the deictic prompt ("let's
 		// do this game with the plan laid out") would replace the plan's
@@ -1458,6 +1458,26 @@ func reviewedTaskRepeat(current TaskResume, next contract.IntentContract, active
 	return roleContinuation(current, next, active) || objectiveContinuation(current, next)
 }
 
+// planExecutionFollowUp recognizes a prompt that carries out the open plan,
+// including deictic forms such as "ok, let's do it" that name no action verb
+// of their own. The plan must exist; a bare "do it" with no plan remains an
+// ordinary task follow-up rather than inventing plan execution.
+func planExecutionFollowUp(current TaskResume, text string) bool {
+	if strings.TrimSpace(current.PlanStatus) == "" || strings.TrimSpace(current.PlanGoal) == "" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(current.PlanStatus)) {
+	case "draft", "approved", "stale":
+	default:
+		return false
+	}
+	operation := workspace.ClassifyPlanOperation(text)
+	if operation == workspace.PlanOperationExecute {
+		return true
+	}
+	return operation == "" && workspace.IsPlanExecutionFollowUp(text)
+}
+
 func taskTurnDecision(current TaskResume, text, active string, next contract.IntentContract) (string, bool) {
 	switch {
 	case continuationPrompt(text):
@@ -1466,6 +1486,8 @@ func taskTurnDecision(current TaskResume, text, active string, next contract.Int
 		return "VERIFICATION_CONFLICT", true
 	case handoffContinuation(current, active, text, next):
 		return "HANDOFF_CONTINUATION", true
+	case planExecutionFollowUp(current, text):
+		return "PLAN_EXECUTION", true
 	case executionFollowUp(current, text):
 		// "Run it" asks for the action again, not for a check of the previous
 		// result. It must attach to the open execution task before the

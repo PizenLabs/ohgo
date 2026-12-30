@@ -86,12 +86,17 @@ import (
 // next write, so the downgrade barrier is required. A version-10 reader keeps
 // loading 1 through 9 with a nil Plan and empty handoff extensions.
 //
+// Version 11 adds explicit plan-execution state (execution objective and
+// approval time), source-role handoff notes, and progress-sensitive evidence
+// marks. A version-10 reader would ignore and erase those fields, so the
+// downgrade barrier is required; older checkpoints still load with empty values.
+//
 // Phase 9's evidenceState and audit fields are additive and optional. Phase 1's
 // structured context is an additive, self-versioned subdocument
 // (ContextVersion), and Phase 2's handoff record is additive in the same way.
 // None of them change the meaning of an existing field, so none of them move
 // the version on their own.
-const ProgressVersion = 10
+const ProgressVersion = 11
 
 // File names inside the project-local .ohgo directory.
 const (

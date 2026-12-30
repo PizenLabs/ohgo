@@ -1,0 +1,111 @@
+package workspace
+
+import (
+	"testing"
+
+	"github.com/PizenLabs/ohgo/internal/control/contract"
+)
+
+// Plan execution, reference, discussion, and editing are distinct intents.
+// A reference-only or plan-edit request must never become a repository
+// mutation because it contains an execution-looking verb.
+func TestPlanOperationsAreDistinctRoutingIntents(t *testing.T) {
+	cases := []struct {
+		text         string
+		ctx          RequestContext
+		wantCap      Capability
+		wantOp       PlanOperation
+		wantDirect   bool
+		wantContract ObjectiveKind
+	}{
+		{
+			text: "ok, let's do it", ctx: RequestContext{PlanReady: true, PlanGoal: "split the game"},
+			wantCap: CapabilityMutate, wantOp: PlanOperationExecute, wantDirect: false, wantContract: ObjectiveMutation,
+		},
+		{
+			text: "use the plan", ctx: RequestContext{PlanReady: true, PlanGoal: "split the game"},
+			wantCap: CapabilityMutate, wantOp: PlanOperationExecute, wantDirect: true, wantContract: ObjectiveMutation,
+		},
+		{
+			text: "use the plan as reference only, don't build yet", ctx: RequestContext{PlanReady: true, PlanGoal: "split the game"},
+			wantCap: CapabilityRead, wantOp: PlanOperationReference, wantDirect: false, wantContract: ObjectiveInformational,
+		},
+		{
+			text: "explain why we should not use the plan", ctx: RequestContext{PlanReady: true, PlanGoal: "split the game"},
+			wantCap: CapabilityRead, wantOp: PlanOperationDiscuss, wantDirect: false, wantContract: ObjectiveInformational,
+		},
+		{
+			text: "change step 2 of the plan", ctx: RequestContext{PlanReady: true, PlanGoal: "split the game"},
+			wantCap: CapabilityRead, wantOp: PlanOperationEdit, wantDirect: false, wantContract: ObjectiveInformational,
+		},
+	}
+	for _, tc := range cases {
+		ctx := tc.ctx
+		ctx.Text = tc.text
+		req := AnalyzeRequestWithContext(ctx)
+		if req.Capability != tc.wantCap || req.PlanOperation != tc.wantOp {
+			t.Errorf("%q = cap %s op %s, want %s/%s", tc.text, req.Capability, req.PlanOperation, tc.wantCap, tc.wantOp)
+		}
+		if got := RequestsMutation(tc.text); got != tc.wantDirect {
+			t.Errorf("RequestsMutation(%q) = %v, want %v", tc.text, got, tc.wantDirect)
+		}
+		derived := RequestContract(ctx, "")
+		if derived.Kind != tc.wantContract {
+			t.Errorf("RequestContract(%q).Kind = %s, want %s", tc.text, derived.Kind, tc.wantContract)
+		}
+	}
+}
+
+// A verification-style investigation of an approved plan stays in BUILD; it is
+// work BUILD can perform directly, so the classifier must not bounce it to
+// FUZZ solely on the strong investigate classification.
+func TestPlanVerificationKeepsBuildAuthority(t *testing.T) {
+	planContract := &IntentContract{Objective: "split the game", Kind: ObjectiveMutation}
+	ctx := RequestContext{
+		Text:         "test it",
+		PlanReady:    true,
+		PlanGoal:     "split the game",
+		TaskContract: planContract,
+	}
+	req := AnalyzeRequestWithContext(ctx)
+	if req.Capability != CapabilityInvestigate || !req.KeepInBuild {
+		t.Fatalf("requirement = %+v, want investigate retained in BUILD", req)
+	}
+	decision := DecideTransition(Build, ContractFor(Build), req)
+	if decision.Proposed() {
+		t.Fatalf("plan verification proposal = %+v, want stay in BUILD", decision)
+	}
+}
+
+// Short verification/reproduction follow-ups are not automatically mutations.
+func TestFollowUpVerificationAndReproductionDoNotBecomeMutation(t *testing.T) {
+	ctx := RequestContext{Text: "reproduce it", PlanReady: true, PlanGoal: "split the game"}
+	if req := AnalyzeRequestWithContext(ctx); req.Capability != CapabilityInvestigate {
+		t.Fatalf("reproduce requirement = %+v, want investigate", req)
+	}
+	ctx.Text = "verify it"
+	if req := AnalyzeRequestWithContext(ctx); req.Capability == CapabilityMutate {
+		t.Fatalf("verify requirement = %+v, want non-mutation", req)
+	}
+}
+
+// Unicode and mixed-language imperative prompts keep their letters instead of
+// being stripped to empty tokens, and common mutation verbs route as mutation.
+func TestUnicodeMixedLanguageMutationRequestsRoute(t *testing.T) {
+	for _, text := range []string{
+		"crée un fichier index.html",
+		"cambia el archivo index.html",
+		"crear un archivo index.html",
+	} {
+		if !RequestsMutation(text) {
+			t.Errorf("RequestsMutation(%q) = false, want true", text)
+		}
+		req := AnalyzeRequestWithContext(RequestContext{Text: text})
+		if req.Capability != CapabilityMutate {
+			t.Errorf("%q requirement = %+v, want mutate", text, req)
+		}
+		if got := BuildIntentContract(text); got.Kind != contract.ObjectiveMutation {
+			t.Errorf("BuildIntentContract(%q) = %s, want mutation", text, got.Kind)
+		}
+	}
+}

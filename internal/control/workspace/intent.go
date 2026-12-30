@@ -3,6 +3,7 @@ package workspace
 import (
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/PizenLabs/ohgo/internal/control/contract"
 )
@@ -439,7 +440,13 @@ func (r Route) Message() string {
 // changes remain explicit or control-plane decisions; this guard only prevents
 // an authority from performing work outside its contract.
 func RouteTurn(active Workspace, text string) Route {
-	requirement := AnalyzeRequest(text)
+	return RouteRequirement(active, AnalyzeRequest(text))
+}
+
+// RouteRequirement is RouteTurn for a requirement already derived through the
+// context-aware router. It validates the live authority against that one
+// requirement instead of reclassifying the prompt with less context.
+func RouteRequirement(active Workspace, requirement Requirement) Route {
 	route := Route{Active: active, Intent: requirement.Intent, Outcome: Allow}
 	if !active.Valid() {
 		// An unresolved workspace is denied, never defaulted to one of the
@@ -447,7 +454,7 @@ func RouteTurn(active Workspace, text string) Route {
 		route.Outcome = Require
 		return route
 	}
-	if IsConversationalAcknowledgement(text) {
+	if requirement.Capability == CapabilityRead && requirement.Strength == StrengthAmbiguous {
 		return route
 	}
 	switch active {
@@ -884,7 +891,7 @@ func normalizeRequest(text string) string {
 	b.Grow(len(text))
 	space := false
 	for _, r := range strings.ToLower(text) {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
 			b.WriteRune(r)
 			space = false
 			continue
@@ -983,7 +990,10 @@ var readHeads = map[string]bool{
 	// "Trace the request flow" asks for an account of existing structure, not
 	// for a reproduction or a probe. Treating it as investigation refused a
 	// pure read under ASK and forced a workspace switch.
-	"trace": true,
+	"trace":    true,
+	"explicar": true, "expliquer": true, "erklären": true,
+	"leer": true, "lire": true, "lesen": true, "leggi": true,
+	"analizar": true, "analyser": true, "revisar": true, "réviser": true,
 }
 
 // ambiguousReadHeads are verbs whose meaning depends on whether the user
@@ -1210,6 +1220,20 @@ var executeHeads = map[string]bool{
 	"redesign": true, "rework": true, "revamp": true, "restyle": true,
 	"redo": true, "overhaul": true, "modernize": true, "modernise": true,
 	"redraw": true, "reimplement": true, "rearchitect": true,
+	// Common imperative verbs in widely used non-English/mixed prompts. They
+	// are routing evidence only; authority still comes from the live gate.
+	"crear": true, "créer": true, "cree": true, "crée": true, "crea": true,
+	"erstelle": true, "erstellen": true, "criar": true,
+	"construir": true, "construire": true, "bauen": true, "costruire": true,
+	"escribir": true, "écrire": true, "schreiben": true, "scrivere": true,
+	"modifier": true, "modificar": true, "modifie": true, "modifica": true,
+	"cambiar": true, "changer": true, "ändern": true, "cambia": true,
+	"diviser": true, "dividir": true, "teilen": true, "dividere": true,
+	"corriger": true, "arreglar": true, "corregir": true, "réparer": true,
+	"exécuter": true, "ejecutar": true, "ausführen": true, "eseguire": true,
+	"ajouter": true, "añadir": true, "hinzufügen": true, "aggiungere": true,
+	"supprimer": true, "eliminar": true, "entfernen": true, "rimuovere": true,
+	"actualiser": true, "actualizar": true, "aktualisieren": true, "aggiornare": true,
 }
 
 // investigatePhrases are multi-word investigative signals that may appear
@@ -1305,6 +1329,18 @@ var mutationHeads = map[string]bool{
 	"redesign": true, "rework": true, "revamp": true, "restyle": true,
 	"redo": true, "overhaul": true, "modernize": true, "modernise": true,
 	"redraw": true, "reimplement": true, "rearchitect": true,
+	"crear": true, "créer": true, "cree": true, "crée": true, "crea": true,
+	"erstelle": true, "erstellen": true, "criar": true,
+	"construir": true, "construire": true, "bauen": true, "costruire": true,
+	"escribir": true, "écrire": true, "schreiben": true, "scrivere": true,
+	"modifier": true, "modificar": true, "modifie": true, "modifica": true,
+	"cambiar": true, "changer": true, "ändern": true, "cambia": true,
+	"diviser": true, "dividir": true, "teilen": true, "dividere": true,
+	"corriger": true, "arreglar": true, "corregir": true, "réparer": true,
+	"exécuter": true, "ejecutar": true, "ausführen": true, "eseguire": true,
+	"ajouter": true, "añadir": true, "hinzufügen": true, "aggiungere": true,
+	"supprimer": true, "eliminar": true, "entfernen": true, "rimuovere": true,
+	"actualiser": true, "actualizar": true, "aktualisieren": true, "aggiornare": true,
 }
 
 // clauseMutationHead reports whether a clause's leading verb asks for a
@@ -1474,6 +1510,13 @@ func RequestsMutation(text string) bool {
 	if request == "" {
 		return false
 	}
+	// Plan operations are classified as one vocabulary: execution asks for a
+	// change, while reference, discussion, and plan editing do not. This runs
+	// before the clause scan so "change step 2 of the plan" cannot be promoted
+	// to a repository mutation by the edit verb.
+	if operation := classifyPlanOperation(request, false); operation != "" {
+		return operation == PlanOperationExecute
+	}
 	// A whole-change prohibition is an authority limit on this turn. It must
 	// also suppress mutation extraction from any nested task text, or routing
 	// would still classify the same request as a direct mutation.
@@ -1523,39 +1566,7 @@ func IsPlanExecutionRequest(text string) bool {
 // Planning requests ("make a plan", "write a plan", "review the plan") are
 // excluded: the plan itself is the object, not work to execute.
 func planExecutionRequest(request string) bool {
-	if request == "" || !containsPhrase(request, []string{"plan"}) {
-		return false
-	}
-	if containsPhrase(request, []string{
-		"build a plan", "build the plan", "make a plan", "make the plan",
-		"write a plan", "write the plan", "create a plan", "create the plan",
-		"draft a plan", "draft the plan", "record a plan", "record the plan",
-		"review the plan", "discuss the plan", "explain the plan", "analyze the plan",
-		"analyse the plan", "summarize the plan", "summarise the plan",
-	}) && !containsPhrase(request, []string{
-		"let's do this", "let us do this", "let's do that", "let us do that",
-		"let's do it", "let us do it", "follow the plan", "use the plan",
-	}) {
-		return false
-	}
-	for _, entry := range requestClauses(request) {
-		if entry.asked || negatedClause(entry.text) {
-			continue
-		}
-		if containsPhrase(entry.text, planExecutionPhrases) {
-			return true
-		}
-		// A clause that names the plan as the instrument of an action
-		// ("use the approved plan", "build the game from the plan") is an
-		// execution request even when the intervening words are not in the
-		// closed phrase list.
-		if containsPhrase(entry.text, []string{"plan"}) &&
-			!headMatches(readHeads, clauseHead(entry.text)) &&
-			containsPhrase(entry.text, planExecutionActions) {
-			return true
-		}
-	}
-	return false
+	return classifyPlanOperation(request, false) == PlanOperationExecute
 }
 
 var planExecutionActions = []string{
