@@ -19,13 +19,15 @@ var ErrNotFound = errors.New("config: not found")
 // effort, serves a particular purpose.
 //
 // ASK, FUZZ and BUILD correspond to the three execution authorities
-// (workspace.Workspace); SUP and COMMIT are model roles with no authority of
-// their own. The role vocabulary lives here because a role is a configuration
-// concept — "which model serves this purpose" — not a runtime boundary.
+// (workspace.Workspace); SUP, COMMIT and RESEARCH are model roles with no
+// authority of their own. The role vocabulary lives here because a role is a
+// configuration concept — "which model serves this purpose" — not a runtime
+// boundary.
 type Role string
 
-// The five roles. The first three mirror the workspaces; the last two are
-// deliberately not workspaces (a role must never be mistaken for an authority).
+// The six roles. The first three mirror the workspaces; the rest are
+// deliberately not workspaces (a role must never be mistaken for an
+// authority).
 const (
 	// RoleAsk is the read-only reasoning role.
 	RoleAsk Role = "ask"
@@ -37,10 +39,16 @@ const (
 	RoleSup Role = "sup"
 	// RoleCommit is the commit-authoring role (not a workspace).
 	RoleCommit Role = "commit"
+	// RoleResearch is the read-only auxiliary model used by specialized
+	// subagents (research, critique, ideation). It carries no authority: the
+	// child's tool set still decides what it can observe.
+	RoleResearch Role = "research"
 )
 
 // RoleNames returns every role in canonical display order.
-func RoleNames() []Role { return []Role{RoleAsk, RoleFuzz, RoleBuild, RoleSup, RoleCommit} }
+func RoleNames() []Role {
+	return []Role{RoleAsk, RoleFuzz, RoleBuild, RoleSup, RoleCommit, RoleResearch}
+}
 
 // NormalizeRole lowercases and trims a role name for lookup, so "BUILD" and
 // " build " address the same profile.
@@ -51,7 +59,7 @@ func NormalizeRole(name string) Role {
 // ValidRole reports whether name is a known role.
 func ValidRole(name Role) bool {
 	switch name {
-	case RoleAsk, RoleFuzz, RoleBuild, RoleSup, RoleCommit:
+	case RoleAsk, RoleFuzz, RoleBuild, RoleSup, RoleCommit, RoleResearch:
 		return true
 	}
 	return false

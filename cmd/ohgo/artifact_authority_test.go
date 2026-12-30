@@ -5,6 +5,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
@@ -94,5 +95,65 @@ func TestArtifactToolFollowsTheLiveWorkspace(t *testing.T) {
 	}
 	if !strings.Contains(unbacked.Text, "no successful check") {
 		t.Errorf("refusal = %q, want the missing-check evidence reason", unbacked.Text)
+	}
+}
+
+// The onboarding wizard builds its loop before a session exists. The artifact
+// tool must still be registered and resolve the session at call time; without
+// it ASK cannot record the structured plan the BUILD handoff consumes.
+func TestArtifactToolAvailableWhenSessionIsBoundLater(t *testing.T) {
+	model := catalog.MustResolve("anthropic/claude-sonnet-4-5")
+	store, err := session.Open(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	root := t.TempDir()
+	ref := &atomic.Int64{}
+	opts := options{
+		root:        root,
+		workspace:   workspace.Ask,
+		gate:        newAuthorityGate(workspace.Ask),
+		model:       model,
+		settings:    config.Default(),
+		autoApprove: true,
+		sessionID:   ref,
+	}
+	loop, err := buildLoop(opts, ai.NewRegistry(), io.Discard, store, nil, nil)
+	if err != nil {
+		t.Fatalf("buildLoop: %v", err)
+	}
+	var artifact agent.Tool
+	for _, tool := range loop.Tools() {
+		if tool.Name() == "artifact" {
+			artifact = tool
+			break
+		}
+	}
+	if artifact == nil {
+		t.Fatal("wizard-built tool set has no artifact tool before session creation")
+	}
+	sess, err := store.Create(root, model.Ref())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref.Store(sess.ID)
+	result := artifact.Execute(agent.Context{Ctx: context.Background()}, map[string]any{
+		"kind": "plan", "target": "racing game",
+		"plan": map[string]any{
+			"goal":  "build a racing game",
+			"files": []any{map[string]any{"path": "index.html"}},
+		},
+	})
+	if result.IsError {
+		t.Fatalf("deferred-session plan artifact refused: %s", result.Text)
+	}
+	artifacts, err := store.Artifacts(sess.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(artifacts) != 1 || artifacts[0].Kind != workspace.KindPlan {
+		t.Fatalf("stored artifacts = %+v, want one plan for the bound session", artifacts)
 	}
 }

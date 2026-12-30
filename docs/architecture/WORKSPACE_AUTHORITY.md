@@ -267,11 +267,34 @@ nothing may render one (§9).
 
 ---
 
+## 3.9 Automatic handoff budget and plan gate
+
+An automatic BUILD ↔ FUZZ handoff is recorded with a reason code, an expected
+exit condition, and a progress-sensitive evidence mark. Two consecutive
+automatic handoffs with no new progress are allowed; a third is refused and the
+durable task is paused as resumable (`PAUSED`) rather than failed. Repository
+changes, verification outcomes, executed observations, and candidate movement
+reset the streak; repeated reads do not.
+
+A plan recorded under ASK is approved by the human authority move to BUILD. If
+the repository base commit has diverged when BUILD initiates, the plan is
+marked stale and the host asks for confirmation before proceeding; the plan
+stays advisory either way and never widens authority.
+
 ## 4. Transition policy
 
 Capability, not intent-handler equality, decides whether the current workspace
-can serve a request. `workspace.AnalyzeRequest` maps the request to one of four
-capabilities:
+can serve a request. `workspace.AnalyzeRequestWithContext` maps the request to
+one of four capabilities using the open task objective, plan state, and bounded
+prior-user context; `workspace.AnalyzeRequest` is the context-free form. Plan
+operations are classified as `execute_plan`, `edit_plan`, `reference_plan`, or
+`discuss_plan`; only execution is a mutation. Verification of an approved plan
+keeps BUILD authority instead of bouncing to FUZZ solely on a strong keyword.
+Unicode letters are preserved during normalization and common non-English
+mutation verbs route as mutation. A plan edit (`change step 2 of the plan`) is a
+read-class plan operation that belongs in ASK; from BUILD/FUZZ it raises the
+human ASK confirmation instead of asking BUILD to mutate the repository. The
+TUI, REPL, and headless paths share this context-aware router seam.
 
 | Capability | Meaning | ASK | FUZZ | BUILD |
 | --- | --- | --- | --- | --- |
@@ -370,7 +393,9 @@ inspection already covers. The classification is routing evidence only: the
 `bash` tool is still held in ASK by admission, and the native read, ls, glob, and
 grep tools perform the inspection.
 
-`workspace.RouteTurn` is the capability guard, not the transition policy:
+`workspace.RouteTurn` and its context-aware counterpart
+`workspace.RouteRequirement` are the capability guard, not the transition
+policy:
 
 ```text
 ASK   READ                           allowed
@@ -558,14 +583,18 @@ checks both, in this order:
 intent contract   → required capabilities   (contract.RequiredCapabilities)
 constructed tools → available operations    (agent.AvailableOperations)
 live authority    → permitted operations    (workspace.Workspace.Permits)
-                  → ready | capability_unavailable | authority_denied
+approved plan     → executable mutation requirement
+                  → ready | capability_unavailable | authority_denied | contract_conflict
 ```
 
 `workspace.PreflightTurn` answers this before the first model turn. When a
 mandatory capability is absent the turn is refused with **zero model turns**: no
 provider request, no tool call, no prose explaining the limit. The task is
 recorded as BLOCKED with the class `CAPABILITY_UNAVAILABLE`, which is distinct
-from a model failure, a verification failure, or a review.
+from a model failure, a verification failure, or a review. A task contract that
+says informational while its grounding or an approved plan requires repository
+mutation is a `CONTRACT_CONFLICT` and is refused before the model can see a
+read-only `mutation=forbidden` surface.
 
 The projection enforces the same invariant on every later request
 (`cognition.CapabilityGap` → `agent.ProjectionReport.MissingCapabilities`). A
@@ -715,6 +744,10 @@ separately and enforced in three places from one rule
   boundary, so a caller that skips the tool's own guard still cannot grant it;
 - the `!` shell escape applies the identical check, so the human path and the
   agent path cannot disagree.
+
+Inline interpreter payloads (`node -e`, `python -c`) are part of the analysis,
+but leading `//` and `/*` tokens are source comments or regex literals, not host
+paths, and never count as a read of `/`.
 
 The analysis is a target parse, not a string filter: it resolves literal paths
 against the command's effective working directory, recognises the utilities

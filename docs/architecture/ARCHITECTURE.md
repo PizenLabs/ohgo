@@ -345,7 +345,12 @@ and it never participates in an authority decision.
 Before a turn executes, `workspace.BuildIntentContract` attaches a deterministic
 `contract.IntentGrounding` to the completion contract: action, named entities,
 scope, expected outcome, constraints, assumptions, and ambiguities. It is built
-from the user's text, never from model output, and grants nothing. The contract
+from the user's text, never from model output, and grants nothing. The host
+uses `RequestContract` and `AnalyzeRequestWithContext` to resolve a bare deictic
+follow-up (`this project`) against an immediately preceding actionable request
+and to classify plan operations (`execute_plan`, `edit_plan`, `reference_plan`,
+`discuss_plan`); the current prompt remains authoritative whenever it states its
+own action or question. TUI, REPL, and headless paths share this routing seam. The contract
 is consumed at three seams: `agent.Loop` semantic admission refuses an
 ungrounded mutating call before the security gate; `cognition` projects the
 entities, ambiguity, and evidence-derived claim classes into the runtime state
@@ -1261,10 +1266,13 @@ the model said. Two properties keep the loop honest and small:
   does not also count those turns, or four reads could close a run that is still
   implementing its change before the dedicated window ends. Reaching either
   window closes the surface with a report boundary rather than walking the turn
-  grant. The default verification window is `MaxVerifyObservationTurns = 3`
+  grant. The default verification window is `MaxVerifyObservationTurns = 5`
   (configurable through `ProjectorOptions.VerificationTurns` and the settings
   field `verificationBoundaryTurns`); a new change or a recorded task artifact
-  resets the wait. A filesystem walk is therefore bounded by task semantics,
+  resets the wait. A batch that only updates todo bookkeeping does not consume
+  the window. An approved plan's `PlannedFiles` keep the stage in `StageAct`
+  until every listed path has changed, so verification does not start while a
+  multi-file plan is still being implemented. A filesystem walk is therefore bounded by task semantics,
   not only by a wall-clock limit, and a legitimate first pass over a
   multi-file project is not cut short before its change. A task-specific
   repository check-script receipt (for example `scripts/release.sh check`)
@@ -1598,9 +1606,16 @@ the model said. Two properties keep the loop honest and small:
   introduction. The same mutation adds an `interaction_verification`
   requirement in the evidence projection, so a passing `browser_live open`
   (page modality) satisfies ordinary verification but does not close the
-  action surface before the click/assert transition is observed. Browser
-  assertions persist as verification evidence with their target modality
-  intact, and both the projection and completion read that durable record.
+  action surface before the click/assert transition is observed. Requirement
+  derivation is repeated from durable mutation evidence after a resume, so
+  `continue` cannot complete a browser task on a static syntax check alone.
+  Browser assertions persist as verification evidence with their target
+  modality intact, and both the projection and completion read that durable
+  record. An execution-only request that sequences a live interaction with an
+  explicit assertion (for example "open … click #start, assert #hud becomes
+  visible") attaches the same `ObserveInteraction` requirement: a successful
+  page-open observation has page modality and cannot close the requested
+  click/assert obligation.
   The page-open observation still carries behavioral evidence for a rendered
   content claim when no stateful control was introduced.
 - **A verification PASS is classed by what it observed.** Every
@@ -1861,6 +1876,21 @@ is structural, not advisory (`internal/agent/subagent.go`,
   `OnTurn`, `OnToolProgress`, `TransformContext`, steering. It refuses: no
   system prompt (inheriting the parent's is an identity leak), an empty task,
   a write tool under a read-only request.
+- The `task` tool exposes typed modes: `general` keeps ordinary delegation,
+  while `research`, `critique`, and `ideate` are read-only specialists with
+  their own prompt contracts (`prompt.SubagentSystem`) and a filtered
+  observation-only tool set. The mode cannot widen to writable. Specialized
+  children route to the explicit `research` model role when it binds a model
+  (falling back to the parent session model otherwise), so a cheaper or
+  different researcher model can be assigned through the same role/profile
+  configuration as every other model role. The mode is a prompt and model
+  routing label, never an authority grant: the inherited gate and the child's
+  tool set still decide what may run.
+- The read-only tool set is the fail-safe allowlist `agent.ReadOnlyToolNames`.
+  It covers observation capabilities (read, search, structural investigation,
+  retrieval, web fetch/search, GET-only browser, and memory reads) and excludes
+  every tool that can execute commands, mutate the workspace, call arbitrary
+  MCP tools, or drive a mutable browser.
 - The depth bound is baked into the tool set: a subagent at the cap is
   built without a task tool, so it cannot delegate however prompted. The
   default `--max-depth 1` adds no `task` tool at all, so delegation is disabled;
@@ -2635,7 +2665,11 @@ tool / MCP / browser / shell / delegation result
   re-sanitized so markers never reach model-visible reasoning or answers;
   redacted spans become `[redacted]`. Prose status words in a credential phrase
   (`when its API key is present`, `available`, `configured`) are not secret
-  values and are not redacted.
+  values and are not redacted. Source comparisons (`key === value`, `key ==
+  value`) are not key assignments and are never redacted as credential values.
+  Generic source constants such as `const KEY = 'cache-name'` are application
+  identifiers, not credentials; higher-confidence names (`API_KEY`, `SECRET_KEY`)
+  and token shapes still redact.
 - Structured findings carry path, kind, positions, confidence, and source only.
   The action ledger records detection/redaction/blocked status and unique
   kinds/paths/sources, never a secret value. A secret read does not create an

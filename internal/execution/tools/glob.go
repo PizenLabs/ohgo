@@ -272,6 +272,7 @@ func (t *GlobTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		details := map[string]any{
 			"matches":   0,
 			"pattern":   pattern,
+			"path":      relativeToRoot(t.workspaceRoot(), scanRoot),
 			"ignored":   exclusions.ignored,
 			"excluded":  exclusions.builtin,
 			"gitignore": useGitignore,
@@ -371,7 +372,13 @@ func (t *GlobTool) scan(ctx context.Context, scanRoot, pattern string, hidden bo
 			// descending: walking into node_modules is the single largest
 			// glob cost.
 			if isBuiltInExclude(entry.Name()) {
-				exclusions.addBuiltin()
+				// VCS and runtime-state metadata are never authored project
+				// content. Their presence must not make an otherwise complete
+				// recursive inventory look pruned, or an empty greenfield
+				// workspace can never prove it has no source files.
+				if !globMetadataDir(entry.Name()) {
+					exclusions.addBuiltin()
+				}
 				return filepath.SkipDir
 			}
 			if !hidden && isHidden(entry.Name()) {
@@ -540,4 +547,16 @@ func relativeToRoot(root, path string) string {
 		return filepath.ToSlash(rel)
 	}
 	return ""
+}
+
+// globMetadataDir reports directories that hold VCS or runtime metadata rather
+// than project source. They are still pruned from scans, but not reported as a
+// coverage exclusion because no authored source can live there.
+func globMetadataDir(name string) bool {
+	switch name {
+	case ".git", ".ohgo", ".agent-tx":
+		return true
+	default:
+		return false
+	}
 }

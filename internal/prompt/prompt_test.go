@@ -208,6 +208,15 @@ func TestProposalDecisionDelegationAddsNoConstraint(t *testing.T) {
 	}
 }
 
+func TestASKContractDirectsStructuredPlan(t *testing.T) {
+	text := WorkspaceContract("ask")
+	for _, want := range []string{"artifact", "kind=plan", "goal", "files", "invariants", "non_goals", "verification_contract"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("ASK contract missing %q:\n%s", want, text)
+		}
+	}
+}
+
 // The system prompt is the provider cache's prefix. Two builds of the same
 // workspace must be byte-identical, and nothing finer than a calendar date may
 // enter it: a clock reading, a counter, or an unordered list would invalidate

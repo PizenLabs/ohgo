@@ -549,6 +549,9 @@ func TestLivenessKeepsNormalLongProductiveTask(t *testing.T) {
 // not keep resetting progress on each passing check.
 func TestStatefulUIInteractionWaitClosesAtVerificationWindow(t *testing.T) {
 	h := newLivenessHarness(t)
+	// This fixture exercises the original three-attempt loop shape; the
+	// default window is covered by TestVerificationBoundaryCapTerminatesAtConfiguredBudget.
+	h.projector.Options.VerificationTurns = 3
 	p := h.add(editDiffTurn("edit-ui", "README.md",
 		"@@ -0,0 +1 @@\n+document.querySelector('#cast').addEventListener('click', () => { state.reeling = true; });"))
 	if p.Report.Terminal {

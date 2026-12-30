@@ -79,12 +79,34 @@ import (
 // from its objective; an appearance request that only asked for the result
 // stays advisory and records a limited proof when no appearance was observed.
 //
+// Version 10 adds the bounded ASK-authored Plan (status, base commit, goal,
+// file map, invariants, non-goals, verification contract, deviations) and the
+// handoff reason code, expected exit, and evidence mark used by the bounce
+// budget. A version-9 reader would drop the plan and the handoff fields on its
+// next write, so the downgrade barrier is required. A version-10 reader keeps
+// loading 1 through 9 with a nil Plan and empty handoff extensions.
+//
+// Version 11 adds explicit plan-execution state (execution objective and
+// approval time), source-role handoff notes, and progress-sensitive evidence
+// marks. A version-10 reader would ignore and erase those fields, so the
+// downgrade barrier is required; older checkpoints still load with empty values.
+//
+// Version 12 adds plan revision identity so an edited plan keeps its plan ID
+// while resetting approval. A version-11 reader would drop the revision on its
+// next write, so the downgrade barrier is required; older checkpoints load with
+// revision 1.
+//
+// Version 13 adds the contract's planned file map. A version-12 reader would
+// drop it on its next write, collapsing implementation progress back into the
+// verification boundary, so the downgrade barrier is required; older
+// checkpoints load without planned files.
+//
 // Phase 9's evidenceState and audit fields are additive and optional. Phase 1's
 // structured context is an additive, self-versioned subdocument
 // (ContextVersion), and Phase 2's handoff record is additive in the same way.
 // None of them change the meaning of an existing field, so none of them move
 // the version on their own.
-const ProgressVersion = 9
+const ProgressVersion = 13
 
 // File names inside the project-local .ohgo directory.
 const (
@@ -181,6 +203,9 @@ type Progress struct {
 	// the restored role; no origin can be recovered from a file that never
 	// stored one.
 	ExecutionContract workspace.ExecutionContract `json:"executionContract,omitempty"`
+	// Plan is the bounded ASK-authored plan. It is additive and optional; a
+	// checkpoint written before version 10 loads with no plan.
+	Plan *Plan `json:"plan,omitempty"`
 	// Handoff is the task's current cross-role transition record. It is
 	// additive and optional; a checkpoint written before it existed loads with
 	// no transition. It is recovery metadata, never authority.
@@ -231,6 +256,10 @@ func ProgressFrom(t Task) Progress {
 	// The execution contract is authoritative task state, like the contract and
 	// handoff: derived from the task, never from a caller-built Progress.
 	p.ExecutionContract = t.ExecutionContract.Normalize()
+	if t.Plan != nil {
+		cloned := t.Plan.Clone()
+		p.Plan = &cloned
+	}
 	if t.Handoff != nil {
 		cloned := t.Handoff.Clone()
 		p.Handoff = &cloned
@@ -402,8 +431,14 @@ func (s *Store) SaveCheckpoint(t Task, progress Progress) error {
 		progress.Status = t.Status
 	}
 	// The task is the single in-memory owner, like structured context: a
-	// caller-built checkpoint cannot persist a divergent active role or
+	// caller-built checkpoint cannot persist a divergent active role, plan, or
 	// handoff record.
+	if t.Plan != nil {
+		cloned := t.Plan.Clone()
+		progress.Plan = &cloned
+	} else {
+		progress.Plan = nil
+	}
 	if t.Handoff != nil {
 		cloned := t.Handoff.Clone()
 		progress.Handoff = &cloned
@@ -607,6 +642,16 @@ func (s *Store) Load() (Snapshot, error) {
 			// migration path: it preserves the authority the task was actually
 			// running under instead of inventing a stronger or weaker history.
 			t.ExecutionContract = workspace.ContractFor(t.LastRole())
+		}
+		if progress.Plan != nil {
+			clean, _, problem := sanitizePlan(progress.Plan)
+			if clean == nil || problem != "" || clean.Goal == "" {
+				t.ContextWarning = "task plan was not restored: " + firstNonEmpty(problem, "the plan is incomplete")
+				progress.Plan = nil
+			} else {
+				t.Plan = clean
+				progress.Plan = clean
+			}
 		}
 		if progress.Handoff != nil {
 			// The handoff is checked against the real task, not the probe the

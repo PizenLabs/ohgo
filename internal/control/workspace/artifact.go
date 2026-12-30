@@ -47,6 +47,22 @@ var ErrInvalidArtifact = errors.New("workspace: invalid artifact")
 // It is deliberately plain data: the runtime owns its identity and the caller
 // owns its contents. An artifact carries evidence, never authority — BUILD
 // receives a Finding but does not inherit any capability from FUZZ (§24, I13).
+type ArtifactPlanFile struct {
+	// Path is a repository-relative file or directory.
+	Path string
+	// Change is a bounded description of the intended change.
+	Change string
+}
+
+// ArtifactPlan is the structured payload an ASK plan artifact may carry.
+type ArtifactPlan struct {
+	Goal                 string
+	Files                []ArtifactPlanFile
+	Invariants           []string
+	NonGoals             []string
+	VerificationContract []string
+}
+
 type Artifact struct {
 	// ID is the stable artifact identity, e.g. "finding-8f31".
 	ID string
@@ -68,6 +84,10 @@ type Artifact struct {
 	Evidence string
 	// CreatedAt is when the artifact was produced.
 	CreatedAt time.Time
+	// Plan carries the structured plan payload when Kind is KindPlan. It is
+	// optional for backward compatibility; a plan artifact without it still
+	// records its target and text fields.
+	Plan *ArtifactPlan
 }
 
 // Validate reports whether an artifact is complete enough to hand off.

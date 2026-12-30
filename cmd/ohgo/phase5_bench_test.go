@@ -504,7 +504,7 @@ func p5NestedTools(root string, b *budget.Budget, stream ai.StreamFn, depth, max
 		}
 		return agent.RunSubagent(ctx, parent, spec)
 	})
-	return append(base, tools.NewTaskTool(spawner, depth, maxDepth, func(task string) []ai.SystemPromptBlock {
+	return append(base, tools.NewTaskTool(spawner, depth, maxDepth, func(_ tools.TaskMode, task string) []ai.SystemPromptBlock {
 		return []ai.SystemPromptBlock{{Text: "You are a subagent.\n" + task}}
 	}))
 }

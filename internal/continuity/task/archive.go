@@ -69,6 +69,12 @@ func (s *Store) ArchiveTask(t Task, progress Progress) error {
 	}
 	progress.ActiveRole = t.LastRole()
 	progress.ExecutionContract = t.ExecutionContract.Normalize()
+	if t.Plan != nil {
+		cloned := t.Plan.Clone()
+		progress.Plan = &cloned
+	} else {
+		progress.Plan = nil
+	}
 	if t.Handoff != nil {
 		cloned := t.Handoff.Clone()
 		progress.Handoff = &cloned
@@ -329,6 +335,26 @@ func sanitizeArchived(file *archivedFile) archiveRepairs {
 			file.Progress.Context = &clean
 		}
 	}
+	if file.Task.Plan != nil {
+		clean, changes, problem := sanitizePlan(file.Task.Plan)
+		if clean == nil || problem != "" || clean.Goal == "" {
+			if file.Task.ContextWarning == "" {
+				file.Task.ContextWarning = "task plan was not restored: " + firstNonEmpty(problem, "the plan is incomplete")
+			}
+			repairs.add("the archived plan was not restored", "plan")
+			file.Task.Plan = nil
+			file.Progress.Plan = nil
+		} else {
+			file.Task.Plan = clean
+			file.Progress.Plan = clean
+			if changes > 0 {
+				repairs.add(fmt.Sprintf("%d archived plan field(s) were repaired or dropped", changes), "plan")
+			}
+		}
+	}
+	if file.Progress.Plan != nil && file.Task.Plan == nil {
+		file.Progress.Plan = nil
+	}
 	if file.Task.Handoff != nil {
 		clean, changes, problem := sanitizeHandoff(file.Task.Handoff, file.Task)
 		file.Task.Handoff = clean
@@ -406,6 +432,40 @@ func sanitizeArchived(file *archivedFile) archiveRepairs {
 		}
 	}
 	return repairs
+}
+
+// PruneArchived removes terminal detached tasks beyond the retained newest
+// keep. Non-terminal resumable tasks are never removed. It returns the number
+// of archive files removed.
+func (c *Controller) PruneArchived(keep int) (int, error) {
+	if err := c.ensureLoaded(); err != nil {
+		return 0, err
+	}
+	if keep < 0 {
+		keep = 0
+	}
+	archived, err := c.store.ListArchived()
+	if err != nil {
+		return 0, err
+	}
+	activeID := c.task.ID
+	var terminal []Snapshot
+	for _, snapshot := range archived {
+		if snapshot.Task.Status.IsTerminal() && snapshot.Task.ID != activeID {
+			terminal = append(terminal, snapshot)
+		}
+	}
+	if len(terminal) <= keep {
+		return 0, nil
+	}
+	removed := 0
+	for _, snapshot := range terminal[:len(terminal)-keep] {
+		if err := c.store.RemoveArchived(snapshot.Task.ID); err != nil {
+			return removed, err
+		}
+		removed++
+	}
+	return removed, nil
 }
 
 // RemoveArchived drops one detached task. Missing is not an error: a resume

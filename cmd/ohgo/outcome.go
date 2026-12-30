@@ -192,6 +192,15 @@ func projectRun(root string, sourceSyntax func(root string, paths []string) []ag
 		outcome.Advisory = classified.Advisory
 		return outcome
 	case agent.RunNeedsReview:
+		if detail, blocked := agent.InteractionBlockedByEnvironment(reason, turns); blocked {
+			outcome := newOutcome(runBlockedEnvironment, reason)
+			outcome.Conclusion = &agent.RunConclusion{
+				Status:  agent.ConclusionBlockedEnvironment,
+				Reason:  agent.ConclusionEnvironmentBlocked,
+				Summary: "The UI interaction check could not run because no browser runner is available: " + detail + ". Install a supported browser and resume the task.",
+			}
+			return outcome
+		}
 		return newOutcome(runNeedsReview, reason)
 	case agent.RunPaused:
 		return newOutcome(runPaused, reason)
@@ -267,7 +276,8 @@ func runHeadlessTurnWithTask(ctx context.Context, loop *agent.Loop, root string,
 // runHeadlessTurnWithSettings is runHeadlessTurnWithTask with the host's
 // configured verification-boundary turn cap and final source syntax checker.
 func runHeadlessTurnWithSettings(ctx context.Context, loop *agent.Loop, root string, out io.Writer, text string, history []agent.Message, authority string, tasks *headlessTaskHost, verificationTurns int, sourceSyntax func(root string, paths []string) []agent.SourceSyntaxIssue) (runOutcome, []agent.Turn) {
-	intent := workspace.BuildIntentContract(text)
+	previousUser, _ := agent.LastUserText(history)
+	intent := headlessRequestContract(tasks, text, previousUser)
 	resolver := structuralResolver(loop.Tools())
 
 	// The request's semantic contract is installed for this turn only. It

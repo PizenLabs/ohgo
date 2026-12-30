@@ -124,6 +124,11 @@ const (
 	// evidence or weaken the claim. It is a control decision, not a failed
 	// action, so completion must not treat it as pending failure.
 	ToolFailureAnswerPlan = "answer_plan_refused"
+	// ToolFailureEnvironmentUnavailable is a capability that exists in the
+	// runtime but cannot start because its required local tooling is missing
+	// (for example no browser runner). It is an environment blocker, not a
+	// request error.
+	ToolFailureEnvironmentUnavailable = "environment_unavailable"
 	// ToolFailureCapabilityUnavailable is a proposal for a capability the task
 	// surface does not offer. Nothing ran. It is discovery feedback for the
 	// model, distinct from an execution failure, and the control plane blocks

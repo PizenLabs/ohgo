@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -121,6 +122,11 @@ func runOnce(cmd *cobra.Command, text string) error {
 		return err
 	}
 	defer closeStore()
+	sessionRef := &atomic.Int64{}
+	if sess != nil {
+		sessionRef.Store(sess.ID)
+	}
+	opts.sessionID = sessionRef
 
 	if resumeID > 0 {
 		if err := applySessionAuthorityWithFallback(cmd, &opts, dynamicResolver(context.Background(), registry),
@@ -140,8 +146,19 @@ func runOnce(cmd *cobra.Command, text string) error {
 	// may move BUILD -> FUZZ for investigation, but the authority the run was
 	// started under does not move with it: the later write still needs the
 	// mutation grant the caller gave this run.
+	var history []agent.Message
+	if sess != nil && resumeID > 0 {
+		history, err = loadHistory(store, sess)
+		if err != nil {
+			return err
+		}
+	}
+	previousUser, _ := agent.LastUserText(history)
+	requestContext := workspace.RequestContext{Text: text, PreviousUser: previousUser}
+	requirement := workspace.AnalyzeRequestWithContext(requestContext)
+	requestContract := workspace.RequestContract(requestContext, previousUser)
 	contract := workspace.ContractFor(opts.authority())
-	decision := workspace.DecideTransition(opts.authority(), contract, workspace.AnalyzeRequest(text))
+	decision := workspace.DecideTransition(opts.authority(), contract, requirement)
 	switch {
 	case decision.Automatic():
 		opts.setAuthority(decision.Target)
@@ -191,17 +208,10 @@ func runOnce(cmd *cobra.Command, text string) error {
 	// The capability guard still validates the selected authority: an
 	// automatic move that could not be applied, or an unresolved workspace,
 	// never reaches the model.
-	route := workspace.RouteTurn(opts.authority(), text)
+	route := workspace.RouteRequirement(opts.authority(), requirement)
 	if !route.Allowed() {
 		outcome := refuseHeadless(out, route)
 		return &headlessExit{outcome: outcome}
-	}
-	var history []agent.Message
-	if sess != nil && resumeID > 0 {
-		history, err = loadHistory(store, sess)
-		if err != nil {
-			return err
-		}
 	}
 
 	// One-shot runs are a session like any other: the provider reports usage
@@ -228,8 +238,8 @@ func runOnce(cmd *cobra.Command, text string) error {
 	if len(history) > 0 {
 		history, _ = loop.CompactHistoryToolResults(history)
 	}
-	reasoningIntent := workspace.BuildIntentContract(text)
-	reasoningRequirement := workspace.AnalyzeRequest(text)
+	reasoningIntent := requestContract
+	reasoningRequirement := requirement
 	reasoningRequest := append(append([]agent.Message(nil), history...), agent.UserMessage{Text: text})
 	reasoningEnabled, reasoningLevel := reasoningHost.reasoningForWork(
 		reasoningIntent, reasoningRequirement, nil, loop.RequestFacts(reasoningRequest))
@@ -240,7 +250,7 @@ func runOnce(cmd *cobra.Command, text string) error {
 	defer loop.SetReasoningPolicy(nil)
 	// A one-shot run has no task controller, so its own intent is the scope
 	// bound for adaptive writes.
-	runIntent := workspace.BuildIntentContract(text)
+	runIntent := requestContract
 	if opts.security == nil {
 		opts.security = opts.newSecurityGate(nil)
 	}
@@ -294,7 +304,7 @@ func runOnce(cmd *cobra.Command, text string) error {
 	// interactive path installs. Without it a shell mutation such as
 	// create-next-app has no attributable paths and completion would have to
 	// report it as unattributed.
-	if workspace.BuildIntentContract(text).Kind == workspace.ObjectiveMutation {
+	if runIntent.Kind == workspace.ObjectiveMutation {
 		recoveryHost := openRecoveryService(opts.root)
 		defer func() { _ = recoveryHost.Close() }()
 		var sessionID int64
@@ -319,6 +329,7 @@ func runOnce(cmd *cobra.Command, text string) error {
 
 	tasks := newHeadlessTaskHost(opts.root, loop.Tools(), func() workspace.Workspace { return opts.authority() })
 	if tasks != nil {
+		configureTaskPlanSources(tasks.controller, opts.root, func() string { return opts.model.Ref() })
 		loop.SetTaskIDSource(tasks.taskID)
 	}
 	outcome, turns := runHeadlessTurnWithSettings(ctx, loop, opts.root, out, text, history, route.Active.String(), tasks, opts.settings.VerificationBoundaryTurns, sourceSyntaxCheckerForSettings(&opts.settings))
@@ -397,6 +408,11 @@ func runSession(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	defer closeStore()
+	sessionRef := &atomic.Int64{}
+	if sess != nil {
+		sessionRef.Store(sess.ID)
+	}
+	opts.sessionID = sessionRef
 
 	if resumeID > 0 {
 		if err := applySessionAuthorityWithFallback(cmd, &opts, dynamicResolver(context.Background(), registry),
@@ -509,6 +525,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 		controller := installTaskContinuity(program, opts.root, loop.Tools(), func() workspace.Workspace {
 			return opts.authority()
 		}, opts.budget)
+		configureTaskPlanSources(controller, opts.root, func() string { return opts.model.Ref() })
 		if controller != nil {
 			loop.SetTaskIDSource(func() string {
 				if current, ok := controller.Current(); ok {
@@ -598,7 +615,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 					current = &opened
 				}
 			}
-			return held.reasoningForWork(intent, workspace.AnalyzeRequest(text), current, facts)
+			return held.reasoningForWork(intent, hostRequestRequirement(controller, text, ""), current, facts)
 		})
 
 		// A resumed session replays its transcript, so the UI continues rather
@@ -847,6 +864,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 	plain.updateNotice = updateAlert
 	plain.tasks = newHeadlessTaskHost(opts.root, plain.loop.Tools(), func() workspace.Workspace { return plain.activeWorkspace() })
 	if plain.tasks != nil {
+		configureTaskPlanSources(plain.tasks.controller, opts.root, func() string { return plain.model.Ref() })
 		plain.loop.SetTaskIDSource(plain.tasks.taskID)
 	}
 	// A plain-REPL prompt is one run, exactly like a TUI turn: it starts a
@@ -870,9 +888,21 @@ func runSession(cmd *cobra.Command, args []string) error {
 			return false
 		}
 		from := plain.activeWorkspace()
+		if plain.tasks != nil && plain.tasks.controller != nil {
+			if err := plain.tasks.controller.CheckAutomaticSwitch(); err != nil {
+				_, _ = plain.tasks.controller.Pause(err.Error())
+				_, _ = fmt.Fprintf(out, "handoff blocked: %v\n", err)
+				return false
+			}
+		}
 		if _, err := plain.SwitchWorkspace(decision.Target.String()); err != nil {
 			_, _ = fmt.Fprintf(out, "workspace: %v\n", err)
 			return false
+		}
+		if plain.tasks != nil && plain.tasks.controller != nil {
+			if err := plain.tasks.controller.RecordAutomaticSwitch(from, decision.Target, decision.Reason, ""); err != nil {
+				_, _ = fmt.Fprintf(out, "task continuity: %v\n", err)
+			}
 		}
 		_, _ = fmt.Fprintf(out, "workspace %s -> %s: %s\n",
 			from.Label(), decision.Target.Label(), decision.Reason)

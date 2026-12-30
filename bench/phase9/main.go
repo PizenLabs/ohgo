@@ -19,7 +19,7 @@ import (
 
 func main() {
 	scenarioID := flag.String("scenario", "all", "scenario id, category, or all")
-	suite := flag.String("suite", "phase9", "scenario suite: phase9, phase10, or evidence")
+	suite := flag.String("suite", "phase9", "scenario suite: phase9, phase10, evidence, or planbuild")
 	mode := flag.String("projection", "off", "projection mode: off (control) or state (cognitive); the evidence suite always projects")
 	outPath := flag.String("out", "", "write the JSON result to this path")
 	asJSON := flag.Bool("json", false, "print JSON instead of a table")
@@ -56,6 +56,47 @@ func main() {
 		Retries:     *retries,
 		MinInterval: *minInterval,
 	}
+	if *suite == "planbuild" {
+		scripted := *liveRef == ""
+		if scripted {
+			live = liveModel{ref: "scripted/fake"}
+		}
+		results, err := runPlanBuildSuite(context.Background(), live, scripted, options, *scenarioID)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "phase9: planbuild: %v\n", err)
+			os.Exit(1)
+		}
+		if *outPath != "" {
+			encoded, err := json.MarshalIndent(results, "", "  ")
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "phase9: encode results: %v\n", err)
+				os.Exit(1)
+			}
+			if err := os.WriteFile(*outPath, append(encoded, '\n'), 0o644); err != nil {
+				fmt.Fprintf(os.Stderr, "phase9: write %s: %v\n", *outPath, err)
+				os.Exit(1)
+			}
+		}
+		if *asJSON {
+			encoded, _ := json.MarshalIndent(results, "", "  ")
+			fmt.Println(string(encoded))
+		} else {
+			printPlanBuildSummary(results)
+		}
+		if scripted {
+			failures := 0
+			for _, result := range results {
+				if !result.CheckPassed {
+					failures++
+				}
+			}
+			if failures > 0 {
+				fmt.Fprintf(os.Stderr, "phase9: %d planbuild check(s) failed\n", failures)
+				os.Exit(1)
+			}
+		}
+		return
+	}
 	selected := matrix()
 	switch *suite {
 	case "phase9":
@@ -64,7 +105,7 @@ func main() {
 	case "evidence":
 		selected = evidenceMatrix()
 	default:
-		fmt.Fprintf(os.Stderr, "phase9: unknown suite %q (want phase9, phase10, or evidence)\n", *suite)
+		fmt.Fprintf(os.Stderr, "phase9: unknown suite %q (want phase9, phase10, evidence, or planbuild)\n", *suite)
 		os.Exit(2)
 	}
 	if *scenarioID != "all" {

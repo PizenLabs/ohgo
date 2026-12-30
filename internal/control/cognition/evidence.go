@@ -1635,6 +1635,16 @@ func (s *EvidenceState) ensureRequirements(shape TaskShape) {
 			s.Requirements = append(s.Requirements, requirement)
 		}
 	}
+	// A stateful UI mutation derives the interaction requirement from the
+	// stored diff. Requirements are cleared at a resume boundary, so without
+	// re-deriving it from evidence a paused browser task could complete after
+	// `continue` on a static check alone.
+	for _, item := range s.Items {
+		if strings.HasPrefix(item.ID, "mutation:") && contract.IntroducesStatefulUIHandler(item.Value) {
+			s.requireInteractionVerification()
+			break
+		}
+	}
 }
 
 // requiredTargetPath returns the path named by a target_state or

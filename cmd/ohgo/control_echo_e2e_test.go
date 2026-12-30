@@ -58,6 +58,10 @@ func artifactEchoCall() ai.AssistantMessage {
 			Arguments: map[string]any{
 				"kind":   "plan",
 				"target": "The parser loop is defined in internal/parser.go:42.",
+				"plan": map[string]any{
+					"goal":  "document the parser loop location",
+					"files": []any{map[string]any{"path": "internal/parser.go"}},
+				},
 			},
 		}},
 		StopReason: ai.StopToolUse,

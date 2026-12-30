@@ -35,6 +35,10 @@ const (
 	// authority forbids. It is a different failure from an absent capability:
 	// the runtime has the ability and the policy refuses it.
 	PreflightAuthorityDenied PreflightState = "authority_denied"
+	// PreflightContractConflict means the task contract and the approved work
+	// disagree about whether repository mutation is required. Running it would
+	// present a read-only surface for an executable plan or approved change.
+	PreflightContractConflict PreflightState = "contract_conflict"
 )
 
 // Preflight is the control plane's capability decision for one turn.
@@ -52,11 +56,16 @@ type Preflight struct {
 	Denied []CapabilityNeed
 	// Missing is the required capabilities no constructed tool can perform.
 	Missing []CapabilityNeed
+	// Conflict explains a contradiction between the task contract and the
+	// work the host already approved, before any model request is made.
+	Conflict string
 }
 
 // State is the verdict.
 func (p Preflight) State() PreflightState {
 	switch {
+	case strings.TrimSpace(p.Conflict) != "":
+		return PreflightContractConflict
 	case len(p.Denied) > 0:
 		return PreflightAuthorityDenied
 	case len(p.Missing) > 0:
@@ -74,6 +83,9 @@ func (p Preflight) Ready() bool { return p.State() == PreflightReady }
 // capability ("repository mutation"), and a tool name is an implementation
 // detail that changes between releases.
 func (p Preflight) Reason() string {
+	if strings.TrimSpace(p.Conflict) != "" {
+		return strings.TrimSpace(p.Conflict)
+	}
 	var lines []string
 	for _, need := range p.Denied {
 		lines = append(lines, need.Label()+" is not permitted by the "+p.Authority.Label()+" workspace")
@@ -94,12 +106,20 @@ func (p Preflight) Reason() string {
 // informational phase of an objective the live authority cannot perform yet
 // requires nothing beyond reading, and passing the undeferred objective would
 // report a block for work the control plane deliberately deferred.
-func PreflightTurn(active Workspace, intent IntentContract, tools []agent.Tool) Preflight {
+func PreflightTurn(active Workspace, intent IntentContract, tools []agent.Tool, requireMutation ...bool) Preflight {
 	available := agent.AvailableOperations(tools)
 	preflight := Preflight{
 		Authority: active,
 		Required:  intent.RequiredCapabilities(),
 		Available: available,
+	}
+	if intent.Kind == ObjectiveInformational && !intent.Deferred &&
+		intent.Grounding != nil && intent.Grounding.MutationIntent {
+		preflight.Conflict = "the request requires repository mutation but its task contract is informational"
+	}
+	if len(requireMutation) > 0 && requireMutation[0] && !intent.Deferred &&
+		intent.Kind != ObjectiveMutation && !intent.ConditionalMutation {
+		preflight.Conflict = "the approved plan requires repository mutation but its task contract is informational"
 	}
 	for _, need := range preflight.Required {
 		if !permitsAny(active, need.Operations) {

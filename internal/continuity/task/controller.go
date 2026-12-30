@@ -67,6 +67,12 @@ type Controller struct {
 	// roleSource reads the live execution role at a turn boundary. It is a
 	// function field so the controller does not import the host's state.
 	roleSource func() workspace.Workspace
+	// modelSource reports the model that authored a plan. It is audit
+	// metadata only and never drives policy.
+	modelSource func() string
+	// baseCommitSource reports the repository HEAD commit for plan stale
+	// detection. The host owns git access; nil disables the check.
+	baseCommitSource func() string
 
 	// budgetLimits is the grant a new task starts under. The controller owns
 	// the durable ledger, never enforcement: the root loop and its
@@ -77,6 +83,16 @@ type Controller struct {
 	// evidence is the durable knowledge acquired during the task. The
 	// projector updates it in place; persist checkpoints a bounded copy.
 	evidence *cognition.EvidenceState
+	// pendingCarryover is the finding captured when a completed FUZZ
+	// investigation is detached. It is consumed by the next new task only if
+	// that task is an immediate mutation follow-up, and is never persisted
+	// onto the predecessor or reused after one Begin.
+	pendingCarryover *Carryover
+	// pendingPlan is the executable plan captured when a terminal planning
+	// task is detached. It is attached only to the next mutation task whose
+	// objective matches the plan, so an unrelated new objective never inherits
+	// an old plan and the new task keeps the approved plan context.
+	pendingPlan *Plan
 	// audit is the last rendered projection, for the debug surface. It is
 	// diagnostic text, never authority. auditMu guards it because the loop
 	// records it on the turn goroutine while /audit reads it on the update
@@ -110,6 +126,18 @@ func NewController(store *Store, source Source) *Controller {
 // authority and a nil source keeps the pre-Phase-1 BUILD default.
 func (c *Controller) SetRoleSource(source func() workspace.Workspace) {
 	c.roleSource = source
+}
+
+// SetModelSource installs the model-reference reader used when recording a
+// plan. It is audit metadata only; the controller never selects a model.
+func (c *Controller) SetModelSource(source func() string) {
+	c.modelSource = source
+}
+
+// SetBaseCommitSource installs the repository HEAD reader used for plan
+// stale detection. The host owns git access; nil disables the check.
+func (c *Controller) SetBaseCommitSource(source func() string) {
+	c.baseCommitSource = source
 }
 
 // SetTodoResetter installs the callback that clears the runtime's
@@ -398,6 +426,16 @@ func (c *Controller) reconcileStaleState() bool {
 			changed = true
 		}
 	}
+	if c.task.Plan != nil && c.ensurePlanExecutionContract() {
+		c.task.AppendEvent(TimelineEvent{
+			At:      c.now().UTC(),
+			Kind:    TimelineCheckpoint,
+			Role:    c.role,
+			Status:  string(c.task.Status),
+			Summary: "approved plan execution contract derived for the persisted task",
+		})
+		changed = true
+	}
 	if !changed {
 		return false
 	}
@@ -455,6 +493,19 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 		return Task{}, err
 	}
 	before := c.snapshotState()
+	carryover := c.pendingCarryover
+	c.pendingCarryover = nil
+	if carryover == nil {
+		// A caller may hand a terminal task directly to Begin instead of
+		// detaching first. Capture the same one-shot finding before the new
+		// task replaces it.
+		carryover = c.captureCarryover()
+	}
+	planSeed := c.pendingPlan
+	c.pendingPlan = nil
+	if planSeed == nil && c.task.ID != "" && c.task.Status.IsTerminal() {
+		planSeed = c.capturePlanForNextTask()
+	}
 	objective := strings.TrimSpace(intent.Objective)
 	previousStatus := c.task.Status
 	hadTask := c.task.ID != ""
@@ -469,6 +520,14 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 	// for this objective, so refusing its contract would run the previous task's
 	// work under the new authority.
 	adopted := false
+	// planContractUpgraded records that the persisted approved plan converted
+	// the task contract from informational to executable mutation. The incoming
+	// turn contract was derived before that conversion, so the durable
+	// executable contract must survive the same-intent check.
+	planContractUpgraded := false
+	if handoff := c.task.Handoff; handoff == nil || strings.TrimSpace(handoff.ApprovedObjective) == "" {
+		planContractUpgraded = c.ensurePlanExecutionContract()
+	}
 
 	// An approved handoff is applied at the turn boundary, where the live role
 	// is known and the task is being attached. Applying it here keeps identity
@@ -496,6 +555,11 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 				handoff.Failure = "the live role " + c.role.Label() + " does not match the approved target " + handoff.To.Label()
 				handoff.UpdatedAt = now
 			default:
+				var beforeContract *contract.IntentContract
+				if c.task.Contract != nil {
+					clonedBefore := cloneContract(*c.task.Contract)
+					beforeContract = &clonedBefore
+				}
 				if handoff.Objective != objective {
 					c.task.Objective = objective
 					handoff.Objective = objective
@@ -503,6 +567,10 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 				}
 				if err := c.applyApprovedHandoff(now); err != nil {
 					return Task{}, err
+				}
+				if beforeContract != nil && c.task.Contract != nil &&
+					!sameIntentContract(*beforeContract, *c.task.Contract) {
+					planContractUpgraded = true
 				}
 				handoff.Consumed = true
 			}
@@ -525,6 +593,8 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 	resumeRequested := c.resumePending
 	c.resumePending = false
 	c.resuming = false
+	carryoverAttached := false
+	var planApprovedEvent *Plan
 	switch {
 	case c.task.ID != "" && !c.task.Status.IsTerminal():
 		c.planStale = false
@@ -547,31 +617,38 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 				ErrObjectiveConflict, c.task.Objective)
 		}
 		if !sameIntentContract(*c.task.Contract, intent) {
-			if !adopted {
+			switch {
+			case planContractUpgraded:
+				// The human approved the plan for BUILD. The converted
+				// plan contract is the executable contract for this turn; the
+				// incoming turn contract still describes the earlier planning
+				// boundary and must not restore it.
+			case !adopted:
 				return Task{}, fmt.Errorf("%w: persisted %q, requested %q",
 					ErrObjectiveConflict, c.task.Contract.Objective, objective)
+			default:
+				// The human approved this objective under the new authority, so the
+				// task adopts its contract. Identity, observed evidence, and carried
+				// context survive; only the completion boundary changes, which is
+				// exactly what the approval decided. The previous objective's
+				// requirements no longer describe this task, so they are dropped
+				// while the observations that established repository facts stay.
+				cloned := cloneContract(intent)
+				c.task.Contract = &cloned
+				if c.evidence != nil {
+					c.evidence.ResetRequirements()
+				}
+				if c.resetSource != nil {
+					c.resetSource()
+				}
+				c.task.AppendEvent(TimelineEvent{
+					At:      now,
+					Kind:    TimelineHandoff,
+					Role:    c.role,
+					Status:  string(HandoffApplied),
+					Summary: "objective re-scoped by the approved transition: " + describeObjective(objective),
+				})
 			}
-			// The human approved this objective under the new authority, so the
-			// task adopts its contract. Identity, observed evidence, and carried
-			// context survive; only the completion boundary changes, which is
-			// exactly what the approval decided. The previous objective's
-			// requirements no longer describe this task, so they are dropped
-			// while the observations that established repository facts stay.
-			cloned := cloneContract(intent)
-			c.task.Contract = &cloned
-			if c.evidence != nil {
-				c.evidence.ResetRequirements()
-			}
-			if c.resetSource != nil {
-				c.resetSource()
-			}
-			c.task.AppendEvent(TimelineEvent{
-				At:      now,
-				Kind:    TimelineHandoff,
-				Role:    c.role,
-				Status:  string(HandoffApplied),
-				Summary: "objective re-scoped by the approved transition: " + describeObjective(objective),
-			})
 		}
 		// A paused, reviewable, or pending task resumes with its identity
 		// intact; a running one continues (a turn boundary, not a new task).
@@ -614,6 +691,8 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 		created.ExecutionContract = workspace.ContractFor(c.role)
 		cloned := cloneContract(intent)
 		created.Contract = &cloned
+		carryoverAttached = attachCarryover(&created, carryover, intent)
+		planApprovedEvent = attachPlanExecution(&created, planSeed, intent, now)
 		if snapshot != nil {
 			clonedSnapshot := cloneSnapshot(*snapshot)
 			created.Snapshot = &clonedSnapshot
@@ -679,6 +758,26 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 			Role:    c.role,
 			Status:  string(c.task.Status),
 			Summary: "resumed " + describeObjective(c.task.Objective) + " from " + string(previousStatus),
+		})
+	}
+	if carryoverAttached && c.task.Context.Carryover != nil {
+		c.task.AppendEvent(TimelineEvent{
+			At:      now,
+			Kind:    TimelineCheckpoint,
+			Role:    workspace.Build,
+			Status:  string(c.task.Status),
+			Summary: "carried FUZZ findings from task " + c.task.Context.Carryover.FromTaskID,
+			Refs:    []string{c.task.Context.Carryover.FromTaskID},
+		})
+	}
+	if planApprovedEvent != nil {
+		c.task.AppendEvent(TimelineEvent{
+			At:      now,
+			Kind:    TimelinePlanApproved,
+			Role:    c.currentRole(),
+			Status:  string(planApprovedEvent.Status),
+			Summary: "plan approved for BUILD: " + planApprovedEvent.Goal,
+			Refs:    []string{planApprovedEvent.ID},
 		})
 	}
 	return c.commitState(before)
@@ -897,6 +996,25 @@ func (c *Controller) reviewBoundary(reason string, conclusion *agent.RunConclusi
 	}
 	before, beforeAction := c.task.Clone(), c.lastAction
 	c.syncTodos()
+	now := c.now().UTC()
+	if detail := c.detectPlanFileDeviation(now); detail != "" {
+		reason = strings.TrimSpace(reason)
+		if reason == "" {
+			reason = "plan deviation: " + detail
+		} else {
+			reason += "; plan deviation: " + detail
+		}
+	}
+	if c.task.Plan != nil && c.task.Plan.Deviation != "" && (target == StatusNeedsReview || target == StatusBlockedEnvironment) {
+		reason = strings.TrimSpace(reason)
+		if !strings.Contains(reason, c.task.Plan.Deviation) {
+			if reason == "" {
+				reason = "plan deviation: " + c.task.Plan.Deviation
+			} else {
+				reason += "; plan deviation: " + c.task.Plan.Deviation
+			}
+		}
+	}
 	if reviewed := strings.TrimSpace(reason); reviewed != "" {
 		c.task.ReviewReason = reviewed
 	}
@@ -913,9 +1031,9 @@ func (c *Controller) reviewBoundary(reason string, conclusion *agent.RunConclusi
 	if c.task.Status != target {
 		var err error
 		if target == StatusBlockedEnvironment {
-			err = c.task.BlockedEnvironment(c.now().UTC())
+			err = c.task.BlockedEnvironment(now)
 		} else {
-			err = c.task.NeedsReview(c.now().UTC())
+			err = c.task.NeedsReview(now)
 		}
 		if err != nil {
 			return c.task.Clone(), err
@@ -1376,6 +1494,16 @@ func (c *Controller) persist() error {
 	if c.task.ID == "" {
 		return nil
 	}
+	// A checkpoint is the boundary where observed mutations outside the
+	// approved plan file map become durable, not only when a later review
+	// happens to run.
+	if detail := c.detectPlanFileDeviation(c.now().UTC()); detail != "" && c.task.Plan != nil &&
+		c.task.Status != StatusNeedsReview && c.task.Status != StatusBlockedEnvironment &&
+		!c.task.Status.IsTerminal() {
+		// A file outside the approved plan map is a plan drift, not a silent
+		// advisory: record the review boundary in the same checkpoint.
+		_ = c.enterPlanDriftReview(c.now().UTC(), c.task.Plan)
+	}
 	// A checkpoint is the host boundary where material observations become
 	// durable task context. Projection is best-effort: a full evidence log
 	// must not block the lifecycle transition it is describing.
@@ -1435,6 +1563,8 @@ func (c *Controller) Detach() (Task, bool, error) {
 		return Task{}, false, nil
 	}
 	c.projectTaskContext()
+	carryover := c.captureCarryover()
+	planCarry := c.capturePlanForNextTask()
 	detached := c.task.Clone()
 	if detached.Status.IsTerminal() {
 		c.task.AppendEvent(TimelineEvent{
@@ -1477,6 +1607,8 @@ func (c *Controller) Detach() (Task, bool, error) {
 		c.hasReport = false
 		c.auditMu.Unlock()
 		c.lastAction = "detached terminal task"
+		c.pendingCarryover = carryover
+		c.pendingPlan = planCarry
 		_ = c.store.ClearActive()
 		c.notifyTaskBoundary(detached.ID)
 		return detached, false, nil
@@ -1528,6 +1660,8 @@ func (c *Controller) Detach() (Task, bool, error) {
 	c.hasReport = false
 	c.auditMu.Unlock()
 	c.lastAction = "detached: " + describeObjective(archived.Objective)
+	c.pendingCarryover = nil
+	c.pendingPlan = nil
 	if err := c.store.ClearActive(); err != nil {
 		return Task{}, false, err
 	}

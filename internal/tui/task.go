@@ -136,6 +136,13 @@ type TaskResume struct {
 	// turn boundary routes it to behavioral investigation before another
 	// change.
 	VerificationConflict string
+	// PlanStatus and PlanGoal describe an owned plan for routing and handoff
+	// attachment. They are advisory task state, never authority or a completion
+	// contract.
+	PlanStatus       string
+	PlanGoal         string
+	PlanFiles        []string
+	PlanVerification []string
 }
 
 // TimelineView is the UI projection of one durable task event.
@@ -260,6 +267,10 @@ type TaskHooks struct {
 	// completes the current request, so the next projection reopens the action
 	// surface. It never authorizes a repair.
 	RecordRework func(claim string) TaskProjection
+	// ReopenPlan resets an approved plan to draft before a plan-edit turn and
+	// returns a draft-plan completion contract. It preserves task identity and
+	// evidence; only re-approval restores executable plan state.
+	ReopenPlan func() TaskProjection
 	// Complete records a successful end and returns the projection.
 	Complete func() TaskProjection
 	// CompleteWithEvidence records a successful end only when the durable
@@ -297,6 +308,10 @@ type TaskHooks struct {
 	// reverted. The task becomes terminal and is never resumable. Nil leaves
 	// the task state untouched; recovery still restores the workspace.
 	MarkUndone func(id, reason string) TaskProjection
+	// PruneArchived removes terminal detached tasks beyond the retained newest
+	// keep. Non-terminal resumable tasks are never removed. Nil disables the
+	// explicit /task prune command.
+	PruneArchived func(keep int) (int, error)
 	// PreviewHandoff describes the transition that would be recorded for a
 	// target role, without creating it. It is used to show what will be
 	// carried before the human approves. Nil disables the preview, not the
@@ -471,6 +486,10 @@ func (p *Program) syncTaskForTurn(seq int) {
 // taskListLimit keeps /task list from pushing the working state off screen.
 // The full set remains reachable through the /task resume picker.
 const taskListLimit = 10
+
+// taskPruneKeep is the default number of terminal archives `/task prune`
+// retains when the operator names no count.
+const taskPruneKeep = 10
 
 // taskListNotice renders a bounded summary of resumable tasks.
 func taskListNotice(resumable []TaskResume) string {
@@ -682,6 +701,28 @@ func (p *Program) taskCommand(args []string) {
 		p.PublishTask(p.task.Cancel("cancelled by user"))
 		p.state.Apply(Notice{Text: "task cancelled; the next prompt starts a new task"})
 		return
+	case "prune":
+		if p.task.PruneArchived == nil {
+			p.state.Apply(Notice{Text: "task pruning is unavailable"})
+			return
+		}
+		keep := taskPruneKeep
+		if len(rest) > 0 {
+			if parsed, err := parsePositiveInt(rest[0]); err == nil {
+				keep = parsed
+			}
+		}
+		removed, err := p.task.PruneArchived(keep)
+		if err != nil {
+			p.state.Apply(Notice{Text: "task prune: " + err.Error()})
+			return
+		}
+		if removed == 0 {
+			p.state.Apply(Notice{Text: fmt.Sprintf("no terminal archives beyond the newest %d", keep)})
+			return
+		}
+		p.state.Apply(Notice{Text: fmt.Sprintf("pruned %d terminal task archive(s); kept newest %d", removed, keep)})
+		return
 	case "status":
 		current, ok := p.task.Current()
 		if ok && p.taskIsParked(current) {
@@ -728,7 +769,7 @@ func (p *Program) taskCommand(args []string) {
 		p.state.Apply(Notice{Text: "review closed without completion; the next prompt starts a new task"})
 		return
 	default:
-		p.state.Apply(Notice{Text: "usage: /task [status|list|history|show [id]|timeline [n]|lineage [id]|resume [id]|cancel [id]|accept]"})
+		p.state.Apply(Notice{Text: "usage: /task [status|list|history|show [id]|timeline [n]|lineage [id]|resume [id]|cancel [id]|accept|prune [keep]]"})
 	}
 }
 
@@ -1154,6 +1195,11 @@ func handoffContinuation(current TaskResume, active, text string, next contract.
 	if strings.TrimSpace(current.HandoffApprovedObjective) != "" {
 		return true
 	}
+	if strings.EqualFold(strings.TrimSpace(current.HandoffTo), workspace.Build.String()) &&
+		current.PlanStatus != "" && current.PlanGoal != "" &&
+		(workspace.IsPlanExecutionRequest(text) || workspace.IsPlanExecutionFollowUp(text) || workspace.IsTaskFollowUp(text)) {
+		return true
+	}
 	return objectiveContinuation(current, next)
 }
 
@@ -1170,6 +1216,13 @@ func handoffContinuation(current TaskResume, active, text string, next contract.
 // verifiable completion boundary with a targetless one, which turns the
 // approved work into a review.
 func approvedTransitionObjective(text string) string {
+	if workspace.IsPlanExecutionRequest(text) || workspace.IsPlanExecutionFollowUp(text) {
+		// Approving a recorded plan for execution preserves the objective the
+		// plan was made for. Re-scoping the task to the deictic prompt ("let's
+		// do this game with the plan laid out") would replace the plan's
+		// bounded objective with a targetless one.
+		return ""
+	}
 	intent := workspace.BuildIntentContract(text)
 	switch intent.Kind {
 	case contract.ObjectiveMutation:
@@ -1411,6 +1464,39 @@ func reviewedTaskRepeat(current TaskResume, next contract.IntentContract, active
 	return roleContinuation(current, next, active) || objectiveContinuation(current, next)
 }
 
+// planOperationDecision maps a prompt that refers to the open plan onto its
+// task-continuation decision. All plan operations attach to the same task;
+// only edit resets approval, and execute carries the plan's mutation intent.
+func planOperationDecision(current TaskResume, text string) (string, bool) {
+	if strings.TrimSpace(current.PlanStatus) == "" || strings.TrimSpace(current.PlanGoal) == "" {
+		return "", false
+	}
+	switch strings.ToLower(strings.TrimSpace(current.PlanStatus)) {
+	case "draft", "approved", "stale", "drifted":
+	default:
+		return "", false
+	}
+	switch workspace.ClassifyPlanOperation(text) {
+	case workspace.PlanOperationExecute:
+		return "PLAN_EXECUTION", true
+	case workspace.PlanOperationEdit:
+		return "PLAN_EDIT", true
+	case workspace.PlanOperationReference:
+		return "PLAN_REFERENCE", true
+	case workspace.PlanOperationDiscuss:
+		return "PLAN_DISCUSS", true
+	}
+	if workspace.IsPlanExecutionFollowUp(text) {
+		return "PLAN_EXECUTION", true
+	}
+	return "", false
+}
+
+func planOperationDecisionTrue(current TaskResume, text string) bool {
+	_, ok := planOperationDecision(current, text)
+	return ok
+}
+
 func taskTurnDecision(current TaskResume, text, active string, next contract.IntentContract) (string, bool) {
 	switch {
 	case continuationPrompt(text):
@@ -1419,6 +1505,9 @@ func taskTurnDecision(current TaskResume, text, active string, next contract.Int
 		return "VERIFICATION_CONFLICT", true
 	case handoffContinuation(current, active, text, next):
 		return "HANDOFF_CONTINUATION", true
+	case planOperationDecisionTrue(current, text):
+		decision, _ := planOperationDecision(current, text)
+		return decision, true
 	case executionFollowUp(current, text):
 		// "Run it" asks for the action again, not for a check of the previous
 		// result. It must attach to the open execution task before the
@@ -1605,7 +1694,7 @@ func (p *Program) reviewedTaskCandidate(text, active string) (TaskResume, bool) 
 	if parkedID == "" {
 		return TaskResume{}, false
 	}
-	next := workspace.BuildIntentContract(text)
+	next := p.intentContractForText(text)
 	candidates := p.task.ListResumable()
 	for i := len(candidates) - 1; i >= 0; i-- {
 		candidate := candidates[i]
@@ -1629,7 +1718,7 @@ func (p *Program) taskContinuationFor(text, active string) (TaskResume, string, 
 	if p.newTaskBoundaryActive() {
 		return TaskResume{}, "", false
 	}
-	next := workspace.BuildIntentContract(text)
+	next := p.intentContractForText(text)
 	current, ok := p.openTask()
 	if ok {
 		decision, owned := taskTurnDecision(current, text, active, next)
@@ -1892,7 +1981,7 @@ func (p *Program) ambiguousResumeMatches(text, active string) []TaskResume {
 		!workspace.IsVerificationContinuation(text) && !workspace.IsExecutionFollowUp(text) {
 		return nil
 	}
-	next := workspace.BuildIntentContract(text)
+	next := p.intentContractForText(text)
 	candidates := p.task.ListResumable()
 	var matches []TaskResume
 	for _, candidate := range candidates {

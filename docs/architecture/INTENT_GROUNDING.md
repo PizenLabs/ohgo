@@ -225,7 +225,11 @@ local configuration            ≠ external state
 A supported file absence (for example a complete `glob "**/*"` with no
 `README.md`) can complete. The scan must actually cover the tree: a recursive
 glob that pruned `.gitignore` paths, a timed-out scan, or a truncated result
-cannot prove absence. The glob tool names an exclusion so the answer can widen
+cannot prove absence. VCS and runtime-state directories (`.git`, `.ohgo`,
+`.agent-tx`) are pruned as metadata, not counted as a project-source exclusion,
+so a complete empty inventory can prove generic file-quantity absence such as
+"no project source files". A non-empty inventory proves only concrete file
+absence, not an unclassified file category. The glob tool names an exclusion so the answer can widen
 the scan with `"gitignore": false` instead of concluding the pruned subtree does
 not exist. A **root-file** absence (`README`, `LICENSE`, `package.json`, …) is
 narrower: a complete root listing covers it, and the claim subject may carry the

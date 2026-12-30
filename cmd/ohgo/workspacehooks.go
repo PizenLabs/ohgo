@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"strings"
 	"sync"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
@@ -51,6 +53,30 @@ func installWorkspaceHooks(program *tui.Program, held *harness, controller *task
 	}
 	switchTo := func(name, reason, workspaceState string, automatic bool) error {
 		from := held.activeWorkspace()
+		target, parseErr := workspace.Parse(name)
+		if parseErr != nil {
+			return parseErr
+		}
+		if controller != nil {
+			if automatic {
+				if err := controller.CheckAutomaticSwitch(); err != nil {
+					_, _ = controller.Pause(err.Error())
+					program.PublishNotice("handoff blocked: " + err.Error())
+					return err
+				}
+			} else if target == workspace.Build && from != workspace.Build {
+				stale, newlyMarked, detail, err := controller.CheckPlanStale()
+				if err != nil {
+					program.PublishNotice("plan check: " + err.Error())
+				} else if newlyMarked {
+					message := "plan stale: " + detail + "; confirm again to proceed"
+					program.PublishNotice(message)
+					return errors.New(message)
+				} else if stale {
+					program.PublishNotice("plan stale: " + detail)
+				}
+			}
+		}
 		ws, err := held.SwitchWorkspace(name)
 		if err != nil {
 			return err
@@ -105,9 +131,23 @@ func installWorkspaceHooks(program *tui.Program, held *harness, controller *task
 		Current:          func() string { return held.workspace },
 		Switch:           func(name string) error { return switchTo(name, "", "", false) },
 		SwitchWithReason: func(name, reason, workspaceState string) error { return switchTo(name, reason, workspaceState, true) },
-		PrepareTurn:      func(text string) tui.TurnAuthority { return turnAuthority(held, text) },
+		PrepareTurn: func(text string) tui.TurnAuthority {
+			return turnAuthorityForRequirement(held, hostRequestRequirement(controller, text, ""))
+		},
 		Predict: func(text string, taskOwned bool) (tui.TurnTransition, bool) {
-			return turnTransition(held, executionContractForTurn(held.activeWorkspace(), taskOwned, executionContract), text)
+			requirement := hostRequestRequirement(controller, text, "")
+			return turnTransitionWithRequirement(
+				held,
+				executionContractForTurn(held.activeWorkspace(), taskOwned, executionContract),
+				text,
+				requirement,
+			)
+		},
+		RequestRequirement: func(text, previousUser string) workspace.Requirement {
+			return hostRequestRequirement(controller, text, previousUser)
+		},
+		RequestContract: func(text, previousUser string) workspace.IntentContract {
+			return hostRequestContract(controller, text, previousUser)
 		},
 		ExecutionContract:    executionContract,
 		RestoreTaskAuthority: restoreTaskAuthority,
@@ -132,8 +172,11 @@ func installWorkspaceHooks(program *tui.Program, held *harness, controller *task
 			// A tool-boundary move is as visible as a turn-boundary one: the
 			// transcript names the target and the reason before the call runs
 			// under the new authority.
-			program.PublishNotice("workspace " + from.Label() + " → " +
-				next.Target.Label() + ": " + next.Reason)
+			notice := "workspace " + from.Label() + " → " + next.Target.Label() + ": " + next.Reason
+			if ref := strings.TrimSpace(held.model.Ref()); ref != "" {
+				notice += " (model " + ref + ")"
+			}
+			program.PublishNotice(notice)
 			return true
 		},
 	})

@@ -43,7 +43,7 @@ func TestVerificationBoundaryCapTerminatesAtConfiguredBudget(t *testing.T) {
 		if len(projected.Tools) != 0 {
 			t.Fatalf("terminal verification boundary still offered %d tool(s)", len(projected.Tools))
 		}
-		if !strings.Contains(projected.Report.StopReason, "after 3 turns at the verification boundary") {
+		if !strings.Contains(projected.Report.StopReason, "after "+itoa(MaxVerifyObservationTurns)+" turns at the verification boundary") {
 			t.Fatalf("stop reason = %q, want the concise boundary turn cap", projected.Report.StopReason)
 		}
 		if projected.Report.Conclusion == nil ||
@@ -70,6 +70,46 @@ func TestVerificationBoundaryCapTerminatesAtConfiguredBudget(t *testing.T) {
 			t.Fatalf("configured terminal boundary offered %d tool(s)", len(projected.Tools))
 		}
 	})
+}
+
+// Todo updates are bookkeeping, not verification attempts. They must not
+// consume the verification window while the model finishes a multi-file task.
+func TestTodoBookkeepingDoesNotConsumeVerificationWindow(t *testing.T) {
+	shape := BuildShape(readContract("Write README.md."), ShapeParams{Authority: "build"})
+	evidence := NewEvidenceState()
+	evidence.ObserveOutcome(writeEvidence("write-1", "README.md"))
+	projector := NewProjector(shape, evidence, RepositoryFacts{Go: true})
+	projector.Options.VerificationTurns = 3
+	request := func(turns []agent.Turn) agent.ProjectionResult {
+		return projector.Project(agent.ProjectionRequest{Turns: turns, Tools: workingTools()})
+	}
+	first := request(nil)
+	if first.Report.Terminal {
+		t.Fatalf("initial verification request closed: %+v", first.Report)
+	}
+	baseline := first.Report.VerificationTurns
+	todo := func(id string) agent.Turn {
+		return agent.Turn{Results: []agent.ToolOutcome{{
+			CallID: id, ToolName: "todo", Args: map[string]any{},
+			Result: agent.Result{Text: "todos updated"},
+		}}}
+	}
+	if !bookkeepingOnlyTurn(todo("probe")) {
+		t.Fatal("todo turn was not classified as bookkeeping-only")
+	}
+	turns := []agent.Turn{todo("todo-1"), todo("todo-2")}
+	if projected := request(turns); projected.Report.Terminal {
+		t.Fatalf("todo bookkeeping consumed the verification window: %+v", projected.Report)
+	} else if projected.Report.VerificationTurns != baseline {
+		t.Fatalf("verification turns = %d, want unchanged baseline %d after bookkeeping", projected.Report.VerificationTurns, baseline)
+	}
+	// A real verification wait still advances the window.
+	turns = append(turns, readTurn("wait-1", "README.md", "# wait\n"))
+	if projected := request(turns); projected.Report.Terminal {
+		t.Fatalf("first real verification turn closed a two-turn window: %+v", projected.Report)
+	} else if projected.Report.VerificationTurns != baseline+1 {
+		t.Fatalf("verification turns = %d, want %d after a real turn", projected.Report.VerificationTurns, baseline+1)
+	}
 }
 
 // A provider request that ends with incomplete tool arguments is retried

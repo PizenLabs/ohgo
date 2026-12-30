@@ -344,3 +344,42 @@ execution context. The change is additive and does not move ownership:
 * The task package now imports `control/workspace` to name the three execution
   roles. The edge points downward, and no authority decision moved into the
   task layer.
+
+
+## Task checkpoint v10
+
+`progress.json` schema version 10 adds the nullable ASK-authored `plan` and the
+handoff `reasonCode`, `expectedExit`, `evidenceMark`, and
+`consecutiveNoEvidence` fields. Older readers refuse the newer version; the
+v10 reader loads versions 1–9 with no plan and empty handoff extensions. The
+archive file mirrors the same fields through the single `task.Store` writer.
+Plan lifecycle events use `Task.Timeline`; no `ledger.jsonl` schema changed.
+Automatic BUILD ↔ FUZZ transitions are bounded to two consecutive handoffs
+without new evidence, and `/task prune` removes only terminal archives beyond
+the retained newest count.
+
+
+
+## Task checkpoint v11 and v12
+
+Version 11 added explicit plan execution state (`executionObjective`,
+`executionApprovedAt`), handoff source progress notes, and the progress-sensitive
+evidence mark; those fields are ignored and erased by a v10 reader, so the
+downgrade barrier moves to 11.
+
+Version 12 adds `Plan.Revision` for same-ID plan revisions. A v11 reader would
+drop the revision on its next write, so the downgrade barrier moves to 12.
+Older checkpoints load with default revision 1. Plan edits reset approval and
+record the revision event on `Task.Timeline`; the archive mirrors the same plan
+record through the single `task.Store` writer.
+
+
+
+## Context subdocument v2
+
+Context version 2 adds `SharedContext.Carryover`: the bounded finding from a
+completed FUZZ `BUG` investigation, attached only to an immediate mutation
+follow-up such as `ok, fix it`. It is rendered to BUILD as target context and
+survives checkpoint restore. It never copies completion proof, authority, or
+the source task's evidence ledger into the new task. A version-1 reader refuses
+a version-2 context rather than silently dropping the finding.

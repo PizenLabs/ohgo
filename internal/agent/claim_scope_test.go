@@ -1104,3 +1104,38 @@ func TestMeasuredLineCountBeatsASameNamedRead(t *testing.T) {
 		t.Fatalf("the measured total was overridden by a partial read: %+v", issues)
 	}
 }
+
+// A complete recursive inventory with no authored files proves generic file
+// absence, including design notes like "no separate audio asset files". The
+// redaction-free empty scan must not be refused because VCS/runtime metadata
+// directories exist alongside the empty project tree.
+func TestEmptyCompleteInventorySupportsFileAbsence(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{{
+		ToolName: "glob",
+		Args:     map[string]any{"pattern": "**/*", "gitignore": true, "hidden": true},
+		Result: Result{
+			Text: "No files matched.",
+			Details: map[string]any{
+				"matches": 0, "pattern": "**/*", "path": "", "ignored": 0,
+				"excluded": 0, "gitignore": true, "paths": []string{},
+			},
+		},
+	}}}}
+	turns[0].Results = append(turns[0].Results, ToolOutcome{
+		ToolName: "ls",
+		Args:     map[string]any{"path": ".", "hidden": true},
+		Result: Result{
+			Text: ".git/\n.ohgo/\n",
+			Details: map[string]any{
+				"path": ".", "entries": 2, "depth": 0, "truncated": false,
+				"paths": []string{".git/", ".ohgo/"}, "ignored": 0, "excluded": 0,
+			},
+		},
+	})
+	answer := "The inspected workspace contains no project source files — only .git/ and .ohgo/. " +
+		"This design needs no separate audio asset files."
+	verdict := claimVerdict(turns, answer)
+	if !verdict.Complete() {
+		t.Fatalf("complete empty inventory rejected file absence: %s", verdict.Reason)
+	}
+}

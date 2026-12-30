@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
@@ -41,6 +42,11 @@ type options struct {
 	// projectID is the stable project identity, empty when it could not be
 	// established.
 	projectID string
+	// sessionID is the live session binding shared with the artifact tool.
+	// The wizard builds its loop before a session exists, and /sessions can
+	// move the active conversation; a captured session pointer would make the
+	// artifact capability unavailable or write to the wrong session.
+	sessionID *atomic.Int64
 	// model is the model to call.
 	model ai.Model
 	// modelNotice records a persisted model substitution warning from option

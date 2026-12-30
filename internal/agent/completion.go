@@ -1232,7 +1232,8 @@ func rejectedDraftIssues(turn Turn) []contract.GroundingIssue {
 func pendingFailureVetoes(evidence completionEvidence, evidenceReview string, intent contract.IntentContract) bool {
 	observationalProbe := intent.Kind == contract.ObjectiveInformational &&
 		len(intent.Verification) == 0
-	diagnosticConclusion := intent.Kind == contract.ObjectiveExecution && evidence.terminalConclusion
+	diagnosticConclusion := evidence.terminalConclusion &&
+		(intent.Kind == contract.ObjectiveExecution || intent.Kind == contract.ObjectiveInformational)
 	if strings.TrimSpace(evidenceReview) != "" {
 		if observationalProbe && onlyVerificationProbeFailures(evidence) {
 			return false

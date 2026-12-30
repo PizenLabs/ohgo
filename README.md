@@ -155,9 +155,12 @@ It intentionally avoids:
 - **Sessions that survive** — transcripts are stored in a pure-Go SQLite
   database, and a resumed session restores its own workspace, project, and
   effective model.
-- **Subagent delegation** — `--max-depth` bounds the tree. A child at the depth
-  cap is constructed without a `task` tool, so it cannot delegate regardless of
-  what the prompt says.
+- **Specialized subagent delegation** — `--max-depth` bounds the tree. The
+  `task` tool supports read-only `research`, `critique`, and `ideate` modes in
+  addition to ordinary delegation; they receive an observation-only tool set
+  and can use a separate `research` model role. A child at the depth cap is
+  constructed without a `task` tool, so it cannot delegate regardless of what
+  the prompt says.
 - **Context compaction** — long conversations are compacted under the same
   budget and persistence rules as the rest of the run; accepted evidence is
   rebuilt on a bounded working set even for models with very large windows.

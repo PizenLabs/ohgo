@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/control/contract"
 )
 
 // A BUILD turn whose objective needs a repository change must not start when
@@ -99,5 +100,36 @@ func TestPreflightAcceptsDeferredPhaseUnderLowerAuthority(t *testing.T) {
 	})
 	if !preflight.Ready() {
 		t.Fatalf("deferred phase state = %s (%s), want ready", preflight.State(), preflight.Reason())
+	}
+}
+
+// An informational contract that still names mutation grounding, or an
+// approved plan whose host still carries an informational contract, is a
+// contradiction with the executable work. Preflight rejects it before the
+// model can receive a read-only mutation=forbidden surface.
+func TestPreflightRejectsContractConflictBeforeModelRequest(t *testing.T) {
+	grounding := contract.IntentContract{
+		Objective: "split the project",
+		Kind:      contract.ObjectiveInformational,
+		Grounding: &contract.IntentGrounding{
+			MutationIntent: true,
+			Action:         contract.GroundingMutate,
+			Actions:        []contract.GroundingAction{contract.GroundingMutate},
+		},
+	}
+	tools := []agent.Tool{
+		fakeTool{name: "read", tier: agent.TierRead},
+		fakeTool{name: "write", tier: agent.TierWrite},
+	}
+	if preflight := PreflightTurn(Build, grounding, tools); preflight.State() != PreflightContractConflict {
+		t.Fatalf("grounding conflict state = %s, want %s", preflight.State(), PreflightContractConflict)
+	}
+	planIntent := contract.IntentContract{Objective: "plan the split", Kind: contract.ObjectiveInformational}
+	preflight := PreflightTurn(Build, planIntent, tools, true)
+	if preflight.State() != PreflightContractConflict {
+		t.Fatalf("plan conflict state = %s, want %s", preflight.State(), PreflightContractConflict)
+	}
+	if !strings.Contains(preflight.Reason(), "approved plan") {
+		t.Fatalf("conflict reason = %q, want the approved plan named", preflight.Reason())
 	}
 }

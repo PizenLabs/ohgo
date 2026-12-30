@@ -33,6 +33,7 @@ workspace, completes a task, or promotes model output into verified fact.
 | Turn authority (role a continuation runs under) | `task.Task.TurnRole` | never (derived from `executionContract` + `activeRole`) | turn boundary, live gate, TUI chrome |
 | Verified facts, hypotheses, evidence, questions | `task.Task.Context` | `progress.json` (`context`) | `task.ContextFor` |
 | Role-specific execution context | `task.Task.Context.Roles` | `progress.json` (`context.roles`) | `task.ContextFor` |
+| ASK-authored plan and deviations | `task.Task.Plan` | `progress.json` (`plan`) | `task.ContextFor` (BUILD only), timeline |
 | Role handoff and its disposition | `task.Task.Handoff` | `progress.json` (`handoff`) | `task.ContextFor`, TUI transition card |
 | Task progression timeline | `task.Task.Timeline` | `progress.json` (`timeline`) | `task.ContextFor`, `/task timeline` |
 | Completion proof | `task.Task.Completion` | `progress.json` (`completion`) | `task.ObjectiveState`, `/task status` |
@@ -570,7 +571,7 @@ failure leaves the task state and working conversation unchanged.
 
 ## 6. Persistence and compatibility
 
-`ProgressVersion` is **9**. Version 2 added the persisted completion contract,
+`ProgressVersion` is **13**. Version 2 added the persisted completion contract,
 pre-run target snapshot, and review reason; version 3 is a **downgrade
 barrier**, not a shape change; version 4 adds `executionContract` (origin and
 human-authorized capabilities) and is also a downgrade barrier, because a
@@ -593,9 +594,13 @@ it is a downgrade barrier. Version 9 adds the `VISUAL` observation and class;
 a version-8 reader would read the unknown class as static, so an appearance
 requirement could be satisfied by a build. A version-9 reader reconciles an
 older contract from its persisted objective; an appearance request that only
-asks for the result stays advisory, while an explicit visual-verification
-request adds the required class. Structured context is an additive,
-self-versioned subdocument (`ContextVersion = 1`), and `activeRole`, `handoff`,
+asking for the result stays advisory, while an explicit visual-verification
+request adds the required class. Versions 10–12 add the bounded ASK plan,
+plan-execution state, handoff evidence, and plan revision identity; each is a
+downgrade barrier. Version 13 adds the contract's `plannedFiles`, so a version-12
+reader cannot silently erase the progress coordinates that keep a multi-file
+plan in `StageAct` until implementation is complete. Structured context is an additive,
+self-versioned subdocument (`ContextVersion = 2`, adding the bounded predecessor finding), and `activeRole`, `handoff`,
 `timeline`, and `completion` are additive optional fields.
 
 A version-4 reader derives a conservative contract from the restored role for a
@@ -776,6 +781,108 @@ regressions live in `internal/continuity/task/phase3_corrections_test.go`.
 
 ## 8. Handoff (Phase 2)
 
+### 8.0 Plan and handoff extensions (checkpoint version 12)
+
+`Task.Plan` is bounded ASK-authored metadata produced by a structured plan
+artifact. The artifact tool requires the structured plan object for kind=plan
+(goal plus a file-map entry or verification check); an incomplete plan is
+refused so BUILD receives a usable file map and verification contract rather
+than a bare title. The ASK contract limits inspection to what the file map and
+verification need and asks the model to stop surveying after recording the
+plan. At the informational answer boundary the ASK plan artifact or FUZZ finding
+artifact remains offered for one boundary turn until a successful workspace
+artifact record exists, so evidence closure does not hide the requested plan or
+finding step. A human authority move to BUILD approves the plan, including the
+pending-handoff path applied at the next turn boundary, and converts the task's
+persisted completion contract to an executable mutation contract derived from
+the plan goal. An informational planning contract therefore cannot leave BUILD
+read-only after approval. BUILD receives the plan as bounded context, with an
+explicit execute-the-plan directive; the plan itself never grants authority or
+completes the objective. A plan-execution prompt ("ok, let's do this with the
+plan laid out", "use the plan", "ok, let's do it", "do it" with an owned plan)
+is routed as `execute_plan`: from ASK it raises the human BUILD confirmation,
+and from FUZZ it moves to BUILD through the ordinary policy instead of leaving
+the prompt in a read-only workspace. Plan reference, discussion, and editing
+are distinct read intents; "use the plan as reference only, don't build yet",
+"explain the plan", and "change step 2 of the plan" never become repository
+mutations. Approving execution records the plan's `ExecutionObjective` and
+converts the task contract to the executable plan contract; the planned task's
+objective is preserved instead of being re-scoped to the deictic sentence. A
+base-commit divergence marks the plan `stale` and requires a second confirmation
+before the BUILD move proceeds. File changes outside the plan's file map and
+invariant drops mark the plan `drifted`, enter `NEEDS_REVIEW`, name the deviation
+in the review reason, and block completion until settled. The verification
+contract is rendered in its own bounded block with an explicit truncation
+marker; it is not silently cut with the goal and file map. Plan events
+(`plan_approved`, `plan_drifted`, `plan_superseded`, `plan_revised`,
+`plan_stale`) belong to `Task.Timeline`, not `ledger.jsonl`.
+
+The artifact capability resolves the live session at call time, so the
+onboarding wizard's loop still has `artifact` before its session row exists and
+`/sessions` switches cannot redirect a plan into the previous session.
+
+A completed ASK planning task remains terminal; an explicit plan-execution
+prompt creates the next BUILD task with a copy of the recorded plan, its
+execution objective, and the executable mutation contract. The predecessor
+stays archived, and an unrelated next objective does not inherit the plan.
+
+A plan revision keeps the existing plan ID and increments `Plan.Revision`; an
+identical-ID artifact replaces the plan content, resets status to draft, clears
+`ExecutionObjective`/approval time and deviations, and resets the executable
+plan completion contract to a draft-plan informational contract. The human
+BUILD execution grant stays in `ExecutionContract`; re-approval is required
+before execution. The artifact tool accepts an optional `id` for plan revisions;
+omitting it creates a new plan identity that supersedes the old one. Plan
+operation prompts (`execute_plan`, `edit_plan`, `reference_plan`,
+`discuss_plan`) attach to the open plan task instead of detaching it. A plan
+edit reopens the plan through `ReopenPlanForEdit` before the model runs and
+routes non-ASK workspaces through the human ASK confirmation. The ASK context
+exposes the draft/approved plan with its ID and revision so an edit can target
+the same identity.
+
+Recovery parity: when an approved human handoff is reconciled after restart and
+the restored live role already equals its BUILD target, `ReconcileRecoveredHandoff`
+approves the plan and installs the same executable contract as
+`applyApprovedHandoff`. Recovery still marks the handoff consumed and never
+starts a turn.
+
+A bare deictic follow-up such as `this project` resolves against the immediately
+preceding user request when that request carried actionable mutation or
+execution work. The resolved contract keeps the prior actionable objective;
+the same current text with its own question or action is never replaced. This
+prevents a follow-up from becoming an informational read-only task after the
+model asked for the referent. Contract conflicts between an approved executable
+plan and an informational task contract are rejected at capability preflight
+before a model request is sent.
+
+A completed FUZZ investigation whose recorded verdict is `BUG` carries its
+bounded conclusion finding into the immediate mutation follow-up (`ok, fix it`)
+as `Context.Carryover`. The carryover names the source task, role, verdict, and
+finding, is rendered as a `Carried FUZZ findings` block only to BUILD, and
+survives checkpoint restore. The new task keeps its own identity, evidence
+ledger, and completion contract; the carryover is target context, never proof
+or authority, and unrelated prompt text does not receive it.
+
+A bare mutation follow-up (`ok, fix it`, `fix it`) names no outcome of its own,
+so its contract requires at least a test-strength verification observation. A
+static parse, build, or file-existence check cannot prove it and leaves the
+task in `NEEDS_REVIEW` instead of reporting it verified. The floor applies when
+a new task is created; a correction of an existing reviewed task preserves that
+task's own contract and evidence.
+
+`Task.Handoff` additionally carries a reason code (`repro_needed`,
+`root_cause_found`, `verify_patch`), an expected-exit condition, the evidence
+mark used by the automatic-handoff bounce budget, handoff-safe source progress
+notes, and artifact references. Two consecutive automatic BUILD ↔ FUZZ handoffs
+without new progress are allowed; a third is refused with `ErrHandoffBudget`,
+the task is paused as resumable, and the authority does not move. The evidence
+mark is progress-sensitive: repository changes, verification outcomes, executed
+observations, and target-candidate movement reset the streak; repeated file
+reads and unchanged observations do not.
+
+`/task prune [keep]` explicitly removes terminal archives beyond the retained
+newest count. It never removes non-terminal resumable tasks.
+
 ### 8.1 Ownership
 
 A role transition spans four existing owners and adds no package:
@@ -854,7 +961,10 @@ The record snapshots references, never payloads:
 - open questions;
 - current evidence records;
 - task constraints;
-- artifact references from every role (patch, reproduction, benchmark);
+- artifact references from every role (patch, reproduction, benchmark), with
+  their IDs rendered to the target;
+- bounded source-role progress notes (the source role's private plan, scope,
+  strategy, and reasoning remain isolated to that role);
 - the source role, target role, objective, reason, and a concise summary;
 - the measured workspace state (branch and status) when the host has it.
 
@@ -1165,6 +1275,10 @@ Specific rules:
 - a malformed call never executed, so it is not an observation that can
   contradict a proof; completion ignores it for pending failures and
   outstanding work while the missing-evidence rules still decide the objective;
+- a terminal FINAL investigation conclusion absorbs the failing diagnostic
+  check it rests on: for informational and execution objectives, a failed
+  reproduction is diagnosis evidence rather than an unrecovered post-change
+  verification failure;
 - a runtime execution objective (`run this project`, `run it`, `run the app`,
   `npm run dev`) accepts only a projected live-runtime record; a command record,
   however successful, is not the requested execution and leaves the task
@@ -1271,8 +1385,13 @@ task as resumable; a repeated objective does not auto-attach an archived
 `NEEDS_REVIEW` or `BLOCKED_ENV` task, which stays available through explicit
 `/task resume`. A shared subagent inherits the parent's transaction pointer and
 does not reset parent tool run state. The
-verification boundary itself has a strict turn budget (default 3, configurable
-through `ProjectorOptions.VerificationTurns` / `verificationBoundaryTurns`).
+verification boundary itself has a strict turn budget (default 5, configurable
+through `ProjectorOptions.VerificationTurns` / `verificationBoundaryTurns`);
+todo bookkeeping turns do not consume it. An approved plan's file map is copied
+into the completion contract as `PlannedFiles`, so verification waits until
+every planned path has changed, and plan verification checks are derived from
+the plan's explicit `verification_contract` rather than from verification-like
+words in the plan goal.
 Repeated failures naming the same pre-existing missing path outside the active
 change close the boundary early with an actionable environment-blocker
 remediation, and a task-specific repository check-script receipt (for example

@@ -143,6 +143,20 @@ func BuildIntentContract(text string) IntentContract {
 	if noMutation && !ConditionalWorkflow(objective) {
 		mutation = false
 	}
+	// Plan operations have one contract shape each: execution is a mutation,
+	// while reference, discussion, and plan editing are informational even
+	// when the sentence contains an execution-looking verb ("use the plan as
+	// reference only", "change step 2 of the plan").
+	switch planOperation := ClassifyPlanOperation(objective); planOperation {
+	case PlanOperationReference, PlanOperationEdit, PlanOperationDiscuss:
+		mutation = false
+		noMutation = true
+		actionDirective = false
+		intent = IntentRead
+	case PlanOperationExecute:
+		mutation = true
+		intent = IntentExecute
+	}
 	// A staged conditional request keeps the change as its objective so the
 	// semantics, targets, and verification survive for the branch, but records
 	// that the change is deferred until the investigation finds a reason for it.
@@ -270,8 +284,10 @@ func BuildIntentContract(text string) IntentContract {
 		// produce; requiring ErrEmpty's own declaration to change makes a correct
 		// edit unsatisfiable. A direct mutation verb still wins: "Fix the issue
 		// with Store.Save" derives ChangeModify and keeps Store.Save.
-		if changeForAt(objective, target, targetStart(objective, value)) == ChangeAny &&
-			contextSymbolConnectors[previousWord(objective[:targetStart(objective, value)])] {
+		// Every occurrence must be context: a phrase may introduce the same
+		// symbol first as the subject of reproduction ("Reproduce the TestAdd
+		// failure") and later as the result of the edit ("so TestAdd passes").
+		if symbolMentionsAreContextOnly(objective, value) {
 			continue
 		}
 		add(target)
@@ -358,12 +374,28 @@ func BuildIntentContract(text string) IntentContract {
 				"the request does not name a verifiable target or behavioural check")
 		}
 	}
+	// A bare mutation follow-up ("ok, fix it", "do it") refers to an earlier
+	// result the request does not restate. A static syntax/build check cannot
+	// establish that such a change worked: require at least a test-strength
+	// observation so a one-line edit followed by a parse check is reported as
+	// incomplete verification instead of proven work.
+	if contract.Kind == ObjectiveMutation && contract.Ambiguous && IsTaskFollowUp(objective) {
+		contract = addOutcomeObservations(contract, []Observation{ObserveTest})
+	}
 	// The stated outcome decides what the check must observe, not merely that
 	// one ran. This applies to an execution objective too: "run the site and
 	// confirm the carousel loops" needs a measured cycle, not just a live
 	// process. An informational request has no result to observe.
 	if contract.Kind != ObjectiveInformational && expectedOracle {
 		contract = addOutcomeObservations(contract, expectedOutcomeObservations(objective))
+	}
+	// An execution request that explicitly sequences a browser interaction
+	// with an assertion ("click #start, assert #hud is visible") asks for the
+	// transition to be verified, not merely for the page to open. Browser
+	// open is behavioral-level evidence with page modality; only an assertion
+	// following the dispatched action satisfies the interaction observation.
+	if contract.Kind == ObjectiveExecution && interactionVerificationRequested(objective) {
+		contract = addOutcomeObservations(contract, []Observation{ObserveInteraction})
 	}
 	// An explicit visual-verification request is the one appearance case that
 	// is a hard obligation. A plain appearance request ("make the edge soft")
@@ -801,7 +833,7 @@ func changeForAt(text string, target Target, start int) ChangeOp {
 	}
 	prefix := strings.ToLower(text[:start])
 	cut := 0
-	for _, separator := range []string{",", ";", "\n", " and ", " then ", " plus ", " & "} {
+	for _, separator := range []string{",", ";", "\n", " and ", " then ", " plus ", " so ", " & "} {
 		if index := strings.LastIndex(prefix, separator); index >= 0 {
 			if next := index + len(separator); next > cut {
 				cut = next
@@ -1196,6 +1228,49 @@ func stripProhibitionTail(clause string) string {
 		}
 	}
 	return strings.TrimSpace(clause[:cut])
+}
+
+// interactionVerificationRequested reports an explicit, non-negated
+// execution request that both acts on a control and asserts a result. A bare
+// page open cannot establish a click/type/select transition; the request's own
+// wording names the interaction observation the completion contract needs.
+var (
+	interactionActionPattern    = regexp.MustCompile(`(?i)\b(?:click(?:s|ing)?|press(?:es|ing)?|tap(?:s|ping)?|toggl(?:e|es|ing)|submit(?:s|ting)?|fill(?:s|ing)?|type(?:s|d|ing)?|select(?:s|ing)?|choos(?:e|es|ing)|drag(?:s|ging)?)\b\s+(\w+)`)
+	interactionAssertionPattern = regexp.MustCompile(`(?i)\bassert(?:s|ed|ing)?\b`)
+	interactionOutcomePattern   = regexp.MustCompile(`(?i)\b(?:verify|verifies|verified|confirm|confirms|confirmed|check|checks|expect|expects)\b[^.]{0,80}\b(?:visible|hidden|appears?|disappears?|opens?|closes?|changes?|becomes?|shows?|displays?|present|absent|enabled|disabled|checked|unchecked|text|value|works?|behav(?:e|es|ed))\b`)
+)
+
+// interactionActionNounSuffix keeps source-feature prose ("click handler",
+// "type check", "select event") from reading as an instruction to operate the
+// page. The action still needs an imperative object and an assertion below.
+var interactionActionNounSuffix = map[string]bool{
+	"handler": true, "handlers": true, "listener": true, "listeners": true,
+	"event": true, "events": true, "function": true, "functions": true,
+	"method": true, "methods": true, "bug": true, "bugs": true,
+	"behavior": true, "behaviour": true, "code": true, "implementation": true,
+	"logic": true, "path": true, "error": true, "errors": true, "check": true,
+	"checks": true, "test": true, "tests": true,
+}
+
+func interactionVerificationRequested(text string) bool {
+	request := positiveRequestText(text)
+	if request == "" {
+		return false
+	}
+	acted := false
+	for _, match := range interactionActionPattern.FindAllStringSubmatch(request, -1) {
+		if len(match) < 2 {
+			continue
+		}
+		if !interactionActionNounSuffix[strings.ToLower(match[1])] {
+			acted = true
+			break
+		}
+	}
+	if !acted {
+		return false
+	}
+	return interactionAssertionPattern.MatchString(request) || interactionOutcomePattern.MatchString(request)
 }
 
 // expectedOutcomePattern is one stated-result shape and the observation class
@@ -2387,7 +2462,45 @@ var contextSymbolConnectors = map[string]bool{
 	"by": true, "to": true, "into": true, "from": true, "for": true,
 	"as": true, "in": true, "inside": true, "within": true, "under": true,
 	"on": true, "at": true, "of": true, "return": true, "returns": true,
-	"returning": true,
+	"returning": true, "so": true,
+	"the": true, "a": true, "an": true, "this": true, "that": true,
+}
+
+// symbolMentionsAreContextOnly reports whether every occurrence of value in
+// text is context rather than the declaration the request asks to change. A
+// direct mutation verb at any occurrence keeps the symbol as a target.
+func symbolMentionsAreContextOnly(text, value string) bool {
+	needle := strings.ToLower(strings.TrimSpace(value))
+	if needle == "" {
+		return false
+	}
+	lower := strings.ToLower(text)
+	found := false
+	for offset := 0; offset < len(lower); {
+		index := strings.Index(lower[offset:], needle)
+		if index < 0 {
+			break
+		}
+		position := offset + index
+		offset = position + len(needle)
+		if (position > 0 && identifierByte(lower[position-1])) ||
+			(offset < len(lower) && identifierByte(lower[offset])) {
+			continue
+		}
+		found = true
+		target := Target{Kind: TargetSymbol, Value: value}
+		if changeForAt(text, target, position) != ChangeAny {
+			return false
+		}
+		if !contextSymbolConnectors[previousWord(text[:position])] {
+			return false
+		}
+	}
+	return found
+}
+
+func identifierByte(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_'
 }
 
 // previousWord returns the last word before a symbol occurrence, skipping

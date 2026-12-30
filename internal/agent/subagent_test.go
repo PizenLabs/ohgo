@@ -136,12 +136,12 @@ func TestReadOnlyToolNamesCoverTheReadTier(t *testing.T) {
 			t.Error("the read-only set contains an empty name")
 		}
 	}
-	for _, name := range []string{"read", "grep", "glob", "todo", "structure"} {
+	for _, name := range []string{"read", "grep", "glob", "todo", "structure", "ls", "search", "web_fetch", "investigate", "retrieve", "targets", "browser"} {
 		if !ReadOnlyToolNames[name] {
 			t.Errorf("%q is a read-tier tool but is missing from the set", name)
 		}
 	}
-	for _, name := range []string{"write", "edit", "bash", "task"} {
+	for _, name := range []string{"write", "edit", "bash", "task", "browser_live", "mcp_call"} {
 		if ReadOnlyToolNames[name] {
 			t.Errorf("%q is not read-only but is in the set", name)
 		}

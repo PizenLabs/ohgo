@@ -72,6 +72,16 @@ const (
 	TimelineEvidenceSuperseded TimelineKind = "evidence_superseded"
 	// TimelineHandoff is a cross-role transition disposition.
 	TimelineHandoff TimelineKind = "handoff"
+	// TimelinePlanApproved records a human approving an ASK-authored plan.
+	TimelinePlanApproved TimelineKind = "plan_approved"
+	// TimelinePlanDrifted records a plan deviation or dropped invariant.
+	TimelinePlanDrifted TimelineKind = "plan_drifted"
+	// TimelinePlanSuperseded records a newer plan replacing the previous one.
+	TimelinePlanSuperseded TimelineKind = "plan_superseded"
+	// TimelinePlanRevised records a new revision of the same plan identity.
+	TimelinePlanRevised TimelineKind = "plan_revised"
+	// TimelinePlanStale records a plan whose base commit diverged.
+	TimelinePlanStale TimelineKind = "plan_stale"
 )
 
 // Valid reports whether the kind is defined.
@@ -83,7 +93,9 @@ func (k TimelineKind) Valid() bool {
 		TimelineHypothesis, TimelineQuestion, TimelineHypothesisConfirmed,
 		TimelineHypothesisRejected, TimelineHypothesisSuperseded,
 		TimelineFactSuperseded, TimelineEvidenceInvalidated,
-		TimelineEvidenceSuperseded, TimelineHandoff:
+		TimelineEvidenceSuperseded, TimelineHandoff,
+		TimelinePlanApproved, TimelinePlanDrifted, TimelinePlanSuperseded,
+		TimelinePlanRevised, TimelinePlanStale:
 		return true
 	default:
 		return false

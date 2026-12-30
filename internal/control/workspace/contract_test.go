@@ -74,6 +74,14 @@ func TestBuildIntentContractDerivesOperationsFromDirectObjects(t *testing.T) {
 			}},
 		},
 		{
+			// "so TestAdd passes" states the result of the change, not a
+			// request to edit the TestAdd declaration itself.
+			text: "Fix Add in calc.go so TestAdd passes.",
+			want: []ExpectedChange{{
+				Target: Target{Kind: TargetPath, Value: "calc.go"}, Operation: ChangeAny,
+			}},
+		},
+		{
 			text: "Fix `NewHelper` in tools/grep.go.",
 			want: []ExpectedChange{
 				{Target: Target{Kind: TargetPath, Value: "tools/grep.go"}, Operation: ChangeAny},
@@ -938,6 +946,28 @@ func TestReconcileObservationRepairsTheRecordedLayoutSession(t *testing.T) {
 	}
 }
 
+// A symbol mentioned first in an investigative clause and later as the result
+// of the fix is context at every occurrence. Requiring TestAdd itself to change
+// made a correct calc.go edit end in NEEDS_REVIEW.
+func TestRepeatedContextSymbolMentionIsNotATarget(t *testing.T) {
+	contract := BuildIntentContract(
+		"Reproduce the TestAdd failure with go test ./..., then fix Add in calc.go so TestAdd passes and run go test ./... to verify.")
+	for _, target := range contract.Targets {
+		if target.Kind == TargetSymbol && target.Value == "TestAdd" {
+			t.Fatalf("context symbol became a mutation target: %+v", contract.Targets)
+		}
+	}
+	foundPath := false
+	for _, target := range contract.Targets {
+		if target.Kind == TargetPath && target.Value == "calc.go" {
+			foundPath = true
+		}
+	}
+	if !foundPath {
+		t.Fatalf("calc.go was not retained as the mutation target: %+v", contract.Targets)
+	}
+}
+
 // A symbol named as the result or replacement of a change is context, not a
 // second declaration that must change. Otherwise "change Save to return
 // ErrEmpty" is unsatisfiable: the fix is correct, but ErrEmpty is unchanged.
@@ -1095,6 +1125,36 @@ func TestBuildIntentContractRequiresInteractionObservation(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("interaction request lost its state-transition requirement: %+v", contract.Verification)
+	}
+}
+
+// An execution request that explicitly acts on a control and asserts the
+// resulting state must require an interaction observation. A browser page
+// open is behavioral evidence but has page modality, so it cannot prove the
+// requested click/assert sequence completed.
+func TestExecutionInteractionRequestRequiresInteractionObservation(t *testing.T) {
+	request := "Run browser_live now: open http://127.0.0.1:8123/, click #btn-start, assert #hud becomes visible, then verify the countdown starts and pause/resume works. Report the observed selectors."
+	intent := BuildIntentContract(request)
+	if intent.Kind != ObjectiveExecution {
+		t.Fatalf("kind = %s, want execution: %+v", intent.Kind, intent)
+	}
+	found := false
+	for _, requirement := range intent.Verification {
+		if requirementObservation(requirement) == ObserveInteraction {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("execution interaction request lost its state-transition requirement: %+v", intent.Verification)
+	}
+
+	// Source-feature prose mentions the same words without asking for a live
+	// interaction; a static or test check must remain valid.
+	prose := BuildIntentContract("Run the tests for the click handler and verify the suite passes.")
+	for _, requirement := range prose.Verification {
+		if requirementObservation(requirement) == ObserveInteraction {
+			t.Fatalf("prose about a click handler acquired an interaction requirement: %+v", prose.Verification)
+		}
 	}
 }
 

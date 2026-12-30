@@ -256,9 +256,12 @@ different fields and are never collapsed.
 
 Interaction is a distinct evidence property. A request that names how a
 control behaves ("interact with important controls", "the menu opens",
-"verify that it behaves correctly") attaches `ObserveInteraction`; only a
-browser assertion whose target modality is `interaction` satisfies it. A
-passing geometry, appearance, motion, or page-render check is behavioural
+"verify that it behaves correctly"), or an execution request that sequences a
+control action with an explicit assertion ("click #start, assert #hud becomes
+visible"), attaches `ObserveInteraction`; only a browser assertion whose target
+modality is `interaction` satisfies it. A source-prose mention such as "click
+handler" does not attach it. A passing geometry, appearance, motion, or
+page-render check is behavioural
 evidence but not interaction evidence, and completion reports the missing
 state transition instead of certifying it. Persistence across a reload is a
 second transition: `open` the same URL again after `act` to load a fresh
@@ -414,7 +417,7 @@ PNGs; screen capture was unavailable in this environment).
 | Evidence display | PASS | `TestBrowserEvidenceCardShowsObservedState` (assert observed/expected/repeat/verdict render), `TestBrowserEvidenceCardNamesTheTransition` (act delta and "no observable change"), `TestBrowserEvidenceIgnoresForeignTools` (projection gated by tool name), `TestBrowserCaptureCardStatesPixelsWereNotInspected`. |
 | Human visibility | PASS | `TestLiveBrowserPublishesSessionVisibility` (open publishes the real URL, close clears it), `TestLiveBrowserSessionRetiresWhenTargetStops` (stopped target server hides the footer without another tool call), `TestProbeLiveTargetDetectsStoppedServer`, `TestLiveBrowserSessionIsVisibleInStatus` (`BROWSER ● LIVE host` + `/browser view`), `TestHeadlessBrowserSessionIsLabelled`, `TestBrowserCommandFocusesOnlyAHeadedSession` (focus only a headed session), `TestMacAppBundleResolution`. A real macOS probe launched headed Chrome (command line had no `--headless`), ran open→act→assert, and `FocusWindow` activated the app bundle. |
 | Live acceptance | MIXED | Direct interaction task in a real TUI with a real model: `BROWSER ● LIVE 127.0.0.1:8765` + `/browser view`, `browser window focused`, headed Chrome (no `--headless`), open→observe→act→observe→`ASSERT PASS`, `INTERACTION_VERIFIED` card, truthful answer. The full redesign acceptance is **BLOCKED**: run 1 hit `PROVIDER_REQUEST_FAILED` before acting; run 2 timed out mid-implementation. Neither model chose `browser_live` for the redesign, which is model judgment (category B), not a capability or orchestration defect. |
-| Interaction evidence | PASS | `TestLiveBrowserVerifiesStateTransition` (act→assert targets `interaction`), `TestLiveBrowserAssertBeforeActIsRenderingState` (open→assert targets `state`), `TestInteractionRequirementRejectsRenderingOnlyProof` (geometry cannot satisfy `ObserveInteraction`), `TestBuildIntentContractRequiresInteractionObservation` (the request attaches it). |
+| Interaction evidence | PASS | `TestLiveBrowserVerifiesStateTransition` (act→assert targets `interaction`), `TestLiveBrowserAssertBeforeActIsRenderingState` (open→assert targets `state`), `TestInteractionRequirementRejectsRenderingOnlyProof` (geometry cannot satisfy `ObserveInteraction`), `TestBuildIntentContractRequiresInteractionObservation` and `TestExecutionInteractionRequestRequiresInteractionObservation` (the request attaches it), `TestExecutionInteractionRequestWaitsForInteractionAssertion` (page open does not close an execution interaction request). |
 | Progress and scope | PASS | `TestBrowserObservationIsNovelEvidence`, `TestBrowserInteractionProgressClassifiesOutcomes`, `TestRemovedTransientHelperIsNotADurableMutation`, `TestBuildIntentContractDoesNotTreatAcronymCompoundsAsPaths`. |
 | Recovery | PASS | `TestLiveBrowserInvalidTargetDoesNotPoisonSession`: missing-selector fault, then corrected click + assert in same session. Missing binary fails fast once (`TestLiveBrowserMissingBinaryFailsFast`). |
 | FUZZ integration | PASS | `TestFuzzLiveBrowserE2E`: FUZZ-authority loop, gate authorization per call (read×4, execute×1 for act, read capture/close), budget charged 5 external calls (close free). |

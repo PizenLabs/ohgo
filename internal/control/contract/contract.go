@@ -422,6 +422,10 @@ type IntentContract struct {
 	// mutation objective always has at least one requirement, because Phase 3
 	// already requires a check after a change.
 	Verification []VerificationRequirement
+	// PlannedFiles are the repository-relative paths a human-approved plan
+	// expects to change. They order implementation before verification; they
+	// are not mutation authority and do not create pre-action target reads.
+	PlannedFiles []string `json:"plannedFiles,omitempty"`
 	// BehavioralObjective reports that the request's own success condition is
 	// a named check ("fix the failing tests"), so no explicit target is needed
 	// to assess alignment.

@@ -29,6 +29,17 @@ func (c *Controller) RecordArtifact(artifact workspace.Artifact) error {
 	}
 	before := c.snapshotState()
 	now := c.now().UTC()
+	planDrifted := false
+	if artifact.Kind == workspace.KindPlan {
+		c.applyPlanArtifact(artifact, now)
+		if c.task.Plan != nil && c.task.Plan.Status == PlanDrifted {
+			if err := c.enterPlanDriftReview(now, c.task.Plan); err != nil {
+				c.restoreState(before)
+				return err
+			}
+			planDrifted = true
+		}
+	}
 	if artifact.Kind == workspace.KindFinding {
 		text := findingHypothesisText(artifact)
 		hypothesisID := c.hypothesisIDByText(text)
@@ -55,6 +66,9 @@ func (c *Controller) RecordArtifact(artifact workspace.Artifact) error {
 	}
 	c.task.UpdatedAt = now
 	c.lastAction = "recorded " + string(artifact.Kind) + " artifact"
+	if planDrifted && c.task.ReviewReason != "" {
+		c.lastAction = c.task.ReviewReason
+	}
 	_, err := c.commitState(before)
 	return err
 }

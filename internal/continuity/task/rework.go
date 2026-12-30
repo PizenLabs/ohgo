@@ -77,6 +77,12 @@ func (c *Controller) RecordRework(claim string) (Task, error) {
 // is a distinct property and is chosen only when the correction is about the
 // rendered surface, not its layout.
 func reworkObservation(claim string) contract.Observation {
+	// A bare follow-up ("fix it") has no outcome wording of its own. Its
+	// follow-up verification floor applies to a new task, not to tightening
+	// the observation class of an existing reviewed task.
+	if workspace.IsTaskFollowUp(claim) {
+		return ""
+	}
 	correction := workspace.BuildIntentContract(claim)
 	strongest := contract.Observation("")
 	for _, requirement := range correction.Verification {

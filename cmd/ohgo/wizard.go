@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
@@ -49,8 +50,10 @@ func runSessionWizard(cmd *cobra.Command, opts options, registry *ai.Registry, o
 	defer closeStore()
 
 	// The gate is created before the loop so the wizard's program can install
-	// its approval callback once it exists.
+	// its approval callback once it exists. The artifact tool resolves its
+	// session through this shared binding because no session exists yet.
 	opts.security = opts.newSecurityGate(nil)
+	opts.sessionID = &atomic.Int64{}
 	loop, err := buildLoop(opts, registry, out, store, nil, nil)
 	if err != nil {
 		return err
@@ -87,6 +90,7 @@ func runSessionWizard(cmd *cobra.Command, opts options, registry *ai.Registry, o
 	controller := installTaskContinuity(program, opts.root, loop.Tools(), func() workspace.Workspace {
 		return opts.authority()
 	}, opts.budget)
+	configureTaskPlanSources(controller, opts.root, func() string { return opts.model.Ref() })
 	if controller != nil {
 		loop.SetTaskIDSource(func() string {
 			if current, ok := controller.Current(); ok {
@@ -220,7 +224,7 @@ func runSessionWizard(cmd *cobra.Command, opts options, registry *ai.Registry, o
 				current = &opened
 			}
 		}
-		return held.reasoningForWork(intent, workspace.AnalyzeRequest(text), current, facts)
+		return held.reasoningForWork(intent, hostRequestRequirement(controller, text, ""), current, facts)
 	})
 	program.SetJobsLister(func() []tui.JobItem {
 		for _, tool := range loop.Tools() {
@@ -425,6 +429,9 @@ func attachWizardSession(cmd *cobra.Command, opts *options, registry *ai.Registr
 		held.applyAuthority(opts.authority())
 		sessCopy := sess
 		held.bindSession(&sessCopy)
+		if opts.sessionID != nil {
+			opts.sessionID.Store(sessCopy.ID)
+		}
 		program.AttachSession(store, held.sess, history)
 		program.PublishWorkspace(tui.WorkspaceUpdated{
 			HasSession: true,
@@ -446,6 +453,9 @@ func attachWizardSession(cmd *cobra.Command, opts *options, registry *ai.Registr
 	}
 	sessCopy := sess
 	held.bindSession(&sessCopy)
+	if opts.sessionID != nil {
+		opts.sessionID.Store(sessCopy.ID)
+	}
 	program.AttachSession(store, held.sess, nil)
 	program.PublishWorkspace(tui.WorkspaceUpdated{
 		HasSession: true,

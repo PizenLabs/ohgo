@@ -21,7 +21,11 @@ type ShellSourceRead struct {
 
 var (
 	unopenedCitationPattern = regexp.MustCompile(
-		`(?i)\b(?:not|never)\s+(?:been\s+)?(?:opened|read|inspected|examined)\b`)
+		`(?i)\b(?:not|never)\s+(?:been\s+)?(?:opened|read|inspected|examined)\b|` +
+			`\bunverified\s+pointers?\b|\bplanned\s+(?:path|file|module|component)\b|` +
+			`\bproposed\s+(?:path|file|module|component)s?\b|` +
+			`\bdoes\s+not\s+exist\s+(?:in\s+the\s+workspace\s+)?yet\b|` +
+			`\bnot\s+present\s+in\s+(?:this|the)\s+workspace\b|\bto\s+be\s+created\b`)
 	// citationExistencePredicate matches a predicate whose claim stops at the
 	// presence of the named paths. A listing observation proves exactly that
 	// much, and nothing about what the file does.

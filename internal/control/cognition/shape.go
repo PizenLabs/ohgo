@@ -148,6 +148,10 @@ type TaskShape struct {
 	MaterialAmbiguities []string `json:"materialAmbiguities,omitempty"`
 	// Verification is what the contract requires after execution or mutation.
 	Verification []contract.VerificationRequirement `json:"verification,omitempty"`
+	// PlannedFiles are the approved plan's expected changes. Verification
+	// waits until each path has changed; they are progress coordinates, not
+	// target-reading obligations.
+	PlannedFiles []string `json:"plannedFiles,omitempty"`
 	// Acceptance is the minimal concrete acceptance condition inferred for a
 	// well-defined request that named no file target or behavioural check.
 	Acceptance []contract.AcceptanceRequirement `json:"acceptance,omitempty"`
@@ -449,6 +453,7 @@ func BuildShape(intent contract.IntentContract, params ShapeParams) TaskShape {
 			ExecutionAllowed: authority == "build" || authority == "fuzz",
 		},
 		Verification: append([]contract.VerificationRequirement(nil), intent.Verification...),
+		PlannedFiles: append([]string(nil), intent.PlannedFiles...),
 		Acceptance:   append([]contract.AcceptanceRequirement(nil), intent.Acceptance...),
 		Budget:       params.Budget,
 		// The contract is the only source of capability requirements. A phase

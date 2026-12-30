@@ -65,6 +65,11 @@ const contextTokenBudget = 1500
 // list must not crowd out the orientation that follows it.
 const contextFieldCap = 1200
 
+// contextCarryoverCap bounds one carried investigation finding. The finding is
+// the BUILD follow-up's target context, so it is allowed a larger block than an
+// ordinary field while still sharing the overall briefing budget.
+const contextCarryoverCap = 3000
+
 // contextRoleReserve reserves room for the active role's execution context.
 // The role section is the most execution-specific part of the briefing, so it
 // is not allowed to disappear merely because optional knowledge sections were
@@ -116,6 +121,10 @@ func ContextFor(t Task, role workspace.Workspace, lastAction string) []string {
 	if t.Status != "" {
 		b.addBlock("Status", string(t.Status))
 	}
+	if role == workspace.Build && t.Context.Carryover != nil {
+		b.addBlockLimitMessage("Carried FUZZ findings", renderCarryover(*t.Context.Carryover),
+			contextCarryoverCap, " (truncated; full finding retained in the predecessor task)")
+	}
 	// The resume directive is derived at the turn boundary from durable
 	// evidence. It is rendered inside the same budget as every other block, so
 	// an interrupted task cannot overflow its context with a second brief.
@@ -140,6 +149,9 @@ func ContextFor(t Task, role workspace.Workspace, lastAction string) []string {
 		b.addBlock("Authority", role.Label()+" ("+role.Purpose()+")")
 	} else {
 		b.addBlock("Authority", "unresolved (context only; no execution role active)")
+	}
+	if t.Plan != nil && planVisibleToRole(role, t.Plan.Status) {
+		b.addPlanContext(*t.Plan)
 	}
 	if t.Handoff != nil {
 		b.addBlock("Handoff", renderHandoff(*t.Handoff))
@@ -230,13 +242,63 @@ func (b *contextBuilder) release(charLimit, tokenLimit int) {
 // addBlock appends one labelled block. An oversized value is truncated rather
 // than dropped: the reader needs the beginning of the constraint, not nothing.
 func (b *contextBuilder) addBlock(label, value string) {
+	b.addBlockLimit(label, value, contextFieldCap)
+}
+
+// addBlockLimit is addBlock with an explicit section limit and a visible
+// truncation marker. Plan verification uses it so an oversized contract is
+// never silently shortened.
+func (b *contextBuilder) addBlockLimit(label, value string, limit int) {
+	b.addBlockLimitMessage(label, value, limit, " (truncated; full value recorded in the task plan)")
+}
+
+func (b *contextBuilder) addBlockLimitMessage(label, value string, limit int, marker string) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return
 	}
-	block := label + ": " + truncate(value, contextFieldCap)
+	if len(value) > limit {
+		value = truncate(value, limit) + marker
+	}
+	block := label + ": " + value
 	if b.canAdd(block) {
 		b.commit(block)
+	}
+}
+
+// addPlanContext renders the approved plan as separate bounded blocks. The old
+// single-line rendering silently cut verification checks as soon as goal, file
+// map, and invariants consumed the field cap.
+func (b *contextBuilder) addPlanContext(p Plan) {
+	head := renderPlanHead(p)
+	if b.canAdd(head) {
+		b.commit(head)
+	}
+	if p.Goal != "" {
+		b.addBlockLimit("Plan goal", p.Goal, contextFieldCap)
+	}
+	if len(p.FileMap) > 0 {
+		files := make([]string, 0, len(p.FileMap))
+		for _, file := range p.FileMap {
+			entry := file.Path
+			if file.Change != "" {
+				entry += " — " + truncate(file.Change, 160)
+			}
+			files = append(files, entry)
+		}
+		b.addBlockLimit("Plan files", strings.Join(files, "; "), 2048)
+	}
+	if len(p.Invariants) > 0 {
+		b.addBlockLimit("Plan invariants", strings.Join(p.Invariants, "; "), 2048)
+	}
+	if len(p.NonGoals) > 0 {
+		b.addBlockLimit("Plan non-goals", strings.Join(p.NonGoals, "; "), 2048)
+	}
+	if len(p.VerificationContract) > 0 {
+		b.addBlockLimit("Plan verification", strings.Join(p.VerificationContract, "; "), 4096)
+	}
+	if p.ExecutionObjective != "" {
+		b.addBlockLimit("Plan execution objective", p.ExecutionObjective, contextFieldCap)
 	}
 }
 
@@ -509,8 +571,20 @@ func renderHandoff(handoff Handoff) string {
 	if handoff.Summary != "" {
 		entry += " — " + truncate(handoff.Summary, 240)
 	}
+	if len(handoff.SourceNotes) > 0 {
+		entry += " — source: " + truncate(strings.Join(handoff.SourceNotes, "; "), 360)
+	}
+	if len(handoff.Artifacts) > 0 {
+		entry += " — artifacts: " + truncate(strings.Join(handoff.Artifacts, ", "), 180)
+	}
 	if handoff.Workspace != "" {
 		entry += " (workspace: " + truncate(handoff.Workspace, 120) + ")"
+	}
+	if handoff.ReasonCode != "" {
+		entry += " (" + string(handoff.ReasonCode) + ")"
+	}
+	if handoff.ExpectedExit != "" {
+		entry += " — expected exit: " + truncate(handoff.ExpectedExit, 160)
 	}
 	if handoff.Failure != "" {
 		entry += " — " + truncate(handoff.Failure, 200)
@@ -549,7 +623,9 @@ func recentTimeline(t Task, limit int) string {
 		switch event.Kind {
 		case TimelineCreated, TimelineResumed, TimelineCheckpoint, TimelinePaused,
 			TimelineReview, TimelineCompleted, TimelineFailed, TimelineCancelled,
-			TimelineUndone, TimelineDetached, TimelineHandoff:
+			TimelineUndone, TimelineDetached, TimelineHandoff,
+			TimelinePlanApproved, TimelinePlanDrifted, TimelinePlanSuperseded,
+			TimelinePlanRevised, TimelinePlanStale:
 		default:
 			continue
 		}
@@ -616,6 +692,20 @@ func renderRoleContext(t Task, role RoleContext) string {
 		add("artifacts", strings.Join(recentRoleNotes(role.Artifacts), "; "))
 	}
 	return strings.Join(parts, "; ")
+}
+
+// planVisibleToRole keeps the ASK-authored plan visible to ASK for editing and
+// reference, and to BUILD once it is approved or drifted. FUZZ never receives
+// the plan.
+func planVisibleToRole(role workspace.Workspace, status PlanStatus) bool {
+	switch role {
+	case workspace.Ask:
+		return status != PlanSuperseded
+	case workspace.Build:
+		return status == PlanApproved || status == PlanStale || status == PlanDrifted
+	default:
+		return false
+	}
 }
 
 func renderFactRefs(t Task, ids []string) string {

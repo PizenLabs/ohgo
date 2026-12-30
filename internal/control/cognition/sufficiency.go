@@ -226,10 +226,11 @@ func InvestigationObservationAllowance(shape TaskShape) int {
 // change is new work and restarts the window; without one, another turn cannot
 // establish the pending verification, whether the model is still reading or
 // repeating a failing check. This is the sole bound at that boundary, so the
-// generic no-progress counter does not close the surface first. Verification is
-// a concrete, already-available action, so its default is small; hosts may
-// override it through ProjectorOptions.VerificationTurns.
-const MaxVerifyObservationTurns = 3
+// generic no-progress counter does not close the surface first. Live browser
+// verification needs setup plus act/assert steps, so the default leaves enough
+// room for that sequence while still bounding a loop; hosts may override it
+// through ProjectorOptions.VerificationTurns.
+const MaxVerifyObservationTurns = 5
 
 // MaxVerificationActionTurns bounds how long the model may keep observing
 // after the runtime has supplied a selector-based verification candidate and
@@ -1330,6 +1331,21 @@ func evaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 		}
 		targetsDone := mutationTargetsDone(shape, execution)
 		if execution.Mutated {
+			if missing := mutationPlanFilesDone(shape, execution); len(missing) > 0 {
+				// An approved plan's remaining files are implementation work,
+				// not verification wait turns. Entering StageVerify here let
+				// the verification window close a multi-file build while it
+				// was still writing its next planned module.
+				result.State = Insufficient
+				result.Stage = StageAct
+				for _, path := range missing {
+					result.Missing = append(result.Missing, "plan_file:"+path)
+					result.Next = append(result.Next, "apply the approved plan change to "+path)
+				}
+				result.Reasons = append(result.Reasons,
+					"the approved plan still expects changes to: "+strings.Join(missing, ", "))
+				return result
+			}
 			if !targetsDone {
 				// A named path that has not changed is the remaining work. It
 				// takes precedence over verification: a check of an incomplete
@@ -1842,6 +1858,35 @@ func testBehaviorRequirement(shape TaskShape, evidence *EvidenceState) (Requirem
 		reason += "; next: read " + summary.TestPaths[0]
 	}
 	return Requirement{Key: "test_behavior", Reason: reason}, true
+}
+
+// mutationPlanFilesDone returns the planned paths that have not changed yet.
+// A planned path also covers descendants so a directory-level plan entry is
+// satisfied by any changed file beneath it.
+func mutationPlanFilesDone(shape TaskShape, execution ExecutionState) []string {
+	var missing []string
+	for _, raw := range shape.PlannedFiles {
+		path := cleanPath(raw)
+		if path == "" {
+			continue
+		}
+		if _, ok := resolveTargetPath(path, execution.MutatedPaths); ok {
+			continue
+		}
+		prefix := path + "/"
+		covered := false
+		for _, mutated := range execution.MutatedPaths {
+			mutated = cleanPath(mutated)
+			if mutated == path || strings.HasPrefix(mutated, prefix) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			missing = append(missing, path)
+		}
+	}
+	return missing
 }
 
 // mutationTargetsDone reports whether every explicitly named path changed.

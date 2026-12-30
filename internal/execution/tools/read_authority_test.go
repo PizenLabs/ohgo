@@ -208,3 +208,25 @@ func TestVerifyRefusesServiceCommandThatReadsOutsideWorkspace(t *testing.T) {
 		t.Fatalf("verify accepted an outside-workspace service read: error=%v text=%s", result.IsError, result.Text)
 	}
 }
+
+// Inline interpreter payloads commonly contain // comments and regex
+// literals. Their leading slashes are source text, not host paths, so a
+// workspace-scoped probe must not be refused as an outside-workspace read.
+func TestOutsideWorkspaceReadIgnoresInlineCommentAndRegexLiterals(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "main.js"), []byte("if (e.key === 'i') {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commands := []string{
+		"cd " + root + " && node -e \"\n// toast overwrite on catch\nconst s=require('fs').readFileSync('main.js','utf8');\nconsole.log(s.match(/toast|saveGame/g));\n\"",
+		"cd " + root + " && node -e \"\n// equilibrium tension while reeling\nconst eq=(1*42+34)/1.05;\nconsole.log(eq);\n\"",
+	}
+	for _, command := range commands {
+		if target, outside := OutsideWorkspaceRead(command, root); outside {
+			t.Errorf("OutsideWorkspaceRead(%q) refused an inline comment/regex payload (target %q)", command, target)
+		}
+	}
+	if target, outside := OutsideWorkspaceRead("cat /", root); !outside {
+		t.Fatalf("root read = %q outside=%v, want refusal", target, outside)
+	}
+}

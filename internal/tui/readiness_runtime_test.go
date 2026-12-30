@@ -31,6 +31,38 @@ type readinessRuntime struct {
 	index      *int
 }
 
+func readinessRequestContext(controller *task.Controller, text string) workspace.RequestContext {
+	ctx := workspace.RequestContext{Text: text}
+	if controller == nil {
+		return ctx
+	}
+	current, ok := controller.Current()
+	if !ok || current.ID == "" {
+		return ctx
+	}
+	if current.Plan != nil && strings.TrimSpace(current.Plan.Goal) != "" {
+		switch current.Plan.Status {
+		case task.PlanDraft, task.PlanApproved, task.PlanStale:
+			ctx.PlanReady = true
+			ctx.PlanGoal = current.Plan.Goal
+			for _, file := range current.Plan.FileMap {
+				if path := strings.TrimSpace(file.Path); path != "" {
+					ctx.PlanFiles = append(ctx.PlanFiles, path)
+				}
+			}
+		}
+	}
+	if current.Status.IsTerminal() {
+		return ctx
+	}
+	ctx.TaskObjective = current.Objective
+	if current.Contract != nil {
+		cloned := *current.Contract
+		ctx.TaskContract = &cloned
+	}
+	return ctx
+}
+
 // newReadinessRuntime assembles the runtime the same way the application does:
 // a controller behind TaskHooks, a workspace switcher that records the human
 // transition, and a loop whose admission hook consults the live workspace
@@ -134,7 +166,8 @@ func newReadinessRuntimeWithTools(t *testing.T, root string, initial workspace.W
 			return controller.RecordAuthorityRestore(from, target)
 		},
 		PrepareTurn: func(text string) TurnAuthority {
-			route := workspace.RouteTurn(role, text)
+			requirement := workspace.AnalyzeRequestWithContext(readinessRequestContext(controller, text))
+			route := workspace.RouteRequirement(role, requirement)
 			return TurnAuthority{
 				Active:  role.Label(),
 				Intent:  strings.ToUpper(string(route.Intent)),
@@ -143,7 +176,7 @@ func newReadinessRuntimeWithTools(t *testing.T, root string, initial workspace.W
 			}
 		},
 		Predict: func(text string, taskOwned bool) (TurnTransition, bool) {
-			requirement := workspace.AnalyzeRequest(text)
+			requirement := workspace.AnalyzeRequestWithContext(readinessRequestContext(controller, text))
 			// A task-owned prompt consults the task's persistent authority,
 			// exactly like the production seam: a new objective must not
 			// inherit another task's grant.
@@ -176,6 +209,16 @@ func newReadinessRuntimeWithTools(t *testing.T, root string, initial workspace.W
 			}, true
 		},
 	})
+	program.workspace.RequestRequirement = func(text, previousUser string) workspace.Requirement {
+		ctx := readinessRequestContext(controller, text)
+		ctx.PreviousUser = previousUser
+		return workspace.AnalyzeRequestWithContext(ctx)
+	}
+	program.workspace.RequestContract = func(text, previousUser string) workspace.IntentContract {
+		ctx := readinessRequestContext(controller, text)
+		ctx.PreviousUser = previousUser
+		return workspace.RequestContract(ctx, previousUser)
+	}
 	program.SetTaskHooks(runtimeHooks(controller))
 	return &readinessRuntime{
 		t: t, root: root, role: roleRef, controller: controller,
@@ -328,6 +371,16 @@ func TestReadinessC07FailedSwitchDoesNotReportApplied(t *testing.T) {
 			}, true
 		},
 	})
+	program.workspace.RequestRequirement = func(text, previousUser string) workspace.Requirement {
+		ctx := readinessRequestContext(controller, text)
+		ctx.PreviousUser = previousUser
+		return workspace.AnalyzeRequestWithContext(ctx)
+	}
+	program.workspace.RequestContract = func(text, previousUser string) workspace.IntentContract {
+		ctx := readinessRequestContext(controller, text)
+		ctx.PreviousUser = previousUser
+		return workspace.RequestContract(ctx, previousUser)
+	}
 	program.SetTaskHooks(runtimeHooks(controller))
 	program.runTurn("fix the parser test")
 	if _, ok := controller.Current(); !ok {

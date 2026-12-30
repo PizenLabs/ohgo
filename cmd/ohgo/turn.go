@@ -9,13 +9,11 @@ import (
 	"github.com/PizenLabs/ohgo/internal/tui"
 )
 
-// turnAuthority projects a harness route into the TUI's turn decision.
-//
-// It is the one place the router's vocabulary is translated for the UI, so the
-// full-screen path and the plain REPL cannot disagree about what a route
-// means.
-func turnAuthority(held *harness, text string) tui.TurnAuthority {
-	route := held.RouteTurn(text)
+// turnAuthorityForRequirement validates a requirement already classified by
+// the host router against the live workspace. It is the same guard as
+// RouteTurn, without reclassifying the prompt with less context.
+func turnAuthorityForRequirement(held *harness, requirement workspace.Requirement) tui.TurnAuthority {
+	route := workspace.RouteRequirement(held.activeWorkspace(), requirement)
 	return tui.TurnAuthority{
 		Active:  route.Active.Label(),
 		Intent:  strings.ToUpper(string(route.Intent)),
@@ -34,11 +32,24 @@ func turnAuthority(held *harness, text string) tui.TurnAuthority {
 // handler or move the gate. The accepted or automatic move is applied later
 // through the workspace owner.
 func turnTransition(held *harness, contract workspace.ExecutionContract, text string) (tui.TurnTransition, bool) {
+	return turnTransitionWithPlan(held, contract, text, false)
+}
+
+// turnTransitionWithPlan is turnTransition for a request that may carry out an
+// already recorded task plan. The plan is context, not authority: the same
+// DecideTransition policy still decides whether the boundary is confirmed or
+// automatic.
+func turnTransitionWithPlan(held *harness, contract workspace.ExecutionContract, text string, planReady bool) (tui.TurnTransition, bool) {
+	requirement := workspace.AnalyzeRequestWithContext(workspace.RequestContext{Text: text, PlanReady: planReady})
+	return turnTransitionWithRequirement(held, contract, text, requirement)
+}
+
+// turnTransitionWithRequirement projects a decision already classified through
+// the host's context-aware request router. The requirement carries the open
+// task, plan operation, and any context resolution; the authority policy still
+// decides the transition.
+func turnTransitionWithRequirement(held *harness, contract workspace.ExecutionContract, text string, requirement workspace.Requirement) (tui.TurnTransition, bool) {
 	active := held.activeWorkspace()
-	// A continuation of an open task is resolved by the task layer before
-	// prediction. A standalone "run the tests" is not a continuation, though:
-	// without task ownership it is an execution request and must be routed.
-	requirement := workspace.AnalyzeRequest(text)
 	decision := workspace.DecideTransition(active, contract, requirement)
 	if decision.Proposed() {
 		current, proposed := decision.Current.Style(), decision.Target.Style()
@@ -47,6 +58,10 @@ func turnTransition(held *harness, contract workspace.ExecutionContract, text st
 			// A widening decision is a handoff: classification may ask for it,
 			// but only the human can approve stronger authority.
 			kind = tui.TransitionKindHandoff
+		}
+		model := ""
+		if decision.Automatic() {
+			model = held.roleModelRef(decision.Target)
 		}
 		return tui.TurnTransition{
 			Kind:           kind,
@@ -58,6 +73,7 @@ func turnTransition(held *harness, contract workspace.ExecutionContract, text st
 			Strength:       string(requirement.Strength),
 			Question:       decision.Question,
 			Reason:         decision.Reason,
+			Model:          model,
 			Automatic:      decision.Automatic(),
 		}, true
 	}

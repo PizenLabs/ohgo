@@ -2656,6 +2656,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				PlanPassed:        planPassed,
 				PlanAttempts:      planAttempts,
 				HasGaps:           len(planGaps) > 0,
+				ActionRequired:    report.ActionRequired,
 			})
 			if gate.Applied {
 				activeTools = gate.Active
@@ -2665,7 +2666,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				forceEvidenceChoice = gate.ForceEvidenceChoice
 				planWithheld = gate.Withheld
 				switch {
-				case planPassed:
+				case planPassed && gate.Closed:
 					closureBy, closureReason = "gate.answer_plan_accepted",
 						"the answer plan was accepted; the next output must be the final answer"
 				case gate.Closed && gate.Withheld != "":
@@ -2751,17 +2752,18 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 			}
 			correcting := correctionPending || l.correctionActive.Load()
 			gate := l.answerPlanGate(answerPlanGateInput{
-				Built:         requestTools,
-				Active:        activeTools,
-				Evidence:      evidenceSurface,
-				BoundaryKnown: false,
-				Closed:        closed,
-				ForceAnswer:   forceAnswer,
-				Correcting:    correcting,
-				Terminal:      terminal,
-				PlanPassed:    planPassed,
-				PlanAttempts:  planAttempts,
-				HasGaps:       len(planGaps) > 0,
+				Built:          requestTools,
+				Active:         activeTools,
+				Evidence:       evidenceSurface,
+				BoundaryKnown:  false,
+				Closed:         closed,
+				ForceAnswer:    forceAnswer,
+				Correcting:     correcting,
+				Terminal:       terminal,
+				PlanPassed:     planPassed,
+				PlanAttempts:   planAttempts,
+				HasGaps:        len(planGaps) > 0,
+				ActionRequired: false,
 			})
 			if gate.Applied {
 				activeTools = gate.Active
@@ -2771,7 +2773,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				forceEvidenceChoice = gate.ForceEvidenceChoice
 				planWithheld = gate.Withheld
 				switch {
-				case planPassed:
+				case planPassed && gate.Closed:
 					closureBy, closureReason = "gate.answer_plan_accepted",
 						"the answer plan was accepted; the next output must be the final answer"
 				case gate.Closed && gate.Withheld != "":
@@ -4711,6 +4713,12 @@ type runEdit struct {
 	txn                 EditTransaction
 	mutationFailures    map[string]int
 	mutationSnapshotted map[string]bool
+	// editFailures, editReadSince, and editOldLen implement the anchor-fallback
+	// lock: a failed edit requires a read of the target before retry, and two
+	// failures require a narrower edit or a full-file write.
+	editFailures  map[string]int
+	editReadSince map[string]bool
+	editOldLen    map[string]int
 }
 
 // actionSurface is the projection's view of what the runtime offered for one
@@ -4829,7 +4837,7 @@ func (l *Loop) dispatch(
 				sourceIdentity = l.verificationSourceIdentity(ctx)
 			}
 		}
-		outcome := l.execute(ctx, byName, surface, refusals, assistant, call, turn, turnIndex, history, forcedConclusion)
+		outcome := l.execute(ctx, byName, surface, refusals, assistant, call, turn, turnIndex, history, edit, forcedConclusion)
 		// The Secret Boundary is the last control-plane step before an
 		// outcome can enter evidence, a transcript, or model context. It
 		// runs after the host post-hook so no override can reintroduce raw
@@ -4882,6 +4890,7 @@ func (l *Loop) dispatch(
 	// the files had already been rewritten.
 	l.observeWorkspace(ctx, edit, out)
 	l.recordMutationFailureSnapshots(ctx, edit, out)
+	l.recordEditFailureState(edit, out)
 	return out, l.takeAdmissionFailure()
 }
 
@@ -4928,6 +4937,87 @@ func (l *Loop) recordMutationFailureSnapshots(ctx context.Context, edit *runEdit
 			edit.mutationFailures[target], target)
 		if err := recorder.RecordMutationFailureSnapshot(ctx, target, reason, edit.mutationFailures[target]); err == nil {
 			edit.mutationSnapshotted[target] = true
+		}
+	}
+}
+
+// editRetryRefusal enforces the two-step anchor-fallback lock. One failed
+// edit requires a read of the same target before the next attempt; two
+// failures additionally require a narrower old_string or a full-file write.
+func (e *runEdit) editRetryRefusal(args map[string]any) string {
+	if e == nil {
+		return ""
+	}
+	path := strings.TrimSpace(stringArg(args, "path"))
+	if path == "" {
+		return ""
+	}
+	if e.editFailures[path] < 2 {
+		return ""
+	}
+	if !e.editReadSince[path] {
+		return fmt.Sprintf("edit anchor failed twice on %q; re-read the target (including the failing line range) before retrying the edit", path)
+	}
+	oldLen := len(stringArg(args, "old_string"))
+	previous := e.editOldLen[path]
+	if oldLen == 0 || (previous > 0 && oldLen >= previous) {
+		return fmt.Sprintf("edit anchor failed twice on %q; narrow old_string to a smaller chunk or rewrite the file with write", path)
+	}
+	return ""
+}
+
+// recordEditFailureState tracks per-target edit failures, reads that re-arm
+// the lock, and the previous failed anchor length so the next attempt can be
+// required to narrow its chunk.
+func (l *Loop) recordEditFailureState(edit *runEdit, outcomes []ToolOutcome) {
+	if edit == nil || len(outcomes) == 0 {
+		return
+	}
+	if edit.editFailures == nil {
+		edit.editFailures = map[string]int{}
+		edit.editReadSince = map[string]bool{}
+		edit.editOldLen = map[string]int{}
+	}
+	for _, outcome := range outcomes {
+		path := strings.TrimSpace(stringArg(outcome.Args, "path"))
+		if path == "" {
+			path = strings.TrimSpace(stringArg(outcome.Args, "file_path"))
+		}
+		if path == "" {
+			path = strings.TrimSpace(stringArg(outcome.Args, "file"))
+		}
+		if path == "" {
+			continue
+		}
+		switch outcome.ToolName {
+		case "read":
+			if !outcome.Result.IsError && !outcome.Refused() {
+				edit.editReadSince[path] = true
+			}
+		case "edit":
+			if strings.HasPrefix(outcome.Result.Text, "edit anchor failed") {
+				// The local fallback refusal is feedback, not another tool
+				// failure; counting it would make the second-failure gate close
+				// before the required re-read can re-arm the edit.
+				continue
+			}
+			succeeded := !outcome.Refused() && !outcome.Result.IsError &&
+				(outcome.Result.Mutates || len(outcome.Result.StagedChanges) > 0)
+			if succeeded {
+				delete(edit.editFailures, path)
+				delete(edit.editReadSince, path)
+				delete(edit.editOldLen, path)
+				continue
+			}
+			if outcome.Refused() || outcome.Result.IsError {
+				edit.editFailures[path]++
+				edit.editReadSince[path] = false
+				if oldLen := len(stringArg(outcome.Args, "old_string")); oldLen > 0 {
+					if previous := edit.editOldLen[path]; previous == 0 || oldLen < previous {
+						edit.editOldLen[path] = oldLen
+					}
+				}
+			}
 		}
 	}
 }
@@ -5317,15 +5407,21 @@ func (l *Loop) execute(
 	turn Turn,
 	turnIndex int,
 	history []Turn,
+	edit *runEdit,
 	forcedConclusion bool,
 ) (out ToolOutcome) {
 	fail := func(text string) ToolOutcome {
-		return ToolOutcome{CallID: call.ID, ToolName: call.Name, Result: Result{Text: text, IsError: true}}
+		return ToolOutcome{CallID: call.ID, ToolName: call.Name, Args: call.Arguments, Result: Result{Text: text, IsError: true}}
 	}
 	failClass := func(class, text string) ToolOutcome {
-		return ToolOutcome{CallID: call.ID, ToolName: call.Name, Result: Result{
+		return ToolOutcome{CallID: call.ID, ToolName: call.Name, Args: call.Arguments, Result: Result{
 			Text: text, IsError: true, FailureClass: class,
 		}}
+	}
+	if call.Name == "edit" && edit != nil {
+		if reason := edit.editRetryRefusal(call.Arguments); reason != "" {
+			return failClass(ToolFailureInvocationRejected, reason)
+		}
 	}
 
 	// Every outcome the transcript keeps needs a matching start and finish

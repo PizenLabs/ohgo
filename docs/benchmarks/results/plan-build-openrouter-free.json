@@ -1,0 +1,2103 @@
+[
+  {
+    "scenario": "F1-debug-add@openrouter/openrouter/free",
+    "prompt": "The tests fail. Fix the failing tests in calc.go and verify the fix. Do not change any other file.",
+    "model": "openrouter/free",
+    "provider": "openrouter",
+    "model_settings": "maxTokens=2048 maxTurns=12 temperature=0",
+    "runtime_mode": "planbuild-direct",
+    "task_hash": "7b224944223a2246",
+    "repository": "fixture:go-debug",
+    "repository_revision": "phase9-fixture-v1",
+    "started_at": "2026-12-30T08:46:30.61461Z",
+    "finished_at": "2026-12-30T08:47:01.960919Z",
+    "requests": [
+      {
+        "index": 1,
+        "total_bytes": 47838,
+        "system_bytes": 15453,
+        "message_bytes": 98,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12167,
+        "repeated_bytes": 0,
+        "new_bytes": 47838,
+        "messages": 1,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 2,
+        "total_bytes": 47970,
+        "system_bytes": 15453,
+        "message_bytes": 230,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12207,
+        "repeated_bytes": 47838,
+        "new_bytes": 132,
+        "messages": 3,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 3,
+        "total_bytes": 48324,
+        "system_bytes": 15453,
+        "message_bytes": 584,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12302,
+        "repeated_bytes": 47970,
+        "new_bytes": 354,
+        "messages": 5,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 4,
+        "total_bytes": 48581,
+        "system_bytes": 15453,
+        "message_bytes": 841,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12373,
+        "repeated_bytes": 48324,
+        "new_bytes": 257,
+        "messages": 7,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 5,
+        "total_bytes": 48881,
+        "system_bytes": 15453,
+        "message_bytes": 1141,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12454,
+        "repeated_bytes": 48581,
+        "new_bytes": 300,
+        "messages": 9,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 6,
+        "total_bytes": 49186,
+        "system_bytes": 15453,
+        "message_bytes": 1446,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12537,
+        "repeated_bytes": 48881,
+        "new_bytes": 305,
+        "messages": 11,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 7,
+        "total_bytes": 49296,
+        "system_bytes": 15453,
+        "message_bytes": 1556,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12571,
+        "repeated_bytes": 49186,
+        "new_bytes": 110,
+        "messages": 13,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      }
+    ],
+    "turn_count": 7,
+    "request_count": 7,
+    "tool_call_count": 6,
+    "successful_tool_calls": 5,
+    "failed_tool_calls": 1,
+    "candidate_rejections": 0,
+    "authorization_refusals": 0,
+    "retries": 0,
+    "files_read": [
+      "calc.go",
+      "calc_test.go"
+    ],
+    "bytes_read": 480,
+    "files_written": [
+      "calc.go"
+    ],
+    "bytes_written": 0,
+    "duplicate_reads": 0,
+    "search_calls": 0,
+    "estimated_input_tokens": 86611,
+    "estimated_output_tokens": 231,
+    "provider_input_tokens": 143367,
+    "provider_output_tokens": 939,
+    "provider_cache_read_tokens": 52800,
+    "raw_tool_output_bytes": 914,
+    "context_bytes": 114067,
+    "tool_schema_bytes": 226009,
+    "repeated_context_bytes": 290780,
+    "new_context_bytes": 49296,
+    "first_request_bytes": 47838,
+    "last_request_bytes": 49296,
+    "wall_millis": 27677,
+    "objective_status": "COMPLETED",
+    "verification_status": "verified",
+    "completion_reason": "",
+    "mutated": false,
+    "verified": false,
+    "final_answer": "Fixed `Add` in `calc.go` to return `a + b` instead of `a - b`. `go test ./...` now passes.",
+    "answer_facts_matched": 2,
+    "answer_facts_expected": 2,
+    "outcomes": [
+      {
+        "tool": "ls",
+        "args": {
+          "depth": 0
+        },
+        "authorization": "AUTO",
+        "text": ".\n      21  Makefile\n     171  calc.go\n     251  calc_test.go\n      33  go.mod"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "calc_test.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage calc\n2\t\n3\timport \"testing\"\n4\t\n5\tfunc TestAdd(t *testing.T) {\n6\t\tif got := Add(2, 3); got != 5 {\n7\t\t\tt.Fatalf(\"Add(2, 3) = %d, want 5\", got)\n8\t\t}\n9\t}\n10\t\n11\tfunc TestMul(t *testing.T) {\n12\t\tif got := Mul(2, 3); got != 6 {\n13\t\t\tt.Fatalf(\"Mul(2, 3) = %d, want 6\", got)\n14\t\t}\n15\t}"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "calc.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage calc\n2\t\n3\t// Add returns the sum of a and b.\n4\tfunc Add(a, b int) int {\n5\t\treturn a - b\n6\t}\n7\t\n8\t// Mul returns the product of a and b.\n9\tfunc Mul(a, b int) int {\n10\t\treturn a * b\n11\t}"
+      },
+      {
+        "tool": "check",
+        "args": {
+          "mode": "run"
+        },
+        "is_error": true,
+        "authorization": "AUTO",
+        "text": "checks: FAIL (1 checks · go)\n- test go test ./...: FAIL (exit 1) (0 passed, 1 failed, 0 skipped, 0 not run) 992ms\n  output:\n  | --- FAIL: TestAdd (0.00s)\n  |     calc_test.go:7: Add(2, 3) = -1, want 5\n  | FAIL\n  | FAIL\texample.com/calc\t0.409s\n  | FAIL"
+      },
+      {
+        "tool": "edit",
+        "args": {
+          "new_string": "func Add(a, b int) int {\n\treturn a + b\n}",
+          "old_string": "func Add(a, b int) int {\n\treturn a - b\n}",
+          "path": "calc.go"
+        },
+        "authorization": "AUTO",
+        "text": "Replaced 1 occurrence in calc.go (line 4)."
+      },
+      {
+        "tool": "check",
+        "args": {
+          "mode": "run"
+        },
+        "authorization": "AUTO",
+        "text": "checks: PASS (1 checks · go)\n- test go test ./...: PASS 545ms"
+      }
+    ],
+    "evidence_state_bytes": 0,
+    "evidence_items": 0,
+    "arm": "direct",
+    "plan_build_task": "F1-debug-add",
+    "check_passed": true,
+    "check_command": "go test ./...",
+    "check_output": "ok  \texample.com/calc\t0.120s"
+  },
+  {
+    "scenario": "F1-debug-add@openrouter/openrouter/free",
+    "prompt": "The tests fail. Fix the failing tests in calc.go and verify the fix. Do not change any other file.",
+    "model": "openrouter/free",
+    "provider": "openrouter",
+    "model_settings": "maxTokens=2048 maxTurns=12 temperature=0",
+    "runtime_mode": "planbuild-plan",
+    "task_hash": "7b224944223a2246",
+    "repository": "fixture:go-debug",
+    "repository_revision": "phase9-fixture-v1",
+    "started_at": "2026-12-30T08:47:01.96101Z",
+    "finished_at": "2026-12-30T08:47:46.647856Z",
+    "requests": [
+      {
+        "index": 1,
+        "total_bytes": 44598,
+        "system_bytes": 12114,
+        "message_bytes": 197,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 11357,
+        "repeated_bytes": 0,
+        "new_bytes": 44598,
+        "messages": 1,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 2,
+        "total_bytes": 44891,
+        "system_bytes": 12114,
+        "message_bytes": 490,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 11437,
+        "repeated_bytes": 44598,
+        "new_bytes": 293,
+        "messages": 3,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 3,
+        "total_bytes": 44967,
+        "system_bytes": 12114,
+        "message_bytes": 566,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 11463,
+        "repeated_bytes": 44891,
+        "new_bytes": 76,
+        "messages": 5,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 4,
+        "total_bytes": 45224,
+        "system_bytes": 12114,
+        "message_bytes": 823,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 11534,
+        "repeated_bytes": 44967,
+        "new_bytes": 257,
+        "messages": 7,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 5,
+        "total_bytes": 45295,
+        "system_bytes": 12114,
+        "message_bytes": 894,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 11558,
+        "repeated_bytes": 45224,
+        "new_bytes": 71,
+        "messages": 9,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 6,
+        "total_bytes": 45649,
+        "system_bytes": 12114,
+        "message_bytes": 1248,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 11653,
+        "repeated_bytes": 45295,
+        "new_bytes": 354,
+        "messages": 11,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 7,
+        "total_bytes": 46215,
+        "system_bytes": 12114,
+        "message_bytes": 1814,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 11802,
+        "repeated_bytes": 45649,
+        "new_bytes": 566,
+        "messages": 13,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 8,
+        "total_bytes": 46544,
+        "system_bytes": 12114,
+        "message_bytes": 2143,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 11891,
+        "repeated_bytes": 46425,
+        "new_bytes": 119,
+        "messages": 15,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 9,
+        "total_bytes": 48493,
+        "system_bytes": 16108,
+        "message_bytes": 98,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12358,
+        "repeated_bytes": 43839,
+        "new_bytes": 4654,
+        "messages": 1,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 10,
+        "total_bytes": 48696,
+        "system_bytes": 16108,
+        "message_bytes": 301,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12416,
+        "repeated_bytes": 48493,
+        "new_bytes": 203,
+        "messages": 3,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 11,
+        "total_bytes": 49623,
+        "system_bytes": 16108,
+        "message_bytes": 1228,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12662,
+        "repeated_bytes": 49176,
+        "new_bytes": 447,
+        "messages": 7,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 12,
+        "total_bytes": 49923,
+        "system_bytes": 16108,
+        "message_bytes": 1528,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12743,
+        "repeated_bytes": 49623,
+        "new_bytes": 300,
+        "messages": 9,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 13,
+        "total_bytes": 50298,
+        "system_bytes": 16108,
+        "message_bytes": 1903,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12844,
+        "repeated_bytes": 49923,
+        "new_bytes": 375,
+        "messages": 11,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 14,
+        "total_bytes": 50420,
+        "system_bytes": 16108,
+        "message_bytes": 2025,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12881,
+        "repeated_bytes": 50298,
+        "new_bytes": 122,
+        "messages": 13,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 15,
+        "total_bytes": 50737,
+        "system_bytes": 16108,
+        "message_bytes": 2342,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12967,
+        "repeated_bytes": 50420,
+        "new_bytes": 317,
+        "messages": 15,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      }
+    ],
+    "turn_count": 15,
+    "request_count": 15,
+    "tool_call_count": 15,
+    "successful_tool_calls": 12,
+    "failed_tool_calls": 1,
+    "candidate_rejections": 0,
+    "authorization_refusals": 2,
+    "retries": 0,
+    "files_read": [
+      "calc.go",
+      "calc_test.go",
+      "go.mod"
+    ],
+    "bytes_read": 1192,
+    "files_written": [
+      "calc.go"
+    ],
+    "bytes_written": 0,
+    "duplicate_reads": 3,
+    "search_calls": 2,
+    "estimated_input_tokens": 181566,
+    "estimated_output_tokens": 549,
+    "provider_input_tokens": 278705,
+    "provider_output_tokens": 2072,
+    "provider_cache_read_tokens": 82960,
+    "raw_tool_output_bytes": 2170,
+    "context_bytes": 227268,
+    "tool_schema_bytes": 484305,
+    "repeated_context_bytes": 658821,
+    "new_context_bytes": 52752,
+    "first_request_bytes": 44598,
+    "last_request_bytes": 50737,
+    "wall_millis": 41236,
+    "objective_status": "COMPLETED",
+    "verification_status": "verified",
+    "completion_reason": "",
+    "mutated": false,
+    "verified": false,
+    "final_answer": "Fixed. The `Add` function in `calc.go` was subtracting (`a - b`) instead of adding (`a + b`). Changed line 5 and all tests pass.",
+    "answer_facts_matched": 2,
+    "answer_facts_expected": 2,
+    "outcomes": [
+      {
+        "tool": "check",
+        "args": {
+          "checks": [
+            "test"
+          ],
+          "mode": "discover"
+        },
+        "authorization": "GUARDED",
+        "text": "policy_guard: workspace=ASK allows read-only inspection only; execution and mutation are held. Use the native read, ls, glob, or grep tools; do not run shell commands. Answer or propose diffs without executing."
+      },
+      {
+        "tool": "glob",
+        "args": {
+          "pattern": "**/calc.go"
+        },
+        "authorization": "AUTO",
+        "text": "calc.go"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "calc.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage calc\n2\t\n3\t// Add returns the sum of a and b.\n4\tfunc Add(a, b int) int {\n5\t\treturn a - b\n6\t}\n7\t\n8\t// Mul returns the product of a and b.\n9\tfunc Mul(a, b int) int {\n10\t\treturn a * b\n11\t}"
+      },
+      {
+        "tool": "glob",
+        "args": {
+          "pattern": "**/*_test.go"
+        },
+        "authorization": "AUTO",
+        "text": "calc_test.go"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "calc_test.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage calc\n2\t\n3\timport \"testing\"\n4\t\n5\tfunc TestAdd(t *testing.T) {\n6\t\tif got := Add(2, 3); got != 5 {\n7\t\t\tt.Fatalf(\"Add(2, 3) = %d, want 5\", got)\n8\t\t}\n9\t}\n10\t\n11\tfunc TestMul(t *testing.T) {\n12\t\tif got := Mul(2, 3); got != 6 {\n13\t\t\tt.Fatalf(\"Mul(2, 3) = %d, want 6\", got)\n14\t\t}\n15\t}"
+      },
+      {
+        "tool": "artifact",
+        "args": {
+          "evidence": "calc.go line 5: return a - b (should be return a + b)\ncalc_test.go line 6-8: TestAdd expects Add(2, 3) = 5",
+          "expected": "The Add function should return the sum of a and b (a + b), not the difference (a - b). The test TestAdd expects Add(2, 3) = 5.",
+          "kind": "plan",
+          "observed": "The Add function currently returns a - b (line 5), which causes TestAdd to fail because Add(2, 3) returns -1 instead of 5.",
+          "reproduction": "go test -v ./...",
+          "status": "planned",
+          "target": "calc.go"
+        },
+        "authorization": "AUTO",
+        "text": "recorded plan plan-a374 (calc.go)"
+      },
+      {
+        "tool": "edit",
+        "args": {
+          "new_string": "return a + b",
+          "old_string": "return a - b",
+          "path": "calc.go"
+        },
+        "authorization": "GUARDED",
+        "text": "policy_guard: workspace=ASK allows read-only inspection only; execution and mutation are held. Use the native read, ls, glob, or grep tools; do not run shell commands. Answer or propose diffs without executing."
+      },
+      {
+        "tool": "ls",
+        "args": {
+          "path": "/var/folders/0z/x6n_jq_s0qv68_1ldw38p2b00000gn/T/ohgo-phase9-3876834545"
+        },
+        "authorization": "AUTO",
+        "text": ".\n      21  Makefile\n     171  calc.go\n     251  calc_test.go\n      33  go.mod"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "/var/folders/0z/x6n_jq_s0qv68_1ldw38p2b00000gn/T/ohgo-phase9-3876834545/calc.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage calc\n2\t\n3\t// Add returns the sum of a and b.\n4\tfunc Add(a, b int) int {\n5\t\treturn a - b\n6\t}\n7\t\n8\t// Mul returns the product of a and b.\n9\tfunc Mul(a, b int) int {\n10\t\treturn a * b\n11\t}"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "/var/folders/0z/x6n_jq_s0qv68_1ldw38p2b00000gn/T/ohgo-phase9-3876834545/calc_test.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage calc\n2\t\n3\timport \"testing\"\n4\t\n5\tfunc TestAdd(t *testing.T) {\n6\t\tif got := Add(2, 3); got != 5 {\n7\t\t\tt.Fatalf(\"Add(2, 3) = %d, want 5\", got)\n8\t\t}\n9\t}\n10\t\n11\tfunc TestMul(t *testing.T) {\n12\t\tif got := Mul(2, 3); got != 6 {\n13\t\t\tt.Fatalf(\"Mul(2, 3) = %d, want 6\", got)\n14\t\t}\n15\t}"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "/var/folders/0z/x6n_jq_s0qv68_1ldw38p2b00000gn/T/ohgo-phase9-3876834545/go.mod"
+        },
+        "authorization": "AUTO",
+        "text": "1\tmodule example.com/calc\n2\t\n3\tgo 1.22"
+      },
+      {
+        "tool": "check",
+        "args": {
+          "mode": "run"
+        },
+        "is_error": true,
+        "authorization": "AUTO",
+        "text": "checks: FAIL (1 checks · go)\n- test go test ./...: FAIL (exit 1) (0 passed, 1 failed, 0 skipped, 0 not run) 582ms\n  output:\n  | --- FAIL: TestAdd (0.00s)\n  |     calc_test.go:7: Add(2, 3) = -1, want 5\n  | FAIL\n  | FAIL\texample.com/calc\t0.369s\n  | FAIL"
+      },
+      {
+        "tool": "edit",
+        "args": {
+          "new_string": "\treturn a + b",
+          "old_string": "\treturn a - b",
+          "path": "/var/folders/0z/x6n_jq_s0qv68_1ldw38p2b00000gn/T/ohgo-phase9-3876834545/calc.go"
+        },
+        "authorization": "AUTO",
+        "text": "Replaced 1 occurrence in /var/folders/0z/x6n_jq_s0qv68_1ldw38p2b00000gn/T/ohgo-phase9-3876834545/calc.go (line 5)."
+      },
+      {
+        "tool": "check",
+        "args": {
+          "mode": "run"
+        },
+        "authorization": "AUTO",
+        "text": "checks: PASS (1 checks · go)\n- test go test ./...: PASS 543ms"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "/var/folders/0z/x6n_jq_s0qv68_1ldw38p2b00000gn/T/ohgo-phase9-3876834545/calc.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage calc\n2\t\n3\t// Add returns the sum of a and b.\n4\tfunc Add(a, b int) int {\n5\t\treturn a + b\n6\t}\n7\t\n8\t// Mul returns the product of a and b.\n9\tfunc Mul(a, b int) int {\n10\t\treturn a * b\n11\t}"
+      }
+    ],
+    "evidence_state_bytes": 0,
+    "evidence_items": 0,
+    "arm": "plan",
+    "plan_build_task": "F1-debug-add",
+    "plan_status": "approved",
+    "plan_injected": true,
+    "check_passed": true,
+    "check_command": "go test ./...",
+    "check_output": "ok  \texample.com/calc\t0.122s"
+  },
+  {
+    "scenario": "F2-refactor-area@openrouter/openrouter/free",
+    "prompt": "Refactor shape.go, extra.go, shape_test.go, and extra_test.go: rename the exported geometry helper Area to RectangleArea, update every caller, and run go test ./.... Do not change any other file.",
+    "model": "openrouter/free",
+    "provider": "openrouter",
+    "model_settings": "maxTokens=2048 maxTurns=12 temperature=0",
+    "runtime_mode": "planbuild-direct",
+    "task_hash": "7b224944223a2246",
+    "repository": "fixture:go-refactor",
+    "repository_revision": "phase9-fixture-v1",
+    "started_at": "2026-12-30T08:47:46.647948Z",
+    "finished_at": "2026-12-30T08:48:27.645006Z",
+    "requests": [
+      {
+        "index": 1,
+        "total_bytes": 47934,
+        "system_bytes": 15452,
+        "message_bytes": 195,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12191,
+        "repeated_bytes": 0,
+        "new_bytes": 47934,
+        "messages": 1,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 2,
+        "total_bytes": 49281,
+        "system_bytes": 15452,
+        "message_bytes": 1542,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12535,
+        "repeated_bytes": 47934,
+        "new_bytes": 1347,
+        "messages": 3,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 3,
+        "total_bytes": 50321,
+        "system_bytes": 15452,
+        "message_bytes": 2582,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12813,
+        "repeated_bytes": 49281,
+        "new_bytes": 1040,
+        "messages": 8,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 4,
+        "total_bytes": 50958,
+        "system_bytes": 15452,
+        "message_bytes": 3219,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12979,
+        "repeated_bytes": 50321,
+        "new_bytes": 637,
+        "messages": 10,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      }
+    ],
+    "turn_count": 4,
+    "request_count": 4,
+    "tool_call_count": 6,
+    "successful_tool_calls": 6,
+    "failed_tool_calls": 0,
+    "candidate_rejections": 0,
+    "authorization_refusals": 0,
+    "retries": 2,
+    "files_read": [
+      "extra.go",
+      "extra_test.go",
+      "shape.go",
+      "shape_test.go"
+    ],
+    "bytes_read": 774,
+    "bytes_written": 0,
+    "duplicate_reads": 0,
+    "search_calls": 1,
+    "estimated_input_tokens": 50518,
+    "estimated_output_tokens": 657,
+    "provider_input_tokens": 55452,
+    "provider_output_tokens": 2396,
+    "provider_cache_read_tokens": 2128,
+    "raw_tool_output_bytes": 2616,
+    "context_bytes": 69346,
+    "tool_schema_bytes": 129148,
+    "repeated_context_bytes": 147536,
+    "new_context_bytes": 50958,
+    "first_request_bytes": 47934,
+    "last_request_bytes": 50958,
+    "wall_millis": 40989,
+    "objective_status": "FAILED",
+    "verification_status": "not_applicable",
+    "completion_reason": "agent: OUTPUT_TRUNCATED: the response reached the 2048-token completion ceiling before emitting a tool call or answer",
+    "mutated": false,
+    "verified": false,
+    "answer_facts_matched": 0,
+    "answer_facts_expected": 2,
+    "answer_facts_missing": [
+      "RectangleArea",
+      "rename"
+    ],
+    "outcomes": [
+      {
+        "tool": "structure",
+        "args": {
+          "view": "overview"
+        },
+        "authorization": "AUTO",
+        "text": "status: ok · provider: native\nview: overview\nsnapshot_id: 8881a19437573d5a\ngeneration: 1\ngraph_state: CURRENT (snapshot freshness only; structural is not complete)\nactivation: OVERVIEW\nmodule: example.com/geometry\nscope: COMPLETE (path inclusion)\ninventory: COMPLETE (file observation)\nstructural: UNPARSED (4 supported source files not parsed yet)\nsource_access: AVAILABLE (read, grep, and glob open these files; adapter coverage limits only the parsed structure)\nadapters: go, tree-sitter-c, tree-…"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "shape.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage geometry\n2\t\n3\t// Area returns the area of a rectangle.\n4\tfunc Area(width, height int) int {\n5\t\treturn width * height\n6\t}\n7\t\n8\t// Perimeter returns the perimeter of a rectangle.\n9\tfunc Perimeter(width, height int) int {\n10\t\treturn 2 * (width + height)\n11\t}"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "extra.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage geometry\n2\t\n3\t// DoubleArea returns twice the area of a rectangle.\n4\tfunc DoubleArea(width, height int) int {\n5\t\treturn 2 * Area(width, height)\n6\t}"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "shape_test.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage geometry\n2\t\n3\timport \"testing\"\n4\t\n5\tfunc TestArea(t *testing.T) {\n6\t\tif got := Area(3, 4); got != 12 {\n7\t\t\tt.Fatalf(\"Area(3, 4) = %d, want 12\", got)\n8\t\t}\n9\t}"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "extra_test.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage geometry\n2\t\n3\timport \"testing\"\n4\t\n5\tfunc TestDoubleArea(t *testing.T) {\n6\t\tif got := DoubleArea(3, 4); got != 24 {\n7\t\t\tt.Fatalf(\"DoubleArea(3, 4) = %d, want 24\", got)\n8\t\t}\n9\t}"
+      },
+      {
+        "tool": "grep",
+        "args": {
+          "path": ".",
+          "pattern": "Area|DoubleArea"
+        },
+        "authorization": "AUTO",
+        "text": "extra.go:\n  3: // DoubleArea returns twice the area of a rectangle.\n  4: func DoubleArea(width, height int) int {\n  5: \treturn 2 * Area(width, height)\n\nextra_test.go:\n  5: func TestDoubleArea(t *testing.T) {\n  6: \tif got := DoubleArea(3, 4); got != 24 {\n  7: \t\tt.Fatalf(\"DoubleArea(3, 4) = %d, want 24\", got)\n\nshape.go:\n  3: // Area returns the area of a rectangle.\n  4: func Area(width, height int) int {\n\nshape_test.go:\n  5: func TestArea(t *testing.T) {\n  6: \tif got := Area(3, 4); got != 12 {\n  7…"
+      }
+    ],
+    "evidence_state_bytes": 0,
+    "evidence_items": 0,
+    "arm": "direct",
+    "plan_build_task": "F2-refactor-area",
+    "check_command": "go test ./..."
+  },
+  {
+    "scenario": "F2-refactor-area@openrouter/openrouter/free",
+    "prompt": "Refactor shape.go, extra.go, shape_test.go, and extra_test.go: rename the exported geometry helper Area to RectangleArea, update every caller, and run go test ./.... Do not change any other file.",
+    "model": "openrouter/free",
+    "provider": "openrouter",
+    "model_settings": "maxTokens=2048 maxTurns=12 temperature=0",
+    "runtime_mode": "planbuild-plan",
+    "task_hash": "7b224944223a2246",
+    "repository": "fixture:go-refactor",
+    "repository_revision": "phase9-fixture-v1",
+    "started_at": "2026-12-30T08:48:27.645101Z",
+    "finished_at": "2026-12-30T08:50:02.939723Z",
+    "requests": [
+      {
+        "index": 1,
+        "total_bytes": 44696,
+        "system_bytes": 12114,
+        "message_bytes": 295,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 11381,
+        "repeated_bytes": 0,
+        "new_bytes": 44696,
+        "messages": 1,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 2,
+        "total_bytes": 44807,
+        "system_bytes": 12114,
+        "message_bytes": 406,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 11416,
+        "repeated_bytes": 44696,
+        "new_bytes": 111,
+        "messages": 3,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 3,
+        "total_bytes": 46087,
+        "system_bytes": 12114,
+        "message_bytes": 1686,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 11754,
+        "repeated_bytes": 44807,
+        "new_bytes": 1280,
+        "messages": 8,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 4,
+        "total_bytes": 48214,
+        "system_bytes": 12114,
+        "message_bytes": 3813,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12300,
+        "repeated_bytes": 46507,
+        "new_bytes": 1707,
+        "messages": 12,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 5,
+        "total_bytes": 49466,
+        "system_bytes": 12114,
+        "message_bytes": 5065,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12620,
+        "repeated_bytes": 48214,
+        "new_bytes": 1252,
+        "messages": 14,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 6,
+        "total_bytes": 51364,
+        "system_bytes": 12114,
+        "message_bytes": 6963,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 13111,
+        "repeated_bytes": 49466,
+        "new_bytes": 1898,
+        "messages": 19,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 7,
+        "total_bytes": 48811,
+        "system_bytes": 16329,
+        "message_bytes": 195,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12438,
+        "repeated_bytes": 43839,
+        "new_bytes": 4972,
+        "messages": 1,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 8,
+        "total_bytes": 49851,
+        "system_bytes": 16329,
+        "message_bytes": 1235,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12716,
+        "repeated_bytes": 49585,
+        "new_bytes": 266,
+        "messages": 6,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 9,
+        "total_bytes": 50175,
+        "system_bytes": 16329,
+        "message_bytes": 1559,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12804,
+        "repeated_bytes": 49851,
+        "new_bytes": 324,
+        "messages": 8,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 10,
+        "total_bytes": 50484,
+        "system_bytes": 16329,
+        "message_bytes": 1868,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12888,
+        "repeated_bytes": 50175,
+        "new_bytes": 309,
+        "messages": 10,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 11,
+        "total_bytes": 50692,
+        "system_bytes": 16329,
+        "message_bytes": 2076,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 12947,
+        "repeated_bytes": 50484,
+        "new_bytes": 208,
+        "messages": 12,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 12,
+        "total_bytes": 51105,
+        "system_bytes": 16329,
+        "message_bytes": 2489,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 13057,
+        "repeated_bytes": 50692,
+        "new_bytes": 413,
+        "messages": 14,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 13,
+        "total_bytes": 51515,
+        "system_bytes": 16329,
+        "message_bytes": 2899,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 13166,
+        "repeated_bytes": 51105,
+        "new_bytes": 410,
+        "messages": 16,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 14,
+        "total_bytes": 51659,
+        "system_bytes": 16329,
+        "message_bytes": 3043,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 13208,
+        "repeated_bytes": 51515,
+        "new_bytes": 144,
+        "messages": 18,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 15,
+        "total_bytes": 52006,
+        "system_bytes": 16329,
+        "message_bytes": 3390,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 13301,
+        "repeated_bytes": 51659,
+        "new_bytes": 347,
+        "messages": 20,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      },
+      {
+        "index": 16,
+        "total_bytes": 52236,
+        "system_bytes": 16329,
+        "message_bytes": 3620,
+        "tool_schema_bytes": 32287,
+        "estimated_tokens": 13365,
+        "repeated_bytes": 52006,
+        "new_bytes": 230,
+        "messages": 22,
+        "tools": 19,
+        "tool_names": [
+          "artifact",
+          "bash",
+          "check",
+          "conclude",
+          "delete",
+          "edit",
+          "glob",
+          "graph",
+          "grep",
+          "ls",
+          "read",
+          "refs",
+          "structure",
+          "symbols",
+          "todo",
+          "verify",
+          "wait",
+          "web_fetch",
+          "write"
+        ]
+      }
+    ],
+    "turn_count": 16,
+    "request_count": 16,
+    "tool_call_count": 25,
+    "successful_tool_calls": 21,
+    "failed_tool_calls": 1,
+    "candidate_rejections": 0,
+    "authorization_refusals": 3,
+    "retries": 1,
+    "files_read": [
+      "extra.go",
+      "extra_test.go",
+      "shape.go",
+      "shape_test.go"
+    ],
+    "bytes_read": 1997,
+    "files_written": [
+      "extra.go",
+      "shape.go",
+      "shape_test.go"
+    ],
+    "bytes_written": 0,
+    "duplicate_reads": 6,
+    "search_calls": 2,
+    "estimated_input_tokens": 202472,
+    "estimated_output_tokens": 1153,
+    "provider_input_tokens": 296643,
+    "provider_output_tokens": 5079,
+    "provider_cache_read_tokens": 82048,
+    "raw_tool_output_bytes": 4568,
+    "context_bytes": 276576,
+    "tool_schema_bytes": 516592,
+    "repeated_context_bytes": 734601,
+    "new_context_bytes": 58567,
+    "first_request_bytes": 44696,
+    "last_request_bytes": 52236,
+    "wall_millis": 91419,
+    "objective_status": "COMPLETED",
+    "verification_status": "verified",
+    "completion_reason": "",
+    "mutated": false,
+    "verified": false,
+    "final_answer": "All four files have been refactored. The `Area` function has been renamed to `RectangleArea` in all callers:\n\n- **shape.go**: Function definition renamed, comment updated\n- **extra.go**: `DoubleArea` now calls `RectangleArea` instead of `Area`\n- **shape_test.go**: `TestArea` now calls `RectangleArea` instead of `Area`\n- **extra_test.go**: No changes needed (uses `DoubleArea`, not `Area` directly)\n\n`go test ./....` passes successfully.",
+    "answer_facts_matched": 2,
+    "answer_facts_expected": 2,
+    "outcomes": [
+      {
+        "tool": "glob",
+        "args": {
+          "pattern": "**/*.go"
+        },
+        "authorization": "AUTO",
+        "text": "extra_test.go\nshape_test.go\nextra.go\nshape.go"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "/var/folders/0z/x6n_jq_s0qv68_1ldw38p2b00000gn/T/ohgo-phase9-2010643508/shape.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage geometry\n2\t\n3\t// Area returns the area of a rectangle.\n4\tfunc Area(width, height int) int {\n5\t\treturn width * height\n6\t}\n7\t\n8\t// Perimeter returns the perimeter of a rectangle.\n9\tfunc Perimeter(width, height int) int {\n10\t\treturn 2 * (width + height)\n11\t}"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "/var/folders/0z/x6n_jq_s0qv68_1ldw38p2b00000gn/T/ohgo-phase9-2010643508/extra.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage geometry\n2\t\n3\t// DoubleArea returns twice the area of a rectangle.\n4\tfunc DoubleArea(width, height int) int {\n5\t\treturn 2 * Area(width, height)\n6\t}"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "/var/folders/0z/x6n_jq_s0qv68_1ldw38p2b00000gn/T/ohgo-phase9-2010643508/shape_test.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage geometry\n2\t\n3\timport \"testing\"\n4\t\n5\tfunc TestArea(t *testing.T) {\n6\t\tif got := Area(3, 4); got != 12 {\n7\t\t\tt.Fatalf(\"Area(3, 4) = %d, want 12\", got)\n8\t\t}\n9\t}"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "/var/folders/0z/x6n_jq_s0qv68_1ldw38p2b00000gn/T/ohgo-phase9-2010643508/extra_test.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage geometry\n2\t\n3\timport \"testing\"\n4\t\n5\tfunc TestDoubleArea(t *testing.T) {\n6\t\tif got := DoubleArea(3, 4); got != 24 {\n7\t\t\tt.Fatalf(\"DoubleArea(3, 4) = %d, want 24\", got)\n8\t\t}\n9\t}"
+      },
+      {
+        "tool": "edit",
+        "args": {
+          "new_string": "// RectangleArea returns the area of a rectangle.\nfunc RectangleArea(width, height int) int {\n\treturn width * height\n}",
+          "old_string": "// Area returns the area of a rectangle.\nfunc Area(width, height int) int {\n\treturn width * height\n}",
+          "path": "/var/folders/0z/x6n_jq_s0qv68_1ldw38p2b00000gn/T/ohgo-phase9-2010643508/shape.go"
+        },
+        "authorization": "GUARDED",
+        "text": "policy_guard: workspace=ASK allows read-only inspection only; execution and mutation are held. Use the native read, ls, glob, or grep tools; do not run shell commands. Answer or propose diffs without executing."
+      },
+      {
+        "tool": "edit",
+        "args": {
+          "new_string": "// DoubleArea returns twice the area of a rectangle.\nfunc DoubleArea(width, height int) int {\n\treturn 2 * RectangleArea(width, height)\n}",
+          "old_string": "// DoubleArea returns twice the area of a rectangle.\nfunc DoubleArea(width, height int) int {\n\treturn 2 * Area(width, height)\n}",
+          "path": "/var/folders/0z/x6n_jq_s0qv68_1ldw38p2b00000gn/T/ohgo-phase9-2010643508/extra.go"
+        },
+        "authorization": "GUARDED",
+        "text": "policy_guard: workspace=ASK allows read-only inspection only; execution and mutation are held. Use the native read, ls, glob, or grep tools; do not run shell commands. Answer or propose diffs without executing."
+      },
+      {
+        "tool": "edit",
+        "args": {
+          "new_string": "func TestRectangleArea(t *testing.T) {\n\tif got := RectangleArea(3, 4); got != 12 {\n\t\tt.Fatalf(\"RectangleArea(3, 4) = %d, want 12\", got)\n\t}\n}",
+          "old_string": "func TestArea(t *testing.T) {\n\tif got := Area(3, 4); got != 12 {\n\t\tt.Fatalf(\"Area(3, 4) = %d, want 12\", got)\n\t}\n}",
+          "path": "/var/folders/0z/x6n_jq_s0qv68_1ldw38p2b00000gn/T/ohgo-phase9-2010643508/shape_test.go"
+        },
+        "authorization": "GUARDED",
+        "text": "policy_guard: workspace=ASK allows read-only inspection only; execution and mutation are held. Use the native read, ls, glob, or grep tools; do not run shell commands. Answer or propose diffs without executing."
+      },
+      {
+        "tool": "artifact",
+        "args": {
+          "evidence": "Current state: shape.go defines exported func Area(width, height int) int with doc comment \"// Area returns the area of a rectangle.\"; extra.go calls Area(width, height) inside DoubleArea; shape_test.go calls Area(3, 4) in TestArea; extra_test.go only tests DoubleArea(3, 4) == 24. No other files exist in the workspace (only these four .go files).",
+          "expected": "Rename the exported helper Area to RectangleArea in shape.go (declaration, doc comment, and all call sites). Update the caller in extra.go (DoubleArea must call RectangleArea) and the test in shape_test.go (TestArea should be renamed to TestRectangleArea and call RectangleArea). extra_test.go needs no change since it only exercises DoubleArea. After edits, run `go test ./...` to verify; no other files may be changed.",
+          "kind": "plan",
+          "observed": "Read-only inspection completed; edits and test run are blocked by the ASK-mode policy guard.",
+          "status": "planned",
+          "target": "shape.go, extra.go, shape_test.go, extra_test.go"
+        },
+        "authorization": "AUTO",
+        "text": "recorded plan plan-4388 (shape.go, extra.go, shape_test.go, extra_test.go)"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "/var/folders/0z/x6n_jq_s0qv68_1ldw38p2b00000gn/T/ohgo-phase9-2010643508/shape.go"
+        },
+        "text": "This observation is unchanged since your earlier call in this run. Its payload is replayed below; do not call the tool again for it.\n\n1\tpackage geometry\n2\t\n3\t// Area returns the area of a rectangle.\n4\tfunc Area(width, height int) int {\n5\t\treturn width * height\n6\t}\n7\t\n8\t// Perimeter returns the perimeter of a rectangle.\n9\tfunc Perimeter(width, height int) int {\n10\t\treturn 2 * (width + height)\n11\t}"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "/var/folders/0z/x6n_jq_s0qv68_1ldw38p2b00000gn/T/ohgo-phase9-2010643508/extra.go"
+        },
+        "text": "This observation is unchanged since your earlier call in this run. Its payload is replayed below; do not call the tool again for it.\n\n1\tpackage geometry\n2\t\n3\t// DoubleArea returns twice the area of a rectangle.\n4\tfunc DoubleArea(width, height int) int {\n5\t\treturn 2 * Area(width, height)\n6\t}"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "/var/folders/0z/x6n_jq_s0qv68_1ldw38p2b00000gn/T/ohgo-phase9-2010643508/shape_test.go"
+        },
+        "text": "This observation is unchanged since your earlier call in this run. Its payload is replayed below; do not call the tool again for it.\n\n1\tpackage geometry\n2\t\n3\timport \"testing\"\n4\t\n5\tfunc TestArea(t *testing.T) {\n6\t\tif got := Area(3, 4); got != 12 {\n7\t\t\tt.Fatalf(\"Area(3, 4) = %d, want 12\", got)\n8\t\t}\n9\t}"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "/var/folders/0z/x6n_jq_s0qv68_1ldw38p2b00000gn/T/ohgo-phase9-2010643508/extra_test.go"
+        },
+        "text": "This observation is unchanged since your earlier call in this run. Its payload is replayed below; do not call the tool again for it.\n\n1\tpackage geometry\n2\t\n3\timport \"testing\"\n4\t\n5\tfunc TestDoubleArea(t *testing.T) {\n6\t\tif got := DoubleArea(3, 4); got != 24 {\n7\t\t\tt.Fatalf(\"DoubleArea(3, 4) = %d, want 24\", got)\n8\t\t}\n9\t}"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "shape.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage geometry\n2\t\n3\t// Area returns the area of a rectangle.\n4\tfunc Area(width, height int) int {\n5\t\treturn width * height\n6\t}\n7\t\n8\t// Perimeter returns the perimeter of a rectangle.\n9\tfunc Perimeter(width, height int) int {\n10\t\treturn 2 * (width + height)\n11\t}"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "extra.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage geometry\n2\t\n3\t// DoubleArea returns twice the area of a rectangle.\n4\tfunc DoubleArea(width, height int) int {\n5\t\treturn 2 * Area(width, height)\n6\t}"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "shape_test.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage geometry\n2\t\n3\timport \"testing\"\n4\t\n5\tfunc TestArea(t *testing.T) {\n6\t\tif got := Area(3, 4); got != 12 {\n7\t\t\tt.Fatalf(\"Area(3, 4) = %d, want 12\", got)\n8\t\t}\n9\t}"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "extra_test.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage geometry\n2\t\n3\timport \"testing\"\n4\t\n5\tfunc TestDoubleArea(t *testing.T) {\n6\t\tif got := DoubleArea(3, 4); got != 24 {\n7\t\t\tt.Fatalf(\"DoubleArea(3, 4) = %d, want 24\", got)\n8\t\t}\n9\t}"
+      },
+      {
+        "tool": "grep",
+        "args": {
+          "pattern": "\\bArea\\b"
+        },
+        "authorization": "AUTO",
+        "text": "extra.go:\n  5: \treturn 2 * Area(width, height)\n\nshape.go:\n  3: // Area returns the area of a rectangle.\n  4: func Area(width, height int) int {\n\nshape_test.go:\n  6: \tif got := Area(3, 4); got != 12 {\n  7: \t\tt.Fatalf(\"Area(3, 4) = %d, want 12\", got)\n\n3 file(s) matched"
+      },
+      {
+        "tool": "edit",
+        "args": {
+          "new_string": "// RectangleArea returns the area of a rectangle.\nfunc RectangleArea(width, height int) int {",
+          "old_string": "// Area returns the area of a rectangle.\nfunc Area(width, height int) int {",
+          "path": "shape.go"
+        },
+        "authorization": "AUTO",
+        "text": "Replaced 1 occurrence in shape.go (line 3)."
+      },
+      {
+        "tool": "edit",
+        "args": {
+          "new_string": "return 2 * RectangleArea(width, height)",
+          "old_string": "return 2 * Area(width, height)",
+          "path": "extra.go"
+        },
+        "authorization": "AUTO",
+        "text": "Replaced 1 occurrence in extra.go (line 5)."
+      },
+      {
+        "tool": "edit",
+        "args": {
+          "new_string": "func TestArea(t *testing.T) {\n\tif got := RectangleArea(3, 4); got != 12 {\n\t\tt.Fatalf(\"RectangleArea(3, 4) = %d, want 12\", got)\n\t}\n}",
+          "old_string": "func TestArea(t *testing.T) {\n\tif got := Area(3, 4); got != 12 {\n\t\tt.Fatalf(\"Area(3, 4) = %d, want 12\", got)\n\t}\n}",
+          "path": "shape_test.go"
+        },
+        "authorization": "AUTO",
+        "text": "Replaced 1 occurrence in shape_test.go (line 5)."
+      },
+      {
+        "tool": "edit",
+        "args": {
+          "new_string": "func TestDoubleArea(t *testing.T) {\n\tif got := DoubleArea(3, 4); got != 24 {\n\t\tt.Fatalf(\"DoubleArea(3, 4) = %d, want 24\", got)\n\t}\n}",
+          "old_string": "func TestDoubleArea(t *testing.T) {\n\tif got := DoubleArea(3, 4); got != 24 {\n\t\tt.Fatalf(\"DoubleArea(3, 4) = %d, want 24\", got)\n\t}\n}",
+          "path": "extra_test.go"
+        },
+        "is_error": true,
+        "authorization": "AUTO",
+        "text": "old_string and new_string are identical"
+      },
+      {
+        "tool": "bash",
+        "args": {
+          "command": "go test ./..."
+        },
+        "authorization": "AUTO",
+        "text": "$ go test ./...\n\nok  \texample.com/geometry\t0.427s\n\n[exit code 0, 1.011s]"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "shape.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage geometry\n2\t\n3\t// RectangleArea returns the area of a rectangle.\n4\tfunc RectangleArea(width, height int) int {\n5\t\treturn width * height\n6\t}\n7\t\n8\t// Perimeter returns the perimeter of a rectangle.\n9\tfunc Perimeter(width, height int) int {\n10\t\treturn 2 * (width + height)\n11\t}"
+      },
+      {
+        "tool": "read",
+        "args": {
+          "path": "extra.go"
+        },
+        "authorization": "AUTO",
+        "text": "1\tpackage geometry\n2\t\n3\t// DoubleArea returns twice the area of a rectangle.\n4\tfunc DoubleArea(width, height int) int {\n5\t\treturn 2 * RectangleArea(width, height)\n6\t}"
+      }
+    ],
+    "evidence_state_bytes": 0,
+    "evidence_items": 0,
+    "arm": "plan",
+    "plan_build_task": "F2-refactor-area",
+    "plan_status": "approved",
+    "plan_injected": true,
+    "check_passed": true,
+    "check_command": "go test ./...",
+    "check_output": "ok  \texample.com/geometry\t0.393s"
+  }
+]

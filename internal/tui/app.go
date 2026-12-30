@@ -694,6 +694,14 @@ type WorkspaceHooks struct {
 	// the owner's decision, not the program's: the program only asks, and a
 	// nil hook leaves the live role as the task's only failing evidence.
 	RestoreTaskAuthority func() error
+	// RequestRequirement is the context-aware router seam. The host supplies
+	// the open task, plan operation, and prior user register; nil falls back
+	// to the package-level request analyzer with the task projection.
+	RequestRequirement func(text, previousUser string) workspace.Requirement
+	// RequestContract is the matching completion-contract seam. It resolves
+	// active plan execution and bounded deictic follow-ups through the same
+	// context as RequestRequirement.
+	RequestContract func(text, previousUser string) workspace.IntentContract
 }
 
 // Proposal kinds carried by TurnTransition.
@@ -747,6 +755,9 @@ type TurnTransition struct {
 	Question string
 	// Reason is the one-line explanation under the heading.
 	Reason string
+	// Model is the target role's model reference for an automatic handoff
+	// signpost. Empty when the host could not resolve it.
+	Model string
 	// Automatic means the control plane already selected this execution
 	// workspace handoff and the program may apply it without asking. The
 	// policy decides it; the program only calls the owner seam.
@@ -5646,8 +5657,10 @@ func (p *Program) submit(text string) tea.Cmd {
 			if proposed.Kind == TransitionKindHandoff {
 				// The durable preview is filled before the decision is shown,
 				// so the human sees the objective and what will be carried.
-				// It is a read: nothing is recorded and no authority moves.
-				if p.task.PreviewHandoff != nil {
+				// It is a read: nothing is recorded and no authority moves. A
+				// completed task has no open handoff record to carry, so the
+				// preview would promise context the next task cannot inherit.
+				if p.task.PreviewHandoff != nil && p.hasOpenTask() {
 					if target, err := workspace.Parse(proposed.Proposed); err == nil {
 						if preview, err := p.task.PreviewHandoff(target); err == nil {
 							if preview.Summary == "" {
@@ -5768,7 +5781,7 @@ func (p *Program) agentTxTurnNeedsGuard(text string) bool {
 	if strings.TrimSpace(text) == "" {
 		return false
 	}
-	if workspace.AnalyzeRequest(text).Capability == workspace.CapabilityRead {
+	if p.requestRequirement(text).Capability == workspace.CapabilityRead {
 		return p.continuesOpenTask(text)
 	}
 	return true
@@ -5822,6 +5835,9 @@ func (p *Program) startAutomaticTurn(text string, proposed TurnTransition) tea.C
 	label := "workspace " + proposed.Current + " → " + proposed.Proposed
 	if reason := strings.TrimSpace(proposed.Reason); reason != "" {
 		label += ": " + reason
+	}
+	if model := strings.TrimSpace(proposed.Model); model != "" {
+		label += " (model " + model + ")"
 	}
 	p.state.Apply(Notice{Text: label})
 	return p.startTurn(text)
@@ -5899,7 +5915,7 @@ func (p *Program) resolveTransition(accept bool) (tea.Model, tea.Cmd) {
 					contract = p.workspace.ExecutionContract()
 				}
 			}
-			decision := workspace.DecideTransition(current, contract, workspace.AnalyzeRequest(text))
+			decision := workspace.DecideTransition(current, contract, p.requestRequirement(text))
 			allowed := decision.NeedsConfirmation() && decision.Target == target
 			if !allowed {
 				p.state.Apply(Notice{Text: "this transition is no longer authorized; resend the request"})
@@ -6477,6 +6493,67 @@ func (p *Program) beginTurn() int {
 	return p.turnSeq
 }
 
+// previousUserText returns the latest completed user prompt before the
+// current turn. It is the bounded conversational referent for elliptical
+// follow-ups; the current prompt itself has not been appended to history yet.
+func (p *Program) previousUserText() string {
+	p.mu.Lock()
+	history := append([]agent.Message(nil), p.history...)
+	p.mu.Unlock()
+	text, _ := agent.LastUserText(history)
+	return text
+}
+
+// intentContractForText derives the turn contract with bounded conversational
+// context. The router's own contract extractor remains the single owner of
+// the completion boundary; this only supplies the immediately preceding user
+// request for a bare deictic follow-up.
+func (p *Program) intentContractForText(text string) contract.IntentContract {
+	previous := p.previousUserText()
+	if p.workspace.RequestContract != nil {
+		return p.workspace.RequestContract(text, previous)
+	}
+	return workspace.BuildIntentContractWithContext(text, previous)
+}
+
+// requestRequirement routes a prompt through the host's context-aware seam.
+// The fallback builds the same context from the durable task projection when
+// the program runs without a host-provided router.
+func (p *Program) requestRequirement(text string) workspace.Requirement {
+	previous := p.previousUserText()
+	if p.workspace.RequestRequirement != nil {
+		return p.workspace.RequestRequirement(text, previous)
+	}
+	ctx := workspace.RequestContext{Text: text, PreviousUser: previous}
+	if current, ok := p.openTask(); ok {
+		ctx.TaskObjective = current.Objective
+		if current.HasContract {
+			cloned := current.Contract
+			ctx.TaskContract = &cloned
+		}
+		if current.PlanStatus != "" && current.PlanGoal != "" {
+			switch strings.ToLower(strings.TrimSpace(current.PlanStatus)) {
+			case "draft", "approved", "stale":
+				ctx.PlanReady = true
+				ctx.PlanGoal = current.PlanGoal
+				ctx.PlanFiles = append([]string(nil), current.PlanFiles...)
+				ctx.PlanVerification = append([]string(nil), current.PlanVerification...)
+			}
+		}
+	} else if p.task.Current != nil {
+		if recorded, found := p.task.Current(); found && recorded.ID != "" && recorded.PlanGoal != "" {
+			switch strings.ToLower(strings.TrimSpace(recorded.PlanStatus)) {
+			case "draft", "approved", "stale":
+				ctx.PlanReady = true
+				ctx.PlanGoal = recorded.PlanGoal
+				ctx.PlanFiles = append([]string(nil), recorded.PlanFiles...)
+				ctx.PlanVerification = append([]string(nil), recorded.PlanVerification...)
+			}
+		}
+	}
+	return workspace.AnalyzeRequestWithContext(ctx)
+}
+
 // executeTurn runs one turn under the identity captured by beginTurn.
 //
 // newTask is set only when the human confirmed starting a fresh task from the
@@ -6533,8 +6610,12 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 
 	// The completion contract is extracted from the user's own text before any
 	// execution. It is the task's objective and the evidence boundary; the
-	// model cannot add to or reinterpret it.
-	intent := workspace.BuildIntentContract(text)
+	// model cannot add to or reinterpret it. A bare deictic follow-up resolves
+	// against the previous user request when that request still owns the work,
+	// so "this project" after a split request does not become a read-only
+	// informational turn.
+	intent := p.intentContractForText(text)
+	requestIntent := intent
 
 	// abortTurn ends a turn that never started execution: it reports the
 	// reason and clears the cancellation handle. The durable task is left
@@ -6834,8 +6915,22 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 				// running it here would shape a BUILD turn as the ASK
 				// investigation the user just moved past, which is how a
 				// mutation request reached a read-only tool surface.
-				if approved, ok := handoffContract(current, workspace.BuildIntentContract(text)); ok {
+				if approved, ok := handoffContract(current, requestIntent); ok {
 					intent = approved
+				}
+				if decision == "PLAN_EDIT" && p.task.ReopenPlan != nil {
+					projection := p.task.ReopenPlan()
+					if projection.Err != "" {
+						abortTurn("plan revision: " + projection.Err)
+						return
+					}
+					p.publishTaskForTurn(seq, projection)
+					if updated, ok := p.task.Current(); ok {
+						current = updated
+						if updated.HasContract {
+							intent = updated.Contract
+						}
+					}
 				}
 				if reworkRequested(decision) && p.task.RecordRework != nil {
 					// The previous change answered an earlier request. Record
@@ -6913,6 +7008,17 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	if p.task.Ephemeral != nil {
 		conversationalTurn = p.task.Ephemeral(intent, activeAuthority, facts)
 	}
+	// An approved plan handoff is executable task work even when the task's
+	// planning contract was informational. It must reach Begin so the plan
+	// approval can convert that contract before any turn is judged.
+	if taskOwned && p.task.Current != nil {
+		if current, ok := p.task.Current(); ok &&
+			strings.EqualFold(strings.TrimSpace(current.HandoffTo), workspace.Build.String()) &&
+			strings.TrimSpace(current.PlanStatus) != "" &&
+			strings.TrimSpace(current.PlanGoal) != "" {
+			conversationalTurn = false
+		}
+	}
 
 	// A turn is a task boundary: record (or resume) the durable task before
 	// any provider call, so an interruption during this turn has something to
@@ -6934,6 +7040,14 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 			abortTurn("task state was not recorded: " + projection.Err)
 			return
 		}
+		// The durable task owns the effective contract after Begin: a human
+		// approved plan may have converted an informational planning contract
+		// into an executable mutation contract.
+		if p.task.Current != nil {
+			if updated, ok := p.task.Current(); ok && updated.HasContract {
+				intent = updated.Contract
+			}
+		}
 		if !taskOwned {
 			// A new task owns the session now; an older parked review must not
 			// become the target of a later /retry.
@@ -6944,6 +7058,10 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 		if freshBoundary {
 			p.clearNewTaskBoundary(turnSessID)
 		}
+	}
+	if targetSnapshot == nil && p.completionRoot != "" &&
+		(intent.Kind == workspace.ObjectiveMutation || len(intent.Targets) > 0) {
+		targetSnapshot = agent.CaptureTargetsContext(ctx, p.completionRoot, intent, p.completionResolver)
 	}
 
 	// The budget is granted at the turn boundary, before any execution. The
@@ -6993,7 +7111,16 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	// against the shape phase, because a deferred objective legitimately needs
 	// nothing beyond reading under the current authority.
 	if authorityErr == nil {
-		preflight := workspace.PreflightTurn(parsedAuthority, shapeIntent, p.loop.Tools())
+		requiresMutation := false
+		if parsedAuthority == workspace.Build && p.task.Current != nil {
+			if current, ok := p.task.Current(); ok {
+				switch strings.ToLower(strings.TrimSpace(current.PlanStatus)) {
+				case "approved", "stale":
+					requiresMutation = true
+				}
+			}
+		}
+		preflight := workspace.PreflightTurn(parsedAuthority, shapeIntent, p.loop.Tools(), requiresMutation)
 		if !preflight.Ready() {
 			reason := preflight.Reason()
 			if p.task.Fail != nil {
@@ -7845,6 +7972,16 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 			synthesized := runtimeFinalizationConclusionWithClosure(
 				reason, turns, proof, taskID, activeAuthority, closure)
 			conclusion = &synthesized
+		}
+		if detail, blocked := agent.InteractionBlockedByEnvironment(reason, turns); blocked {
+			// A missing browser runner is a resumable environment blocker, not a
+			// failed interaction assertion. The interaction requirement stays
+			// strict; the task records why it could not be observed.
+			conclusion = &agent.RunConclusion{
+				Status:  agent.ConclusionBlockedEnvironment,
+				Reason:  agent.ConclusionEnvironmentBlocked,
+				Summary: "The UI interaction check could not run because no browser runner is available: " + detail + ". Install a supported browser and resume the task.",
+			}
 		}
 		if conclusion != nil && conclusion.Reason == agent.ConclusionToolSurfaceClosed {
 			p.trace(surfaceClosureTraceEvent(taskID, turnSessID, *conclusion, reason))

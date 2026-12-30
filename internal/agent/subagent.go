@@ -18,23 +18,30 @@ import (
 // matters: any unknown tool makes the agent *not* read-only, because assuming
 // write access is safe would let an unrecognised tool mutate the repository.
 var ReadOnlyToolNames = map[string]bool{
-	"read":      true,
-	"wait":      true,
-	"grep":      true,
-	"glob":      true,
-	"find":      true,
-	"todo":      true,
-	"yield":     true,
-	"ask":       true,
-	"recall":    true,
-	"reflect":   true,
-	"retain":    true,
-	"symbols":   true,
-	"graph":     true,
-	"refs":      true,
-	"structure": true,
-	"mcp_list":  true,
-	"mcp_read":  true,
+	"read":        true,
+	"wait":        true,
+	"grep":        true,
+	"glob":        true,
+	"find":        true,
+	"ls":          true,
+	"search":      true,
+	"web_fetch":   true,
+	"investigate": true,
+	"retrieve":    true,
+	"targets":     true,
+	"browser":     true,
+	"todo":        true,
+	"yield":       true,
+	"ask":         true,
+	"recall":      true,
+	"reflect":     true,
+	"retain":      true,
+	"symbols":     true,
+	"graph":       true,
+	"refs":        true,
+	"structure":   true,
+	"mcp_list":    true,
+	"mcp_read":    true,
 }
 
 // IsReadOnly reports whether a tool set can only observe.
@@ -72,6 +79,11 @@ var ErrNoSystemPrompt = errors.New("agent: subagent requires its own system prom
 type SubagentSpec struct {
 	// Task is the assignment, sent as the child's only user message.
 	Task string
+	// Mode is the deployment-defined specialization label (for example
+	// "research", "critique", or "ideate"). The engine does not interpret it;
+	// the spawner uses it to route the child's model and tools. An empty mode
+	// is the general delegation path.
+	Mode string
 	// System is the child's system prompt, in order. It is not the parent's:
 	// a subagent that inherited the parent's identity would behave as though it
 	// were the main agent, which is the failure mode this field exists to

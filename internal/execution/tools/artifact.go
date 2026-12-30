@@ -2,6 +2,7 @@ package tools
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
@@ -51,8 +52,10 @@ func NewArtifactTool(sink ArtifactSink, origin func() workspace.Workspace) *Arti
 	tool := &ArtifactTool{origin: origin, sink: sink}
 	tool.Base = NewBase("artifact",
 		"Record a structured artifact for handoff between workspaces: a plan "+
-			"(ask), a finding (fuzz), or a change/verification (build). A finding "+
-			"requires a reproduction and evidence.",
+			"(ask), a finding (fuzz), or a change/verification (build). A plan "+
+			"requires the structured plan object with goal and at least one files "+
+			"entry or verification_contract check (invariants and non_goals are "+
+			"also recorded). A finding requires a reproduction and evidence.",
 		map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -60,6 +63,53 @@ func NewArtifactTool(sink ArtifactSink, origin func() workspace.Workspace) *Arti
 					"type":        "string",
 					"enum":        []string{"plan", "finding", "change", "verification"},
 					"description": "The artifact kind, which must match the workspace.",
+				},
+				"id": map[string]any{
+					"type":        "string",
+					"description": "Optional for kind=plan: the existing plan id when revising that plan; omit to create a new plan identity.",
+				},
+				"plan": map[string]any{
+					"type":        "object",
+					"description": "Required for kind=plan: the structured plan object (goal and files or verification_contract; invariants and non_goals when relevant). Advisory only; it never grants authority.",
+					"properties": map[string]any{
+						"goal": map[string]any{
+							"type":        "string",
+							"description": "What the change should accomplish.",
+						},
+						"files": map[string]any{
+							"type":        "array",
+							"description": "Files or directories the plan expects to change.",
+							"items": map[string]any{
+								"type": "object",
+								"properties": map[string]any{
+									"path": map[string]any{
+										"type":        "string",
+										"description": "Repository-relative path or directory.",
+									},
+									"change": map[string]any{
+										"type":        "string",
+										"description": "Bounded description of the intended change.",
+									},
+								},
+								"required": []string{"path"},
+							},
+						},
+						"invariants": map[string]any{
+							"type":        "array",
+							"description": "Conditions the change must preserve.",
+							"items":       map[string]any{"type": "string"},
+						},
+						"non_goals": map[string]any{
+							"type":        "array",
+							"description": "Limits the change must respect.",
+							"items":       map[string]any{"type": "string"},
+						},
+						"verification_contract": map[string]any{
+							"type":        "array",
+							"description": "Checks that should establish the result.",
+							"items":       map[string]any{"type": "string"},
+						},
+					},
 				},
 				"target": map[string]any{
 					"type":        "string",
@@ -169,8 +219,20 @@ func (t *ArtifactTool) Execute(ctx agent.Context, args map[string]any) agent.Res
 		return result
 	}
 
+	artifactID := workspace.NewArtifactID(artifactKind)
+	if artifactKind == workspace.KindPlan {
+		if requested, _ := strArg(args, "id", ""); requested != "" {
+			requested = strings.TrimSpace(requested)
+			if len(requested) > 128 {
+				return agent.ErrorResult("plan artifact id is too long; provide the existing plan id or omit it")
+			}
+			if requested != "" {
+				artifactID = requested
+			}
+		}
+	}
 	artifact := workspace.Artifact{
-		ID:           workspace.NewArtifactID(artifactKind),
+		ID:           artifactID,
 		Kind:         artifactKind,
 		Origin:       origin,
 		Target:       target,
@@ -179,6 +241,15 @@ func (t *ArtifactTool) Execute(ctx agent.Context, args map[string]any) agent.Res
 		Observed:     observed,
 		Reproduction: reproduction,
 		Evidence:     evidence,
+	}
+	if plan := parseArtifactPlan(args["plan"]); plan != nil {
+		artifact.Plan = plan
+	}
+	if artifactKind == workspace.KindPlan {
+		if artifact.Plan == nil || strings.TrimSpace(artifact.Plan.Goal) == "" ||
+			(len(artifact.Plan.Files) == 0 && len(artifact.Plan.VerificationContract) == 0) {
+			return agent.ErrorResult("a plan artifact requires the structured plan object with a non-empty goal and at least one files entry or verification_contract check; supply plan.goal, plan.files, and plan.verification_contract")
+		}
 	}
 	if err := artifact.Validate(); err != nil {
 		return agent.ErrorResult("%v", err)
@@ -222,4 +293,53 @@ func producerOf(kind workspace.ArtifactKind) workspace.Workspace {
 		return workspace.Build
 	}
 	return ""
+}
+
+// parseArtifactPlan reads the optional structured plan object. Malformed
+// fields are ignored rather than guessed at: the artifact still validates on
+// its kind and target, and the plan fields stay bounded by the task layer.
+func parseArtifactPlan(raw any) *workspace.ArtifactPlan {
+	object, ok := raw.(map[string]any)
+	if !ok || len(object) == 0 {
+		return nil
+	}
+	plan := &workspace.ArtifactPlan{Goal: artifactString(object["goal"])}
+	if files, ok := object["files"].([]any); ok {
+		for _, entry := range files {
+			file, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			path := artifactString(file["path"])
+			if path == "" {
+				continue
+			}
+			plan.Files = append(plan.Files, workspace.ArtifactPlanFile{
+				Path: path, Change: artifactString(file["change"]),
+			})
+		}
+	}
+	plan.Invariants = artifactStrings(object["invariants"])
+	plan.NonGoals = artifactStrings(object["non_goals"])
+	plan.VerificationContract = artifactStrings(object["verification_contract"])
+	return plan
+}
+
+func artifactString(value any) string {
+	text, _ := value.(string)
+	return strings.TrimSpace(text)
+}
+
+func artifactStrings(value any) []string {
+	items, ok := value.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if text := artifactString(item); text != "" {
+			out = append(out, text)
+		}
+	}
+	return out
 }

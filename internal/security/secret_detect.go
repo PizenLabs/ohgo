@@ -608,7 +608,22 @@ func detectKeyValues(text string, ctx SecretContext, source secretSourceContext)
 		if !classification.sensitive || classification.connection {
 			continue
 		}
+		// In source code a generic variable such as `const KEY = 'cache-name'`
+		// is an application identifier, not a credential. Higher-confidence
+		// key names (API_KEY, SECRET_KEY, …) and token patterns still run.
+		if source.sourceCodeLike && classification.kind == SecretKindAPIKey &&
+			classification.confidence == ConfidenceMedium && !classification.strong {
+			continue
+		}
 		value := text[valStart:valEnd]
+		// A source comparison (key === value, key == value) is not a key
+		// assignment. The assignment regex consumes the first "=" and treats
+		// the operator tail as an unquoted value; redacting it hides ordinary
+		// JavaScript operators from the model and can corrupt source edits.
+		if !isQuotedValueMatch(m, 4, 5, 6) &&
+			(strings.HasPrefix(value, "=") || strings.HasPrefix(value, ">")) {
+			continue
+		}
 		keyEnd := keyStart + len(rawKey)
 		sep := text[keyEnd:valStart]
 		quoted := isQuotedValueMatch(m, 4, 5, 6)

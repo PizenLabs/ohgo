@@ -736,6 +736,10 @@ func runtimeHooks(controller *task.Controller) TaskHooks {
 			recorded, err := controller.RecordRework(claim)
 			return runtimeProjection(recorded, err)
 		},
+		ReopenPlan: func() TaskProjection {
+			recorded, err := controller.ReopenPlanForEdit()
+			return runtimeProjection(recorded, err)
+		},
 		Complete: func() TaskProjection {
 			recorded, err := controller.Complete()
 			return runtimeProjection(recorded, err)
@@ -855,6 +859,10 @@ func runtimeResume(current task.Task) TaskResume {
 		resume.HandoffBy = current.Handoff.ApprovedBy
 		resume.HandoffConsumed = current.Handoff.Consumed
 		resume.HandoffApprovedObjective = current.Handoff.ApprovedObjective
+	}
+	if current.Plan != nil {
+		resume.PlanStatus = string(current.Plan.Status)
+		resume.PlanGoal = current.Plan.Goal
 	}
 	if current.Contract != nil {
 		resume.Contract = *current.Contract
