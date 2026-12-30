@@ -104,6 +104,10 @@ func installTaskContinuity(program *tui.Program, root string, toolSet []agent.To
 			recorded, err := controller.RecordRework(claim)
 			return taskProjection(recorded, err)
 		},
+		ReopenPlan: func() tui.TaskProjection {
+			recorded, err := controller.ReopenPlanForEdit()
+			return taskProjection(recorded, err)
+		},
 		Complete: func() tui.TaskProjection {
 			recorded, err := controller.Complete()
 			return taskProjection(recorded, err)

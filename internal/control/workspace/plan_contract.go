@@ -46,3 +46,36 @@ func PlanExecutionContract(base IntentContract, goal string) IntentContract {
 	derived.Grounding.Action = contract.GroundingMutate
 	return derived
 }
+
+// PlanRevisionContract derives the informational planning contract for a plan
+// being edited or awaiting re-approval. The human BUILD grant remains in the
+// task's ExecutionContract; the completion contract no longer claims the
+// previously approved plan is executable until it is approved again.
+func PlanRevisionContract(base IntentContract, goal string) IntentContract {
+	objective := strings.TrimSpace(goal)
+	if objective == "" {
+		objective = strings.TrimSpace(base.Objective)
+	}
+	if objective == "" {
+		objective = "review the plan"
+	}
+	derived := BuildIntentContract("Review this plan: " + objective)
+	derived.Objective = objective
+	derived.Kind = contract.ObjectiveInformational
+	derived.ConditionalMutation = false
+	derived.Deferred = false
+	derived.DirectCommand = false
+	derived.ExecutionMode = ""
+	derived.Ambiguous = false
+	derived.Issues = nil
+	derived.BehavioralObjective = false
+	derived.Verification = nil
+	if derived.Grounding == nil {
+		derived.Grounding = &contract.IntentGrounding{}
+	}
+	derived.Grounding.Objective = objective
+	derived.Grounding.MutationIntent = false
+	derived.Grounding.Action = contract.GroundingRead
+	derived.Grounding.Actions = []contract.GroundingAction{contract.GroundingRead}
+	return derived
+}

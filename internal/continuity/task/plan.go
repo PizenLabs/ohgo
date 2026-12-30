@@ -75,8 +75,11 @@ type PlanFile struct {
 // completion, and never overrides the persisted IntentContract. Only a human
 // authority move to BUILD approves it; BUILD receives it as bounded context.
 type Plan struct {
-	// ID is the artifact identity that produced the plan.
+	// ID is the stable artifact identity that produced the plan. Revisions of
+	// the same plan keep this identity.
 	ID string `json:"id,omitempty"`
+	// Revision increments when an edited artifact replaces the same plan ID.
+	Revision int `json:"revision,omitempty"`
 	// SourceModel is the model that authored the plan, audit metadata only.
 	SourceModel string `json:"sourceModel,omitempty"`
 	// Status is the plan lifecycle position.
@@ -140,6 +143,9 @@ func (p Plan) Validate() error {
 	if !p.Status.Valid() {
 		return fmt.Errorf("%w: unknown status %q", ErrInvalidPlan, p.Status)
 	}
+	if p.Revision < 0 {
+		return fmt.Errorf("%w: negative revision %d", ErrInvalidPlan, p.Revision)
+	}
 	if strings.TrimSpace(p.ID) == "" {
 		return fmt.Errorf("%w: empty id", ErrInvalidPlan)
 	}
@@ -167,6 +173,10 @@ func sanitizePlan(p *Plan) (*Plan, int, string) {
 	changes := 0
 	out := p.Clone()
 	out.ID = boundText(strings.TrimSpace(out.ID), 128)
+	if out.Revision <= 0 {
+		out.Revision = 1
+		changes++
+	}
 	out.SourceModel = boundText(strings.TrimSpace(out.SourceModel), maxPlanModelBytes)
 	out.BaseCommit = boundText(strings.TrimSpace(out.BaseCommit), maxPlanCommitBytes)
 	out.Goal = boundText(strings.TrimSpace(out.Goal), maxPlanTextBytes)
@@ -225,6 +235,12 @@ func boundPlanList(values []string, limit int, changes int) ([]string, int) {
 // sample code or raw tool payloads.
 func renderPlanHead(p Plan) string {
 	head := "Plan: plan [" + string(p.Status) + "]"
+	if p.ID != "" {
+		head += " id=" + p.ID
+	}
+	if p.Revision > 0 {
+		head += fmt.Sprintf(" revision=%d", p.Revision)
+	}
 	switch p.Status {
 	case PlanApproved:
 		head += " (execute this approved plan: apply the listed files and run its verification instead of re-planning)"
@@ -295,6 +311,7 @@ func (c *Controller) applyPlanArtifact(artifact workspace.Artifact, now time.Tim
 	goal := strings.TrimSpace(artifact.Target)
 	plan := Plan{
 		ID:        artifact.ID,
+		Revision:  1,
 		Status:    PlanDraft,
 		Goal:      goal,
 		UpdatedAt: now,
@@ -334,20 +351,41 @@ func (c *Controller) applyPlanArtifact(artifact workspace.Artifact, now time.Tim
 	if plan.Goal == "" {
 		plan.Goal = "untitled plan"
 	}
-	if existing := c.task.Plan; existing != nil && existing.ID != plan.ID {
-		if existing.Status == PlanApproved && len(existing.Invariants) > 0 {
-			if missing := droppedPlanInvariants(existing.Invariants, plan.Invariants); len(missing) > 0 {
-				plan.Status = PlanDrifted
-				plan.DeviationKind = PlanDeviationInvariant
-				plan.Deviation = "invariant dropped by the replacement plan: " + strings.Join(missing, ", ")
-				plan.DeviatedAt = now
-			}
+	existing := c.task.Plan
+	plan.Revision = 1
+	samePlan := existing != nil && existing.ID == plan.ID
+	if samePlan {
+		previousRevision := existing.Revision
+		if previousRevision <= 0 {
+			previousRevision = 1
 		}
+		plan.Revision = previousRevision + 1
+	}
+	if existing != nil && existing.Status == PlanApproved && len(existing.Invariants) > 0 {
+		if missing := droppedPlanInvariants(existing.Invariants, plan.Invariants); len(missing) > 0 {
+			plan.Status = PlanDrifted
+			plan.DeviationKind = PlanDeviationInvariant
+			plan.Deviation = "invariant dropped by the revised plan: " + strings.Join(missing, ", ")
+			plan.DeviatedAt = now
+		}
+	}
+	if samePlan {
+		c.task.AppendEvent(TimelineEvent{
+			At: now, Kind: TimelinePlanRevised, Role: c.currentRole(),
+			Status: string(plan.Status), Summary: fmt.Sprintf("plan revised: %s revision %d", plan.ID, plan.Revision),
+			Refs: []string{plan.ID},
+		})
+	} else if existing != nil {
 		c.task.AppendEvent(TimelineEvent{
 			At: now, Kind: TimelinePlanSuperseded, Role: c.currentRole(),
 			Status: string(PlanSuperseded), Summary: "plan superseded: " + existing.ID,
 			Refs: []string{existing.ID},
 		})
+	}
+	// Editing or replacing an approved plan resets approval. The old
+	// executable plan contract no longer describes the plan that will run.
+	if existing != nil {
+		c.resetPlanContractForRevision(&plan)
 	}
 	c.task.Plan = &plan
 	c.task.UpdatedAt = now
@@ -358,6 +396,57 @@ func (c *Controller) applyPlanArtifact(artifact workspace.Artifact, now time.Tim
 			Refs: []string{plan.ID},
 		})
 	}
+}
+
+// resetPlanContractForRevision removes the executable completion boundary a
+// prior plan approval created. The human BUILD ExecutionContract stays intact;
+// only re-approval of the revised plan restores executable plan state.
+func (c *Controller) resetPlanContractForRevision(plan *Plan) {
+	if c.task.Contract == nil {
+		return
+	}
+	revised := workspace.PlanRevisionContract(*c.task.Contract, plan.Goal)
+	if sameIntentContract(*c.task.Contract, revised) {
+		return
+	}
+	cloned := cloneContract(revised)
+	c.task.Contract = &cloned
+	if c.evidence != nil {
+		c.evidence.ResetRequirements()
+	}
+	if c.resetSource != nil {
+		c.resetSource()
+	}
+}
+
+// ReopenPlanForEdit clears plan approval before a plan-edit turn and gives the
+// task a draft-plan completion contract. The revision number changes when the
+// revised plan artifact is recorded. The task identity and evidence survive.
+func (c *Controller) ReopenPlanForEdit() (Task, error) {
+	if err := c.ensureLoaded(); err != nil {
+		return Task{}, err
+	}
+	if c.task.ID == "" || c.task.Status.IsTerminal() || c.task.Plan == nil {
+		return c.task.Clone(), nil
+	}
+	before := c.snapshotState()
+	now := c.now().UTC()
+	plan := c.task.Plan
+	plan.Status = PlanDraft
+	plan.ExecutionObjective = ""
+	plan.ExecutionApprovedAt = time.Time{}
+	plan.Deviation = ""
+	plan.DeviationKind = ""
+	plan.DeviatedAt = time.Time{}
+	plan.UpdatedAt = now
+	c.resetPlanContractForRevision(plan)
+	c.task.UpdatedAt = now
+	c.task.AppendEvent(TimelineEvent{
+		At: now, Kind: TimelineCheckpoint, Role: c.currentRole(),
+		Status: string(PlanDraft), Summary: "plan reopened for editing: " + plan.ID,
+		Refs: []string{plan.ID},
+	})
+	return c.commitState(before)
 }
 
 // enterPlanDriftReview moves the task to NEEDS_REVIEW when an approved plan

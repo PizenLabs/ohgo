@@ -736,6 +736,10 @@ func runtimeHooks(controller *task.Controller) TaskHooks {
 			recorded, err := controller.RecordRework(claim)
 			return runtimeProjection(recorded, err)
 		},
+		ReopenPlan: func() TaskProjection {
+			recorded, err := controller.ReopenPlanForEdit()
+			return runtimeProjection(recorded, err)
+		},
 		Complete: func() TaskProjection {
 			recorded, err := controller.Complete()
 			return runtimeProjection(recorded, err)

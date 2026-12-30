@@ -78,6 +78,8 @@ const (
 	TimelinePlanDrifted TimelineKind = "plan_drifted"
 	// TimelinePlanSuperseded records a newer plan replacing the previous one.
 	TimelinePlanSuperseded TimelineKind = "plan_superseded"
+	// TimelinePlanRevised records a new revision of the same plan identity.
+	TimelinePlanRevised TimelineKind = "plan_revised"
 	// TimelinePlanStale records a plan whose base commit diverged.
 	TimelinePlanStale TimelineKind = "plan_stale"
 )
@@ -92,7 +94,8 @@ func (k TimelineKind) Valid() bool {
 		TimelineHypothesisRejected, TimelineHypothesisSuperseded,
 		TimelineFactSuperseded, TimelineEvidenceInvalidated,
 		TimelineEvidenceSuperseded, TimelineHandoff,
-		TimelinePlanApproved, TimelinePlanDrifted, TimelinePlanSuperseded, TimelinePlanStale:
+		TimelinePlanApproved, TimelinePlanDrifted, TimelinePlanSuperseded,
+		TimelinePlanRevised, TimelinePlanStale:
 		return true
 	default:
 		return false

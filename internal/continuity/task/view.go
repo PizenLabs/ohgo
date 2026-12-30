@@ -141,7 +141,7 @@ func ContextFor(t Task, role workspace.Workspace, lastAction string) []string {
 	} else {
 		b.addBlock("Authority", "unresolved (context only; no execution role active)")
 	}
-	if role == workspace.Build && t.Plan != nil && (t.Plan.Status == PlanApproved || t.Plan.Status == PlanStale || t.Plan.Status == PlanDrifted) {
+	if t.Plan != nil && planVisibleToRole(role, t.Plan.Status) {
 		b.addPlanContext(*t.Plan)
 	}
 	if t.Handoff != nil {
@@ -611,7 +611,8 @@ func recentTimeline(t Task, limit int) string {
 		case TimelineCreated, TimelineResumed, TimelineCheckpoint, TimelinePaused,
 			TimelineReview, TimelineCompleted, TimelineFailed, TimelineCancelled,
 			TimelineUndone, TimelineDetached, TimelineHandoff,
-			TimelinePlanApproved, TimelinePlanDrifted, TimelinePlanSuperseded, TimelinePlanStale:
+			TimelinePlanApproved, TimelinePlanDrifted, TimelinePlanSuperseded,
+			TimelinePlanRevised, TimelinePlanStale:
 		default:
 			continue
 		}
@@ -678,6 +679,20 @@ func renderRoleContext(t Task, role RoleContext) string {
 		add("artifacts", strings.Join(recentRoleNotes(role.Artifacts), "; "))
 	}
 	return strings.Join(parts, "; ")
+}
+
+// planVisibleToRole keeps the ASK-authored plan visible to ASK for editing and
+// reference, and to BUILD once it is approved or drifted. FUZZ never receives
+// the plan.
+func planVisibleToRole(role workspace.Workspace, status PlanStatus) bool {
+	switch role {
+	case workspace.Ask:
+		return status != PlanSuperseded
+	case workspace.Build:
+		return status == PlanApproved || status == PlanStale || status == PlanDrifted
+	default:
+		return false
+	}
 }
 
 func renderFactRefs(t Task, ids []string) string {

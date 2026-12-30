@@ -357,3 +357,18 @@ Plan lifecycle events use `Task.Timeline`; no `ledger.jsonl` schema changed.
 Automatic BUILD ↔ FUZZ transitions are bounded to two consecutive handoffs
 without new evidence, and `/task prune` removes only terminal archives beyond
 the retained newest count.
+
+
+
+## Task checkpoint v11 and v12
+
+Version 11 added explicit plan execution state (`executionObjective`,
+`executionApprovedAt`), handoff source progress notes, and the progress-sensitive
+evidence mark; those fields are ignored and erased by a v10 reader, so the
+downgrade barrier moves to 11.
+
+Version 12 adds `Plan.Revision` for same-ID plan revisions. A v11 reader would
+drop the revision on its next write, so the downgrade barrier moves to 12.
+Older checkpoints load with default revision 1. Plan edits reset approval and
+record the revision event on `Task.Timeline`; the archive mirrors the same plan
+record through the single `task.Store` writer.

@@ -81,3 +81,26 @@ func TestArtifactToolRefusesAPlanWithoutStructuredFields(t *testing.T) {
 		t.Fatalf("recorded %d incomplete plans, want 0", recorded)
 	}
 }
+
+// A plan revision keeps the existing plan identity when the caller supplies it,
+// instead of minting a new artifact identity that would supersede the plan.
+func TestArtifactToolPlanRevisionUsesRequestedID(t *testing.T) {
+	var recorded []workspace.Artifact
+	tool := NewArtifactTool(func(a workspace.Artifact) error {
+		recorded = append(recorded, a)
+		return nil
+	}, fixedArtifactWorkspace(workspace.Ask))
+	result := runArtifact(t, tool, map[string]any{
+		"kind": "plan", "id": "plan-existing", "target": "split the game",
+		"plan": map[string]any{
+			"goal":  "split the game into three files",
+			"files": []any{map[string]any{"path": "index.html"}},
+		},
+	})
+	if result.IsError {
+		t.Fatalf("revising a plan failed: %s", result.Text)
+	}
+	if len(recorded) != 1 || recorded[0].ID != "plan-existing" {
+		t.Fatalf("recorded = %+v, want plan id plan-existing", recorded)
+	}
+}

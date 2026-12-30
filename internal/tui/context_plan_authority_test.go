@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/continuity/task"
 	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/execution/tools"
@@ -211,5 +212,72 @@ func TestPlanReferenceOnlyDoesNotProposeBuild(t *testing.T) {
 	}
 	if *r.role != workspace.Ask {
 		t.Fatalf("reference-only request moved authority to %s", *r.role)
+	}
+}
+
+// Plan reference, discussion, and edit prompts attach to the open plan task
+// instead of detaching it or starting a new objective.
+func TestPlanOperationPromptsAttachToOpenPlanTask(t *testing.T) {
+	current := TaskResume{
+		Status:      "RUNNING",
+		Objective:   "create the fishing game",
+		Role:        "ask",
+		PlanStatus:  "approved",
+		PlanGoal:    "Split the game into index.html, styles.css, and script.js",
+		HasContract: true,
+		Contract: contract.IntentContract{
+			Objective: "create the fishing game",
+			Kind:      contract.ObjectiveMutation,
+		},
+	}
+	cases := []struct {
+		text string
+		want string
+	}{
+		{"change step 2 of the plan", "PLAN_EDIT"},
+		{"use the plan as reference only, don't build yet", "PLAN_REFERENCE"},
+		{"explain why we should not use the plan", "PLAN_DISCUSS"},
+		{"ok, let's do it", "PLAN_EXECUTION"},
+	}
+	for _, tc := range cases {
+		decision, owned := taskTurnDecision(current, tc.text, "ask", workspace.BuildIntentContract(tc.text))
+		if !owned || decision != tc.want {
+			t.Errorf("taskTurnDecision(%q) = %q owned=%v, want %q owned=true", tc.text, decision, owned, tc.want)
+		}
+	}
+}
+
+// A plan-edit turn keeps the task identity while reopening the plan and
+// resetting its executable contract through the task hook.
+func TestPlanEditTurnKeepsTaskAndReopensPlan(t *testing.T) {
+	root := t.TempDir()
+	r := newReadinessRuntime(t, root, workspace.Ask,
+		[]agent.Tool{tools.NewReadTool(root), tools.NewWriteTool(root)},
+		[]ai.AssistantMessage{readinessAnswer("updated the plan")})
+	created, err := r.controller.Begin(contract.IntentContract{
+		Objective: "plan how to split the game", Kind: contract.ObjectiveInformational,
+	}, nil)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if err := r.controller.RecordArtifact(workspace.Artifact{
+		ID: "plan-edit", Kind: workspace.KindPlan, Origin: workspace.Ask, Target: "split the game",
+		Plan: &workspace.ArtifactPlan{
+			Goal:  "Split the game into index.html, styles.css, and script.js",
+			Files: []workspace.ArtifactPlanFile{{Path: "index.html", Change: "shell"}},
+		},
+	}); err != nil {
+		t.Fatalf("RecordArtifact: %v", err)
+	}
+	if _, err := r.controller.ApprovePlan(); err != nil {
+		t.Fatalf("ApprovePlan: %v", err)
+	}
+	r.turn("change step 2 of the plan")
+	current := r.currentTask()
+	if current.ID != created.ID {
+		t.Fatalf("plan edit detach/replaced the task: %q -> %q", created.ID, current.ID)
+	}
+	if current.Plan == nil || current.Plan.Status != task.PlanDraft || current.Plan.ExecutionObjective != "" {
+		t.Fatalf("plan after edit turn = %+v, want draft with approval reset", current.Plan)
 	}
 }

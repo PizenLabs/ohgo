@@ -265,6 +265,10 @@ type TaskHooks struct {
 	// completes the current request, so the next projection reopens the action
 	// surface. It never authorizes a repair.
 	RecordRework func(claim string) TaskProjection
+	// ReopenPlan resets an approved plan to draft before a plan-edit turn and
+	// returns a draft-plan completion contract. It preserves task identity and
+	// evidence; only re-approval restores executable plan state.
+	ReopenPlan func() TaskProjection
 	// Complete records a successful end and returns the projection.
 	Complete func() TaskProjection
 	// CompleteWithEvidence records a successful end only when the durable
@@ -1458,24 +1462,37 @@ func reviewedTaskRepeat(current TaskResume, next contract.IntentContract, active
 	return roleContinuation(current, next, active) || objectiveContinuation(current, next)
 }
 
-// planExecutionFollowUp recognizes a prompt that carries out the open plan,
-// including deictic forms such as "ok, let's do it" that name no action verb
-// of their own. The plan must exist; a bare "do it" with no plan remains an
-// ordinary task follow-up rather than inventing plan execution.
-func planExecutionFollowUp(current TaskResume, text string) bool {
+// planOperationDecision maps a prompt that refers to the open plan onto its
+// task-continuation decision. All plan operations attach to the same task;
+// only edit resets approval, and execute carries the plan's mutation intent.
+func planOperationDecision(current TaskResume, text string) (string, bool) {
 	if strings.TrimSpace(current.PlanStatus) == "" || strings.TrimSpace(current.PlanGoal) == "" {
-		return false
+		return "", false
 	}
 	switch strings.ToLower(strings.TrimSpace(current.PlanStatus)) {
-	case "draft", "approved", "stale":
+	case "draft", "approved", "stale", "drifted":
 	default:
-		return false
+		return "", false
 	}
-	operation := workspace.ClassifyPlanOperation(text)
-	if operation == workspace.PlanOperationExecute {
-		return true
+	switch workspace.ClassifyPlanOperation(text) {
+	case workspace.PlanOperationExecute:
+		return "PLAN_EXECUTION", true
+	case workspace.PlanOperationEdit:
+		return "PLAN_EDIT", true
+	case workspace.PlanOperationReference:
+		return "PLAN_REFERENCE", true
+	case workspace.PlanOperationDiscuss:
+		return "PLAN_DISCUSS", true
 	}
-	return operation == "" && workspace.IsPlanExecutionFollowUp(text)
+	if workspace.IsPlanExecutionFollowUp(text) {
+		return "PLAN_EXECUTION", true
+	}
+	return "", false
+}
+
+func planOperationDecisionTrue(current TaskResume, text string) bool {
+	_, ok := planOperationDecision(current, text)
+	return ok
 }
 
 func taskTurnDecision(current TaskResume, text, active string, next contract.IntentContract) (string, bool) {
@@ -1486,8 +1503,9 @@ func taskTurnDecision(current TaskResume, text, active string, next contract.Int
 		return "VERIFICATION_CONFLICT", true
 	case handoffContinuation(current, active, text, next):
 		return "HANDOFF_CONTINUATION", true
-	case planExecutionFollowUp(current, text):
-		return "PLAN_EXECUTION", true
+	case planOperationDecisionTrue(current, text):
+		decision, _ := planOperationDecision(current, text)
+		return decision, true
 	case executionFollowUp(current, text):
 		// "Run it" asks for the action again, not for a check of the previous
 		// result. It must attach to the open execution task before the

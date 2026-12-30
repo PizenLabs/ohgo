@@ -109,3 +109,19 @@ func TestUnicodeMixedLanguageMutationRequestsRoute(t *testing.T) {
 		}
 	}
 }
+
+// Revising a plan is an ASK activity. From another workspace the router asks
+// to narrow to ASK; within ASK the request is a plain read/edit operation.
+func TestPlanEditRoutesToAskFromExecutionWorkspaces(t *testing.T) {
+	ctx := RequestContext{Text: "change step 2 of the plan", PlanReady: true, PlanGoal: "split the game"}
+	req := AnalyzeRequestWithContext(ctx)
+	if req.PlanOperation != PlanOperationEdit {
+		t.Fatalf("requirement = %+v, want edit_plan", req)
+	}
+	if decision := DecideTransition(Build, ContractFor(Build), req); !decision.NeedsConfirmation() || decision.Target != Ask {
+		t.Fatalf("BUILD plan edit decision = %+v, want confirmed ASK target", decision)
+	}
+	if decision := DecideTransition(Ask, ContractFor(Ask), req); decision.Proposed() {
+		t.Fatalf("ASK plan edit decision = %+v, want stay", decision)
+	}
+}

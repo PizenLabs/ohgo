@@ -64,6 +64,10 @@ func NewArtifactTool(sink ArtifactSink, origin func() workspace.Workspace) *Arti
 					"enum":        []string{"plan", "finding", "change", "verification"},
 					"description": "The artifact kind, which must match the workspace.",
 				},
+				"id": map[string]any{
+					"type":        "string",
+					"description": "Optional for kind=plan: the existing plan id when revising that plan; omit to create a new plan identity.",
+				},
 				"plan": map[string]any{
 					"type":        "object",
 					"description": "Required for kind=plan: the structured plan object (goal and files or verification_contract; invariants and non_goals when relevant). Advisory only; it never grants authority.",
@@ -215,8 +219,20 @@ func (t *ArtifactTool) Execute(ctx agent.Context, args map[string]any) agent.Res
 		return result
 	}
 
+	artifactID := workspace.NewArtifactID(artifactKind)
+	if artifactKind == workspace.KindPlan {
+		if requested, _ := strArg(args, "id", ""); requested != "" {
+			requested = strings.TrimSpace(requested)
+			if len(requested) > 128 {
+				return agent.ErrorResult("plan artifact id is too long; provide the existing plan id or omit it")
+			}
+			if requested != "" {
+				artifactID = requested
+			}
+		}
+	}
 	artifact := workspace.Artifact{
-		ID:           workspace.NewArtifactID(artifactKind),
+		ID:           artifactID,
 		Kind:         artifactKind,
 		Origin:       origin,
 		Target:       target,

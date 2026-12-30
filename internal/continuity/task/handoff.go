@@ -891,6 +891,12 @@ func (c *Controller) ReconcileRecoveredHandoff(live workspace.Workspace) (Handof
 			current.Status = HandoffApplied
 			current.AppliedAt = now
 			current.Failure = ""
+			if strings.TrimSpace(current.ApprovedBy) == "" {
+				// Only human confirmations are persisted as APPROVED; automatic
+				// handoffs are recorded APPLIED directly. Preserve that provenance
+				// when a legacy record omitted the approver.
+				current.ApprovedBy = "human"
+			}
 			// Recovery reconciles the record; it does not continue work. Marking
 			// it consumed keeps the approval from attaching an unrelated next
 			// prompt to this task. The human can still continue explicitly.
@@ -911,6 +917,14 @@ func (c *Controller) ReconcileRecoveredHandoff(live workspace.Workspace) (Handof
 			c.task.ExecutionContract = c.task.ExecutionContract.Authorize(current.To)
 			c.role = current.To
 			c.roleKnown = true
+			// Recovery is the other path that applies an approved human
+			// handoff. It must approve the ASK-authored plan and install the
+			// executable plan contract exactly as applyApprovedHandoff does,
+			// otherwise a restart leaves BUILD active with a draft plan and an
+			// informational contract.
+			if current.ApprovedBy == "human" && current.To == workspace.Build {
+				c.approvePlanLocked(now)
+			}
 			notice = "approved handoff " + current.From.Label() + " -> " + current.To.Label() +
 				" matches the restored " + current.To.Label() + " workspace; recorded as applied, no turn was executed"
 		case live == current.From:

@@ -91,12 +91,17 @@ import (
 // marks. A version-10 reader would ignore and erase those fields, so the
 // downgrade barrier is required; older checkpoints still load with empty values.
 //
+// Version 12 adds plan revision identity so an edited plan keeps its plan ID
+// while resetting approval. A version-11 reader would drop the revision on its
+// next write, so the downgrade barrier is required; older checkpoints load with
+// revision 1.
+//
 // Phase 9's evidenceState and audit fields are additive and optional. Phase 1's
 // structured context is an additive, self-versioned subdocument
 // (ContextVersion), and Phase 2's handoff record is additive in the same way.
 // None of them change the meaning of an existing field, so none of them move
 // the version on their own.
-const ProgressVersion = 11
+const ProgressVersion = 12
 
 // File names inside the project-local .ohgo directory.
 const (

@@ -777,7 +777,7 @@ regressions live in `internal/continuity/task/phase3_corrections_test.go`.
 
 ## 8. Handoff (Phase 2)
 
-### 8.0 Plan and handoff extensions (checkpoint version 11)
+### 8.0 Plan and handoff extensions (checkpoint version 12)
 
 `Task.Plan` is bounded ASK-authored metadata produced by a structured plan
 artifact. The artifact tool requires the structured plan object for kind=plan
@@ -810,8 +810,28 @@ invariant drops mark the plan `drifted`, enter `NEEDS_REVIEW`, name the deviatio
 in the review reason, and block completion until settled. The verification
 contract is rendered in its own bounded block with an explicit truncation
 marker; it is not silently cut with the goal and file map. Plan events
-(`plan_approved`, `plan_drifted`, `plan_superseded`, `plan_stale`) belong to
-`Task.Timeline`, not `ledger.jsonl`.
+(`plan_approved`, `plan_drifted`, `plan_superseded`, `plan_revised`,
+`plan_stale`) belong to `Task.Timeline`, not `ledger.jsonl`.
+
+A plan revision keeps the existing plan ID and increments `Plan.Revision`; an
+identical-ID artifact replaces the plan content, resets status to draft, clears
+`ExecutionObjective`/approval time and deviations, and resets the executable
+plan completion contract to a draft-plan informational contract. The human
+BUILD execution grant stays in `ExecutionContract`; re-approval is required
+before execution. The artifact tool accepts an optional `id` for plan revisions;
+omitting it creates a new plan identity that supersedes the old one. Plan
+operation prompts (`execute_plan`, `edit_plan`, `reference_plan`,
+`discuss_plan`) attach to the open plan task instead of detaching it. A plan
+edit reopens the plan through `ReopenPlanForEdit` before the model runs and
+routes non-ASK workspaces through the human ASK confirmation. The ASK context
+exposes the draft/approved plan with its ID and revision so an edit can target
+the same identity.
+
+Recovery parity: when an approved human handoff is reconciled after restart and
+the restored live role already equals its BUILD target, `ReconcileRecoveredHandoff`
+approves the plan and installs the same executable contract as
+`applyApprovedHandoff`. Recovery still marks the handoff consumed and never
+starts a turn.
 
 A bare deictic follow-up such as `this project` resolves against the immediately
 preceding user request when that request carried actionable mutation or

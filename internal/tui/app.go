@@ -6906,6 +6906,20 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 				if approved, ok := handoffContract(current, requestIntent); ok {
 					intent = approved
 				}
+				if decision == "PLAN_EDIT" && p.task.ReopenPlan != nil {
+					projection := p.task.ReopenPlan()
+					if projection.Err != "" {
+						abortTurn("plan revision: " + projection.Err)
+						return
+					}
+					p.publishTaskForTurn(seq, projection)
+					if updated, ok := p.task.Current(); ok {
+						current = updated
+						if updated.HasContract {
+							intent = updated.Contract
+						}
+					}
+				}
 				if reworkRequested(decision) && p.task.RecordRework != nil {
 					// The previous change answered an earlier request. Record
 					// the boundary before Begin and before the pre-run change

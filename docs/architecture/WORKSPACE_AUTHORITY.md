@@ -291,8 +291,10 @@ operations are classified as `execute_plan`, `edit_plan`, `reference_plan`, or
 `discuss_plan`; only execution is a mutation. Verification of an approved plan
 keeps BUILD authority instead of bouncing to FUZZ solely on a strong keyword.
 Unicode letters are preserved during normalization and common non-English
-mutation verbs route as mutation. The TUI, REPL, and headless paths share this
-context-aware router seam.
+mutation verbs route as mutation. A plan edit (`change step 2 of the plan`) is a
+read-class plan operation that belongs in ASK; from BUILD/FUZZ it raises the
+human ASK confirmation instead of asking BUILD to mutate the repository. The
+TUI, REPL, and headless paths share this context-aware router seam.
 
 | Capability | Meaning | ASK | FUZZ | BUILD |
 | --- | --- | --- | --- | --- |

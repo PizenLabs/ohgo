@@ -319,6 +319,10 @@ func DecideTransition(active Workspace, contract ExecutionContract, requirement 
 	if !contract.Valid() {
 		contract = ContractFor(active)
 	}
+	if requirement.PlanOperation == PlanOperationEdit && active != Ask {
+		return confirmDecision(active, Ask, requirement,
+			"Plan editing belongs to ASK; approve ASK to revise the recorded plan.")
+	}
 	target := preferredWorkspace(requirement.Capability)
 	switch {
 	case requirement.Capability == CapabilityMutate && active == Fuzz:
