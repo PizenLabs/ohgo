@@ -1603,9 +1603,12 @@ the model said. Two properties keep the loop honest and small:
   introduction. The same mutation adds an `interaction_verification`
   requirement in the evidence projection, so a passing `browser_live open`
   (page modality) satisfies ordinary verification but does not close the
-  action surface before the click/assert transition is observed. Browser
-  assertions persist as verification evidence with their target modality
-  intact, and both the projection and completion read that durable record.
+  action surface before the click/assert transition is observed. Requirement
+  derivation is repeated from durable mutation evidence after a resume, so
+  `continue` cannot complete a browser task on a static syntax check alone.
+  Browser assertions persist as verification evidence with their target
+  modality intact, and both the projection and completion read that durable
+  record.
   The page-open observation still carries behavioral evidence for a rendered
   content claim when no stateful control was introduced.
 - **A verification PASS is classed by what it observed.** Every
@@ -2655,7 +2658,8 @@ tool / MCP / browser / shell / delegation result
   re-sanitized so markers never reach model-visible reasoning or answers;
   redacted spans become `[redacted]`. Prose status words in a credential phrase
   (`when its API key is present`, `available`, `configured`) are not secret
-  values and are not redacted.
+  values and are not redacted. Source comparisons (`key === value`, `key ==
+  value`) are not key assignments and are never redacted as credential values.
 - Structured findings carry path, kind, positions, confidence, and source only.
   The action ledger records detection/redaction/blocked status and unique
   kinds/paths/sources, never a secret value. A secret read does not create an

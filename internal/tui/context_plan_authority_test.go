@@ -281,3 +281,66 @@ func TestPlanEditTurnKeepsTaskAndReopensPlan(t *testing.T) {
 		t.Fatalf("plan after edit turn = %+v, want draft with approval reset", current.Plan)
 	}
 }
+
+// A completed ASK planning task still owns its plan. The execution prompt must
+// propose BUILD and create a new task seeded with the approved plan and the
+// plan objective, not a cold task carrying only the deictic prompt.
+func TestCompletedAskPlanExecutionCreatesApprovedBuildTask(t *testing.T) {
+	root := t.TempDir()
+	r := newReadinessRuntime(t, root, workspace.Ask,
+		[]agent.Tool{tools.NewReadTool(root), tools.NewWriteTool(root), tools.NewBashTool(root)},
+		[]ai.AssistantMessage{readinessAnswer("implemented the racing game")})
+	if _, err := r.controller.Begin(contract.IntentContract{
+		Objective: "plan a racing game", Kind: contract.ObjectiveInformational,
+	}, nil); err != nil {
+		t.Fatalf("Begin ASK: %v", err)
+	}
+	if err := r.controller.RecordArtifact(workspace.Artifact{
+		ID: "plan-race", Kind: workspace.KindPlan, Origin: workspace.Ask, Target: "race plan",
+		Plan: &workspace.ArtifactPlan{
+			Goal:                 "Build a top-down racing game",
+			Files:                []workspace.ArtifactPlanFile{{Path: "index.html", Change: "game shell"}},
+			VerificationContract: []string{"node --check js/game.js"},
+		},
+	}); err != nil {
+		t.Fatalf("RecordArtifact: %v", err)
+	}
+	if _, err := r.controller.Complete(); err != nil {
+		t.Fatalf("Complete ASK: %v", err)
+	}
+	source := r.currentTask()
+	if !source.Status.IsTerminal() {
+		t.Fatalf("ASK task status = %s, want terminal", source.Status)
+	}
+
+	if cmd := r.program.submit("ok, let's do it"); cmd != nil {
+		t.Fatal("completed-plan execution ran without the BUILD decision")
+	}
+	pending := r.program.state.Transition
+	if pending == nil || pending.Proposed != "BUILD" || pending.Automatic {
+		t.Fatalf("transition = %+v, want confirmed ASK -> BUILD", pending)
+	}
+	_, cmd := r.program.resolveTransition(true)
+	if cmd == nil {
+		t.Fatal("approved completed-plan execution did not release the BUILD turn")
+	}
+	cmd()
+	drainProgram(r.program)
+
+	current := r.currentTask()
+	if current.ID == source.ID {
+		t.Fatal("completed planning task was reopened instead of seeding a new task")
+	}
+	if current.Objective != "Build a top-down racing game" {
+		t.Fatalf("objective = %q, want the plan goal", current.Objective)
+	}
+	if current.Plan == nil || current.Plan.ID != "plan-race" || current.Plan.Status != task.PlanApproved {
+		t.Fatalf("plan = %+v, want the predecessor plan approved", current.Plan)
+	}
+	if current.Contract == nil || current.Contract.Kind != contract.ObjectiveMutation {
+		t.Fatalf("contract = %+v, want executable mutation", current.Contract)
+	}
+	if !current.ExecutionContract.PermitsRole(workspace.Build) {
+		t.Fatalf("execution contract = %s, want BUILD authority", current.ExecutionContract)
+	}
+}

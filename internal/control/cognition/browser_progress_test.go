@@ -218,3 +218,33 @@ func TestGeometryCheckDoesNotSatisfyInteractionObservation(t *testing.T) {
 		t.Fatalf("a real transition left %q missing", required)
 	}
 }
+
+// Requirement rehydration: a paused browser task's interaction requirement is
+// derived from durable mutation evidence, so `continue` cannot silently drop it
+// and complete on a static syntax check alone.
+func TestInteractionRequirementSurvivesResumeRearm(t *testing.T) {
+	state := NewEvidenceState()
+	state.Items = []EvidenceItem{{
+		ID:     "mutation:js/game.js",
+		Status: StatusKnown,
+		Value:  "+button.addEventListener('click', () => { running = !running; });",
+	}}
+	shape := TaskShape{
+		Kind: contract.ObjectiveMutation,
+		Verification: []contract.VerificationRequirement{{
+			Kind: contract.VerifyAny,
+		}},
+	}
+	state.ensureRequirements(shape)
+	if !state.Requires("interaction_verification") {
+		t.Fatal("stateful UI mutation did not require interaction verification")
+	}
+	state.RearmAfterResume()
+	if state.Requires("interaction_verification") {
+		t.Fatal("test setup: rearm did not clear derived requirements")
+	}
+	state.ensureRequirements(shape)
+	if !state.Requires("interaction_verification") {
+		t.Fatal("interaction verification was lost after resume rearm")
+	}
+}

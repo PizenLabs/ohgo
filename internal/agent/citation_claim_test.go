@@ -178,6 +178,19 @@ func TestUnopenedPathIsNotACitation(t *testing.T) {
 // path exists, so a sentence that claims only presence is supported by it. The
 // same citation attached to a role or behavior claim still requires the file's
 // content, and an existence claim about a path no listing named is unsupported.
+func TestPlannedPathPointerIsNotCitation(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{claimListing(".", ".\n")}}}
+	for _, sentence := range []string{
+		"The proposed `js/track.js` is a planned path that does not exist in the workspace yet and owns geometry.",
+		"The proposed new files include `js/audio.js` for synthesized sound.",
+		"The file `js/ui.js` is an unverified pointer until BUILD creates it.",
+	} {
+		if issue := citationClaimIssue(sentence, turns); issue != nil {
+			t.Fatalf("planned path sentence was treated as a citation: %+v (%s)", issue, sentence)
+		}
+	}
+}
+
 func TestListingSupportsExistenceCitation(t *testing.T) {
 	turns := []Turn{{Results: []ToolOutcome{
 		claimListing(".", "benchmark.py\ninstall.sh\nlib/search.ts\n"),

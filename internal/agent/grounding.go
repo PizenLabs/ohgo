@@ -1994,6 +1994,14 @@ func (c groundingCoverage) supports(claim negativeClaim, sentence string) bool {
 		if isFileClaim(subject) && c.contradicts(subject) == "" {
 			return true
 		}
+		// A complete recursive inventory with no authored files proves any
+		// generic file-quantity absence ("no files", "no project source files",
+		// "no separate audio asset files"). A non-empty inventory cannot prove a
+		// category absence without classifying every path, so that remains
+		// scoped to concrete file claims.
+		if isFileInventoryClaim(subject) && !c.hasAuthoredFileObservation() && c.contradicts(subject) == "" {
+			return true
+		}
 		if strings.Contains(subject, "test file") && c.observedTestFileCount() == 0 {
 			return true
 		}
@@ -2206,6 +2214,49 @@ func isFileClaim(claim string) bool {
 	return dot > 0 && dot < len(claim)-1
 }
 
+// isFileInventoryClaim reports whether the subject is a file-quantity claim
+// such as "files", "source files", or "asset files", as opposed to a concrete
+// dotted filename.
+func isFileInventoryClaim(claim string) bool {
+	claim = strings.ToLower(strings.TrimSpace(claim))
+	if claim == "" {
+		return false
+	}
+	for _, word := range strings.FieldsFunc(claim, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	}) {
+		if word == "file" || word == "files" {
+			return true
+		}
+	}
+	return false
+}
+
+// hasAuthoredFileObservation reports whether a complete inventory observed at
+// least one path that could be project content. VCS/runtime metadata and
+// directories do not count, so an empty greenfield repository confirms file
+// absence even when the root listing names .git/ or .ohgo/.
+func (c groundingCoverage) hasAuthoredFileObservation() bool {
+	for _, raw := range c.observedPaths {
+		if strings.HasSuffix(strings.TrimSpace(raw), "/") {
+			continue
+		}
+		path := normalizeSourcePath(raw)
+		if path == "" || IsBuildArtifactPath(path) {
+			continue
+		}
+		first := path
+		if slash := strings.IndexByte(first, '/'); slash >= 0 {
+			first = first[:slash]
+		}
+		if first == ".git" || first == ".ohgo" || first == ".agent-tx" {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // isRootFileName reports whether claim names one file at the root rather than
 // a concept.
 func isRootFileName(claim string) bool {
@@ -2334,6 +2385,10 @@ func collectGroundingCoverage(turns []Turn) groundingCoverage {
 				}
 				unpruned := detailValueInt(details, "ignored") == 0 &&
 					detailValueInt(details, "excluded") == 0
+				observedPath, hasObservedPath := details["path"].(string)
+				if hasObservedPath {
+					path = observedPath
+				}
 				if complete && gitignoreComplete && unpruned &&
 					(path == "" || path == "." || path == "./") &&
 					strings.Contains(pattern, "**") {
@@ -2361,7 +2416,7 @@ func collectGroundingCoverage(turns []Turn) groundingCoverage {
 					truncated := detailValueBool(structureDetails, "truncated")
 					total := detailValueInt(structureDetails, "total")
 					returned := detailValueInt(structureDetails, "returned")
-					completeInventory := !truncated && total > 0 && returned == total &&
+					completeInventory := !truncated && returned == total &&
 						detailValueBool(structureDetails, "scope_complete") &&
 						detailValueBool(structureDetails, "inventory_complete") &&
 						len(claimFileRows(structureDetails["excluded_roots"])) == 0 &&

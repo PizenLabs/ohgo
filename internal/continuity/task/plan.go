@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/PizenLabs/ohgo/internal/control/cognition"
+	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 )
 
@@ -740,6 +741,13 @@ func planCoversPath(files []PlanFile, path string) bool {
 		if strings.HasPrefix(path, strings.TrimSuffix(entry, "/")+"/") {
 			return true
 		}
+		// A directory-level journal observation (for example creating js/
+		// before writing planned files inside it) is covered when the plan
+		// names a descendant. The exact file mutations remain separate
+		// evidence items, so an unplanned sibling file is still detected.
+		if strings.HasSuffix(entry, "/"+path) || strings.HasPrefix(entry, path+"/") {
+			return true
+		}
 	}
 	return false
 }
@@ -750,4 +758,68 @@ func shortCommit(commit string) string {
 		return commit[:12]
 	}
 	return commit
+}
+
+// capturePlanForNextTask returns a clone of the current task's executable
+// plan, if one can seed the next task. It is used when a terminal planning
+// task is detached or replaced in place: the plan belongs to that task, so the
+// new execution task must receive its own copy rather than pointing at the
+// archived predecessor.
+func (c *Controller) capturePlanForNextTask() *Plan {
+	if c.task.Plan == nil {
+		return nil
+	}
+	switch c.task.Plan.Status {
+	case PlanDraft, PlanApproved, PlanStale:
+	default:
+		return nil
+	}
+	if strings.TrimSpace(c.task.Plan.Goal) == "" {
+		return nil
+	}
+	cloned := c.task.Plan.Clone()
+	return &cloned
+}
+
+// attachPlanExecution installs a plan on a newly created task only when the
+// incoming mutation objective matches the plan. The human authority move to
+// BUILD that already happened is the approval; a recorded plan is copied,
+// marked approved, and its execution objective is pinned to the task.
+func attachPlanExecution(created *Task, seed *Plan, intent contract.IntentContract, now time.Time) *Plan {
+	if created == nil || seed == nil || intent.Kind != contract.ObjectiveMutation {
+		return nil
+	}
+	objective := strings.TrimSpace(intent.Objective)
+	planObjective := strings.TrimSpace(seed.ExecutionObjective)
+	if planObjective == "" {
+		planObjective = strings.TrimSpace(seed.Goal)
+	}
+	if objective == "" || (objective != planObjective && objective != strings.TrimSpace(seed.Goal)) {
+		return nil
+	}
+	plan := seed.Clone()
+	if plan.Status == PlanDraft || plan.Status == PlanStale {
+		plan.Status = PlanApproved
+	}
+	if strings.TrimSpace(plan.ExecutionObjective) == "" {
+		plan.ExecutionObjective = strings.TrimSpace(seed.Goal)
+	}
+	if plan.ExecutionApprovedAt.IsZero() {
+		plan.ExecutionApprovedAt = now
+	}
+	plan.Deviation = ""
+	plan.DeviationKind = ""
+	plan.DeviatedAt = time.Time{}
+	plan.UpdatedAt = now
+	created.Objective = objective
+	created.Plan = &plan
+	// The inherited task contract is the plan's executable contract, not the
+	// informational planning contract that authored it.
+	base := contract.IntentContract{}
+	if created.Contract != nil {
+		base = *created.Contract
+	}
+	executable := workspace.PlanExecutionContract(base, objective)
+	created.Contract = &executable
+	return &plan
 }

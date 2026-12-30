@@ -18,14 +18,12 @@ func hostRequestContext(controller *task.Controller, text, previousUser string) 
 		return ctx
 	}
 	current, ok := controller.Current()
-	if !ok || current.ID == "" || current.Status.IsTerminal() {
+	if !ok || current.ID == "" {
 		return ctx
 	}
-	ctx.TaskObjective = current.Objective
-	if current.Contract != nil {
-		cloned := *current.Contract
-		ctx.TaskContract = &cloned
-	}
+	// A completed planning task still owns its plan for the next execution
+	// turn: the plan is the referent of "ok, let's do this", even though the
+	// informational task itself is terminal.
 	if current.Plan != nil && strings.TrimSpace(current.Plan.Goal) != "" {
 		switch current.Plan.Status {
 		case task.PlanDraft, task.PlanApproved, task.PlanStale:
@@ -37,6 +35,14 @@ func hostRequestContext(controller *task.Controller, text, previousUser string) 
 				}
 			}
 		}
+	}
+	if current.Status.IsTerminal() {
+		return ctx
+	}
+	ctx.TaskObjective = current.Objective
+	if current.Contract != nil {
+		cloned := *current.Contract
+		ctx.TaskContract = &cloned
 	}
 	return ctx
 }

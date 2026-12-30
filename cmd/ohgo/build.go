@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -677,13 +678,26 @@ func buildLoop(opts options, registry *ai.Registry, out io.Writer, store *sessio
 	// the loop already holds instead of leaving it attributed to the workspace
 	// active at construction.
 	var artifactTool *tools.ArtifactTool
-	if store != nil && sess != nil {
+	if store != nil && (sess != nil || opts.sessionID != nil) {
 		// The evidence source is the loop's own observed checks, so it is
 		// wired after the loop exists (below). A nil source disables the gate,
 		// which is strictly weaker than the production predicate and never a
-		// false acceptance.
+		// false acceptance. The session id is read at call time: the onboarding
+		// wizard constructs tools before the session exists, and /sessions can
+		// move the conversation without rebuilding the loop.
+		staticSessionID := int64(0)
+		if sess != nil {
+			staticSessionID = sess.ID
+		}
 		artifactTool = tools.NewArtifactTool(func(a workspace.Artifact) error {
-			return store.SaveArtifact(sess.ID, a)
+			sessionID := staticSessionID
+			if opts.sessionID != nil {
+				sessionID = opts.sessionID.Load()
+			}
+			if sessionID == 0 {
+				return errors.New("no active session for artifact recording")
+			}
+			return store.SaveArtifact(sessionID, a)
 		}, opts.authority)
 		toolSet = append(toolSet, artifactTool)
 	}

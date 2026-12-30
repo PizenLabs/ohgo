@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -121,6 +122,11 @@ func runOnce(cmd *cobra.Command, text string) error {
 		return err
 	}
 	defer closeStore()
+	sessionRef := &atomic.Int64{}
+	if sess != nil {
+		sessionRef.Store(sess.ID)
+	}
+	opts.sessionID = sessionRef
 
 	if resumeID > 0 {
 		if err := applySessionAuthorityWithFallback(cmd, &opts, dynamicResolver(context.Background(), registry),
@@ -402,6 +408,11 @@ func runSession(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	defer closeStore()
+	sessionRef := &atomic.Int64{}
+	if sess != nil {
+		sessionRef.Store(sess.ID)
+	}
+	opts.sessionID = sessionRef
 
 	if resumeID > 0 {
 		if err := applySessionAuthorityWithFallback(cmd, &opts, dynamicResolver(context.Background(), registry),

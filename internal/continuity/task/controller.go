@@ -88,6 +88,11 @@ type Controller struct {
 	// that task is an immediate mutation follow-up, and is never persisted
 	// onto the predecessor or reused after one Begin.
 	pendingCarryover *Carryover
+	// pendingPlan is the executable plan captured when a terminal planning
+	// task is detached. It is attached only to the next mutation task whose
+	// objective matches the plan, so an unrelated new objective never inherits
+	// an old plan and the new task keeps the approved plan context.
+	pendingPlan *Plan
 	// audit is the last rendered projection, for the debug surface. It is
 	// diagnostic text, never authority. auditMu guards it because the loop
 	// records it on the turn goroutine while /audit reads it on the update
@@ -496,6 +501,11 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 		// task replaces it.
 		carryover = c.captureCarryover()
 	}
+	planSeed := c.pendingPlan
+	c.pendingPlan = nil
+	if planSeed == nil && c.task.ID != "" && c.task.Status.IsTerminal() {
+		planSeed = c.capturePlanForNextTask()
+	}
 	objective := strings.TrimSpace(intent.Objective)
 	previousStatus := c.task.Status
 	hadTask := c.task.ID != ""
@@ -584,6 +594,7 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 	c.resumePending = false
 	c.resuming = false
 	carryoverAttached := false
+	var planApprovedEvent *Plan
 	switch {
 	case c.task.ID != "" && !c.task.Status.IsTerminal():
 		c.planStale = false
@@ -681,6 +692,7 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 		cloned := cloneContract(intent)
 		created.Contract = &cloned
 		carryoverAttached = attachCarryover(&created, carryover, intent)
+		planApprovedEvent = attachPlanExecution(&created, planSeed, intent, now)
 		if snapshot != nil {
 			clonedSnapshot := cloneSnapshot(*snapshot)
 			created.Snapshot = &clonedSnapshot
@@ -756,6 +768,16 @@ func (c *Controller) Begin(intent contract.IntentContract, snapshot *agent.Targe
 			Status:  string(c.task.Status),
 			Summary: "carried FUZZ findings from task " + c.task.Context.Carryover.FromTaskID,
 			Refs:    []string{c.task.Context.Carryover.FromTaskID},
+		})
+	}
+	if planApprovedEvent != nil {
+		c.task.AppendEvent(TimelineEvent{
+			At:      now,
+			Kind:    TimelinePlanApproved,
+			Role:    c.currentRole(),
+			Status:  string(planApprovedEvent.Status),
+			Summary: "plan approved for BUILD: " + planApprovedEvent.Goal,
+			Refs:    []string{planApprovedEvent.ID},
 		})
 	}
 	return c.commitState(before)
@@ -1542,6 +1564,7 @@ func (c *Controller) Detach() (Task, bool, error) {
 	}
 	c.projectTaskContext()
 	carryover := c.captureCarryover()
+	planCarry := c.capturePlanForNextTask()
 	detached := c.task.Clone()
 	if detached.Status.IsTerminal() {
 		c.task.AppendEvent(TimelineEvent{
@@ -1585,6 +1608,7 @@ func (c *Controller) Detach() (Task, bool, error) {
 		c.auditMu.Unlock()
 		c.lastAction = "detached terminal task"
 		c.pendingCarryover = carryover
+		c.pendingPlan = planCarry
 		_ = c.store.ClearActive()
 		c.notifyTaskBoundary(detached.ID)
 		return detached, false, nil
@@ -1637,6 +1661,7 @@ func (c *Controller) Detach() (Task, bool, error) {
 	c.auditMu.Unlock()
 	c.lastAction = "detached: " + describeObjective(archived.Objective)
 	c.pendingCarryover = nil
+	c.pendingPlan = nil
 	if err := c.store.ClearActive(); err != nil {
 		return Task{}, false, err
 	}

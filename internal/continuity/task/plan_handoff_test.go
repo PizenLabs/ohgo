@@ -254,6 +254,37 @@ func TestFileOutsidePlanMapRecordedAtCheckpoint(t *testing.T) {
 	}
 }
 
+func TestJournalDirectoryCoveredByPlanFilesDoesNotDrift(t *testing.T) {
+	role := workspace.Build
+	controller := planTestController(t, &role)
+	if _, err := controller.Begin(contract.IntentContract{Objective: "build the game", Kind: contract.ObjectiveMutation}, nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	if err := controller.RecordArtifact(workspace.Artifact{
+		ID: "plan-1", Kind: workspace.KindPlan, Origin: workspace.Ask, Target: "build the game",
+		Plan: &workspace.ArtifactPlan{
+			Goal:  "build the game",
+			Files: []workspace.ArtifactPlanFile{{Path: "js/main.js"}, {Path: "js/ui.js"}},
+		},
+	}); err != nil {
+		t.Fatalf("RecordArtifact: %v", err)
+	}
+	if _, err := controller.ApprovePlan(); err != nil {
+		t.Fatalf("ApprovePlan: %v", err)
+	}
+	controller.evidence = &cognition.EvidenceState{Seq: 2, Items: []cognition.EvidenceItem{{
+		ID: "mutation:journal:js", Status: cognition.StatusKnown, Retention: cognition.RetentionExact,
+		Summary: "changed js", Source: cognition.Source{Tool: "edit-journal", Path: "js"}, Seq: 2,
+	}}}
+	if _, err := controller.Sync(); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	current, _ := controller.Current()
+	if current.Plan == nil || current.Plan.Status != PlanApproved || current.Plan.DeviationKind != "" {
+		t.Fatalf("journal directory=%+v, want approved plan without file-map drift", current.Plan)
+	}
+}
+
 func TestBounceBudgetBlocksThirdNoEvidenceHandoff(t *testing.T) {
 	role := workspace.Build
 	controller := planTestController(t, &role)

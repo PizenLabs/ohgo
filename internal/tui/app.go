@@ -6538,6 +6538,14 @@ func (p *Program) requestRequirement(text string) workspace.Requirement {
 				ctx.PlanGoal = current.PlanGoal
 			}
 		}
+	} else if p.task.Current != nil {
+		if recorded, found := p.task.Current(); found && recorded.ID != "" && recorded.PlanGoal != "" {
+			switch strings.ToLower(strings.TrimSpace(recorded.PlanStatus)) {
+			case "draft", "approved", "stale":
+				ctx.PlanReady = true
+				ctx.PlanGoal = recorded.PlanGoal
+			}
+		}
 	}
 	return workspace.AnalyzeRequestWithContext(ctx)
 }

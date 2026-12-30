@@ -37,13 +37,8 @@ func readinessRequestContext(controller *task.Controller, text string) workspace
 		return ctx
 	}
 	current, ok := controller.Current()
-	if !ok || current.Status.IsTerminal() {
+	if !ok || current.ID == "" {
 		return ctx
-	}
-	ctx.TaskObjective = current.Objective
-	if current.Contract != nil {
-		cloned := *current.Contract
-		ctx.TaskContract = &cloned
 	}
 	if current.Plan != nil && strings.TrimSpace(current.Plan.Goal) != "" {
 		switch current.Plan.Status {
@@ -56,6 +51,14 @@ func readinessRequestContext(controller *task.Controller, text string) workspace
 				}
 			}
 		}
+	}
+	if current.Status.IsTerminal() {
+		return ctx
+	}
+	ctx.TaskObjective = current.Objective
+	if current.Contract != nil {
+		cloned := *current.Contract
+		ctx.TaskContract = &cloned
 	}
 	return ctx
 }

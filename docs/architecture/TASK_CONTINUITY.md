@@ -813,6 +813,15 @@ marker; it is not silently cut with the goal and file map. Plan events
 (`plan_approved`, `plan_drifted`, `plan_superseded`, `plan_revised`,
 `plan_stale`) belong to `Task.Timeline`, not `ledger.jsonl`.
 
+The artifact capability resolves the live session at call time, so the
+onboarding wizard's loop still has `artifact` before its session row exists and
+`/sessions` switches cannot redirect a plan into the previous session.
+
+A completed ASK planning task remains terminal; an explicit plan-execution
+prompt creates the next BUILD task with a copy of the recorded plan, its
+execution objective, and the executable mutation contract. The predecessor
+stays archived, and an unrelated next objective does not inherit the plan.
+
 A plan revision keeps the existing plan ID and increments `Plan.Revision`; an
 identical-ID artifact replaces the plan content, resets status to draft, clears
 `ExecutionObjective`/approval time and deviations, and resets the executable
