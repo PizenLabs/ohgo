@@ -227,6 +227,14 @@ func ClassifyPrediction(text string) Prediction {
 		if entry.asked {
 			continue
 		}
+		// Plan authoring names the plan as the deliverable, not a process to
+		// run or a repository edit to apply. "write a plan to proceed with
+		// fixes" otherwise carries the execute/mutate head "write", turning
+		// an investigation-and-plan request into a mutation objective that
+		// cannot complete without a repository change.
+		if planAuthoringRequest(entry.text) {
+			continue
+		}
 		token := clauseHead(entry.text)
 		requested = append(requested, entry.text)
 		// "…, using structural evidence" is a participial modifier of the
@@ -1669,6 +1677,13 @@ func clauseRequestsMutation(entry clause) bool {
 		// A question about a change ("does this update GitHub?") does not
 		// request the change. Stating it as a mutation objective would make
 		// completion demand evidence the user never asked for.
+		return false
+	}
+	if planAuthoringRequest(entry.text) {
+		// "write a plan to proceed with fixes" asks for a plan document or
+		// answer, not a repository edit. Treating its "write" verb as a
+		// mutation clause made a completed investigation-and-plan answer end
+		// in NEEDS_REVIEW for lacking a change.
 		return false
 	}
 	if instrumentalMutationClause(entry.text) {
