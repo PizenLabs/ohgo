@@ -1699,20 +1699,24 @@ the model said. Two properties keep the loop honest and small:
   it. Changed web source whose added lines (or a newly created file) wire an
   activation handler (`addEventListener` for click/input/change/submit and
   similar, or an inline `on…` handler) introduces a stateful control:
-  completion requires a live interaction assertion after the last change,
-  because a geometry, content, appearance, or motion check proves what the page
+  completion requires an interaction observation after the last change — the
+  browser tool's post-act assertion, or a declared `verify` script check with
+  `assertion: "interaction"` — because a geometry, content, appearance, or
+  motion check proves what the page
   rendered, not that the control performed its state transition. An edit that
   leaves a pre-existing handler untouched, and observer-only handlers (scroll,
   pointer movement, `IntersectionObserver`), are not a stateful-control
   introduction. The same mutation adds an `interaction_verification`
   requirement in the evidence projection, so a passing `browser_live open`
-  (page modality) satisfies ordinary verification but does not close the
-  action surface before the click/assert transition is observed. Requirement
+  (page modality) or a plain script check satisfies ordinary verification but
+  does not close the action surface before the click/assert transition (or its
+  declared scripted assertion) is observed. Requirement
   derivation is repeated from durable mutation evidence after a resume, so
   `continue` cannot complete a browser task on a static syntax check alone.
-  Browser assertions persist as verification evidence with their target
-  modality intact, and both the projection and completion read that durable
-  record. An execution-only request that sequences a live interaction with an
+  Browser assertions and scripted interaction checks persist as verification
+  evidence with their target family and modality intact, and both the
+  projection and completion read that durable record. An execution-only
+  request that sequences a live interaction with an
   explicit assertion (for example "open … click #start, assert #hud becomes
   visible") attaches the same `ObserveInteraction` requirement: a successful
   page-open observation has page modality and cannot close the requested
@@ -2871,9 +2875,12 @@ CapabilityRequest → admission → root budget → bounded execution
   `open`/`observe`/`act`/`assert`/`capture`/`close`; `act` is
   `external.browser.execute` (FUZZ/BUILD, never ASK), supports
   `click`/`press`/`release`/`type`/`fill`, and only a passing `assert` after a
-  dispatched `act` establishes an interaction transition. `press` holds the
+  dispatched `act` establishes an interaction transition for this tool; a
+  declared `verify` script check with `assertion: "interaction"` is the labeled
+  scripted fallback documented under Verification runtime. `press` holds the
   mouse button across calls until `release`, so a hold-based control can be
-  asserted while held.
+  asserted while held. Session shutdown through `tools.StopToolProcesses`
+  closes the persistent session and removes its temporary profile.
   `open`/`observe` carry behavioral `page` evidence for rendered-content
   claims, but not for an `interaction_verification` requirement. Clicks scroll
   the target into view with `behavior:"instant"`, so CSS smooth scrolling

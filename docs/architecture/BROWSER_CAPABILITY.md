@@ -264,9 +264,11 @@ Interaction is a distinct evidence property. A request that names how a
 control behaves ("interact with important controls", "the menu opens",
 "verify that it behaves correctly"), or an execution request that sequences a
 control action with an explicit assertion ("click #start, assert #hud becomes
-visible"), attaches `ObserveInteraction`; only a browser assertion whose target
-modality is `interaction` satisfies it. A source-prose mention such as "click
-handler" does not attach it. A passing geometry, appearance, motion, or
+visible"), attaches `ObserveInteraction`; only an interaction observation
+satisfies it: the browser tool's assertion after a dispatched `act`, or a
+declared scripted `verify` check with `assertion: "interaction"` (the labeled
+fallback described under Verification Model). A source-prose mention such as
+"click handler" does not attach it. A passing geometry, appearance, motion, or
 page-render check is behavioural
 evidence but not interaction evidence, and completion reports the missing
 state transition instead of certifying it. Persistence across a reload is a
@@ -333,8 +335,11 @@ exactly that way — its withheld-tool plan read "browser_live: the task does
 not require external knowledge" — so an execution-class tool plus the BUILD
 contract naming the interaction case is the tested integration. The BUILD
 and FUZZ workspace contracts both name `browser_live` for interaction and
-state transitions, and state that `verify` measures layout, appearance, and
-motion without clicking or typing.
+state transitions, name the `verify` script check with
+`assertion: "interaction"` as the labeled scripted fallback when the live
+browser cannot complete the interaction, and state that ordinary `verify`
+browser checks measure layout, appearance, and motion without clicking or
+typing.
 
 ## Performance Constraints
 
