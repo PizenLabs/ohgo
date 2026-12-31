@@ -820,3 +820,63 @@ func TestPauseHandoffClassifiesMovingBrowserAssertionsAsFlake(t *testing.T) {
 		}
 	}
 }
+
+// A pause while a fragmented transaction is mid-flight hands off the staged
+// fragment as transaction progress, not as a changed file, and a completed
+// assembled call clears the pending entry in the same handoff.
+func TestPauseHandoffCarriesPendingFragmentAndClearsOnAssembly(t *testing.T) {
+	fragKey := "frag-0123456789abcdef01234567"
+	ack := agent.ToolOutcome{
+		CallID:   "frag-1",
+		ToolName: "write",
+		Args:     map[string]any{"path": "game.js", "content": "part one"},
+		Result: agent.Result{
+			Text: "fragment staged",
+			EnvelopeFragment: &agent.EnvelopeFragment{
+				Key: fragKey, Tool: "write", Field: "content",
+				Index: 1, Next: 2, Total: 3, StagedBytes: 12000,
+			},
+		},
+	}
+	turns := []agent.Turn{{Results: []agent.ToolOutcome{ack}}}
+	handoff := pauseHandoffFor(nil, "verification window closed", turns, "47dffc8c72a99172097bd9e", "")
+	foundStaged := false
+	for _, artifact := range handoff.VerifiedArtifacts {
+		if artifact == "game.js" {
+			t.Fatalf("an unapplied fragment was reported as changed file: %v", handoff.VerifiedArtifacts)
+		}
+		if artifact == "write fragment 1/3 staged (12000 bytes)" {
+			foundStaged = true
+		}
+	}
+	if !foundStaged {
+		t.Fatalf("verified artifacts = %v, want the staged fragment handoff", handoff.VerifiedArtifacts)
+	}
+
+	// The assembled call records the transaction key and applies the file; the
+	// handoff must now report the changed file, not the stale fragment.
+	completed := agent.ToolOutcome{
+		CallID:   "frag-2",
+		ToolName: "write",
+		Args:     map[string]any{"path": "game.js"},
+		Result: agent.Result{
+			Text:    "wrote the file",
+			Mutates: true,
+			Details: map[string]any{"envelope_fragment_key": fragKey},
+		},
+	}
+	turns = append(turns, agent.Turn{Results: []agent.ToolOutcome{completed}})
+	handoff = pauseHandoffFor(nil, "verification window closed", turns, "47dffc8c72a99172097bd9e", "")
+	foundFile, foundStale := false, false
+	for _, artifact := range handoff.VerifiedArtifacts {
+		if artifact == "game.js" {
+			foundFile = true
+		}
+		if artifact == "write fragment 1/3 staged (12000 bytes)" {
+			foundStale = true
+		}
+	}
+	if !foundFile || foundStale {
+		t.Fatalf("completed handoff artifacts = %v, want the applied file and no stale fragment", handoff.VerifiedArtifacts)
+	}
+}

@@ -241,6 +241,20 @@ const MaxVerifyObservationTurns = 5
 // further observation is path divergence, not evidence acquisition.
 const MaxVerificationActionTurns = 3
 
+// MaxQuarantineProbeTurns is the default read-only probe budget granted when
+// the verification window closes on a timing flake instead of a contract gap.
+//
+// A flake is a check that failed while observing a live target whose state
+// moved between attempts. Hard-locking the whole surface at that point spends
+// the pause on a condition another observation can settle. The quarantine
+// therefore withholds only the side-effecting capabilities (the mutation in
+// progress) and offers the observation and probe surface for this bounded
+// number of requests. A probe that establishes the missing evidence releases
+// the quarantine; a spent budget escalates to the ordinary review boundary
+// with the same terminal conclusion. Hosts may override it through
+// ProjectorOptions.QuarantineProbes.
+const MaxQuarantineProbeTurns = 3
+
 // MaxFailedActionTurns bounds consecutive turns that attempted a workspace
 // change and had every attempt refused or fail. It is deliberately small: an
 // approval denial or a stale edit anchor cannot be repaired by repeating the
@@ -1102,6 +1116,11 @@ type Sufficiency struct {
 	// the last verification bounds the next action. The missing requirement is
 	// behavioral verification, not another change.
 	VerificationConflict bool
+	// Quarantine is non-nil while a timing-sensitive verification stall is held
+	// open for a bounded read-only probe window. Mutation and other
+	// side-effecting capabilities are withheld for that window; the stall still
+	// escalates to the ordinary review boundary when the budget is spent.
+	Quarantine *agent.QuarantineState
 	// Facets is the facet-level verdict for a relationship-shaped intent.
 	// Empty for a task with no facet requirements.
 	Facets []FacetStatus

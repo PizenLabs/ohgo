@@ -100,6 +100,25 @@ func TestPauseHandoffLabelBoundsArtifacts(t *testing.T) {
 	}
 }
 
+// A review reason that uses the verb form ("verified") still names a
+// verification pause, so an answer-review rejection after a moving-target
+// failure keeps the flake cause instead of collapsing to a contract gap. A
+// non-verification reason stays a contract issue even with the same turns.
+func TestClassifyPauseAcceptsVerbFormVerificationReason(t *testing.T) {
+	moving := []Turn{{Results: []ToolOutcome{
+		failingAssert("#actionText", "HOOK IT!"),
+		failingAssert("#actionText", "Cast Line"),
+	}}}
+	verificationReason := "the changed source implements stateful UI controls (app.js) but no live interaction assertion verified their state transition"
+	if got := ClassifyPause(nil, verificationReason, moving); got != PauseCauseFlake {
+		t.Fatalf("verb-form verification reason cause = %q, want %q", got, PauseCauseFlake)
+	}
+	unrelated := "the answer claims a file that was not read in this run"
+	if got := ClassifyPause(nil, unrelated, moving); got != PauseCauseContractIssue {
+		t.Fatalf("unrelated reason cause = %q, want %q", got, PauseCauseContractIssue)
+	}
+}
+
 // A persisted handoff with an unknown cause is refused instead of silently
 // degrading to a contract issue.
 func TestRunConclusionValidateRejectsUnknownPauseCause(t *testing.T) {

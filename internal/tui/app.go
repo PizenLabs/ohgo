@@ -7153,6 +7153,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	if p.task.Evidence != nil {
 		evidence := p.task.Evidence()
 		projector := cognition.NewProjector(shape, evidence, facts)
+		projector.Options = cognition.ScheduleForModel(p.loop.Model())
 		if p.verificationBoundaryTurns > 0 {
 			projector.Options.VerificationTurns = p.verificationBoundaryTurns
 		}

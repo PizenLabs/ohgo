@@ -978,6 +978,11 @@ func (p *Projector) resolveLiveness(shape TaskShape, suff *Sufficiency, executio
 }
 
 func livenessCanOwnStop(suff Sufficiency, execution ExecutionState) bool {
+	if suff.Quarantine != nil {
+		// The bounded read-only probe window owns this phase; its budget, not
+		// the generic trajectory breaker, closes the quarantine surface.
+		return false
+	}
 	if suff.State == Sufficient && (suff.Stage == StageAnswer || suff.Stage == StageComplete) {
 		return false
 	}

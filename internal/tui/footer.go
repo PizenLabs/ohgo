@@ -108,6 +108,13 @@ func collectTurnFacts(turns []agent.Turn) turnFacts {
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
 			facts.calls++
+			if outcome.Result.EnvelopeFragment != nil {
+				// A staged fragment has not been applied: it is not a changed
+				// file and not a check. The pause handoff reports the pending
+				// fragment separately so a paused fragmented transaction is
+				// not mistaken for applied work.
+				continue
+			}
 			name := strings.ToLower(strings.TrimSpace(outcome.ToolName))
 			if !outcome.Refused() {
 				// A transaction receipt records real edits in the shadow even
@@ -272,11 +279,58 @@ func pauseHandoffFor(conclusion *agent.RunConclusion, reason string, turns []age
 	if facts.checks > 0 {
 		artifacts = append(artifacts, countLabel(facts.checks, "check")+" passed")
 	}
+	for _, staged := range pendingFragmentArtifacts(turns) {
+		artifacts = appendUnique(artifacts, staged)
+	}
 	return agent.PauseHandoff{
 		VerifiedArtifacts:     artifacts,
 		MissingProofReason:    agent.ClassifyPause(conclusion, reason, turns),
 		MinimalResumeSelector: minimalResumeSelector(taskID, txID),
 	}
+}
+
+// pendingFragmentArtifacts reports the staged-but-unapplied fragments a pause
+// hands off. A later completed call for the same transaction key clears the
+// entry, so a pause after assembly does not keep reporting stale fragments.
+func pendingFragmentArtifacts(turns []agent.Turn) []string {
+	pending := map[string]string{}
+	var order []string
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			if frag := outcome.Result.EnvelopeFragment; frag != nil {
+				label := fmt.Sprintf("%s fragment %d staged (%d bytes)", outcome.ToolName, frag.Index, frag.StagedBytes)
+				if frag.Total > 0 {
+					label = fmt.Sprintf("%s fragment %d/%d staged (%d bytes)", outcome.ToolName, frag.Index, frag.Total, frag.StagedBytes)
+				}
+				if _, seen := pending[frag.Key]; !seen {
+					order = append(order, frag.Key)
+				}
+				pending[frag.Key] = label
+				continue
+			}
+			if key := fragmentKeyFromDetails(outcome.Result.Details); key != "" {
+				delete(pending, key)
+			}
+		}
+	}
+	out := make([]string, 0, len(order))
+	for _, key := range order {
+		if label, ok := pending[key]; ok {
+			out = append(out, label)
+		}
+	}
+	return out
+}
+
+// fragmentKeyFromDetails reads the transaction key a completed assembled call
+// carries in its details payload.
+func fragmentKeyFromDetails(details any) string {
+	payload, ok := details.(map[string]any)
+	if !ok {
+		return ""
+	}
+	key, _ := payload["envelope_fragment_key"].(string)
+	return strings.TrimSpace(key)
 }
 
 // minimalResumeSelector names the smallest command that continues the parked

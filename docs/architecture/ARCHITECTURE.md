@@ -739,6 +739,56 @@ correcting the call. If recovery is unavailable or spent, the run reports
 `tool_call_incomplete` conclusion (not a closed tool surface), so earlier
 mutations and the task checkpoint remain authoritative.
 
+### Execution envelope
+
+The harness, not the model's output discipline, owns the per-call contract.
+`agent.ExecutionEnvelope` is derived from declared `ai.Model` capability fields
+(`EnvelopeForModel`: `MaxOutputTokens × 4` raw argument bytes, clamped to
+16–128 KiB; default 64 KiB when unknown; 12-level nesting depth; 4096 JSON
+values). It never branches on model id, provider name, or a per-model table,
+and it is enforced whether or not a call previously failed:
+
+- **Stream cap.** Every request drains with the tighter of the post-failure
+  recovery guard and the model envelope (`effectiveArgumentLimit`), so an
+  oversized payload is cancelled at the physical limit instead of spending the
+  rest of the model's completion ceiling.
+- **Complete-call validation.** After schema validation and before any hook,
+  authorization, or execution, `ExecutionEnvelope.Validate` rejects a call
+  over the byte, depth, or node bound as a `ToolFailureInvalidArgument`
+  contract rejection: nothing runs, the projection treats it as an invocation
+  correction, and the result carries the measured bound plus a deterministic
+  `FragmentPlan` in `Details.envelope.plan`.
+- **Idempotency keys.** Every side-effecting call (mutate, execute, delegate,
+  external, configured) receives a harness-issued `IdempotencyKey` derived
+  from the task/session scope, tool name, and canonical arguments. It is
+  passed to the tool as `Context.IdempotencyKey`, reported on
+  `ToolOutcome.IdempotencyKey`, and attached to map-shaped result details.
+  Only the most recent completed mutation stays replayable within the task:
+  an immediately repeated identical call replays the recorded result (with
+  `Mutates: false`) instead of executing the effect twice; a later mutation or
+  a verification attempt supersedes the record, so a deliberate new call after
+  a check executes normally. The key is an identity, never an authority — a
+  non-replayed call still crosses every gate.
+- **Transaction fragmentation and handoff.** A complete call over the byte
+  bound with one isolatable top-level string field yields a `FragmentPlan`
+  (field, fragment byte budget, minimum count, transaction key). The model
+  sends the same tool call once per fragment with the reserved top-level
+  `__envelope` object `{field, index, key, final|total}` and that portion in
+  the field; the harness strips the metadata before schema validation, stages
+  each fragment (`Result.EnvelopeFragment`, no `Mutates`), returns the next
+  index and transaction key as the handoff, and executes one logical call when
+  the final fragment arrives. Fragments must be contiguous, carry consistent
+  base arguments, and stay within `MaxEnvelopeFragments` (64) per transaction
+  and `MaxPendingEnvelopes` (8) open transactions per task. A staged fragment
+  is transaction progress, not repository evidence or a failed action; a pause
+  carries pending fragments in the 3-tuple handoff (`write fragment 1/3 staged
+  (12000 bytes)`) and removes them when the assembled call completes.
+- **Model capability as scheduler input.** Hosts derive projector budgets with
+  `cognition.ScheduleForModel(model)`: a model whose execution envelope is
+  below the default receives bounded extra verification turns and quarantine
+  probes. The capability fields are the input; the model id is ignored, and a
+  smaller envelope never lowers a verification step or the proof bar.
+
 Native tool calls and serialized tool calls inside assistant text are two
 transport representations of the same logical intent. Both converge on
 `ai.ToolCall`. A recognized serialized envelope is converted at the boundary;
@@ -1273,9 +1323,28 @@ the model said. Two properties keep the loop honest and small:
   window closes the surface with a report boundary rather than walking the turn
   grant. The default verification window is `MaxVerifyObservationTurns = 5`
   (configurable through `ProjectorOptions.VerificationTurns` and the settings
-  field `verificationBoundaryTurns`); a new change or a recorded task artifact
+  field `verificationBoundaryTurns`; hosts scale these initial budgets from
+  model capability with `cognition.ScheduleForModel`, never below the
+  defaults); a new change or a recorded task artifact
   resets the wait. A batch that only updates todo bookkeeping does not consume
-  the window. An approved plan's `PlannedFiles` keep the stage in `StageAct`
+  the window. When the window closes on a timing flake — a failed check whose
+  observation of a live target changed state between attempts, classified by
+  `agent.ClassifyPause` — the projection enters a **scoped quarantine** instead
+  of closing the whole tool surface: side-effecting capabilities (declared
+  `ActionMutate`, `ActionDelegate`, `ActionExternal`, or `ActionConfigured`) are
+  withheld, while observation, structural, and pure-probe execution
+  capabilities (read/search, `verify`, `check`, the live browser probe) remain
+  offered for `MaxQuarantineProbeTurns = 3` requests
+  (`ProjectorOptions.QuarantineProbes`). The mutation in progress is the scope:
+  the changed paths stay under verification and no terminal conclusion is
+  recorded while the window is open. A probe that establishes the missing
+  verification releases the quarantine (the stage leaves `verify`); a spent
+  budget escalates to the ordinary `BlockVerificationStalled` review boundary
+  and its terminal conclusion. A stable failure, an environment blocker, a
+  refusal-only turn, or a runtime with no probe capability never gets a probe
+  window; a refused mutation attempt during quarantine neither unlocks the
+  surface nor consumes the probe budget, and the trajectory liveness breaker
+  does not preempt the quarantine. An approved plan's `PlannedFiles` keep the stage in `StageAct`
   until every listed path has changed, so verification does not start while a
   multi-file plan is still being implemented. A filesystem walk is therefore bounded by task semantics,
   not only by a wall-clock limit, and a legitimate first pass over a

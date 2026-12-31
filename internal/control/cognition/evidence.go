@@ -1722,6 +1722,12 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 		s.trim()
 		return false, false
 	}
+	if outcome.Result.EnvelopeFragment != nil {
+		// A staged fragment is transaction progress, not repository evidence:
+		// nothing applied yet, and the logical call's outcome will be observed
+		// when the final fragment executes it.
+		return false, false
+	}
 	defer s.trim()
 	s.Seq++
 	seq := s.Seq

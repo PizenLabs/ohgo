@@ -315,6 +315,12 @@ const ToolArgumentOutputLimitRequest = `Runtime protocol recovery: your previous
 // split the rest instead of repeating the same truncation.
 const ToolArgumentLimitRequest = `Runtime recovery: the previous tool call was cancelled before completion because its argument JSON exceeded the {{limit}}-byte hard cap enforced after an earlier incomplete call. Do not resend the full file. The cap counts raw argument JSON bytes, including JSON escaping and UTF-8, so leave headroom. Emit one complete valid tool call under the cap now: use write for a small runnable skeleton first, then use edit to append one small section per call, keeping every call's argument JSON under {{limit}} bytes. Nothing from the cancelled call changed the workspace.`
 
+// ToolEnvelopeFragmentRequest is the correction carried when a tool call
+// exceeds the model-derived execution envelope or is aborted at that envelope.
+// The harness, not the model, owns the fragment boundaries and reassembly; the
+// directive states the wire protocol so every model sends the same shape.
+const ToolEnvelopeFragmentRequest = `Runtime execution envelope: the previous tool call was not executed because its argument JSON exceeded the {{limit}}-byte per-call envelope. Do not resend the oversized payload. Send the same operation as a sequence of smaller fragment calls instead: keep every other argument unchanged, put one portion of the field named by {{field}} in each call (keep each fragment at or below {{fragment_size}} bytes; expected fragments: {{fragments}}), and add a top-level "__envelope" object: {"field": "<argument name>", "index": <fragment number starting at 1>}. The first fragment may omit "key"; include the transaction key {{key}} on every later fragment. Set "final": true on the last fragment (or include "total": <fragment count>). Every fragment call's argument JSON must stay under {{limit}} bytes. The runtime assembles the fragments and executes one logical call when the final fragment arrives; nothing from the cancelled call changed the workspace.`
+
 // OutputRecoveryRequest is the one bounded correction the loop appends when a
 // mid-run turn produced neither a tool call nor visible answer text — either it
 // contained only hidden reasoning or the provider cut it off at the completion

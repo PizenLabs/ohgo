@@ -182,6 +182,10 @@ type ToolOutcome struct {
 	Args map[string]any
 	// Result is the tool's return value.
 	Result Result
+	// IdempotencyKey is the harness-issued identity of a side-effecting call.
+	// A repeated call with the same key replays the recorded result instead of
+	// executing twice. It is empty for pure inspection.
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
 	// Authorization is the security decision that admitted this call, when an
 	// authorizer was installed. It is kept separate from Result so an
 	// authorization is never mistaken for an execution outcome: a denied call
@@ -330,6 +334,12 @@ type Config struct {
 	// contain {{limit}}; the loop substitutes the byte cap. Empty falls back
 	// to ToolArgumentOutputLimitRequest, then ToolArgumentRecoveryRequest.
 	ToolArgumentLimitRequest string
+	// ToolEnvelopeFragmentRequest is the directive carried when a tool call
+	// exceeds the model-derived execution envelope, or a streamed call is
+	// aborted at that envelope. It may contain {{limit}}, {{field}},
+	// {{fragment_size}}, {{fragments}}, and {{key}}. Empty keeps the measured
+	// envelope error as the only feedback.
+	ToolEnvelopeFragmentRequest string
 	// ToolArgumentRecoveryLimit is the raw argument-JSON byte cap enforced
 	// after an incomplete tool call in the same task/conversation. It is a
 	// harness bound, not model advice: a streamed call that crosses it is
@@ -798,6 +808,18 @@ type Loop struct {
 	// cannot reset the guard and walk into the same oversized write again.
 	argumentGuardMu sync.Mutex
 	argumentGuard   toolArgumentGuard
+	// envelopeMu guards pending fragmented transactions. Fragments persist
+	// across Run calls within one task/session so a fragmented write survives
+	// a continuation, and the map clears when the session identity moves.
+	envelopeMu sync.Mutex
+	envelopes  map[string]*pendingEnvelope
+	// completedMu guards completed side-effecting calls keyed by the harness
+	// idempotency key. A repeated call replays the recorded result instead of
+	// executing the effect twice; the table is scoped to the task/session and
+	// never grants authority.
+	completedMu    sync.Mutex
+	completed      map[string]ToolOutcome
+	completedScope string
 	// compactionAttempts bounds context rewrites in one run. It is reset at
 	// Run start so a pathological loop cannot compact forever.
 	compactionAttempts int
@@ -3061,7 +3083,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 		// a failed transport.
 		l.recordReasoningApplied(requestModel, reasoningEnabled, reasoningEffort)
 
-		assistant, err := l.drain(requestCtx, stream, requestCancel, l.activeToolArgumentGuard(runTaskID))
+		assistant, err := l.drain(requestCtx, stream, requestCancel, l.effectiveArgumentLimit(runTaskID, requestModel))
 		requestCancel()
 		if err != nil {
 			if errors.Is(err, ErrRepetitiveOutput) {
@@ -3087,7 +3109,7 @@ func (l *Loop) Run(ctx context.Context, messages []Message) (turns []Turn, runEr
 				previousLimit := l.activeToolArgumentGuard(runTaskID)
 				l.armToolArgumentGuard(argumentErr, runTaskID)
 				limit := l.activeToolArgumentGuard(runTaskID)
-				directive := l.toolArgumentRecoveryDirective(argumentErr, limit)
+				directive := l.toolArgumentRecoveryDirective(argumentErr, limit, EnvelopeForModel(requestModel))
 				maxAttempts := 1
 				if argumentErr.OutputLimit || argumentErr.LimitExceeded || previousLimit > 0 {
 					// A provider output-limit stop or a runtime cap hit needs
@@ -4477,13 +4499,20 @@ func (l *Loop) activeToolArgumentGuard(taskID string) int {
 // toolArgumentRecoveryDirective picks the truthful correction for the failure:
 // a runtime-enforced cap says so explicitly, a provider output-limit stop says
 // the response hit the limit, and a generic malformed call asks for valid
-// arguments without pretending the provider reported a ceiling.
-func (l *Loop) toolArgumentRecoveryDirective(argumentErr *ai.ToolCallArgumentError, limit int) string {
+// arguments without pretending the provider reported a ceiling. A cap hit at
+// the model-derived execution envelope uses the fragmentation directive, which
+// names the harness protocol rather than only asking for smaller output.
+func (l *Loop) toolArgumentRecoveryDirective(argumentErr *ai.ToolCallArgumentError, limit int, envelope ExecutionEnvelope) string {
 	generic := strings.TrimSpace(l.cfg.ToolArgumentRecoveryRequest)
 	if argumentErr == nil {
 		return generic
 	}
 	if argumentErr.LimitExceeded {
+		if envelope.MaxArgumentBytes > 0 && argumentErr.Limit == envelope.MaxArgumentBytes {
+			if directive := l.envelopeFragmentDirective(envelope.MaxArgumentBytes, nil); directive != "" {
+				return directive
+			}
+		}
 		directive := strings.TrimSpace(l.cfg.ToolArgumentLimitRequest)
 		if directive == "" {
 			directive = strings.TrimSpace(l.cfg.ToolArgumentOutputLimitRequest)
@@ -4527,6 +4556,7 @@ func (l *Loop) SetSessionID(id string) {
 // identity changes. It is idempotent and safe to call before the next Run.
 func (l *Loop) resetSessionState() {
 	l.ResetToolArgumentGuard()
+	l.resetEnvelopeState()
 	l.sessionMu.Lock()
 	l.frozen = nil
 	l.prefix = prefixState{}
@@ -4874,6 +4904,11 @@ func (l *Loop) dispatch(
 		l.noteEvidence(outcome.Result)
 		l.noteVerificationPlan(byName[call.Name], outcome.Args, outcome.Result, sourceIdentity)
 		l.noteObservation(byName[call.Name], call, outcome.Result, turnIndex)
+		// Record a completed side-effecting call by its harness idempotency
+		// key so an identical retry in this task replays the recorded result
+		// instead of executing the effect twice. The journal-attributed
+		// outcomes are recorded again after observeWorkspace below.
+		l.rememberCompletedCall(outcome)
 		// Execution used the original invocation. The evidence/transcript
 		// copy must not persist a literal credential the model supplied.
 		outcome.Args, _, _, _ = sealToolArguments(outcome.Args, l.cfg.SecretPolicy, outcome.ToolName)
@@ -4917,6 +4952,9 @@ func (l *Loop) dispatch(
 	// action boundary and the task closed as "a change was not observed" while
 	// the files had already been rewritten.
 	l.observeWorkspace(ctx, edit, out)
+	for _, outcome := range out {
+		l.rememberCompletedCall(outcome)
+	}
 	l.recordMutationFailureSnapshots(ctx, edit, out)
 	l.recordEditFailureState(edit, out)
 	return out, l.takeAdmissionFailure()
@@ -5228,13 +5266,17 @@ func (l *Loop) observeWorkspace(ctx context.Context, edit *runEdit, outcomes []T
 		}
 	}
 	details, _ := outcome.Result.Details.(map[string]any)
-	if details == nil {
-		details = map[string]any{}
+	// Copy before enriching: the pre-attribution payload was already handed to
+	// the progress hook, and mutating the shared map in place would rewrite an
+	// earlier sealed report with the raw diff added below.
+	enriched := make(map[string]any, len(details)+3)
+	for name, value := range details {
+		enriched[name] = value
 	}
-	details["path"] = changes[0].Path
-	details["operation"] = mutationOperationForStatus(changes[0].Status)
-	details["diff"] = observation.Diff
-	outcome.Result.Details = details
+	enriched["path"] = changes[0].Path
+	enriched["operation"] = mutationOperationForStatus(changes[0].Status)
+	enriched["diff"] = observation.Diff
+	outcome.Result.Details = enriched
 	// The diff is raw repository content derived after dispatch's original
 	// boundary pass. Seal it before the result can reach progress, transcript
 	// evidence, or durable state; a second pass also preserves any findings
@@ -5614,6 +5656,29 @@ func (l *Loop) execute(
 	if args == nil {
 		args = map[string]any{}
 	}
+	taskID := l.currentTaskID()
+	scope := l.envelopeScope(taskID)
+	assembled := false
+	envelopeFragmentKey := ""
+	if _, framed := args[EnvelopeFragmentArg]; framed {
+		// A fragmented call carries harness metadata in a reserved top-level
+		// field. Intermediate fragments stage bytes and return an
+		// acknowledgement; the final fragment yields the assembled arguments
+		// for the ordinary validation, grounding, and authorization path.
+		assembledArgs, key, ack := l.stageEnvelopeFragment(call, args, scope)
+		if ack != nil {
+			return ToolOutcome{
+				CallID:   call.ID,
+				ToolName: call.Name,
+				Args:     args,
+				Result:   *ack,
+			}
+		}
+		args = assembledArgs
+		call.Arguments = assembledArgs
+		assembled = true
+		envelopeFragmentKey = key
+	}
 	if err := ValidateArgs(tool, args); err != nil {
 		// A schema violation is reported back to the model rather than
 		// aborting the turn, so it can fix its own arguments.
@@ -5624,6 +5689,16 @@ func (l *Loop) execute(
 				IsError:      true,
 				FailureClass: ToolFailureInvalidArgument,
 			},
+		}
+	}
+	if !assembled {
+		// The execution envelope is enforced here as well as at the stream: a
+		// provider that delivers complete arguments without deltas, and any
+		// harness-built call, must meet the same model-derived bound. An
+		// assembled call is exempt from the byte cap because the harness built
+		// it from bounded fragments and owns it from here.
+		if envErr := EnvelopeForModel(l.model()).Validate(call.Name, scope, args); envErr != nil {
+			return l.envelopeRefusal(call, args, envErr)
 		}
 	}
 
@@ -5646,6 +5721,11 @@ func (l *Loop) execute(
 			if err := ValidateArgs(tool, args); err != nil {
 				return failClass(ToolFailureInvalidArgument,
 					fmt.Sprintf("Invalid arguments for %q: %v", call.Name, err))
+			}
+			if !assembled {
+				if envErr := EnvelopeForModel(l.model()).Validate(call.Name, scope, args); envErr != nil {
+					return l.envelopeRefusal(call, args, envErr)
+				}
 			}
 		}
 	}
@@ -5678,6 +5758,28 @@ func (l *Loop) execute(
 					CandidateRejected: true,
 				},
 			}
+		}
+	}
+
+	// The execution harness assigns an idempotency key to every side-effecting
+	// call and replays the recorded result of a call that already completed
+	// with the same identity. The key is computed after argument rewrites so
+	// it names the effective invocation, and it never widens authority: a
+	// replayed call does not re-enter the security boundary because nothing
+	// executes, while a new call crosses every gate as before.
+	idemKey := ""
+	if sideEffectingTool(tool) {
+		idemKey = IdempotencyKey(scope, call.Name, args)
+		defer func() {
+			if idemKey != "" && out.IdempotencyKey == "" {
+				out.IdempotencyKey = idemKey
+			}
+		}()
+		if prior, ok := l.replayCompletedCall(idemKey); ok {
+			return replayIdempotentOutcome(call, args, idemKey, prior)
+		}
+		if prior, ok := replayHistoryCall(history, idemKey); ok {
+			return replayIdempotentOutcome(call, args, idemKey, prior)
 		}
 	}
 
@@ -5824,7 +5926,8 @@ func (l *Loop) execute(
 		CallID:            call.ID,
 		ToolName:          call.Name,
 		SessionID:         l.cfg.SessionID,
-		TaskID:            l.currentTaskID(),
+		TaskID:            taskID,
+		IdempotencyKey:    idemKey,
 		ReadOnly:          decision != nil && decision.ReadOnly,
 		ConclusionMode:    l.cfg.ConclusionMode,
 		ConclusionFinal:   forcedConclusion,
@@ -5913,6 +6016,12 @@ func (l *Loop) execute(
 		if override.Details != nil {
 			result.Details = override.Details
 		}
+	}
+	if idemKey != "" {
+		result = attachResultDetail(result, "idempotency_key", idemKey)
+	}
+	if envelopeFragmentKey != "" {
+		result = attachResultDetail(result, "envelope_fragment_key", envelopeFragmentKey)
 	}
 
 	// A pure read-only inspection that actually ran is an observation, not an

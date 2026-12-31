@@ -216,6 +216,13 @@ type ProjectionReport struct {
 	// report UNRESOLVED and publish an authoritative explanation even when the
 	// model produced no closing answer. It never completes or fails a task.
 	Conclusion *RunConclusion `json:"conclusion,omitempty"`
+	// Quarantine is non-nil while a timing-sensitive verification stall is held
+	// open for a bounded read-only probe window instead of closing the whole
+	// tool surface. Mutation and side-effecting capabilities are withheld; the
+	// observation and probe surface stays offered. It never widens authority or
+	// completes the task: once the probe budget is spent the stall escalates to
+	// the same terminal review boundary.
+	Quarantine *QuarantineState `json:"quarantine,omitempty"`
 	// Missing names the unresolved requirements the projection withheld an
 	// action for. It is audit data and the correction request's vocabulary:
 	// a premature answer must name the evidence frontier it did not close.
@@ -331,6 +338,30 @@ func (r ProjectionReport) EvidenceReview() string {
 type CandidateExclusion struct {
 	Tool   string `json:"tool"`
 	Reason string `json:"reason"`
+}
+
+// QuarantineState describes the bounded read-only probe window that replaces
+// a hard tool-surface lock when a verification stall is a timing flake.
+//
+// The scope is the mutation in progress: side-effecting capabilities stay
+// withheld while observation and probe capabilities remain offered. It is
+// audit and model-facing state, never authority: the offered surface is still
+// intersected with the loop's built capability set, and every call still
+// crosses the ordinary authorization gates.
+type QuarantineState struct {
+	// Cause is the classified missing-proof reason that opened the quarantine.
+	Cause PauseCause `json:"cause,omitempty"`
+	// ProbeBudget is the configured read-only probe bound.
+	ProbeBudget int `json:"probe_budget,omitempty"`
+	// ProbesRemaining counts the read-only probe requests left, including the
+	// request this projection describes.
+	ProbesRemaining int `json:"probes_remaining,omitempty"`
+	// Scope names the changed paths whose mutation is paused while the
+	// timing-sensitive check is re-probed.
+	Scope []string `json:"scope,omitempty"`
+	// QuarantinedTools names the side-effecting capabilities withheld for the
+	// probe window (for example edit, write, delete, bash).
+	QuarantinedTools []string `json:"quarantined_tools,omitempty"`
 }
 
 // DocumentationConflict is one observed version disagreement between prose and

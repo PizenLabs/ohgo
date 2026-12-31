@@ -140,7 +140,7 @@ func verificationPause(conclusion *RunConclusion, reason string) bool {
 			return conclusion.Reason == ConclusionVerificationNotEstablished
 		}
 	}
-	return strings.Contains(strings.ToLower(strings.TrimSpace(reason)), "verification")
+	return strings.Contains(strings.ToLower(strings.TrimSpace(reason)), "verif")
 }
 
 // blockerText reports whether text names a prerequisite or environment gap

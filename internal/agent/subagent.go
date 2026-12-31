@@ -266,6 +266,7 @@ func RunSubagent(ctx context.Context, parent Config, spec SubagentSpec) (Subagen
 		ToolArgumentRecoveryRequest:    parent.ToolArgumentRecoveryRequest,
 		ToolArgumentOutputLimitRequest: parent.ToolArgumentOutputLimitRequest,
 		ToolArgumentLimitRequest:       parent.ToolArgumentLimitRequest,
+		ToolEnvelopeFragmentRequest:    parent.ToolEnvelopeFragmentRequest,
 		ToolArgumentRecoveryLimit:      parent.ToolArgumentRecoveryLimit,
 		OutputRecoveryRequest:          parent.OutputRecoveryRequest,
 		AnswerPlanLedgerRequest:        parent.AnswerPlanLedgerRequest,

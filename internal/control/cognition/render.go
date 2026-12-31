@@ -202,6 +202,13 @@ func renderState(shape TaskShape, evidence *EvidenceState, execution ExecutionSt
 	// drop — a briefing that hides which actions exist and why one is useless is
 	// worse than one that omits a frontier coordinate.
 	fmt.Fprintf(&suffLine, "Available actions: %s\n", candidates.CandidateSummary(420))
+	if q := suff.Quarantine; q != nil {
+		// A scoped quarantine is runtime state, not a second instruction layer:
+		// it names what stays withheld, what remains, and the bound that ends
+		// the window.
+		fmt.Fprintf(&suffLine, "Quarantine: %s; mutation and side-effecting capabilities are withheld while the timing-sensitive check is re-probed. %d read-only probe turn(s) remain before review.\n",
+			q.Cause, q.ProbesRemaining)
+	}
 	// The plan is the model's own guidance. Showing it keeps the model oriented,
 	// but it is not evidence, cannot change the verdict, and cannot gate the
 	// answer or completion: a stale todo must not turn a supported result into
