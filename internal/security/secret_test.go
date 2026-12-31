@@ -463,6 +463,14 @@ func TestSecretBoundaryKeepsShellSourceOutput(t *testing.T) {
 		"cat js/game.js",
 		"grep -n STORAGE_KEY js/game.js",
 		"sed -n '1,120p' index.html",
+		"git diff",
+		"git diff HEAD -- js/game.js",
+		"git -C repo diff",
+		"grep -rn STORAGE_KEY .",
+		"rg STORAGE_KEY",
+		`cat "$GAME_FILE"`,
+		"cat index",
+		"sed -n '1,120p'",
 	} {
 		ctx := SecretContextFor("bash", map[string]any{"command": command})
 		scan := DefaultSecretPolicy().ScanSecrets(text, ctx)
@@ -490,7 +498,41 @@ func TestSecretBoundaryKeepsShellSourceOutput(t *testing.T) {
 	}
 	assertNoSecret(t, env, "hunter2")
 	assertNoSecret(t, env, "abcd1234efgh5678ijkl9012mnop")
+
+	// A diff that contains a real credential still redacts it, even though the
+	// same command's generic source constants are preserved.
+	diffEnv := "diff --git a/js/game.js b/js/game.js\n+const STORAGE_KEY = 'harbor_save_v1';\n" +
+		"diff --git a/.env b/.env\n+DATABASE_PASSWORD=" + secretBoundaryTestCanary + "\n"
+	diff := DefaultSecretPolicy().ScanSecrets(diffEnv,
+		SecretContextFor("bash", map[string]any{"command": "git diff"}))
+	if !strings.Contains(diff.Text, "STORAGE_KEY = 'harbor_save_v1'") {
+		t.Fatalf("git diff lost source constant: %q", diff.Text)
+	}
+	assertNoSecret(t, diff, secretBoundaryTestCanary)
+
+	// The same reader commands targeting configuration files keep strict
+	// secret context.
+	config := `{"KEY": "abcd1234efgh5678ijkl9012mnop"}`
+	for _, command := range []string{"cat config.json", "sed -n '1,20p' config.json"} {
+		scan := DefaultSecretPolicy().ScanSecrets(config,
+			SecretContextFor("bash", map[string]any{"command": command}))
+		if scan.Status != SecretScanRedacted {
+			t.Fatalf("bash %q config = status %q, want redacted", command, scan.Status)
+		}
+		assertNoSecret(t, scan, "abcd1234efgh5678ijkl9012mnop")
+	}
+
+	// A command that merely mentions git diff in its arguments is not source
+	// inspection and must not gain the generic-key exception.
+	echo := DefaultSecretPolicy().ScanSecrets("KEY=abcd1234efgh5678ijkl9012mnop\n",
+		SecretContextFor("bash", map[string]any{"command": "echo git diff"}))
+	if echo.Status != SecretScanRedacted {
+		t.Fatalf("echo git diff = status %q, want redacted", echo.Status)
+	}
+	assertNoSecret(t, echo, "abcd1234efgh5678ijkl9012mnop")
 }
+
+const secretBoundaryTestCanary = "OHGO_UNIT_SECRET_7f3d9c1e2b3a4c5d"
 
 // A generic application constant named KEY in source code is not a credential.
 // Redacting it hides the exact anchor the model needs to edit the file, causing

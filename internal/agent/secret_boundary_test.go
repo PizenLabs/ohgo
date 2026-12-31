@@ -618,6 +618,54 @@ func TestSecretBoundaryKeepsShellSourceResultIntact(t *testing.T) {
 	}
 }
 
+// A repository inspection command like git diff has no source path argument;
+// its output still needs source context for generic constants while real
+// credentials in the same diff remain sealed before the provider request.
+func TestSecretBoundaryKeepsGitDiffSourceAndRedactsSecrets(t *testing.T) {
+	output := "diff --git a/js/game.js b/js/game.js\n" +
+		"+const STORAGE_KEY = 'harbor_save_v1';\n" +
+		"diff --git a/.env b/.env\n" +
+		"+DATABASE_PASSWORD=" + secretBoundaryCanary + "\n"
+	tool := newScriptedTool("bash", output)
+	streamFn, requests := scriptedStream(
+		toolCallMessage(ai.ToolCall{
+			ID: "bash-1", Name: "bash",
+			Arguments: map[string]any{"command": "git diff"},
+		}),
+		textMessage("done"),
+	)
+	loop, err := New(Config{
+		Model:  catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream: streamFn,
+		Tools:  []Tool{tool},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "inspect the diff"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	result := turns[0].Results[0].Result
+	if !strings.Contains(result.Text, "STORAGE_KEY = 'harbor_save_v1'") {
+		t.Fatalf("git diff source constant was masked: %q", result.Text)
+	}
+	if strings.Contains(result.Text, secretBoundaryCanary) || !strings.Contains(result.Text, "$$SECRET") {
+		t.Fatalf("git diff credential was not sealed: %q", result.Text)
+	}
+	seen := requests()
+	if len(seen) < 2 {
+		t.Fatalf("requests = %d, want the tool round and the answer request", len(seen))
+	}
+	body, _ := json.Marshal(seen[1])
+	if strings.Contains(string(body), secretBoundaryCanary) {
+		t.Fatalf("provider request leaked git diff credential: %s", body)
+	}
+	if !strings.Contains(string(body), "STORAGE_KEY") {
+		t.Fatalf("provider request lost git diff source anchor: %s", body)
+	}
+}
+
 func itoaForTest(n int) string {
 	if n == 0 {
 		return "0"
