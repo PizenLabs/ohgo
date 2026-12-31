@@ -452,6 +452,46 @@ func TestSecretBoundaryKeepsJavaScriptComparisons(t *testing.T) {
 	}
 }
 
+// A shell command that reads a source file emits code into an inline tool
+// result without a path argument on the tool call. The source context must
+// follow the command, or generic JS identifiers are masked out of the output.
+func TestSecretBoundaryKeepsShellSourceOutput(t *testing.T) {
+	text := "const STORAGE_KEY = 'harbor_save_v1';\n" +
+		"if (e.key === 'm') { localStorage.setItem(STORAGE_KEY, 'x'); }\n"
+	for _, command := range []string{
+		"sed -n '1,120p' js/game.js",
+		"cat js/game.js",
+		"grep -n STORAGE_KEY js/game.js",
+		"sed -n '1,120p' index.html",
+	} {
+		ctx := SecretContextFor("bash", map[string]any{"command": command})
+		scan := DefaultSecretPolicy().ScanSecrets(text, ctx)
+		if scan.Redacted || scan.Status != SecretScanClean || scan.Text != text {
+			t.Fatalf("bash %q = status %q text %q findings %+v, want clean source text",
+				command, scan.Status, scan.Text, scan.Findings)
+		}
+	}
+
+	// High-confidence credentials in source output still redact.
+	secret := "sk-proj-A1b2C3d4E5f6G7h8I9j0K1l2M3n4"
+	api := DefaultSecretPolicy().ScanSecrets("const API_KEY = '"+secret+"';\n",
+		SecretContextFor("bash", map[string]any{"command": "cat js/config.js"}))
+	if api.Status != SecretScanRedacted {
+		t.Fatalf("API_KEY in shell source output = status %q, want redacted", api.Status)
+	}
+	assertNoSecret(t, api, secret)
+
+	// Secret-file output keeps its sensitive context.
+	envText := "DATABASE_PASSWORD=hunter2\nAPI_KEY=abcd1234efgh5678ijkl9012mnop\n"
+	env := DefaultSecretPolicy().ScanSecrets(envText,
+		SecretContextFor("bash", map[string]any{"command": "cat .env"}))
+	if env.Status != SecretScanRedacted {
+		t.Fatalf("shell .env output = status %q, want redacted", env.Status)
+	}
+	assertNoSecret(t, env, "hunter2")
+	assertNoSecret(t, env, "abcd1234efgh5678ijkl9012mnop")
+}
+
 // A generic application constant named KEY in source code is not a credential.
 // Redacting it hides the exact anchor the model needs to edit the file, causing
 // repeated invalid_mutation failures. A high-confidence API_KEY literal is

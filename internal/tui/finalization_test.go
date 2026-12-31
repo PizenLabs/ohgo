@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/continuity/task"
+	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
 
@@ -204,5 +206,71 @@ func TestSurfaceClosureConclusionRecordsGateAndGeneration(t *testing.T) {
 		nil, agent.Proof{}, "", "BUILD")
 	if rejected.Reason != agent.ConclusionInvocationRejected {
 		t.Fatalf("rejected invocation reason = %q, want %q", rejected.Reason, agent.ConclusionInvocationRejected)
+	}
+}
+
+// A real turn that exhausts incomplete tool-call recovery must not leave the
+// user with the generic evidence-boundary footer. The program classifies the
+// stop, keeps the durable task resumable, and names the split-and-resume step.
+func TestIncompleteToolCallReviewFooterIsActionableEndToEnd(t *testing.T) {
+	root := t.TempDir()
+	controller := task.NewController(task.NewStore(root), nil)
+	controller.SetRoleSource(func() workspace.Workspace { return workspace.Build })
+	loop, err := agent.New(agent.Config{
+		Model: ai.Model{ID: "m", Provider: "p"},
+		Stream: func(context.Context, ai.Request) (*ai.Stream, error) {
+			return ai.NewFailedStream(ai.AssistantMessage{
+				Content: []ai.ContentBlock{ai.ToolCall{ID: "partial", Name: "edit"}},
+			}, &ai.ToolCallArgumentError{Tool: "edit", Incomplete: true, ArgumentBytes: 12000}), nil
+		},
+		Tools:                       runtimeCaps(&idleTool{}),
+		MaxTurns:                    4,
+		ToolArgumentRecoveryRequest: "recover with complete arguments",
+	})
+	if err != nil {
+		t.Fatalf("agent.New: %v", err)
+	}
+	program := NewProgram(loop, "test", 0)
+	program.SetTaskHooks(runtimeHooks(controller))
+	program.SetWorkspaceSwitcher(WorkspaceHooks{Current: func() string { return string(workspace.Build) }})
+	program.runTurn("Update js/game.js to finish the game engine")
+	drainProgram(program)
+
+	current, ok := controller.Current()
+	if !ok {
+		t.Fatal("the failed turn recorded no task")
+	}
+	if current.Status != task.StatusNeedsReview {
+		t.Fatalf("task status = %s, want NEEDS_REVIEW", current.Status)
+	}
+	if current.Conclusion == nil || current.Conclusion.Reason != agent.ConclusionToolCallIncomplete {
+		t.Fatalf("conclusion = %+v, want tool_call_incomplete", current.Conclusion)
+	}
+
+	var footer *TurnFooter
+	for _, entry := range program.state.Entries {
+		if entry.Kind == EntryFooter && entry.Footer != nil {
+			footer = entry.Footer
+		}
+	}
+	if footer == nil || footer.Kind != FooterReview {
+		t.Fatalf("footer = %+v, want a review footer", footer)
+	}
+	if !strings.Contains(footer.Headline, "tool call") || !strings.Contains(footer.Headline, "incomplete") {
+		t.Fatalf("headline = %q, want the incomplete tool-call cause", footer.Headline)
+	}
+	if strings.Contains(footer.Headline, "evidence boundary") {
+		t.Fatalf("headline = %q, still the generic boundary", footer.Headline)
+	}
+	for _, want := range []string{"complete arguments", "smaller edits", "/task resume " + current.ID} {
+		if !strings.Contains(footer.Next, want) {
+			t.Fatalf("next = %q, missing %q", footer.Next, want)
+		}
+	}
+	if footer.Resolution != string(agent.ResolutionPartialWithGaps) {
+		t.Fatalf("resolution = %q, want PARTIAL_WITH_GAPS", footer.Resolution)
+	}
+	if resumed := program.task.ResumeTask(current.ID); resumed.Err != "" || resumed.Status != "RUNNING" {
+		t.Fatalf("resume = %+v, want the recorded task restored to RUNNING", resumed)
 	}
 }

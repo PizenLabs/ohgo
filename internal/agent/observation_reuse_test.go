@@ -99,6 +99,48 @@ func TestReuseReplaysTheWholePayload(t *testing.T) {
 	}
 }
 
+// A replayed observation larger than the 32 KiB retention bound must state the
+// cut honestly: repeating the exact call is answered from the same bounded
+// record, so the omitted tail is not recoverable by repeating it.
+func TestLargeObservationReplayStatesTheBoundTruthfully(t *testing.T) {
+	head := "observation-head\n"
+	tail := "\nTAIL_MARKER_SHOULD_NOT_REPLAY"
+	payload := head + strings.Repeat("x", observationReplayBytes+1024) + tail
+	tool := newScriptedTool("read", payload)
+	streamFn, _ := scriptedStream(
+		reuseCallMessage(ai.ToolCall{ID: "read-1", Name: "read", Arguments: map[string]any{"value": "large.txt"}}),
+		reuseCallMessage(ai.ToolCall{ID: "read-2", Name: "read", Arguments: map[string]any{"value": "large.txt"}}),
+		reuseAnswerMessage("done"),
+	)
+	loop, err := New(Config{Model: catalog.MustResolve("anthropic/claude-sonnet-4-5"), Stream: streamFn, Tools: []Tool{tool}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "read"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := len(tool.invoked()); got != 1 {
+		t.Fatalf("tool invocations = %d, want the duplicate observation reused", got)
+	}
+	if len(turns) < 3 || len(turns[1].Results) != 1 {
+		t.Fatalf("turns = %+v, want a second-turn reuse result", turns)
+	}
+	replay := turns[1].Results[0].Result
+	if !replay.Reused {
+		t.Fatalf("second call was not marked reused: %+v", replay)
+	}
+	if !strings.Contains(replay.Text, head) || strings.Contains(replay.Text, "TAIL_MARKER_SHOULD_NOT_REPLAY") {
+		t.Fatalf("replay cut contract changed: head=%v tail=%v", strings.Contains(replay.Text, head), strings.Contains(replay.Text, "TAIL_MARKER_SHOULD_NOT_REPLAY"))
+	}
+	if !strings.Contains(replay.Text, "Repeating this exact call returns the same bounded replay") {
+		t.Fatalf("replay notice does not tell the truth about repeating: %q", replay.Text[len(replay.Text)-260:])
+	}
+	if strings.Contains(replay.Text, "the only part a repeat would add") {
+		t.Fatalf("replay notice still promises a repeat recovers the tail: %q", replay.Text[len(replay.Text)-260:])
+	}
+}
+
 // A change invalidates the observation index: after a write, re-reading the
 // file is a new observation and must execute.
 func TestObservationReuseIsInvalidatedByAChange(t *testing.T) {

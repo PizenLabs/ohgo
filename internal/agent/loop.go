@@ -27,10 +27,12 @@ var ErrNoTools = errors.New("agent: no tools registered")
 var ErrTurnLimit = errors.New("agent: turn limit reached")
 
 // DefaultToolArgumentRecoveryLimit bounds the raw argument JSON of a tool call
-// once an incomplete call has been observed in the same task. A retry that
-// keeps emitting an oversized write is cancelled at this bound instead of
-// burning another full output ceiling.
-const DefaultToolArgumentRecoveryLimit = 8 * 1024
+// once an incomplete call has been observed in the same task. The floor is 64
+// KiB because one source-file write or edit is a single argument: an 8 KiB cap
+// sat below ordinary files and cancelled valid retries after a stream drop. A
+// retry that keeps emitting an oversized write is cancelled at this bound
+// instead of burning another full output ceiling.
+const DefaultToolArgumentRecoveryLimit = 64 * 1024
 
 // ErrTaskBlocked means the runtime closed the task before the model stopped on
 // its own: a required capability failed non-retryably, or the model kept
@@ -332,7 +334,10 @@ type Config struct {
 	// after an incomplete tool call in the same task/conversation. It is a
 	// harness bound, not model advice: a streamed call that crosses it is
 	// cancelled before it can waste the rest of the model's output ceiling.
-	// Zero uses DefaultToolArgumentRecoveryLimit.
+	// Zero uses DefaultToolArgumentRecoveryLimit, which is a floor: the
+	// default cap rises to twice an incomplete non-output-limit payload when
+	// that payload already exceeded the floor. An explicit value is honored
+	// verbatim.
 	ToolArgumentRecoveryLimit int
 	// OutputRecoveryRequest is the directive carried once when a mid-run turn
 	// contains only reasoning and produces neither a tool call nor visible
@@ -713,6 +718,10 @@ type Loop struct {
 	// set MaxTurns, while a host with a real tree budget receives a resource
 	// stop the completion layer can inspect.
 	explicitBudget bool
+	// explicitArgumentLimit records that the caller supplied or installed the
+	// post-failure argument-JSON cap. An explicit cap is honored verbatim; the
+	// default floor may rise to cover the size of a call that already failed.
+	explicitArgumentLimit bool
 	// correctionActive marks the one answer-correction window. Tool calls
 	// dispatched while it is set consume correctionCalls instead of reopening
 	// the whole investigation. Tool calls dispatch concurrently, so both are
@@ -944,6 +953,13 @@ type observationRecord struct {
 // observation (a long read window) from being held for the rest of the run.
 const observationReplayBytes = 32 << 10
 
+// observationReplayCutNotice states the replay limit honestly. A repeat of the
+// exact call is answered from this same bounded record, so the notice must not
+// imply that repeating it would recover the omitted tail; the model needs a
+// changed coordinate or narrower range instead.
+const observationReplayCutNotice = "\n\n[replay bounded at 32 KiB; the omitted tail is not included. " +
+	"Repeating this exact call returns the same bounded replay; request a narrower range or changed coordinate if the tail is needed]"
+
 // VerificationObserved reports whether a successful check has been observed
 // since the last definite repository change.
 //
@@ -1097,6 +1113,7 @@ func New(cfg Config) (*Loop, error) {
 	if cfg.StreamIdleTimeout <= 0 {
 		cfg.StreamIdleTimeout = ai.DefaultStreamIdleTimeout
 	}
+	explicitArgumentLimit := cfg.ToolArgumentRecoveryLimit > 0
 	if cfg.ToolArgumentRecoveryLimit <= 0 {
 		cfg.ToolArgumentRecoveryLimit = DefaultToolArgumentRecoveryLimit
 	}
@@ -1119,7 +1136,8 @@ func New(cfg Config) (*Loop, error) {
 	}
 	return &Loop{
 		cfg: cfg, budget: cfg.Budget, explicitBudget: explicitBudget,
-		observations: map[string]observationRecord{},
+		explicitArgumentLimit: explicitArgumentLimit,
+		observations:          map[string]observationRecord{},
 	}, nil
 }
 
@@ -1172,7 +1190,7 @@ func (l *Loop) priorObservation(tool Tool, call ai.ToolCall, turnIndex int) (Res
 	}
 	replay.WriteString(prior.text)
 	if prior.cut {
-		replay.WriteString("\n\n[replay bounded at 32 KiB; the omitted tail is the only part a repeat would add]")
+		replay.WriteString(observationReplayCutNotice)
 	}
 	details := map[string]any{"reused": true}
 	if prior.absence {
@@ -1351,7 +1369,7 @@ func (l *Loop) replayVerification(ctx context.Context, tool Tool, args map[strin
 		replay.WriteString("verification: PASS (already recorded at the current workspace state)")
 	}
 	if record.cut {
-		replay.WriteString("\n\n[replay bounded at 32 KiB; the omitted tail is the only part a repeat would add]")
+		replay.WriteString(observationReplayCutNotice)
 	}
 	return Result{
 		Text:    replay.String(),
@@ -4398,6 +4416,16 @@ func (l *Loop) armToolArgumentGuard(argumentErr *ai.ToolCallArgumentError, taskI
 	limit := l.cfg.ToolArgumentRecoveryLimit
 	if limit <= 0 {
 		limit = DefaultToolArgumentRecoveryLimit
+	}
+	// The default floor is not a verdict on the failed call's size. When an
+	// incomplete (not output-limited) payload was already larger than the
+	// floor, keep room for a complete retry of the same shape; otherwise a
+	// large write that failed for an unrelated stream drop would be cancelled
+	// at a cap below the bytes it had already produced. An output-limit
+	// truncation keeps the floor so repeating it is forced to split, and an
+	// explicit limit is honored verbatim.
+	if !l.explicitArgumentLimit && !argumentErr.OutputLimit && argumentErr.ArgumentBytes > limit {
+		limit = argumentErr.ArgumentBytes * 2
 	}
 	if argumentErr.Limit > 0 && argumentErr.Limit < limit {
 		limit = argumentErr.Limit

@@ -909,6 +909,169 @@ func TestZeroMaxTokensIsNotReplacedByAFlatDefault(t *testing.T) {
 	}
 }
 
+// A first incomplete call must not arm a cap below ordinary source-file writes.
+// The default floor covers a complete retry over 8 KiB, and a failure that was
+// already larger than the floor arms twice its observed size; otherwise the
+// retry is cancelled and the task stops in TOOL_CALL_INCOMPLETE.
+func TestDefaultArgumentRecoveryLimitAllowsLargeWriteRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		size      int
+		failBytes int
+	}{
+		{name: "above old 8 KiB cap", size: 12 * 1024, failBytes: 12 * 1024},
+		{name: "above default floor", size: 80 * 1024, failBytes: 80 * 1024},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			content := strings.Repeat("x", tc.size)
+			argsRaw, err := json.Marshal(map[string]any{"path": "js/game.js", "content": content})
+			if err != nil {
+				t.Fatalf("marshal tool arguments: %v", err)
+			}
+			args := string(argsRaw)
+			const chunkSize = 4 * 1024
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				writeEvent := func(payload any) {
+					raw, err := json.Marshal(payload)
+					if err != nil {
+						t.Errorf("marshal SSE payload: %v", err)
+						return
+					}
+					_, _ = fmt.Fprintf(w, "data: %s\n\n", raw)
+					if flusher, ok := w.(http.Flusher); ok {
+						flusher.Flush()
+					}
+				}
+				end := chunkSize
+				if end > len(args) {
+					end = len(args)
+				}
+				writeEvent(map[string]any{"choices": []any{map[string]any{
+					"index": 0,
+					"delta": map[string]any{"tool_calls": []any{map[string]any{
+						"index": 0, "id": "call-large", "type": "function",
+						"function": map[string]any{"name": "write", "arguments": args[:end]},
+					}}},
+				}}})
+				for off := end; off < len(args); off += chunkSize {
+					next := off + chunkSize
+					if next > len(args) {
+						next = len(args)
+					}
+					writeEvent(map[string]any{"choices": []any{map[string]any{
+						"index": 0,
+						"delta": map[string]any{"tool_calls": []any{map[string]any{
+							"index":    0,
+							"function": map[string]any{"arguments": args[off:next]},
+						}}},
+					}}})
+				}
+				writeEvent(map[string]any{"choices": []any{map[string]any{
+					"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls",
+				}}})
+				_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+			}))
+			defer server.Close()
+
+			provider := ai.NewOpenAIProvider("sk-test")
+			provider.BaseURL = server.URL
+			provider.Client = &http.Client{Timeout: 5 * time.Second}
+			tool := newScriptedTool("write", "wrote")
+			var (
+				mu       sync.Mutex
+				attempts int
+			)
+			streamFn := func(ctx context.Context, req ai.Request) (*ai.Stream, error) {
+				mu.Lock()
+				position := attempts
+				attempts++
+				mu.Unlock()
+				switch position {
+				case 0:
+					return ai.NewFailedStream(ai.AssistantMessage{
+						Content: []ai.ContentBlock{ai.ToolCall{ID: "partial", Name: "write"}},
+					}, &ai.ToolCallArgumentError{
+						Tool: "write", Incomplete: true, ArgumentBytes: tc.failBytes,
+					}), nil
+				case 1:
+					return provider.Stream(ctx, req)
+				default:
+					return ai.NewCompletedStream(ai.AssistantMessage{
+						Content:    []ai.ContentBlock{ai.TextContent{Text: "done"}},
+						StopReason: ai.StopEndTurn,
+					}), nil
+				}
+			}
+			loop, err := New(Config{
+				Model:                       catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+				Stream:                      streamFn,
+				Tools:                       []Tool{tool},
+				MaxTurns:                    5,
+				ToolArgumentRecoveryRequest: "recover with complete arguments",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "write the game file"}})
+			if err != nil {
+				t.Fatalf("Run: %v, want the large complete retry to execute", err)
+			}
+			if len(turns) != 2 {
+				t.Fatalf("turns = %d, want the write turn and the answer", len(turns))
+			}
+			invoked := tool.invoked()
+			if len(invoked) != 1 {
+				t.Fatalf("tool invocations = %d, want one complete large write", len(invoked))
+			}
+			if got, _ := invoked[0]["content"].(string); got != content {
+				t.Fatalf("write content length = %d, want %d", len(got), len(content))
+			}
+		})
+	}
+}
+
+// The guard the default floor arms must stay above the payload that already
+// failed: non-output-limit incomplete calls scale it, output-limit truncation
+// keeps the floor to force a split, and an explicit limit is never overridden.
+func TestArgumentGuardDefaultScalesWithObservedFailure(t *testing.T) {
+	stream := func(context.Context, ai.Request) (*ai.Stream, error) {
+		return nil, errors.New("unused")
+	}
+	loop, err := New(Config{Model: ai.Model{ID: "m", Provider: "p"}, Stream: stream})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure := &ai.ToolCallArgumentError{Tool: "write", Incomplete: true, ArgumentBytes: 100 * 1024}
+	loop.armToolArgumentGuard(failure, "task-a")
+	if got, want := loop.activeToolArgumentGuard("task-a"), 200*1024; got != want {
+		t.Fatalf("guard after a large incomplete call = %d, want %d", got, want)
+	}
+
+	loop.ResetToolArgumentGuard()
+	outputLimited := &ai.ToolCallArgumentError{
+		Tool: "write", Incomplete: true, OutputLimit: true, ArgumentBytes: 100 * 1024,
+	}
+	loop.armToolArgumentGuard(outputLimited, "task-a")
+	if got := loop.activeToolArgumentGuard("task-a"); got != DefaultToolArgumentRecoveryLimit {
+		t.Fatalf("guard after an output-limit truncation = %d, want the %d floor", got, DefaultToolArgumentRecoveryLimit)
+	}
+
+	explicit, err := New(Config{
+		Model:                     ai.Model{ID: "m", Provider: "p"},
+		Stream:                    stream,
+		ToolArgumentRecoveryLimit: 2048,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	explicit.armToolArgumentGuard(failure, "task-a")
+	if got := explicit.activeToolArgumentGuard("task-a"); got != 2048 {
+		t.Fatalf("explicit guard = %d, want 2048 honored verbatim", got)
+	}
+}
+
 func requestContainsRuntimeText(req ai.Request, want string) bool {
 	for _, msg := range req.Messages {
 		state, ok := msg.(ai.RuntimeStateMessage)

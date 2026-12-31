@@ -181,11 +181,24 @@ func analyzeSource(ctx SecretContext) secretSourceContext {
 	}
 	if strings.TrimSpace(ctx.Command) != "" {
 		command := ctx.Command
+		sawSource := false
 		for _, token := range commandPathTokens(command) {
 			if SecretFileReason(token) != "" {
 				out.sensitiveCommand = true
 				out.configLike = true
 			}
+			if isSourceCodePath(token) {
+				sawSource = true
+			}
+		}
+		// A shell command that reads a source file emits source code into an
+		// inline tool result, even though the tool invocation has no path
+		// argument. Without this, generic identifiers in JS/CSS/HTML output
+		// (const STORAGE_KEY = 'cache', key: 'value') are misclassified as
+		// credentials and masked, hiding edit anchors from the model. A command
+		// that also names a credential file keeps the sensitive/config context.
+		if sawSource && !out.sensitivePath && !out.sensitiveCommand {
+			out.sourceCodeLike = true
 		}
 		lower := strings.ToLower(command)
 		if strings.Contains(lower, "printenv") || strings.Contains(lower, " env") ||
@@ -252,7 +265,8 @@ func isSourceCodePath(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".go", ".rs", ".ts", ".tsx", ".js", ".jsx", ".java", ".kt", ".kts",
 		".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".rb", ".php", ".swift",
-		".scala", ".py":
+		".scala", ".py", ".html", ".htm", ".css", ".scss", ".sass", ".less",
+		".vue", ".svelte", ".astro":
 		return true
 	}
 	return false

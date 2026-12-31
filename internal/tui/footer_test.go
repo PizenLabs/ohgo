@@ -686,6 +686,37 @@ func TestReviewAndCancelledFootersCarryPendingTxHint(t *testing.T) {
 	}
 }
 
+// An incomplete tool call must not fall through to the generic evidence-boundary
+// footer. Both the conclusion summary and the raw TOOL_CALL_INCOMPLETE reason
+// name the cause and the split-then-resume recovery step.
+func TestReviewFooterNamesIncompleteToolCallWithSplitRecovery(t *testing.T) {
+	raw := `TOOL_CALL_INCOMPLETE: ai: tool call "edit": its argument JSON exceeded the 8192-byte recovery limit at 8197 bytes [8197 argument bytes, finish_reason=unset]`
+	conclusion := runtimeFinalizationConclusion(raw, nil, agent.Proof{}, "task-2dbde9be", "BUILD")
+	footer := reviewFooter(reviewDetail(raw, &conclusion), nil, "task-2dbde9be")
+	if footer.Kind != FooterReview {
+		t.Fatalf("footer kind = %s, want review", footer.Kind)
+	}
+	if !strings.Contains(footer.Headline, "incomplete") || !strings.Contains(footer.Headline, "tool call") {
+		t.Fatalf("headline = %q, want the incomplete tool-call cause", footer.Headline)
+	}
+	if strings.Contains(footer.Headline, "evidence boundary") {
+		t.Fatalf("headline = %q, fell back to the generic boundary", footer.Headline)
+	}
+	for _, want := range []string{"complete arguments", "smaller edits", "/task resume task-2dbde9be"} {
+		if !strings.Contains(footer.Next, want) {
+			t.Fatalf("next = %q, missing %q", footer.Next, want)
+		}
+	}
+
+	rawFooter := reviewFooter(raw, nil, "")
+	if !strings.Contains(rawFooter.Headline, "incomplete") {
+		t.Fatalf("raw reason headline = %q, want the incomplete tool-call cause", rawFooter.Headline)
+	}
+	if !strings.Contains(rawFooter.Next, "smaller edits") || !strings.Contains(rawFooter.Next, "/retry") {
+		t.Fatalf("raw reason next = %q, want split recovery and /retry", rawFooter.Next)
+	}
+}
+
 // Multiple and foreign pending transactions are all named with exact manual
 // commands; none are hidden behind one badge or single id.
 func TestFooterNamesAllPendingTransactionsAndForeignState(t *testing.T) {

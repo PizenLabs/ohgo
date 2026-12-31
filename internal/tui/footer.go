@@ -267,11 +267,30 @@ func turnResolution(proof agent.Proof, conclusion *agent.RunConclusion, turns []
 	return string(agent.ResolutionUnresolved)
 }
 
+// isIncompleteToolCall reports whether a review detail or raw stop reason
+// names a streamed tool call whose argument JSON never completed. The
+// conclusion summary and the loop's TOOL_CALL_INCOMPLETE reason phrase the same
+// event differently, so both shapes must reach the same operator handoff.
+func isIncompleteToolCall(detail string) bool {
+	lower := strings.ToLower(strings.TrimSpace(detail))
+	return strings.Contains(lower, "tool_call_incomplete") ||
+		strings.Contains(lower, "argument json is incomplete") ||
+		strings.Contains(lower, "argument json exceeded") ||
+		strings.Contains(lower, "arguments could not be decoded") ||
+		strings.Contains(lower, "previous tool call did not complete")
+}
+
 // reviewNextFor names the recovery action the stop reason actually requires.
 // A refused or failed edit is not repaired by resuming the same call; the user
 // must approve it or the model must correct the target/anchor first.
 func reviewNextFor(detail, taskID string) string {
 	lower := strings.ToLower(strings.TrimSpace(detail))
+	if isIncompleteToolCall(lower) {
+		if id := strings.TrimSpace(taskID); id != "" {
+			return "Resume with /task resume " + id + "; re-emit the call with complete arguments and split large writes into smaller edits · /new starts fresh"
+		}
+		return "Re-emit the call with complete arguments and split large writes into smaller edits · /retry · /new starts fresh"
+	}
 	if strings.Contains(lower, "blocked_env") || strings.Contains(lower, "staged in tx, ready for commit") {
 		txID := transactionIDFromSummary(detail)
 		if txID != "" {
@@ -383,6 +402,8 @@ func transactionIDFromSummary(text string) string {
 func reviewHeadline(detail string) string {
 	lower := strings.ToLower(strings.TrimSpace(detail))
 	switch {
+	case isIncompleteToolCall(lower):
+		return "Paused — the previous tool call was incomplete, so nothing from it ran."
 	case strings.Contains(lower, "blocked_env") || strings.Contains(lower, "staged in tx, ready for commit"):
 		return "Blocked — the staged change passed its task check; full workspace verification is blocked by a pre-existing environment defect."
 	case strings.Contains(lower, "not applied") || strings.Contains(lower, "edit was refused") ||

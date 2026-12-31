@@ -575,6 +575,49 @@ func TestSecretBoundarySealsExternalAndSearchToolResults(t *testing.T) {
 	}
 }
 
+func TestSecretBoundaryKeepsShellSourceResultIntact(t *testing.T) {
+	source := "const STORAGE_KEY = 'harbor_save_v1';\n" +
+		"if (e.key === 'm') { localStorage.setItem(STORAGE_KEY, 'muted'); }\n"
+	tool := newScriptedTool("bash", source)
+	streamFn, requests := scriptedStream(
+		toolCallMessage(ai.ToolCall{
+			ID: "bash-1", Name: "bash",
+			Arguments: map[string]any{"command": "sed -n '1,120p' js/game.js"},
+		}),
+		textMessage("done"),
+	)
+	loop, err := New(Config{
+		Model:  catalog.MustResolve("anthropic/claude-sonnet-4-5"),
+		Stream: streamFn,
+		Tools:  []Tool{tool},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	turns, err := loop.Run(context.Background(), []Message{UserMessage{Text: "inspect js/game.js"}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(turns) != 2 || len(turns[0].Results) != 1 {
+		t.Fatalf("turns = %+v, want one tool turn and one answer", turns)
+	}
+	result := turns[0].Results[0].Result
+	if result.Text != source {
+		t.Fatalf("shell source result was masked: %q", result.Text)
+	}
+	if len(result.SecretFindings) != 0 {
+		t.Fatalf("shell source result recorded findings: %+v", result.SecretFindings)
+	}
+	seen := requests()
+	if len(seen) < 2 {
+		t.Fatalf("requests = %d, want the tool round and the answer request", len(seen))
+	}
+	body, _ := json.Marshal(seen[1])
+	if !strings.Contains(string(body), "STORAGE_KEY") || strings.Contains(string(body), "$$SECRET") {
+		t.Fatalf("provider request lost the shell source content: %s", body)
+	}
+}
+
 func itoaForTest(n int) string {
 	if n == 0 {
 		return "0"
