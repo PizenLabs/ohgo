@@ -2679,8 +2679,13 @@ tool / MCP / browser / shell / delegation result
   identifiers, not credentials; higher-confidence names (`API_KEY`, `SECRET_KEY`)
   and token shapes still redact. Shell commands derive the same source context
   from source-file operands (`sed`/`cat`/`grep` on `.js`, `.ts`, `.html`, `.css`,
-  …), so inline tool results carrying source code are not masked as secrets,
-  while a command naming a credential file keeps its sensitive context.
+  …) and from source-inspecting commands with no file operand (`git diff`,
+  `git show`, recursive `grep`/`rg`, or reader commands such as `cat`/`sed`
+  whose target is not a config or credential file), so inline tool results
+  carrying source code are not masked as secrets, while a command naming a
+  credential file keeps its sensitive context. Source inspection relaxes only generic constant
+  identifiers; plain-identifier secret rules stay strict so a credential line
+  in the same diff or search result still redacts.
 - Structured findings carry path, kind, positions, confidence, and source only.
   The action ledger records detection/redaction/blocked status and unique
   kinds/paths/sources, never a secret value. A secret read does not create an
