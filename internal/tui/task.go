@@ -443,9 +443,57 @@ type TaskSidebarHover struct {
 
 func (TaskSidebarHover) eventKind() string { return "task_sidebar_hover" }
 
+// detachSessionTaskFact clears the durable task binding in one session's fact
+// log. It is used at a session boundary for the session being left, which is
+// no longer the active session pointer.
+func (p *Program) detachSessionTaskFact(sessionID int64) {
+	if sessionID == 0 || p.sessionActions.DetachTask == nil {
+		return
+	}
+	if err := p.sessionActions.DetachTask(sessionID); err != nil {
+		p.PublishNotice("session fact log: " + err.Error())
+	}
+}
+
+// recordTaskBinding records that the active session's durable task binding
+// changed. Bind/detach are boundary facts in the session's append-only log;
+// they never carry a task's prior session prefix into the current session.
+// The call is a no-op without a session or an installed fact-log host.
+func (p *Program) recordTaskBinding(taskID string) {
+	p.mu.Lock()
+	var sessionID int64
+	if p.session != nil {
+		sessionID = p.session.ID
+	}
+	previous := p.sessionTaskID
+	if sessionID == 0 || previous == taskID {
+		p.mu.Unlock()
+		return
+	}
+	p.sessionTaskID = taskID
+	p.mu.Unlock()
+	if previous != "" && previous != taskID {
+		// Switching tasks is an explicit detach followed by a bind so the log
+		// never holds two simultaneous bindings.
+		p.detachSessionTaskFact(sessionID)
+	}
+	if taskID == "" {
+		return
+	}
+	if p.sessionActions.BindTask == nil {
+		return
+	}
+	if err := p.sessionActions.BindTask(sessionID, taskID); err != nil {
+		p.PublishNotice("session fact log: " + err.Error())
+	}
+}
+
 // ClearTask drops the live task projection without claiming the task ended.
 // It is a state correction, so it must land even under event backpressure.
-func (p *Program) ClearTask() { p.publishCritical(TaskCleared{}) }
+func (p *Program) ClearTask() {
+	p.recordTaskBinding("")
+	p.publishCritical(TaskCleared{})
+}
 
 // restoreResumedAuthority applies the resumed task's persisted authority to
 // the live workspace.
@@ -652,6 +700,7 @@ func (p *Program) taskCommand(args []string) {
 			return
 		}
 		p.clearParkedTask(projection.ID)
+		p.recordTaskBinding(projection.ID)
 		p.PublishTask(projection)
 		p.restoreResumedAuthority()
 		p.state.Apply(Notice{Text: "resumed task: " + projection.Objective})

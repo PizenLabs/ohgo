@@ -311,6 +311,11 @@ type Program struct {
 	// embedded session.
 	store   *session.Store
 	session *session.Session
+	// sessionTaskID is the task currently bound to the active session in that
+	// session's fact log. It is presentation/runtime bookkeeping for emitting
+	// bind/detach boundary facts exactly once per transition; the durable
+	// binding lives in the session fact log. Guarded by mu.
+	sessionTaskID string
 
 	// setModel switches the loop's model. currentModel reads it back for the
 	// status line. Both nil-safe: a program built without them reports
@@ -2977,6 +2982,7 @@ func (p *Program) chooseTask(item PickerItem) (tea.Model, tea.Cmd) {
 		return p, nil
 	}
 	p.clearParkedTask(projection.ID)
+	p.recordTaskBinding(projection.ID)
 	p.PublishTask(projection)
 	p.restoreResumedAuthority()
 	p.state.Apply(Notice{Text: "resumed task: " + projection.Objective})
@@ -3014,6 +3020,7 @@ func (p *Program) chooseAmbiguousTask(item PickerItem) (tea.Model, tea.Cmd) {
 		return p, nil
 	}
 	p.clearParkedTask(projection.ID)
+	p.recordTaskBinding(projection.ID)
 	p.PublishTask(projection)
 	p.restoreResumedAuthority()
 	p.state.Apply(Notice{Text: "resumed task: " + projection.Objective})
@@ -4765,6 +4772,7 @@ func (p *Program) adoptSession(sess *session.Session, opened OpenedSession) {
 	p.pendingEscape = ""
 	p.mu.Lock()
 	previous := p.session
+	previousTaskID := p.sessionTaskID
 	sessionChanged := previous == nil || sess == nil || previous.ID != sess.ID
 	p.history = append([]agent.Message(nil), opened.History...)
 	// A resumed or new session is a fresh telemetry window: the prior
@@ -4780,12 +4788,23 @@ func (p *Program) adoptSession(sess *session.Session, opened OpenedSession) {
 		// Session-local task/review bindings and transaction state never cross
 		// a conversation boundary. Durable tasks remain resumable through
 		// /task list and the pending transaction stays visible as foreign.
+		p.sessionTaskID = ""
 		p.lastParkedTaskID = ""
 		p.freshTaskBoundarySession = 0
 		p.pendingTxContinuation = nil
 	}
 	p.mu.Unlock()
 	if sessionChanged {
+		// The session being left no longer owns a live task binding: record
+		// the detach in its own fact log. If the adopted session's own log
+		// still claims a binding, clear it there too because adoption starts
+		// detached; neither write can touch the other session's prefix.
+		if previous != nil && previousTaskID != "" && (sess == nil || previous.ID != sess.ID) {
+			p.detachSessionTaskFact(previous.ID)
+		}
+		if sess != nil && sess.TaskID != "" {
+			p.detachSessionTaskFact(sess.ID)
+		}
 		p.detachTaskForNewSession()
 		if p.loop != nil {
 			p.loop.ResetToolArgumentGuard()
@@ -5041,6 +5060,12 @@ type SessionActions struct {
 	Archive func(id int64) error
 	// Delete removes a session and its transcript. Nil disables the "d" key.
 	Delete func(id int64) error
+	// BindTask records in the session's append-only fact log that taskID is
+	// the session's active durable task. Nil means the host keeps no fact log.
+	BindTask func(id int64, taskID string) error
+	// DetachTask clears the session's task binding in its fact log. Nil means
+	// the host keeps no fact log.
+	DetachTask func(id int64) error
 }
 
 // SetSessionActions installs the Session Manager's write operations. It is
@@ -6706,6 +6731,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 					abortTurn("task resume did not attach the matching task")
 					return
 				}
+				p.recordTaskBinding(taskCurrent.ID)
 				taskCurrent = current
 			}
 		}
@@ -6864,6 +6890,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 				if detached.ID != "" {
 					p.publishTaskForTurn(seq, detached)
 				}
+				p.recordTaskBinding("")
 			}
 			p.recordTaskDecision("NEW_BOUNDARY")
 		case !ok:
@@ -6878,6 +6905,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 				if detached.ID != "" {
 					p.publishTaskForTurn(seq, detached)
 				}
+				p.recordTaskBinding("")
 			}
 			p.recordTaskDecision("NEW_INTENT")
 		case taskStatusTerminal(current.Status):
@@ -6890,6 +6918,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 				if detached.ID != "" {
 					p.publishTaskForTurn(seq, detached)
 				}
+				p.recordTaskBinding("")
 			}
 			p.recordTaskDecision("NEW_INTENT")
 		default:
@@ -6975,6 +7004,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 					if detached.ID != "" {
 						p.publishTaskForTurn(seq, detached)
 					}
+					p.recordTaskBinding("")
 				}
 				p.recordTaskDecision("NEW_INTENT")
 			}
@@ -7040,6 +7070,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 			abortTurn("task state was not recorded: " + projection.Err)
 			return
 		}
+		p.recordTaskBinding(projection.ID)
 		// The durable task owns the effective contract after Begin: a human
 		// approved plan may have converted an informational planning contract
 		// into an executable mutation contract.
