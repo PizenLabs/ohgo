@@ -221,6 +221,15 @@ conclusion and the observed turns rather than prose; the review footer card and
 on the evidence-gap incident so timing flakes are counted apart from true
 contract gaps.
 
+A timing flake at the verification boundary is not hard-locked immediately: the
+projection first enters a scoped quarantine (see `ARCHITECTURE.md`,
+"Exploration and verification each have a semantic turn budget") that withholds the
+side-effecting mutation surface while offering read-only probes for a bounded
+budget. The 3-tuple handoff is emitted when that budget is spent and the stall
+escalates to the review boundary, so the recorded pause still names the same
+`flake` cause, the artifacts observed before and during the window, and the
+minimal resume selector.
+
 When a review-boundary target drifts outside ohgo, the operator can restore
 the automatic mutation-failure snapshot with `/restore` (explicit confirmation;
 a pre-restore backup of the overwritten state is retained). Restoring does not
