@@ -198,7 +198,10 @@ the live session may omit `--headless`.
 The tool publishes `LiveBrowserSession{Active, URL, Headed, PID}` after every
 operation and whenever its liveness monitor retires an idle session: the
 browser process exited, the idle TTL lapsed, or the target server stopped
-accepting connections. The TUI renders an active session as one footer item
+accepting connections. Session shutdown (`tools.StopToolProcesses`, deferred by
+the CLI/TUI entrypoints) closes the live session through `CloseSessions`, so a
+normal exit kills the Chromium process and removes its `ohgo-livebrowser-*`
+profile directory instead of leaking one per session. The TUI renders an active session as one footer item
 and offers `/browser`; a stopped target server therefore hides a stale
 `BROWSER ● LIVE host:port` row without waiting for another tool call. That
 command calls `FocusWindow`, which activates the application bundle containing

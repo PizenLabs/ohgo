@@ -946,3 +946,34 @@ func TestLiveBrowserReportsRetirementReason(t *testing.T) {
 		}
 	}
 }
+
+// Session shutdown owns the persistent browser process and its temp profile:
+// the shared StopToolProcesses seam must close the live session, not just the
+// bash job table. Before this seam a normal session exit never called
+// CloseSessions, leaving Chromium running and one ohgo-livebrowser-* profile
+// directory per session on disk.
+func TestStopToolProcessesClosesLiveBrowserAndRemovesProfile(t *testing.T) {
+	server := liveTestApp(t)
+	tool := liveTestTool(t, LiveBrowserConfig{})
+	if result := liveCall(tool, map[string]any{"operation": "open", "url": server.URL + "/"}); result.IsError {
+		t.Fatalf("open failed: %s", result.Text)
+	}
+	tool.provider.mu.Lock()
+	dir := ""
+	if tool.provider.session != nil {
+		dir = tool.provider.session.dir
+	}
+	tool.provider.mu.Unlock()
+	if dir == "" {
+		t.Fatal("open did not record a profile directory")
+	}
+
+	StopToolProcesses([]agent.Tool{tool})
+
+	if active, _, _, _ := tool.provider.sessionInfo(); active {
+		t.Fatal("live browser session survived session shutdown")
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("browser profile %q survived session shutdown: %v", dir, err)
+	}
+}

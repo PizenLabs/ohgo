@@ -16,16 +16,30 @@ type taskProcessStopper interface {
 	StopTaskJobs(taskID string) []StoppedJob
 }
 
-// StopToolProcesses terminates detached processes owned by a tool set.
+// sessionCloser is the session-shutdown seam for capabilities that own a
+// long-lived external session (for example a persistent browser process and
+// its temporary profile directory). Closing it is idempotent and safe after
+// no session was ever started.
+type sessionCloser interface {
+	CloseSessions()
+}
+
+// StopToolProcesses terminates detached processes and closes long-lived
+// external sessions owned by a tool set.
 //
 // It is called at session shutdown, not at a turn boundary: an explicit
 // background job survives the turn so `wait` can observe it, but no process
-// group may outlive the runtime that owns it. The verification capability's
-// service is call-scoped and already stopped on every path; this covers the
-// bash job table's intentional detachment.
+// group or temporary profile may outlive the runtime that owns it. The
+// verification capability's service is call-scoped and already stopped on
+// every path; this covers the bash job table's intentional detachment and the
+// live browser tool's persistent Chromium session (closing it removes the
+// `ohgo-livebrowser-*` profile directory instead of leaking one per session).
 func StopToolProcesses(toolSet []agent.Tool) int {
 	stopped := 0
 	for _, tool := range toolSet {
+		if closer, ok := tool.(sessionCloser); ok {
+			closer.CloseSessions()
+		}
 		if stopper, ok := tool.(processStopper); ok {
 			stopped += stopper.StopJobs()
 		}
