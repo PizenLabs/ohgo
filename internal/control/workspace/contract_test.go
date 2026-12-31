@@ -314,6 +314,46 @@ func TestBuildIntentContractKeepsInvestigationInformational(t *testing.T) {
 	}
 }
 
+// Investigation-and-plan requests are informational: "write a plan" names the
+// deliverable, not a repository change. Classifying the plan-authoring clause as
+// a mutation made a complete issue inventory and fix plan end in NEEDS_REVIEW
+// with "no change was observed", while the exploration stage also withheld the
+// write tool as an unconfirmed defect edit.
+func TestBuildIntentContractTreatsPlanAuthoringAsInformational(t *testing.T) {
+	for _, text := range []string{
+		"Investigate and list issues related to bugs and completeness, then write a plan to proceed with fixes",
+		"Investigate and list issues related to bugs and completeness, then write a plan to proceed with fixes.",
+		"write a plan for this page",
+		"make a plan for the migration",
+	} {
+		if RequestsMutation(text) {
+			t.Errorf("RequestsMutation(%q) = true, want plan authoring to stay non-mutating", text)
+		}
+		contract := BuildIntentContract(text)
+		if contract.Kind != ObjectiveInformational {
+			t.Errorf("BuildIntentContract(%q).Kind = %s, want informational", text, contract.Kind)
+		}
+		if contract.DiagnosisRequired {
+			t.Errorf("BuildIntentContract(%q).DiagnosisRequired = true, want false for plan authoring", text)
+		}
+		if len(contract.Verification) != 0 {
+			t.Errorf("BuildIntentContract(%q).Verification = %+v, want none", text, contract.Verification)
+		}
+		if contract.Grounding == nil {
+			t.Errorf("BuildIntentContract(%q) built no grounding", text)
+		} else if contract.Grounding.MutationIntent ||
+			contract.Grounding.HasAction("mutate") {
+			t.Errorf("BuildIntentContract(%q).Grounding = %+v, want no mutation grounding", text, contract.Grounding)
+		}
+		if requirement := AnalyzeRequest(text); requirement.Capability == CapabilityMutate {
+			t.Errorf("AnalyzeRequest(%q).Capability = mutate, want non-mutating", text)
+		}
+		if preflight := PreflightTurn(Build, contract, nil); !preflight.Ready() {
+			t.Errorf("PreflightTurn(%q) = %s (%s), want ready", text, preflight.State(), preflight.Reason())
+		}
+	}
+}
+
 // The Phase 3 compound and vocabulary guarantees must survive the extraction:
 // a later mutation clause is still the objective, and the request is still not
 // given an invented target.
