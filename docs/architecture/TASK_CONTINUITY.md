@@ -212,8 +212,10 @@ Every review boundary also carries a structured pause handoff as a 3-tuple:
 `verified_artifacts` (the changed paths and passing checks the run actually
 observed), `missing_proof_reason` (classified as `flake` for a timing-sensitive
 observation whose live target state changed between failed attempts,
-`contract_issue` for a prerequisite, authority, or requirement gap, or
-`incomplete_call` for a streamed tool call whose arguments never completed), and
+`capability_gap` when the runtime lacked a required runner or capability
+(for example no browser or a blocked environment), `contract_issue` for a
+prerequisite, authority, or requirement gap, or `incomplete_call` for a
+streamed tool call whose arguments never completed), and
 `minimal_resume_selector` (the smallest command that resumes the parked task).
 `agent.ClassifyPause` is the single classifier, derived from the durable
 conclusion and the observed turns rather than prose; the review footer card and

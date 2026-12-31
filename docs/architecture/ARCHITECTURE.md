@@ -2840,8 +2840,11 @@ CapabilityRequest → admission → root budget → bounded execution
   is execution-class rather than external knowledge: one persistent Chromium
   session (loopback default; public hosts require `browser.allowedHosts`) with
   `open`/`observe`/`act`/`assert`/`capture`/`close`; `act` is
-  `external.browser.execute` (FUZZ/BUILD, never ASK), and only a passing
-  `assert` after a dispatched `act` establishes an interaction transition.
+  `external.browser.execute` (FUZZ/BUILD, never ASK), supports
+  `click`/`press`/`release`/`type`/`fill`, and only a passing `assert` after a
+  dispatched `act` establishes an interaction transition. `press` holds the
+  mouse button across calls until `release`, so a hold-based control can be
+  asserted while held.
   `open`/`observe` carry behavioral `page` evidence for rendered-content
   claims, but not for an `interaction_verification` requirement. Clicks scroll
   the target into view with `behavior:"instant"`, so CSS smooth scrolling
