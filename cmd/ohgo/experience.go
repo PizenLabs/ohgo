@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PizenLabs/ohgo/internal/agent"
 	"github.com/PizenLabs/ohgo/internal/experience"
 	"github.com/PizenLabs/ohgo/internal/state"
 	"github.com/PizenLabs/ohgo/internal/tui"
@@ -149,6 +150,7 @@ func toExperienceObservation(obs tui.ExperienceObservation) experience.Observati
 		PriorEvidence:     obs.PriorEvidence,
 		Outcome:           outcome,
 		Reason:            obs.Reason,
+		PauseCause:        agent.PauseCause(obs.PauseCause),
 		PriorStatus:       obs.PriorStatus,
 		PriorReviewReason: obs.PriorReviewReason,
 		StartedAt:         obs.StartedAt,

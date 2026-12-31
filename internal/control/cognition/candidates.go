@@ -293,8 +293,68 @@ func hasExternalCapability(tools []agent.Tool) bool {
 	return false
 }
 
+// quarantinedCapability reports whether a capability must stay withheld while
+// a timing flake's verification stall is held in scoped quarantine.
+//
+// The rule is the declared action class, not the tool name: a capability that
+// declares mutation, delegation, an external surface, or a dual-use configured
+// surface can change state outside the probe window. Observation, structural,
+// and pure-probe execution capabilities (verify, check, the live browser
+// probe) declare none of those and stay offered, bounded by the quarantine
+// budget. The shell declares both execution and mutation, so it stays withheld.
+func quarantinedCapability(tool agent.Tool) bool {
+	for _, class := range agent.ToolActionClasses(tool) {
+		switch class {
+		case agent.ActionMutate, agent.ActionDelegate, agent.ActionExternal, agent.ActionConfigured:
+			return true
+		}
+	}
+	return false
+}
+
+// quarantineExclusionReason is the single withheld reason the model is given
+// while the mutation is quarantined for a timing-flake verification stall.
+const quarantineExclusionReason = "the mutation is quarantined while a timing-sensitive verification check is re-probed; only read-only probes are offered"
+
+// quarantineSurface re-asserts the quarantine scope after any path assembles or
+// reopens the candidate surface. It removes side-effecting capabilities and
+// records each exclusion once, so the model is never told a withheld
+// capability is offered and the projection cannot contradict itself.
+func quarantineSurface(tools []agent.Tool, excluded []agent.CandidateExclusion) ([]agent.Tool, []agent.CandidateExclusion) {
+	kept := make([]agent.Tool, 0, len(tools))
+	recorded := make(map[string]bool, len(excluded))
+	for _, entry := range excluded {
+		recorded[entry.Tool] = true
+	}
+	for _, tool := range tools {
+		if tool == nil {
+			continue
+		}
+		if quarantinedCapability(tool) {
+			if !recorded[tool.Name()] {
+				excluded = append(excluded, agent.CandidateExclusion{
+					Tool:   tool.Name(),
+					Reason: quarantineExclusionReason,
+				})
+				recorded[tool.Name()] = true
+			}
+			continue
+		}
+		kept = append(kept, tool)
+	}
+	return kept, excluded
+}
+
 // candidateExclusion returns the reason a tool is not offered, if any.
 func candidateExclusion(shape TaskShape, execution ExecutionState, tool agent.Tool, facts RepositoryFacts, suff Sufficiency) (string, bool) {
+	if suff.Quarantine != nil && quarantinedCapability(tool) {
+		// Scoped quarantine: the mutation in progress is isolated while a
+		// timing flake is re-probed. Observation and pure-probe capabilities
+		// stay offered; anything that can change the repository, delegate
+		// work, reach an external surface, or is a dual-use configured
+		// capability stays withheld.
+		return quarantineExclusionReason, true
+	}
 	// A completed evidence lifecycle has nothing left for a tool to do. This is
 	// the deterministic stop for "exploration continued because the model could
 	// think of one more file": the proof is complete, so the next turn is for

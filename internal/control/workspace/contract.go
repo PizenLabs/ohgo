@@ -422,6 +422,9 @@ func BuildIntentContract(text string) IntentContract {
 		additiveBehaviorObjective(objective) && behavioralObservationRequired(contract.Verification) {
 		contract.BaselineRequired = true
 	}
+	if tierRequirements := verificationTierRequirements(objective, contract.Kind, contract.Verification); len(tierRequirements) > 0 {
+		contract.Verification = append(contract.Verification, tierRequirements...)
+	}
 	return normalizeDelegatedContract(contract, noMutation, objective)
 }
 
@@ -1368,6 +1371,63 @@ func requirementObservation(requirement VerificationRequirement) contract.Observ
 		return contract.ObserveTest
 	}
 	return ""
+}
+
+// verificationTierRequestPatterns recognize explicit evidence-tier
+// requirements in the request. They are deliberately narrow: a request that
+// merely mentions a timeout as code ("add a timeout") is a feature, not a
+// requirement to poll; only language that asks for bounded observation or a
+// negative property becomes a tier requirement.
+var (
+	temporalVerificationPattern   = regexp.MustCompile(`(?i)\b(?:wait\s+(?:for|until)\b|eventually\b|poll(?:s|ed|ing)?\b|within\s+\d+\s*(?:ms|milliseconds?|s|sec|secs|seconds?)\b|settles?\b|stable\s+for\b|after\s+a\s+(?:short\s+)?delay\b|state\s+transition\b)`)
+	adversarialSecretsPattern     = regexp.MustCompile(`(?i)\b(?:no\s+secrets?\b|(?:must\s+not|should\s+not|never|without|do\s+not|don't)\s+(?:leak|expose|reveal)\b[^.]{0,40}\b(?:secret|credential|token|key|password|api)|\b(?:secret|credential|token|key|password)s?\s+(?:must\s+not|should\s+not|never)\s+(?:leak|be\s+exposed)\b)`)
+	adversarialScopePattern       = regexp.MustCompile(`(?i)\b(?:no\s+scope\s+creep\b|no\s+unrelated\s+(?:changes?|edits?|files?)\b|(?:do\s+not|don't|must\s+not|without)\s+(?:change|touch|modify|edit)\b[^.]{0,30}\b(?:other|unrelated)\b|\bonly\s+(?:change|edit|modify|touch)\b)`)
+	adversarialTransactionPattern = regexp.MustCompile(`(?i)\b(?:no\s+mutations?\s+outside\b[^.]{0,30}\btransaction\b|outside\s+(?:the\s+|a\s+)?transaction\b|\b(?:mutations?|changes?)\s+(?:only\s+)?(?:inside|within)\s+(?:a\s+|the\s+)?(?:agent-?tx\s+)?transaction\b|\b(?:inside|within)\s+(?:a\s+|the\s+)?transaction\s+only\b)`)
+)
+
+// verificationTierRequirements decomposes explicit tier language into
+// requirements. The added requirement is deliberately generic on scope and
+// check: the tier is the property the request named, and the matching rules
+// require evidence that actually belongs to that tier.
+func verificationTierRequirements(text string, kind contract.ObjectiveKind, existing []VerificationRequirement) []VerificationRequirement {
+	if kind == ObjectiveInformational {
+		return nil
+	}
+	var out []VerificationRequirement
+	add := func(tier contract.VerificationTier, adversarial contract.AdversarialKind) {
+		wantAdversarial := adversarial
+		if wantAdversarial == "" {
+			wantAdversarial = contract.AdversarialAny
+		}
+		for _, req := range existing {
+			if req.EffectiveTier() == tier && req.EffectiveAdversarial() == wantAdversarial {
+				return
+			}
+		}
+		for _, req := range out {
+			if req.EffectiveTier() == tier && req.EffectiveAdversarial() == wantAdversarial {
+				return
+			}
+		}
+		out = append(out, VerificationRequirement{
+			Kind:        VerifyAny,
+			Tier:        tier,
+			Adversarial: adversarial,
+		})
+	}
+	if temporalVerificationPattern.MatchString(text) {
+		add(contract.TierTemporal, "")
+	}
+	if adversarialSecretsPattern.MatchString(text) {
+		add(contract.TierAdversarial, contract.AdversarialSecrets)
+	}
+	if adversarialScopePattern.MatchString(text) {
+		add(contract.TierAdversarial, contract.AdversarialScope)
+	}
+	if adversarialTransactionPattern.MatchString(text) {
+		add(contract.TierAdversarial, contract.AdversarialTransaction)
+	}
+	return out
 }
 
 // addOutcomeObservations attaches each stated outcome modality to the contract

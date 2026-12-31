@@ -162,6 +162,7 @@ func (p *Program) resumeSettledTaskForRetry() string {
 		return projection.Err
 	}
 	p.clearParkedTask(id)
+	p.recordTaskBinding(projection.ID)
 	p.PublishTask(projection)
 	p.recordTaskDecision("RETRY_RESUME")
 	return ""

@@ -38,6 +38,11 @@ type ProjectorOptions struct {
 	// VerificationTurns caps turns spent at the verification boundary after a
 	// change without a passing check. Zero uses MaxVerifyObservationTurns.
 	VerificationTurns int
+	// QuarantineProbes caps the read-only probe requests granted when the
+	// verification window closes on a timing flake. Zero uses
+	// MaxQuarantineProbeTurns. The quarantine never widens the surface: it
+	// withholds side-effecting capabilities and keeps observation/probe ones.
+	QuarantineProbes int
 }
 
 // DefaultProjectorOptions returns the built-in bounds.
@@ -56,6 +61,7 @@ func DefaultProjectorOptions() ProjectorOptions {
 		ExternalKeepBytes:   4096,
 		StructuralKeepBytes: 8192,
 		VerificationTurns:   MaxVerifyObservationTurns,
+		QuarantineProbes:    MaxQuarantineProbeTurns,
 	}
 }
 
@@ -82,6 +88,9 @@ func (o ProjectorOptions) normalized() ProjectorOptions {
 	}
 	if o.VerificationTurns <= 0 {
 		o.VerificationTurns = defaults.VerificationTurns
+	}
+	if o.QuarantineProbes <= 0 {
+		o.QuarantineProbes = defaults.QuarantineProbes
 	}
 	return o
 }
@@ -138,6 +147,15 @@ type Projector struct {
 	// verifyTurns counts projections spent at the verification boundary
 	// without a successful check.
 	verifyTurns int
+	// quarantined reports that the verification stall was classified as a
+	// timing flake and the surface is held open for read-only probes instead
+	// of closing every tool. It clears when the stage leaves verification or
+	// new work restarts the window.
+	quarantined bool
+	// quarantineTurns counts the read-only probe requests already granted
+	// while quarantined, including the current one. A spent budget escalates
+	// to the ordinary review boundary.
+	quarantineTurns int
 	// verificationActionTurns counts non-action turns after the runtime has
 	// supplied a selector candidate and the check path. It is a convergence
 	// bound, separate from the verification budget, and resets on a real check
@@ -279,6 +297,15 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 				continue
 			}
 			allRefused = false
+			if outcome.Result.EnvelopeFragment != nil {
+				// A staged fragment advances a fragmented transaction but has
+				// not changed the workspace: it is neither a failed action nor
+				// a verification attempt. The harness bounds the sequence, so
+				// the planner must not count it toward the failed-action
+				// breaker or close the surface while the model is compliant.
+				advanced = true
+				continue
+			}
 			// A verification attempt or a mutation is the action the
 			// verification boundary is waiting for. A control refusal is not:
 			// the plan was declined before it observed anything, so it must not
@@ -697,6 +724,9 @@ func terminalRunConclusion(shape TaskShape, suff *Sufficiency, execution Executi
 		reason = agent.ConclusionVerificationNotEstablished
 		blocked = "the requested verification was not established within the bounded verification window."
 		next = "Run the required check on the changed target; if the endpoint is already serving, call verify without a service block."
+		if containsString(suff.Missing, "interaction_verification") {
+			next = "Serve the changed page with a background job again, then use browser_live: open it, act on the control (click, or press and release for hold controls), and assert the resulting state transition."
+		}
 	case shape.Kind == contract.ObjectiveMutation && shape.DiagnosisRequired &&
 		(containsString(suff.Missing, "hypothesis") || hasRequirementPrefix(suff.Missing, "diagnosis:")):
 		reason = agent.ConclusionDiagnosisNotEstablished
@@ -1078,43 +1108,124 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	restartedWindow := activity.mutated || activity.verificationProgress
 	if restartedWindow {
 		p.verifyTurns = 0
+		p.quarantined = false
+		p.quarantineTurns = 0
 	}
 	verificationTurns := options.VerificationTurns
 	if verificationTurns <= 0 {
 		verificationTurns = MaxVerifyObservationTurns
 	}
-	if suff.Stage == StageVerify && suff.Kind == BlockNone && !activity.onlyProtocolFailure && !activity.refusedOnly && !activity.failedActionOnly && !activity.bookkeepingOnly && !req.ProtocolRetry {
+	quarantineBudget := options.QuarantineProbes
+	if quarantineBudget <= 0 {
+		quarantineBudget = MaxQuarantineProbeTurns
+	}
+	if suff.Stage == StageVerify && suff.Kind == BlockNone {
 		// The mutation that opens the verification wait is work, not a wait
 		// turn; charging it left only two real attempts in a three-turn
-		// window (failure, readiness probe, no room for the retry).
-		if !restartedWindow {
+		// window (failure, readiness probe, no room for the retry). A control
+		// refusal, bookkeeping turn, or protocol retry is not a verification
+		// attempt either; the existing quarantine still applies to it, but it
+		// does not consume the probe budget.
+		chargeable := !activity.onlyProtocolFailure && !activity.refusedOnly && !activity.failedActionOnly && !activity.bookkeepingOnly && !req.ProtocolRetry
+		if !restartedWindow && chargeable {
 			p.verifyTurns++
 		}
 		if p.verifyTurns >= verificationTurns {
-			suff.State = Blocked
-			suff.Stage = StageBlocked
-			suff.Kind = BlockVerificationStalled
 			missing := strings.Join(suff.Missing, ", ")
 			if missing == "" {
 				missing = "the requested check"
 			}
-			suff.Reasons = append(suff.Reasons,
-				fmt.Sprintf("the requested verification was not established after %d turns at the verification boundary; missing: %s", p.verifyTurns, missing))
-			suff.Next = []string{"report the change and the missing verification; do not repeat the same observation or check"}
-			// The lifecycle needs a semantic outcome, not only a stop reason:
-			// a run that ends here must report UNRESOLVED even when the model
-			// never produces a closing answer. The conclusion is evidence
-			// that the check is still missing, never a failure of the change.
-			suff.Conclusion = &agent.RunConclusion{
+			// The conclusion is built first so the pause classifier sees the
+			// same durable facts the review boundary will record. A timing
+			// flake (a live target whose observed state moved between failed
+			// attempts) keeps the surface open for a bounded read-only probe
+			// window; any other verification gap closes it, as before.
+			conclusion := &agent.RunConclusion{
 				Status: agent.ConclusionUnresolved,
 				Reason: agent.ConclusionVerificationNotEstablished,
 				Summary: fmt.Sprintf(
 					"the requested verification was not established after %d turns at the verification boundary; missing: %s. No further turn in this run can establish it; the task remains resumable.",
 					p.verifyTurns, missing),
 			}
+			flake := agent.ClassifyPause(conclusion, "", req.Turns) == agent.PauseCauseFlake
+			probeAvailable := false
+			for _, tool := range req.Tools {
+				if tool != nil && !quarantinedCapability(tool) {
+					probeAvailable = true
+					break
+				}
+			}
+			if p.quarantined && p.quarantineTurns >= quarantineBudget {
+				// The bounded probe window is spent and the check is still
+				// missing. Escalate to the ordinary review boundary instead of
+				// pretending another turn can establish it.
+				suff.State = Blocked
+				suff.Stage = StageBlocked
+				suff.Kind = BlockVerificationStalled
+				if p.quarantined {
+					suff.Reasons = append(suff.Reasons,
+						fmt.Sprintf("the requested verification was not established after %d turns and %d bounded read-only probe turn(s) at the verification boundary; missing: %s", p.verifyTurns, p.quarantineTurns, missing))
+				} else {
+					suff.Reasons = append(suff.Reasons,
+						fmt.Sprintf("the requested verification was not established after %d turns at the verification boundary; missing: %s", p.verifyTurns, missing))
+				}
+				suff.Next = []string{"report the change and the missing verification; do not repeat the same observation or check"}
+				// The lifecycle needs a semantic outcome, not only a stop
+				// reason: a run that ends here must report UNRESOLVED even when
+				// the model never produces a closing answer. The conclusion is
+				// evidence that the check is still missing, never a failure of
+				// the change.
+				if p.quarantined {
+					conclusion.Summary = fmt.Sprintf(
+						"the requested verification was not established after %d turns and %d bounded read-only probe turn(s) at the verification boundary; missing: %s. No further turn in this run can establish it; the task remains resumable.",
+						p.verifyTurns, p.quarantineTurns, missing)
+				}
+				suff.Conclusion = conclusion
+			} else if flake && probeAvailable {
+				// Scoped quarantine: the mutation in progress is isolated, not
+				// the whole operational surface. Only read-only probes remain,
+				// bounded by the probe budget; the missing check is unchanged
+				// and no terminal conclusion is recorded while the window is
+				// open.
+				if !p.quarantined {
+					p.quarantined = true
+					p.quarantineTurns = 0
+				}
+				if chargeable {
+					p.quarantineTurns++
+				}
+				remaining := quarantineBudget - p.quarantineTurns + 1
+				if remaining < 1 {
+					remaining = 1
+				}
+				scope := append([]string(nil), execution.MutatedPaths...)
+				suff.Quarantine = &agent.QuarantineState{
+					Cause:           agent.PauseCauseFlake,
+					ProbeBudget:     quarantineBudget,
+					ProbesRemaining: remaining,
+					Scope:           scope,
+				}
+				suff.Reasons = append(suff.Reasons,
+					fmt.Sprintf("the verification window closed on a timing-sensitive check whose observed state moved between attempts; mutation is quarantined and %d read-only probe turn(s) remain before review", remaining))
+				suff.Next = []string{"re-probe the stable state with a read-only check or observation (mutation is withheld), then report the result"}
+			} else {
+				// A contract gap (or no read-only probe capability to offer)
+				// closes the surface immediately: another turn cannot close it.
+				p.quarantined = false
+				p.quarantineTurns = 0
+				suff.State = Blocked
+				suff.Stage = StageBlocked
+				suff.Kind = BlockVerificationStalled
+				suff.Reasons = append(suff.Reasons,
+					fmt.Sprintf("the requested verification was not established after %d turns at the verification boundary; missing: %s", p.verifyTurns, missing))
+				suff.Next = []string{"report the change and the missing verification; do not repeat the same observation or check"}
+				suff.Conclusion = conclusion
+			}
 		}
 	} else if suff.Stage != StageVerify {
 		p.verifyTurns = 0
+		p.quarantined = false
+		p.quarantineTurns = 0
 	}
 	// The verification budget answers "how many real check attempts may fail
 	// before the runtime stops?" This window answers a different question:
@@ -1124,7 +1235,9 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// verification budget, but it is still a non-action turn here: the refusal
 	// already carried the retry path, and repeating it is not convergence.
 	// Counting it keeps this bound finite even when every plan is refused.
-	if observation, candidate, ready := verificationActionReady(suff, execution); ready {
+	// While a scoped quarantine owns the surface, its probe budget is the bound
+	// for this phase; the action-convergence window must not hard-lock it.
+	if observation, candidate, ready := verificationActionReady(suff, execution); ready && suff.Quarantine == nil {
 		if activity.seeded {
 			p.verificationActionTurns = 0
 		} else if activity.mutated || activity.action {
@@ -1386,6 +1499,13 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		candidates.AnswerOnly = false
 	}
 
+	if suff.Quarantine != nil {
+		// A correction or plan-reopen path above can re-add a capability; the
+		// quarantine scope is a property of the phase, so side-effecting tools
+		// stay withheld regardless of which path assembled the surface.
+		candidates.Tools, candidates.Excluded = quarantineSurface(candidates.Tools, candidates.Excluded)
+	}
+
 	messages, report := projectMessages(req.Messages, p.Evidence, options)
 	// A correction suppresses the generic evidence frontier for the same
 	// reason the candidate surface is bounded: the review already named the
@@ -1471,6 +1591,16 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	if suff.Conclusion != nil {
 		conclusion := *suff.Conclusion
 		report.Conclusion = &conclusion
+	}
+	if q := suff.Quarantine; q != nil {
+		quarantine := *q
+		quarantine.Scope = append([]string(nil), q.Scope...)
+		for _, tool := range req.Tools {
+			if tool != nil && quarantinedCapability(tool) {
+				quarantine.QuarantinedTools = append(quarantine.QuarantinedTools, tool.Name())
+			}
+		}
+		report.Quarantine = &quarantine
 	}
 	report.Facets = facetReportRows(suff.Facets)
 	for _, status := range suff.Facets {

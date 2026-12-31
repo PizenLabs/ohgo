@@ -15,6 +15,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/execution/tools"
 	"github.com/PizenLabs/ohgo/internal/prompt"
+	"github.com/PizenLabs/ohgo/internal/provider/ai"
 	"github.com/PizenLabs/ohgo/internal/startup"
 )
 
@@ -257,8 +258,11 @@ func runHeadlessTurnAs(ctx context.Context, loop *agent.Loop, root string, out i
 	return runHeadlessTurnWithTask(ctx, loop, root, out, text, history, authority, nil)
 }
 
-func projectorOptions(verificationTurns int) cognition.ProjectorOptions {
-	options := cognition.DefaultProjectorOptions()
+// projectorOptions derives the projector's budgets from the model's capability
+// fields and lets an explicit host setting override the verification bound. A
+// model difference is a budget input, never permission to skip a check.
+func projectorOptions(model ai.Model, verificationTurns int) cognition.ProjectorOptions {
+	options := cognition.ScheduleForModel(model)
 	if verificationTurns > 0 {
 		options.VerificationTurns = verificationTurns
 	}
@@ -379,7 +383,7 @@ func runHeadlessTurnWithSettings(ctx context.Context, loop *agent.Loop, root str
 	loop.SetConclusionMode(contract.ConclusionModeFor(shapeIntent.Kind, shapeIntent.Objective))
 	defer loop.SetConclusionMode("")
 	projector := cognition.NewProjector(shape, evidence, facts)
-	projector.Options = projectorOptions(verificationTurns)
+	projector.Options = projectorOptions(loop.Model(), verificationTurns)
 	loop.SetProjectionHook(projector.Project)
 	// A bare stateless run has no durable task checkpoint, but it still has
 	// authoritative authority, objective, and contract. The production headless

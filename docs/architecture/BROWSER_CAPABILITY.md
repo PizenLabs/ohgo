@@ -107,7 +107,7 @@ One tool, `browser_live`, one `operation` — the same shape as the GET
 |---|---|---|
 | `open` | launch/reuse session, navigate to `url` | L0 page facts |
 | `observe` | page facts + facts for up to N `selectors` | L0/L1 |
-| `act` | `click` / `type` / `fill` one `selector`; returns before/after facts when a selector is given | L1 |
+| `act` | `click` / `press` / `release` / `type` / `fill` one `selector`; `click` presses and releases together, `press` holds the mouse button until a later `release` on the control (for hold-to-charge and drag controls), and every act returns before/after facts | L1 |
 | `assert` | compare one selector's observed fact against an expectation; Go-side verdict | L1 |
 | `capture` | PNG screenshot to a bounded temp file | L2 |
 | `close` | terminate process, remove profile | — |
@@ -182,7 +182,10 @@ on a page that was only opened carries `Modality: "state"` (rendering). The
 two identities are deliberately distinct so completion can require the
 stronger one when the request asks how a control behaves. A pass consumes
 the pending interaction; a failure keeps it, because the control may be
-retried.
+retried. A hold-based control can be proven in two steps: `act press`,
+`assert` the held state, then `act release` and `assert` the resulting
+state. Navigation or `close` clears a pending press, and a release without
+a held press is a request-level invalid-argument rejection.
 
 ### Human Visibility
 
@@ -274,7 +277,7 @@ Existing taxonomy only:
 
 | Fault | Class | Scope |
 |---|---|---|
-| malformed args / unknown operation / bad predicate | `tool_invalid_arguments` (`argumentError`) | request; corrected retry eligible |
+| malformed args / unknown operation / bad predicate / release without a held press / gesture while a press is held | `tool_invalid_arguments` (`argumentError`) | request; corrected retry eligible |
 | selector not found / not visible / not editable for `act` | `tool_invalid_target` (`targetError`) | request; capability healthy, next corrected act runs |
 | host/scheme refused | `tool_invalid_target` | request |
 | admitted URL not serving yet / navigation failed | `tool_transport_failed`, state-dependent | environment; one intervening readiness/state observation re-arms the same open within a bounded retry budget. A foreground `bash` call that starts a server with `&` terminates it when that call returns, so use the background-job path or `verify`'s service block. The task boundary stops the task's background job groups, and `wait {jobId, stop:true}` stops one owned server without `pkill`. |

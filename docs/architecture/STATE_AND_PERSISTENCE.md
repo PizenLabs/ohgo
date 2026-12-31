@@ -53,7 +53,7 @@ function.
 | --- | --- | --- | --- |
 | `project.yml` | `{id, name, root, user.name}` — stable project identity, human-readable project name, and the project worker identity | `project` | project; authoritative; machine-local, gitignored |
 | `cache/project-card.json` | bounded Project Card orientation: name, purpose, languages, signals, entry points, areas, build declarations, per-field provenance, schema version, and freshness fingerprint | `project` | project; **derived and disposable**; validated against a stat-record fingerprint of the contributing root files and layout; written only when `.ohgo/` already exists, so generating a Card never creates the project boundary; never authority or evidence |
-| `progress.json` | authoritative durable task checkpoint (schema version 12, read-old/refuse-newer): identity, lifecycle, contract, snapshot, budget, evidence state, active role, handoff record (continuity metadata, never authority), persistent execution contract (origin + human-authorized capabilities, evidence for the transition policy, never the gate), the bounded plan (with revision/identity and execution state) and handoff reason/expected-exit/progress-note metadata, the bounded timeline and completion proof, and structured shared/role context (context schema version 2, including any bounded predecessor finding carried into a BUILD follow-up) whose evidence entries reference the same file's evidence state | `task` | project; authoritative; rewritten atomically at lifecycle boundaries, checkpoint write is the commit point |
+| `progress.json` | authoritative durable task checkpoint (schema version 14, read-old/refuse-newer): identity, lifecycle, contract (including verification tiers and adversarial kind), snapshot, budget, evidence state, active role, handoff record (continuity metadata, never authority), persistent execution contract (origin + human-authorized capabilities, evidence for the transition policy, never the gate), the bounded plan (with revision/identity and execution state) and handoff reason/expected-exit/progress-note metadata, the bounded timeline and completion proof, and structured shared/role context (context schema version 2, including any bounded predecessor finding carried into a BUILD follow-up) whose evidence entries reference the same file's evidence state | `task` | project; authoritative; rewritten atomically at lifecycle boundaries, checkpoint write is the commit point |
 | `task.md` | human- and model-readable task projection | `task` | project; projection only; never authoritative over `progress.json` |
 | `tasks/<id>.json` | detached task archive, including its context | `task` | project; durable until resumed, cancelled, or deleted by the human |
 | `experience.json` | bounded, versioned execution experience: incidents, lessons, candidates, validation, promotion, contradiction, retirement | `experience` | project; advisory; deleting it is a safe cold start |
@@ -82,10 +82,42 @@ zeros. Turns run after the resume are measured and labelled partial since
 restart; `/new` starts a genuinely empty ledger.
 
 ```text
-sessions   (id, created_at, updated_at, cwd, model, workspace, project, title, archived, protected)
-messages   (id, session_id → sessions, seq, role, payload, created_at)
-artifacts  (id, session_id → sessions, artifact_id, kind, origin, payload, created_at)
+sessions        (id, created_at, updated_at, cwd, model, workspace, project, title,
+                 archived, protected, usage_*, fact_seq, fact_hash, task_id, task_epoch)
+messages        (id, session_id → sessions, seq, role, payload, created_at)
+artifacts       (id, session_id → sessions, artifact_id, kind, origin, payload, created_at)
+session_facts   (id, session_id → sessions, seq, kind, payload, created_at, prev, hash)
 ```
+
+**The fact log is the authority; the session row is its materialized view.**
+`session_facts` is an append-only, hash-chained event log per session: every
+state transition (origin, authority, title, archive/protection, measured usage,
+message append, task bind/detach) is a fact, and `fact_seq`/`fact_hash` name the
+log prefix the row was materialized from. Tool calls, probe results, and
+observed diffs are appended as event facts too (`tool.call`, `probe.result`,
+`diff.observed`) with metadata and affected paths only — never tool arguments
+or result text, which stay in the transcript/evidence stores. Event facts do
+not mutate session cache columns: keeping the operational event log separate
+from session state is the point.
+
+`Store.Reconcile` validates the chain and folds it into the materialized
+session state. A row that disagrees with the log (stale prefix, impossible hash,
+edited state column, or a row from before the fact log existed) is rebuilt from
+the log; a pre-log row is first baselined into a `session.snapshot` fact so its
+existing state is preserved rather than dropped. A corrupt chain returns
+`ErrFactLogCorrupt` and fails closed instead of trusting either copy.
+
+Session boundaries are facts, not row rewrites. `/new` creates a new session
+with its own log origin, so it has no prefix or state shared with the prior
+conversation. `/task resume` records `task.bound` on the current session's
+stream at that stream's prefix; a different task cannot overwrite an existing
+binding without an explicit `task.detached` fact first, and a writer holding an
+old prefix is refused with `ErrStalePrefix` rather than appending to a prefix
+it never observed. Adopting another session records the detach in the session
+being left, and clears any binding the adopted session's own log still carries
+because adoption starts detached; one session's prefix is never written into
+another. Session deletion/pruning removes that session's facts with the
+session; nothing rewrites them while it exists.
 
 One machine-global database holds every project's sessions. Project association
 is the `project` column — logical ownership — not a database per project.
@@ -271,6 +303,8 @@ never let global state become an accidental authority for project-local state.**
 | user preferences | `config` | `~/.ohgo/settings.json` | authoritative | machine | backup file |
 | credentials | `creds` | `~/.ohgo/credentials.json` (`0600`) | authoritative | machine | re-enter |
 | session history | `session` | `~/.ohgo/sessions.db` | authoritative | machine | backup DB |
+| session fact log (append-only; tool/probe/diff events and state-boundary facts) | `session` | `~/.ohgo/sessions.db` (`session_facts`) | authoritative for the session prefix and state view | session | reconcile from log; corrupt chain fails closed |
+| session state view (metadata, usage, task binding) | `session` | `~/.ohgo/sessions.db` (`sessions` row) | derived materialized view of the fact log | session | rebuild from `session_facts` on `Reconcile` |
 | session artifacts | `session` | `~/.ohgo/sessions.db` | authoritative | session | backup DB |
 | edit history (undo/redo) | `recovery` | `~/.ohgo/recovery/<hash>/recovery.db` | authoritative for edit history | machine | backup DB |
 | automatic mutation-failure snapshots | `recovery` | `~/.ohgo/recovery/<hash>/recovery.db` (`workspace_snapshots`) | recovery/backup evidence; never undo timeline or authority; explicit `/restore` overwrites drift after confirmation and keeps a pre-restore backup | machine | verify by tree hash; never model-reachable |
@@ -321,11 +355,15 @@ A session owns everything needed to resume **one conversation**:
 - structured artifacts (`workspace.Artifact`: plan, finding, change, verification);
 - files discussed, unresolved observations that belong to the conversation.
 
-**Task continuity is not session memory.** The durable task, its structured
+Task continuity is not session memory. The durable task, its structured
 context, and the ASK/FUZZ/BUILD execution contexts live in the project-local
 `<project>/.ohgo/progress.json`. A task survives a session boundary, a role
 change, and an application restart; a session owns only the transcript and its
-artifacts. See [`TASK_CONTINUITY.md`](TASK_CONTINUITY.md).
+artifacts. A session's live attachment to a task is a boundary fact in that
+session's own append-only log (`task.bound` / `task.detached`), so `/new` starts
+from a fresh stream with no inherited binding and `/task resume` binds the task
+only in the current session; the prior session's facts and prefix remain
+untouched. See [`TASK_CONTINUITY.md`](TASK_CONTINUITY.md).
 
 Physical storage stays machine-global at `~/.ohgo/sessions.db`. Logical
 ownership is the `project` column, queried by `session.Store.ListByProject`.

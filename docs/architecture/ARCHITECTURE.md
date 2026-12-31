@@ -214,7 +214,31 @@ advisory and records a limited proof when the surface was not observed; an
 explicit "verify visually" makes it required. A "no gap" outcome in a moving row
 requires `COVERAGE`, not
 only a closed cycle: the verifier samples the repeated cards at each phase and
-fails when a viewport-spanning hole exceeds its tolerance. Completion is also
+fails when a viewport-spanning hole exceeds its tolerance.
+
+The verification contract is decomposed into three evidence tiers
+(`contract.DecomposeVerification`): **invariant** (a stable state independent of
+time: file/diff integrity, schema shape, counters, persistent data, ordinary
+build/test checks), **bounded temporal** (a property observed within a declared
+polling or waiting window whose end state settled: `agent.TemporalEvidence`
+carries start/end, timeout, poll count, and settled state; a single discrete
+assertion is not temporal evidence), and **adversarial** (a negative property
+proved by trying to violate it: no secret leakage, no scope creep, no mutation
+outside a transaction). Requirements default to invariant for legacy
+compatibility; requests that explicitly ask to wait, poll, or verify a bounded
+eventuality, or that name a negative property, add a tier requirement. Evidence
+carries `VerificationEvidence.Temporal` / `Adversarial`, persisted in
+`cognition.Source` and matched by completion, acceptance, and sufficiency
+through one `agent.VerificationTierSatisfied` rule: an ordinary check cannot
+close a temporal or adversarial requirement, while an invariant requirement
+accepts any valid stable evidence. `browser_live assert` with `timeout_ms` polls
+until the state settles or the window expires and records the bounded window;
+negative assertions (`absent`, `hidden`, `unchecked`, `text_not_contains`)
+record adversarial evidence, optionally classified with `adversarial_kind`
+(`secrets`, `scope`, `transaction`, or `negative`) so a negative check can bind
+to the requirement it proves. Scope and transaction adversarial requirements are
+also proved by runtime accounting: an out-of-scope or unattributed mutation, or
+a host mutation outside an agent-tx transaction, fails them. Completion is also
 causal, not merely existential: a request that repairs a stated rendered or
 runtime defect must carry a failing observation of one target before the change
 and a successful observation of that same target after it. Check evidence carries a target
@@ -706,17 +730,22 @@ oversized payload and requires a small complete skeleton followed by separate
 smaller edits, and gets one bounded second attempt.
 
 An incomplete tool call also arms a harness-enforced raw argument-JSON byte
-cap for the same session/task (`ToolArgumentRecoveryLimit`, default 8 KiB).
-The cap persists across `Run` calls within the task, so a user continuation
-cannot reset it and repeat the same oversized write. On subsequent requests
-the stream drain observes `EventToolCallDelta`; when a call crosses the cap it
-cancels the provider stream before the rest of the completion is produced, and
-returns a typed `LimitExceeded` argument error. That is a runtime bound, not
-model advice: the recovery directive names the byte limit and requires a
-complete call under it (skeleton first, then smaller edits). It gets a bounded
-attempt and then stops, so a model that ignores the directive cannot consume
-another full output ceiling or loop indefinitely. A small complete call under
-the cap still executes normally.
+cap for the same session/task (`ToolArgumentRecoveryLimit`, default 64 KiB).
+The default is a floor sized for an ordinary source-file write: when an
+incomplete call was not an output-limit truncation and its observed payload
+already exceeded the floor, the armed cap rises to twice that payload so a
+complete retry is not cancelled below the bytes it had already produced. An
+explicit `ToolArgumentRecoveryLimit` is honored verbatim. The cap persists
+across `Run` calls within the task, so a user continuation cannot reset it and
+repeat the same oversized write. On subsequent requests the stream drain
+observes `EventToolCallDelta`; when a call crosses the cap it cancels the
+provider stream before the rest of the completion is produced, and returns a
+typed `LimitExceeded` argument error. That is a runtime bound, not model
+advice: the recovery directive names the byte limit and requires a complete
+call under it (skeleton first, then smaller edits). It gets a bounded attempt
+and then stops, so a model that ignores the directive cannot consume another
+full output ceiling or loop indefinitely. A small complete call under the cap
+still executes normally.
 
 The cap counts the raw argument JSON bytes of one call only (not a batch
 total): JSON escaping and UTF-8 bytes count as they appear on the wire, the
@@ -733,6 +762,56 @@ correcting the call. If recovery is unavailable or spent, the run reports
 `TOOL_CALL_INCOMPLETE`, a non-terminal review carrying the
 `tool_call_incomplete` conclusion (not a closed tool surface), so earlier
 mutations and the task checkpoint remain authoritative.
+
+### Execution envelope
+
+The harness, not the model's output discipline, owns the per-call contract.
+`agent.ExecutionEnvelope` is derived from declared `ai.Model` capability fields
+(`EnvelopeForModel`: `MaxOutputTokens × 4` raw argument bytes, clamped to
+16–128 KiB; default 64 KiB when unknown; 12-level nesting depth; 4096 JSON
+values). It never branches on model id, provider name, or a per-model table,
+and it is enforced whether or not a call previously failed:
+
+- **Stream cap.** Every request drains with the tighter of the post-failure
+  recovery guard and the model envelope (`effectiveArgumentLimit`), so an
+  oversized payload is cancelled at the physical limit instead of spending the
+  rest of the model's completion ceiling.
+- **Complete-call validation.** After schema validation and before any hook,
+  authorization, or execution, `ExecutionEnvelope.Validate` rejects a call
+  over the byte, depth, or node bound as a `ToolFailureInvalidArgument`
+  contract rejection: nothing runs, the projection treats it as an invocation
+  correction, and the result carries the measured bound plus a deterministic
+  `FragmentPlan` in `Details.envelope.plan`.
+- **Idempotency keys.** Every side-effecting call (mutate, execute, delegate,
+  external, configured) receives a harness-issued `IdempotencyKey` derived
+  from the task/session scope, tool name, and canonical arguments. It is
+  passed to the tool as `Context.IdempotencyKey`, reported on
+  `ToolOutcome.IdempotencyKey`, and attached to map-shaped result details.
+  Only the most recent completed mutation stays replayable within the task:
+  an immediately repeated identical call replays the recorded result (with
+  `Mutates: false`) instead of executing the effect twice; a later mutation or
+  a verification attempt supersedes the record, so a deliberate new call after
+  a check executes normally. The key is an identity, never an authority — a
+  non-replayed call still crosses every gate.
+- **Transaction fragmentation and handoff.** A complete call over the byte
+  bound with one isolatable top-level string field yields a `FragmentPlan`
+  (field, fragment byte budget, minimum count, transaction key). The model
+  sends the same tool call once per fragment with the reserved top-level
+  `__envelope` object `{field, index, key, final|total}` and that portion in
+  the field; the harness strips the metadata before schema validation, stages
+  each fragment (`Result.EnvelopeFragment`, no `Mutates`), returns the next
+  index and transaction key as the handoff, and executes one logical call when
+  the final fragment arrives. Fragments must be contiguous, carry consistent
+  base arguments, and stay within `MaxEnvelopeFragments` (64) per transaction
+  and `MaxPendingEnvelopes` (8) open transactions per task. A staged fragment
+  is transaction progress, not repository evidence or a failed action; a pause
+  carries pending fragments in the 3-tuple handoff (`write fragment 1/3 staged
+  (12000 bytes)`) and removes them when the assembled call completes.
+- **Model capability as scheduler input.** Hosts derive projector budgets with
+  `cognition.ScheduleForModel(model)`: a model whose execution envelope is
+  below the default receives bounded extra verification turns and quarantine
+  probes. The capability fields are the input; the model id is ignored, and a
+  smaller envelope never lowers a verification step or the proof bar.
 
 Native tool calls and serialized tool calls inside assistant text are two
 transport representations of the same logical intent. Both converge on
@@ -1268,9 +1347,28 @@ the model said. Two properties keep the loop honest and small:
   window closes the surface with a report boundary rather than walking the turn
   grant. The default verification window is `MaxVerifyObservationTurns = 5`
   (configurable through `ProjectorOptions.VerificationTurns` and the settings
-  field `verificationBoundaryTurns`); a new change or a recorded task artifact
+  field `verificationBoundaryTurns`; hosts scale these initial budgets from
+  model capability with `cognition.ScheduleForModel`, never below the
+  defaults); a new change or a recorded task artifact
   resets the wait. A batch that only updates todo bookkeeping does not consume
-  the window. An approved plan's `PlannedFiles` keep the stage in `StageAct`
+  the window. When the window closes on a timing flake — a failed check whose
+  observation of a live target changed state between attempts, classified by
+  `agent.ClassifyPause` — the projection enters a **scoped quarantine** instead
+  of closing the whole tool surface: side-effecting capabilities (declared
+  `ActionMutate`, `ActionDelegate`, `ActionExternal`, or `ActionConfigured`) are
+  withheld, while observation, structural, and pure-probe execution
+  capabilities (read/search, `verify`, `check`, the live browser probe) remain
+  offered for `MaxQuarantineProbeTurns = 3` requests
+  (`ProjectorOptions.QuarantineProbes`). The mutation in progress is the scope:
+  the changed paths stay under verification and no terminal conclusion is
+  recorded while the window is open. A probe that establishes the missing
+  verification releases the quarantine (the stage leaves `verify`); a spent
+  budget escalates to the ordinary `BlockVerificationStalled` review boundary
+  and its terminal conclusion. A stable failure, an environment blocker, a
+  refusal-only turn, or a runtime with no probe capability never gets a probe
+  window; a refused mutation attempt during quarantine neither unlocks the
+  surface nor consumes the probe budget, and the trajectory liveness breaker
+  does not preempt the quarantine. An approved plan's `PlannedFiles` keep the stage in `StageAct`
   until every listed path has changed, so verification does not start while a
   multi-file plan is still being implemented. A filesystem walk is therefore bounded by task semantics,
   not only by a wall-clock limit, and a legitimate first pass over a
@@ -1441,7 +1539,10 @@ the model said. Two properties keep the loop honest and small:
   observation cache; each `Run` and session switch starts with an empty cache, a
   workspace change invalidates it, and the reused replay is recorded as a
   derived evidence item so the projection summarizes it instead of repeating
-  the payload. A general execution that cannot be proven read-only stays exact
+  the payload. A replay payload is retained up to 32 KiB; a cut replay states
+  that the omitted tail is not included and that repeating the exact call
+  returns the same bounded record, so only a narrower range or changed
+  coordinate can retrieve the tail. A general execution that cannot be proven read-only stays exact
   in compaction and keeps the conservative verification-debt rule.
 - **A targetless defect repair starts with a Hypothesis Gate.** A mutation
   objective that states a defect without naming a concrete path, symbol, or
@@ -2669,7 +2770,15 @@ tool / MCP / browser / shell / delegation result
   value`) are not key assignments and are never redacted as credential values.
   Generic source constants such as `const KEY = 'cache-name'` are application
   identifiers, not credentials; higher-confidence names (`API_KEY`, `SECRET_KEY`)
-  and token shapes still redact.
+  and token shapes still redact. Shell commands derive the same source context
+  from source-file operands (`sed`/`cat`/`grep` on `.js`, `.ts`, `.html`, `.css`,
+  …) and from source-inspecting commands with no file operand (`git diff`,
+  `git show`, recursive `grep`/`rg`, or reader commands such as `cat`/`sed`
+  whose target is not a config or credential file), so inline tool results
+  carrying source code are not masked as secrets, while a command naming a
+  credential file keeps its sensitive context. Source inspection relaxes only generic constant
+  identifiers; plain-identifier secret rules stay strict so a credential line
+  in the same diff or search result still redacts.
 - Structured findings carry path, kind, positions, confidence, and source only.
   The action ledger records detection/redaction/blocked status and unique
   kinds/paths/sources, never a secret value. A secret read does not create an
@@ -2731,8 +2840,11 @@ CapabilityRequest → admission → root budget → bounded execution
   is execution-class rather than external knowledge: one persistent Chromium
   session (loopback default; public hosts require `browser.allowedHosts`) with
   `open`/`observe`/`act`/`assert`/`capture`/`close`; `act` is
-  `external.browser.execute` (FUZZ/BUILD, never ASK), and only a passing
-  `assert` after a dispatched `act` establishes an interaction transition.
+  `external.browser.execute` (FUZZ/BUILD, never ASK), supports
+  `click`/`press`/`release`/`type`/`fill`, and only a passing `assert` after a
+  dispatched `act` establishes an interaction transition. `press` holds the
+  mouse button across calls until `release`, so a hold-based control can be
+  asserted while held.
   `open`/`observe` carry behavioral `page` evidence for rendered-content
   claims, but not for an `interaction_verification` requirement. Clicks scroll
   the target into view with `behavior:"instant"`, so CSS smooth scrolling

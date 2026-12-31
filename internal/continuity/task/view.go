@@ -169,6 +169,11 @@ func ContextFor(t Task, role workspace.Workspace, lastAction string) []string {
 				conclusion += " — " + summary
 			}
 			b.addBlock("Conclusion", conclusion)
+			if handoff := t.Conclusion.Pause; handoff != nil {
+				if label := handoff.Label(); label != "" {
+					b.addBlock("Pause handoff", label)
+				}
+			}
 		}
 		if claims := agent.RepairInstructions(t.ReviewIssues); claims != "" {
 			b.addBlock("Rejected claims", claims)

@@ -170,6 +170,12 @@ type Result struct {
 	// host workspace was not changed. Completion uses them to verify the
 	// staged result without silently applying it.
 	StagedChanges []StagedChange `json:"staged_changes,omitempty"`
+	// EnvelopeFragment is set when this outcome accepted one fragment of a
+	// fragmented tool call and the harness has not executed the logical call
+	// yet. Nothing was applied: the field is staged and the runtime hands off
+	// the next expected index and transaction key. It is transaction progress
+	// for the planner, not repository evidence.
+	EnvelopeFragment *EnvelopeFragment `json:"envelope_fragment,omitempty"`
 	// TransactionID names the transaction this outcome acted on: the active
 	// transaction holding StagedChanges, the transaction whose commit applied
 	// changes, or the transaction an abort discarded.
@@ -362,6 +368,11 @@ type Context struct {
 	// so task completion can stop what the task started without touching a
 	// concurrent task's processes.
 	TaskID string
+	// IdempotencyKey is the harness-issued identity of this side-effecting
+	// call within the task/session scope. It is empty for pure inspection.
+	// A tool may record it with its own effects; the harness uses the same key
+	// to replay an already-completed call instead of executing it twice.
+	IdempotencyKey string
 	// Approve reports whether the caller pre-approved this invocation.
 	Approved bool
 	// ReadOnly reports that the authorization decision forbids workspace

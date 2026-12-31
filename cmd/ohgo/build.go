@@ -470,7 +470,7 @@ func newSubagentSpawner(opts options, registry *ai.Registry, parentTools []agent
 			Snapshot:  spec.Snapshot,
 		})
 		childProjector := cognition.NewProjector(shape, cognition.NewEvidenceState(), facts)
-		childProjector.Options = projectorOptions(opts.settings.VerificationBoundaryTurns)
+		childProjector.Options = projectorOptions(childModel, opts.settings.VerificationBoundaryTurns)
 		spec.Project = childProjector.Project
 		var lastReport agent.ProjectionReport
 		haveReport := false
@@ -516,6 +516,7 @@ func newSubagentSpawner(opts options, registry *ai.Registry, parentTools []agent
 			ToolArgumentRecoveryRequest:     prompt.ToolArgumentRecoveryRequest,
 			ToolArgumentOutputLimitRequest:  prompt.ToolArgumentOutputLimitRequest,
 			ToolArgumentLimitRequest:        prompt.ToolArgumentLimitRequest,
+			ToolEnvelopeFragmentRequest:     prompt.ToolEnvelopeFragmentRequest,
 			OutputRecoveryRequest:           prompt.OutputRecoveryRequest,
 			RepairRequest:                   prompt.ClaimRepairRequest,
 			ConformanceRevisionRequest:      prompt.ConformanceRevisionRequest,
@@ -778,6 +779,7 @@ func buildLoop(opts options, registry *ai.Registry, out io.Writer, store *sessio
 		ToolArgumentRecoveryRequest:     prompt.ToolArgumentRecoveryRequest,
 		ToolArgumentOutputLimitRequest:  prompt.ToolArgumentOutputLimitRequest,
 		ToolArgumentLimitRequest:        prompt.ToolArgumentLimitRequest,
+		ToolEnvelopeFragmentRequest:     prompt.ToolEnvelopeFragmentRequest,
 		OutputRecoveryRequest:           prompt.OutputRecoveryRequest,
 		CompletionReviewRequest:         prompt.CompletionReviewRequest,
 		RepairRequest:                   prompt.ClaimRepairRequest,

@@ -686,6 +686,37 @@ func TestReviewAndCancelledFootersCarryPendingTxHint(t *testing.T) {
 	}
 }
 
+// An incomplete tool call must not fall through to the generic evidence-boundary
+// footer. Both the conclusion summary and the raw TOOL_CALL_INCOMPLETE reason
+// name the cause and the split-then-resume recovery step.
+func TestReviewFooterNamesIncompleteToolCallWithSplitRecovery(t *testing.T) {
+	raw := `TOOL_CALL_INCOMPLETE: ai: tool call "edit": its argument JSON exceeded the 8192-byte recovery limit at 8197 bytes [8197 argument bytes, finish_reason=unset]`
+	conclusion := runtimeFinalizationConclusion(raw, nil, agent.Proof{}, "task-2dbde9be", "BUILD")
+	footer := reviewFooter(reviewDetail(raw, &conclusion), nil, "task-2dbde9be")
+	if footer.Kind != FooterReview {
+		t.Fatalf("footer kind = %s, want review", footer.Kind)
+	}
+	if !strings.Contains(footer.Headline, "incomplete") || !strings.Contains(footer.Headline, "tool call") {
+		t.Fatalf("headline = %q, want the incomplete tool-call cause", footer.Headline)
+	}
+	if strings.Contains(footer.Headline, "evidence boundary") {
+		t.Fatalf("headline = %q, fell back to the generic boundary", footer.Headline)
+	}
+	for _, want := range []string{"complete arguments", "smaller edits", "/task resume task-2dbde9be"} {
+		if !strings.Contains(footer.Next, want) {
+			t.Fatalf("next = %q, missing %q", footer.Next, want)
+		}
+	}
+
+	rawFooter := reviewFooter(raw, nil, "")
+	if !strings.Contains(rawFooter.Headline, "incomplete") {
+		t.Fatalf("raw reason headline = %q, want the incomplete tool-call cause", rawFooter.Headline)
+	}
+	if !strings.Contains(rawFooter.Next, "smaller edits") || !strings.Contains(rawFooter.Next, "/retry") {
+		t.Fatalf("raw reason next = %q, want split recovery and /retry", rawFooter.Next)
+	}
+}
+
 // Multiple and foreign pending transactions are all named with exact manual
 // commands; none are hidden behind one badge or single id.
 func TestFooterNamesAllPendingTransactionsAndForeignState(t *testing.T) {
@@ -705,5 +736,147 @@ func TestFooterNamesAllPendingTransactionsAndForeignState(t *testing.T) {
 		if !strings.Contains(rows, want) {
 			t.Fatalf("footer rows missing %q:\n%s", want, rows)
 		}
+	}
+}
+
+// A review boundary renders its 3-tuple handoff: the classified proof gap,
+// the verified artifacts, and the minimal resume selector.
+func TestReviewFooterRendersPauseHandoff(t *testing.T) {
+	footer := &TurnFooter{
+		Kind:     FooterReview,
+		Headline: "Paused — verification did not establish the requested behavior.",
+		Progress: "Read: game.js · Checks: 4 · Edits: 3 files",
+		PauseHandoff: agent.PauseHandoff{
+			VerifiedArtifacts:     []string{"game.js", "4 checks passed"},
+			MissingProofReason:    agent.PauseCauseFlake,
+			MinimalResumeSelector: "/task resume 47dffc8c",
+		},
+		Next: "Run the required check on the changed target, then /task resume task-1 · /new starts fresh",
+	}
+	rows := strings.Join(footerLines(footer, 120), "\n")
+	for _, want := range []string{
+		"Proof gap: flake",
+		"Verified: game.js, 4 checks passed",
+		"Resume: /task resume 47dffc8c",
+	} {
+		if !strings.Contains(rows, want) {
+			t.Fatalf("handoff row lost %q:\n%s", want, rows)
+		}
+	}
+}
+
+// A verification pause whose failed browser assertions observed the same
+// element in two different states is a timing flake, and the handoff carries
+// the observed artifacts and the minimal task resume selector.
+func TestPauseHandoffClassifiesMovingBrowserAssertionsAsFlake(t *testing.T) {
+	assertion := func(observed string) agent.ToolOutcome {
+		return agent.ToolOutcome{
+			ToolName: "browser_live",
+			Result: agent.Result{
+				Text:    "ASSERT FAIL",
+				IsError: true,
+				Details: map[string]any{
+					"operation": "assert", "verdict": "FAIL", "found": true,
+					"url": "http://127.0.0.1:8765/index.html", "selector": "#actionText",
+					"kind": "text_contains", "observed": observed,
+				},
+			},
+		}
+	}
+	turns := []agent.Turn{{Results: []agent.ToolOutcome{
+		{
+			ToolName: "edit",
+			Args:     map[string]any{"path": "game.js"},
+			Result:   agent.Result{Text: "edited", Mutates: true},
+		},
+		{
+			ToolName: "bash",
+			Args:     map[string]any{"command": "node --check game.js"},
+			Result:   agent.Result{Text: "OK"},
+		},
+		assertion("HOOK IT!"),
+		assertion("Cast Line"),
+	}}}
+	conclusion := &agent.RunConclusion{
+		Status: agent.ConclusionUnresolved,
+		Reason: agent.ConclusionVerificationNotEstablished,
+	}
+	handoff := pauseHandoffFor(conclusion, "verification window closed", turns, "47dffc8c72a99172097bd9e", "")
+	if handoff.MissingProofReason != agent.PauseCauseFlake {
+		t.Fatalf("missing proof cause = %q, want flake", handoff.MissingProofReason)
+	}
+	if handoff.MinimalResumeSelector != "/task resume 47dffc8c" {
+		t.Fatalf("resume selector = %q, want the minimal task resume", handoff.MinimalResumeSelector)
+	}
+	for _, want := range []string{"game.js", "1 check passed"} {
+		found := false
+		for _, artifact := range handoff.VerifiedArtifacts {
+			if artifact == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("verified artifacts = %v, want %q", handoff.VerifiedArtifacts, want)
+		}
+	}
+}
+
+// A pause while a fragmented transaction is mid-flight hands off the staged
+// fragment as transaction progress, not as a changed file, and a completed
+// assembled call clears the pending entry in the same handoff.
+func TestPauseHandoffCarriesPendingFragmentAndClearsOnAssembly(t *testing.T) {
+	fragKey := "frag-0123456789abcdef01234567"
+	ack := agent.ToolOutcome{
+		CallID:   "frag-1",
+		ToolName: "write",
+		Args:     map[string]any{"path": "game.js", "content": "part one"},
+		Result: agent.Result{
+			Text: "fragment staged",
+			EnvelopeFragment: &agent.EnvelopeFragment{
+				Key: fragKey, Tool: "write", Field: "content",
+				Index: 1, Next: 2, Total: 3, StagedBytes: 12000,
+			},
+		},
+	}
+	turns := []agent.Turn{{Results: []agent.ToolOutcome{ack}}}
+	handoff := pauseHandoffFor(nil, "verification window closed", turns, "47dffc8c72a99172097bd9e", "")
+	foundStaged := false
+	for _, artifact := range handoff.VerifiedArtifacts {
+		if artifact == "game.js" {
+			t.Fatalf("an unapplied fragment was reported as changed file: %v", handoff.VerifiedArtifacts)
+		}
+		if artifact == "write fragment 1/3 staged (12000 bytes)" {
+			foundStaged = true
+		}
+	}
+	if !foundStaged {
+		t.Fatalf("verified artifacts = %v, want the staged fragment handoff", handoff.VerifiedArtifacts)
+	}
+
+	// The assembled call records the transaction key and applies the file; the
+	// handoff must now report the changed file, not the stale fragment.
+	completed := agent.ToolOutcome{
+		CallID:   "frag-2",
+		ToolName: "write",
+		Args:     map[string]any{"path": "game.js"},
+		Result: agent.Result{
+			Text:    "wrote the file",
+			Mutates: true,
+			Details: map[string]any{"envelope_fragment_key": fragKey},
+		},
+	}
+	turns = append(turns, agent.Turn{Results: []agent.ToolOutcome{completed}})
+	handoff = pauseHandoffFor(nil, "verification window closed", turns, "47dffc8c72a99172097bd9e", "")
+	foundFile, foundStale := false, false
+	for _, artifact := range handoff.VerifiedArtifacts {
+		if artifact == "game.js" {
+			foundFile = true
+		}
+		if artifact == "write fragment 1/3 staged (12000 bytes)" {
+			foundStale = true
+		}
+	}
+	if !foundFile || foundStale {
+		t.Fatalf("completed handoff artifacts = %v, want the applied file and no stale fragment", handoff.VerifiedArtifacts)
 	}
 }

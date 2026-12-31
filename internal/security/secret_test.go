@@ -452,6 +452,88 @@ func TestSecretBoundaryKeepsJavaScriptComparisons(t *testing.T) {
 	}
 }
 
+// A shell command that reads a source file emits code into an inline tool
+// result without a path argument on the tool call. The source context must
+// follow the command, or generic JS identifiers are masked out of the output.
+func TestSecretBoundaryKeepsShellSourceOutput(t *testing.T) {
+	text := "const STORAGE_KEY = 'harbor_save_v1';\n" +
+		"if (e.key === 'm') { localStorage.setItem(STORAGE_KEY, 'x'); }\n"
+	for _, command := range []string{
+		"sed -n '1,120p' js/game.js",
+		"cat js/game.js",
+		"grep -n STORAGE_KEY js/game.js",
+		"sed -n '1,120p' index.html",
+		"git diff",
+		"git diff HEAD -- js/game.js",
+		"git -C repo diff",
+		"grep -rn STORAGE_KEY .",
+		"rg STORAGE_KEY",
+		`cat "$GAME_FILE"`,
+		"cat index",
+		"sed -n '1,120p'",
+	} {
+		ctx := SecretContextFor("bash", map[string]any{"command": command})
+		scan := DefaultSecretPolicy().ScanSecrets(text, ctx)
+		if scan.Redacted || scan.Status != SecretScanClean || scan.Text != text {
+			t.Fatalf("bash %q = status %q text %q findings %+v, want clean source text",
+				command, scan.Status, scan.Text, scan.Findings)
+		}
+	}
+
+	// High-confidence credentials in source output still redact.
+	secret := "sk-proj-A1b2C3d4E5f6G7h8I9j0K1l2M3n4"
+	api := DefaultSecretPolicy().ScanSecrets("const API_KEY = '"+secret+"';\n",
+		SecretContextFor("bash", map[string]any{"command": "cat js/config.js"}))
+	if api.Status != SecretScanRedacted {
+		t.Fatalf("API_KEY in shell source output = status %q, want redacted", api.Status)
+	}
+	assertNoSecret(t, api, secret)
+
+	// Secret-file output keeps its sensitive context.
+	envText := "DATABASE_PASSWORD=hunter2\nAPI_KEY=abcd1234efgh5678ijkl9012mnop\n"
+	env := DefaultSecretPolicy().ScanSecrets(envText,
+		SecretContextFor("bash", map[string]any{"command": "cat .env"}))
+	if env.Status != SecretScanRedacted {
+		t.Fatalf("shell .env output = status %q, want redacted", env.Status)
+	}
+	assertNoSecret(t, env, "hunter2")
+	assertNoSecret(t, env, "abcd1234efgh5678ijkl9012mnop")
+
+	// A diff that contains a real credential still redacts it, even though the
+	// same command's generic source constants are preserved.
+	diffEnv := "diff --git a/js/game.js b/js/game.js\n+const STORAGE_KEY = 'harbor_save_v1';\n" +
+		"diff --git a/.env b/.env\n+DATABASE_PASSWORD=" + secretBoundaryTestCanary + "\n"
+	diff := DefaultSecretPolicy().ScanSecrets(diffEnv,
+		SecretContextFor("bash", map[string]any{"command": "git diff"}))
+	if !strings.Contains(diff.Text, "STORAGE_KEY = 'harbor_save_v1'") {
+		t.Fatalf("git diff lost source constant: %q", diff.Text)
+	}
+	assertNoSecret(t, diff, secretBoundaryTestCanary)
+
+	// The same reader commands targeting configuration files keep strict
+	// secret context.
+	config := `{"KEY": "abcd1234efgh5678ijkl9012mnop"}`
+	for _, command := range []string{"cat config.json", "sed -n '1,20p' config.json"} {
+		scan := DefaultSecretPolicy().ScanSecrets(config,
+			SecretContextFor("bash", map[string]any{"command": command}))
+		if scan.Status != SecretScanRedacted {
+			t.Fatalf("bash %q config = status %q, want redacted", command, scan.Status)
+		}
+		assertNoSecret(t, scan, "abcd1234efgh5678ijkl9012mnop")
+	}
+
+	// A command that merely mentions git diff in its arguments is not source
+	// inspection and must not gain the generic-key exception.
+	echo := DefaultSecretPolicy().ScanSecrets("KEY=abcd1234efgh5678ijkl9012mnop\n",
+		SecretContextFor("bash", map[string]any{"command": "echo git diff"}))
+	if echo.Status != SecretScanRedacted {
+		t.Fatalf("echo git diff = status %q, want redacted", echo.Status)
+	}
+	assertNoSecret(t, echo, "abcd1234efgh5678ijkl9012mnop")
+}
+
+const secretBoundaryTestCanary = "OHGO_UNIT_SECRET_7f3d9c1e2b3a4c5d"
+
 // A generic application constant named KEY in source code is not a credential.
 // Redacting it hides the exact anchor the model needs to edit the file, causing
 // repeated invalid_mutation failures. A high-confidence API_KEY literal is

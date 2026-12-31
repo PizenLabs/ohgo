@@ -208,6 +208,30 @@ boundary or real blocker. `Task.Resolution()` and `RunConclusion.Resolution()`
 are the single classifiers; a bare `continue` is refused only for a deadlocked
 closed boundary, not for ordinary verification gaps.
 
+Every review boundary also carries a structured pause handoff as a 3-tuple:
+`verified_artifacts` (the changed paths and passing checks the run actually
+observed), `missing_proof_reason` (classified as `flake` for a timing-sensitive
+observation whose live target state changed between failed attempts,
+`capability_gap` when the runtime lacked a required runner or capability
+(for example no browser or a blocked environment), `contract_issue` for a
+prerequisite, authority, or requirement gap, or `incomplete_call` for a
+streamed tool call whose arguments never completed), and
+`minimal_resume_selector` (the smallest command that resumes the parked task).
+`agent.ClassifyPause` is the single classifier, derived from the durable
+conclusion and the observed turns rather than prose; the review footer card and
+`RunConclusion.Pause` project it, and the experience layer tags the same cause
+on the evidence-gap incident so timing flakes are counted apart from true
+contract gaps.
+
+A timing flake at the verification boundary is not hard-locked immediately: the
+projection first enters a scoped quarantine (see `ARCHITECTURE.md`,
+"Exploration and verification each have a semantic turn budget") that withholds the
+side-effecting mutation surface while offering read-only probes for a bounded
+budget. The 3-tuple handoff is emitted when that budget is spent and the stall
+escalates to the review boundary, so the recorded pause still names the same
+`flake` cause, the artifacts observed before and during the window, and the
+minimal resume selector.
+
 When a review-boundary target drifts outside ohgo, the operator can restore
 the automatic mutation-failure snapshot with `/restore` (explicit confirmation;
 a pre-restore backup of the overwritten state is retained). Restoring does not
@@ -1321,7 +1345,11 @@ a terminal verdict must not inherit a stale outcome. Resuming, pausing,
 completing, failing, or cancelling also clears it. The TUI publishes the
 conclusion as one runtime-authored final explanation (labelled, and never sent
 to the provider as conversation) when the model produced no committed answer,
-so a stalled run ends with an outcome rather than only a footer.
+so a stalled run ends with an outcome rather than only a footer. The review
+footer classifies `tool_call_incomplete` with the same operator clarity: its
+headline says the previous tool call was incomplete and nothing from it ran,
+and its recovery line asks for complete arguments with large writes split into
+smaller edits before `/task resume`, never the generic evidence-boundary text.
 
 `NEEDS_REVIEW` is the lifecycle position (the task is resumable and no
 completion is claimed), while `UNRESOLVED` is the semantic conclusion for this

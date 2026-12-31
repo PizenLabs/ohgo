@@ -328,6 +328,35 @@ func TestEvidenceGapCannotBecomeEvidenceOrPreferredTools(t *testing.T) {
 	}
 }
 
+// The classified pause cause is the evidence-gap incident's target, so a
+// timing flake and a contract gap become distinct records instead of one
+// conflated evidence-gap record.
+func TestEvidenceGapIncidentCarriesPauseCause(t *testing.T) {
+	flake := testObs(testShape(), nil, OutcomeNeedsReview)
+	flake.Projection = agent.ProjectionReport{Sufficiency: "INSUFFICIENT"}
+	flake.PauseCause = agent.PauseCauseFlake
+	contract := testObs(testShape(), nil, OutcomeNeedsReview)
+	contract.Projection = agent.ProjectionReport{Sufficiency: "INSUFFICIENT"}
+	contract.PauseCause = agent.PauseCauseContractIssue
+
+	engine := newEngine(Config{ProjectID: "project-a"})
+	first, err := engine.Observe(flake)
+	if err != nil {
+		t.Fatalf("Observe flake: %v", err)
+	}
+	record, _ := engine.Explain(first.RecordIDs[0])
+	if record.Record.Incident.Target != string(agent.PauseCauseFlake) {
+		t.Fatalf("incident target = %q, want the flake cause", record.Record.Incident.Target)
+	}
+	second, err := engine.Observe(contract)
+	if err != nil {
+		t.Fatalf("Observe contract gap: %v", err)
+	}
+	if len(second.RecordIDs) == 0 || second.RecordIDs[0] == first.RecordIDs[0] {
+		t.Fatalf("contract gap shared the flake record: %v vs %v", second.RecordIDs, first.RecordIDs)
+	}
+}
+
 func TestHandoffRedundancyIsRecorded(t *testing.T) {
 	shape := testShape()
 	shape.Authority.Workspace = "fuzz"

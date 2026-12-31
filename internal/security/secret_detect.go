@@ -163,6 +163,11 @@ type secretSourceContext struct {
 	sensitiveCommand bool
 	configLike       bool
 	sourceCodeLike   bool
+	// sourceInspection marks a shell command whose output prints repository
+	// source without naming one file (git diff/show/grep -r/rg). It relaxes
+	// only generic constant identifiers; plain-identifier secret rules stay
+	// strict so a leaked .env line in the same output is still redacted.
+	sourceInspection bool
 	bareVariable     bool
 }
 
@@ -181,11 +186,27 @@ func analyzeSource(ctx SecretContext) secretSourceContext {
 	}
 	if strings.TrimSpace(ctx.Command) != "" {
 		command := ctx.Command
+		sawSource := false
 		for _, token := range commandPathTokens(command) {
 			if SecretFileReason(token) != "" {
 				out.sensitiveCommand = true
 				out.configLike = true
 			}
+			if isSourceCodePath(token) {
+				sawSource = true
+			}
+		}
+		// A shell command that reads a source file emits source code into an
+		// inline tool result, even though the tool invocation has no path
+		// argument. Without this, generic identifiers in JS/CSS/HTML output
+		// (const STORAGE_KEY = 'cache', key: 'value') are misclassified as
+		// credentials and masked, hiding edit anchors from the model. A command
+		// that also names a credential file keeps the sensitive/config context.
+		if sawSource && !out.sensitivePath && !out.sensitiveCommand {
+			out.sourceCodeLike = true
+		}
+		if !out.sensitivePath && !out.sensitiveCommand && commandInspectsSource(command) {
+			out.sourceInspection = true
 		}
 		lower := strings.ToLower(command)
 		if strings.Contains(lower, "printenv") || strings.Contains(lower, " env") ||
@@ -227,6 +248,87 @@ func analyzeSource(ctx SecretContext) secretSourceContext {
 	return out
 }
 
+// commandInspectsSource reports whether a shell command prints repository
+// source without naming a single source file operand. Diff/show/blame and
+// recursive grep are the common shapes; an explicit secret-file operand was
+// already excluded before this runs.
+func commandInspectsSource(command string) bool {
+	segments := strings.FieldsFunc(strings.ToLower(command), func(r rune) bool {
+		return r == ';' || r == '|' || r == '&' || r == '\n'
+	})
+	for _, segment := range segments {
+		fields := strings.Fields(segment)
+		for len(fields) > 0 && isShellAssignment(fields[0]) {
+			fields = fields[1:]
+		}
+		if len(fields) == 0 {
+			continue
+		}
+		name := filepath.Base(fields[0])
+		switch name {
+		case "grep", "egrep", "fgrep", "rg", "ripgrep", "ag", "ack":
+			return true
+		case "cat", "sed", "awk", "head", "tail", "nl", "less", "more", "bat":
+			// A reader whose target is configuration or credential material
+			// keeps config context; otherwise its inline output may be source
+			// (stdin, a quoted variable, or an extensionless script).
+			if !segmentTargetsConfig(fields[1:]) {
+				return true
+			}
+		case "git":
+			for i := 1; i < len(fields); i++ {
+				arg := fields[i]
+				switch arg {
+				case "diff", "show", "grep", "blame":
+					return true
+				}
+				if strings.HasPrefix(arg, "-") {
+					// Value-taking global options precede the subcommand.
+					if arg == "-C" || arg == "-c" || arg == "--git-dir" || arg == "--work-tree" {
+						i++
+					}
+					continue
+				}
+				break
+			}
+		}
+	}
+	return false
+}
+
+// segmentTargetsConfig reports whether a reader command names a config-like
+// or credential file operand. Such a command keeps strict secret context even
+// though cat/sed output can otherwise contain source code.
+func segmentTargetsConfig(tokens []string) bool {
+	for _, token := range tokens {
+		clean := strings.Trim(token, "\"'")
+		if clean == "" || strings.HasPrefix(clean, "-") || strings.HasPrefix(clean, "<") || strings.HasPrefix(clean, ">") {
+			continue
+		}
+		if SecretFileReason(clean) != "" || isConfigLikePath(clean) {
+			return true
+		}
+	}
+	return false
+}
+
+// isShellAssignment reports a leading VAR=value environment assignment.
+func isShellAssignment(token string) bool {
+	eq := strings.IndexByte(token, '=')
+	if eq <= 0 {
+		return false
+	}
+	for i, r := range token[:eq] {
+		if i == 0 && unicode.IsDigit(r) {
+			return false
+		}
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {
+			return false
+		}
+	}
+	return true
+}
+
 // commandPathTokens extracts shell words that could name a source file.
 func commandPathTokens(command string) []string {
 	fields := strings.FieldsFunc(command, func(r rune) bool {
@@ -252,7 +354,8 @@ func isSourceCodePath(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".go", ".rs", ".ts", ".tsx", ".js", ".jsx", ".java", ".kt", ".kts",
 		".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".rb", ".php", ".swift",
-		".scala", ".py":
+		".scala", ".py", ".html", ".htm", ".css", ".scss", ".sass", ".less",
+		".vue", ".svelte", ".astro":
 		return true
 	}
 	return false
@@ -611,7 +714,8 @@ func detectKeyValues(text string, ctx SecretContext, source secretSourceContext)
 		// In source code a generic variable such as `const KEY = 'cache-name'`
 		// is an application identifier, not a credential. Higher-confidence
 		// key names (API_KEY, SECRET_KEY, …) and token patterns still run.
-		if source.sourceCodeLike && classification.kind == SecretKindAPIKey &&
+		if (source.sourceCodeLike || source.sourceInspection) &&
+			classification.kind == SecretKindAPIKey &&
 			classification.confidence == ConfidenceMedium && !classification.strong {
 			continue
 		}

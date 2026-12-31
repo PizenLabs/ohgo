@@ -330,13 +330,21 @@ func verificationCriterion(shape TaskShape, requirement contract.VerificationReq
 		scope = requirement.Scope
 	}
 	key := "verification"
-	switch {
-	case observation != "":
-		key = "verification:" + string(observation)
-	case check != contract.CheckAny:
-		key = "verification:" + string(check)
-	case scope != "":
-		key = "verification:scope:" + scope
+	tier := requirement.EffectiveTier()
+	if tier != "" && tier != contract.TierInvariant {
+		key = "verification:" + string(tier)
+		if tier == contract.TierAdversarial && requirement.EffectiveAdversarial() != contract.AdversarialAny {
+			key += ":" + string(requirement.EffectiveAdversarial())
+		}
+	} else {
+		switch {
+		case observation != "":
+			key = "verification:" + string(observation)
+		case check != contract.CheckAny:
+			key = "verification:" + string(check)
+		case scope != "":
+			key = "verification:scope:" + scope
+		}
 	}
 	criterion := ProofCriterion{
 		Key:         key,
@@ -352,6 +360,11 @@ func verificationCriterion(shape TaskShape, requirement contract.VerificationReq
 	if record, ok := matchingVerification(execution, requirement, anchor); ok {
 		criterion.Status = ProofSatisfied
 		criterion.Evidence = describeVerificationRecord(record)
+		return criterion
+	}
+	if evidenceText, ok := syntheticAdversarialRequirement(requirement, shape, execution); ok {
+		criterion.Status = ProofSatisfied
+		criterion.Evidence = evidenceText
 		return criterion
 	}
 	next := nextVerificationEvidence(evidence, execution, key)
@@ -396,6 +409,9 @@ func matchingVerification(execution ExecutionState, requirement contract.Verific
 		if requirement.Kind == contract.VerifyScope && !scopeCovers(requirement.Scope, record.Scopes) {
 			continue
 		}
+		if !record.SatisfiesTier(requirement.EffectiveTier(), requirement.EffectiveAdversarial()) {
+			continue
+		}
 		return record, true
 	}
 	return VerificationRecord{}, false
@@ -421,6 +437,23 @@ func scopeCovers(required string, scopes []string) bool {
 
 // verificationRequirementLabel describes one requirement in evidence terms.
 func verificationRequirementLabel(requirement contract.VerificationRequirement, after string) string {
+	switch requirement.EffectiveTier() {
+	case contract.TierTemporal:
+		return "a bounded temporal observation settles " + after
+	case contract.TierAdversarial:
+		switch requirement.EffectiveAdversarial() {
+		case contract.AdversarialSecrets:
+			return "adversarial evidence that no secret leaked follows " + after
+		case contract.AdversarialScope:
+			return "adversarial evidence that no change escaped the requested scope follows " + after
+		case contract.AdversarialTransaction:
+			return "adversarial evidence that no mutation occurred outside a transaction follows " + after
+		case contract.AdversarialNegative:
+			return "a passed adversarial negative assertion follows " + after
+		default:
+			return "adversarial evidence follows " + after
+		}
+	}
 	if observation := requirement.Observation; observation != "" {
 		return "a passing " + string(observation) + " observation follows " + after
 	}
@@ -436,6 +469,23 @@ func verificationRequirementLabel(requirement contract.VerificationRequirement, 
 
 // verificationRequirementShort renders the property a passing check missed.
 func verificationRequirementShort(requirement contract.VerificationRequirement) string {
+	switch requirement.EffectiveTier() {
+	case contract.TierTemporal:
+		return "bounded temporal observation"
+	case contract.TierAdversarial:
+		switch requirement.EffectiveAdversarial() {
+		case contract.AdversarialSecrets:
+			return "adversarial check that no secret leaked"
+		case contract.AdversarialScope:
+			return "adversarial check that no change escaped the requested scope"
+		case contract.AdversarialTransaction:
+			return "adversarial check that no mutation occurred outside a transaction"
+		case contract.AdversarialNegative:
+			return "passed adversarial negative assertion"
+		default:
+			return "adversarial check"
+		}
+	}
 	if observation := requirement.Observation; observation != "" {
 		return string(observation) + " observation"
 	}

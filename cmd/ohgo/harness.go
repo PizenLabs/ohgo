@@ -1447,7 +1447,7 @@ func (h *harness) ResumeSession(id int64) (history []agent.Message, notice strin
 	if h.store == nil {
 		return nil, "", fmt.Errorf("no session store attached")
 	}
-	sess, err := h.store.Get(id)
+	sess, reconcileNotice, err := resumeSessionFromStore(h.store, id, "repl")
 	if err != nil {
 		return nil, "", err
 	}
@@ -1460,7 +1460,11 @@ func (h *harness) ResumeSession(id int64) (history []agent.Message, notice strin
 		return nil, "", fmt.Errorf("load session %d: %w", id, err)
 	}
 	h.bindSession(&sess)
-	return history, fmt.Sprintf("resumed session %d (%d messages)", id, len(history)), nil
+	notice = fmt.Sprintf("resumed session %d (%d messages)", id, len(history))
+	if reconcileNotice != "" {
+		notice += "; " + reconcileNotice
+	}
+	return history, notice, nil
 }
 
 // ListSessions prints stored sessions newest-first for the REPL, scoped to the

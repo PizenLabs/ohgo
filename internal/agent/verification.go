@@ -2,6 +2,7 @@ package agent
 
 import (
 	"strings"
+	"time"
 
 	"github.com/PizenLabs/ohgo/internal/control/contract"
 )
@@ -304,6 +305,94 @@ func (t TargetIdentity) Label() string {
 	return strings.TrimSpace(t.Kind) + " " + primary
 }
 
+// TemporalEvidence records a bounded observation window for a temporal check.
+//
+// A temporal requirement is not satisfied by a single discrete assertion: the
+// producer must name when the window opened and closed, the timeout that bound
+// it, how many polls ran, and that the observed state settled before the
+// window expired. This is what lets an async UI transition be re-probed instead
+// of reported as a flaky failure.
+type TemporalEvidence struct {
+	// StartedAt is when the bounded observation began.
+	StartedAt time.Time `json:"startedAt"`
+	// EndedAt is when the settled observation finished.
+	EndedAt time.Time `json:"endedAt"`
+	// TimeoutMS is the declared bound in milliseconds. It must be positive.
+	TimeoutMS int64 `json:"timeoutMs"`
+	// Polls is how many observations ran inside the window.
+	Polls int `json:"polls"`
+	// Settled reports that the expected state held before the window expired.
+	Settled bool `json:"settled"`
+	// From and To describe the initial and final observed state, when known.
+	From string `json:"from,omitempty"`
+	To   string `json:"to,omitempty"`
+}
+
+// Valid reports whether the evidence is a bounded, settled observation.
+func (t *TemporalEvidence) Valid() bool {
+	if t == nil || t.StartedAt.IsZero() || t.EndedAt.IsZero() || t.TimeoutMS <= 0 || t.Polls < 1 {
+		return false
+	}
+	if t.EndedAt.Before(t.StartedAt) || !t.Settled {
+		return false
+	}
+	return t.EndedAt.Sub(t.StartedAt) <= time.Duration(t.TimeoutMS)*time.Millisecond
+}
+
+// AdversarialEvidence records a negative check: the producer attempted the
+// forbidden condition and observed it absent.
+type AdversarialEvidence struct {
+	// Kind names the negative property proved.
+	Kind contract.AdversarialKind `json:"kind,omitempty"`
+	// Passed reports that the forbidden condition was observed absent.
+	Passed bool `json:"passed"`
+	// Detail is the bounded, human-readable observation.
+	Detail string `json:"detail,omitempty"`
+}
+
+// Proves reports whether this evidence establishes the required negative
+// property. A requirement with AdversarialAny (or empty) accepts any passed
+// adversarial check; a specific kind must match.
+func (a *AdversarialEvidence) Proves(kind contract.AdversarialKind) bool {
+	if a == nil || !a.Passed {
+		return false
+	}
+	if kind == "" || kind == contract.AdversarialAny {
+		return true
+	}
+	return a.Kind == kind
+}
+
+// VerificationTierSatisfied reports whether evidence with these tier fields
+// establishes the required tier. It is the one matching rule shared by the
+// completion evaluator and the projection so the two cannot disagree.
+//
+// Invariant accepts any valid stable evidence (including settled temporal or
+// passed adversarial evidence, because a finished window/negative check is
+// also a stable fact). Temporal requires a valid bounded window. Adversarial
+// requires a passed negative check whose kind matches.
+func VerificationTierSatisfied(tier contract.VerificationTier, adversarial contract.AdversarialKind, temporal *TemporalEvidence, negative *AdversarialEvidence) bool {
+	if tier == "" {
+		tier = contract.TierInvariant
+	}
+	switch tier {
+	case contract.TierInvariant:
+		if temporal != nil && !temporal.Valid() {
+			return false
+		}
+		if negative != nil && !negative.Passed {
+			return false
+		}
+		return true
+	case contract.TierTemporal:
+		return temporal != nil && temporal.Valid()
+	case contract.TierAdversarial:
+		return negative != nil && negative.Proves(adversarial)
+	default:
+		return false
+	}
+}
+
 // VerificationEvidence records what a check actually checked.
 //
 // Scopes may be empty for a recognised check whose package arguments the
@@ -323,6 +412,15 @@ type VerificationEvidence struct {
 	// Class is what the check observed. The zero value means
 	// VerificationStatic.
 	Class VerificationClass
+	// Tier names the evidence tier the producer recorded: invariant (or
+	// empty for legacy), temporal, or adversarial. Tier matching reads the
+	// Temporal/Adversarial fields directly so evidence can be both.
+	Tier contract.VerificationTier `json:"tier,omitempty"`
+	// Temporal is present when the check observed a bounded window or polled
+	// until the state settled.
+	Temporal *TemporalEvidence `json:"temporal,omitempty"`
+	// Adversarial is present when the check proved a negative property.
+	Adversarial *AdversarialEvidence `json:"adversarial,omitempty"`
 	// Scopes are the package directories the command named.
 	Scopes []VerificationScope
 	// Target is the object the check observed.
@@ -364,6 +462,36 @@ func (v *VerificationEvidence) EffectiveCheck() contract.VerificationCheck {
 		return contract.CheckAny
 	}
 	return v.Check
+}
+
+// EffectiveTier returns the recorded tier, or the tier implied by the evidence
+// fields, defaulting to TierInvariant for legacy evidence.
+func (v *VerificationEvidence) EffectiveTier() contract.VerificationTier {
+	if v == nil {
+		return contract.TierInvariant
+	}
+	if v.Tier != "" && v.Tier.Valid() {
+		return v.Tier
+	}
+	if v.Temporal != nil {
+		return contract.TierTemporal
+	}
+	if v.Adversarial != nil {
+		return contract.TierAdversarial
+	}
+	return contract.TierInvariant
+}
+
+// SatisfiesTier reports whether this evidence establishes the required tier.
+//
+// A nil evidence pointer is a legacy successful check that carried no
+// structured verification record; it satisfies the invariant tier only, never
+// temporal or adversarial.
+func (v *VerificationEvidence) SatisfiesTier(tier contract.VerificationTier, adversarial contract.AdversarialKind) bool {
+	if v == nil {
+		return tier == "" || tier == contract.TierInvariant
+	}
+	return VerificationTierSatisfied(tier, adversarial, v.Temporal, v.Adversarial)
 }
 
 // CheckCovers reports whether a provided check kind satisfies a requirement.

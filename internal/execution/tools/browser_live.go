@@ -114,7 +114,7 @@ func NewLiveBrowserTool(cfg LiveBrowserConfig) *LiveBrowserTool {
 	tool.provider = newLiveProvider(tool.Config)
 	tool.provider.onSessionClosed = tool.notifySession
 	tool.Base = NewBase("browser_live",
-		"Drive one persistent headless browser page: open a URL, observe bounded page and element facts, click/type/fill, assert an expected state transition, or capture a screenshot for human review. The default target is a loopback dev server (start it as a live background job, for example bash with background=true, then open http://127.0.0.1:PORT; a server started with '&' in a foreground bash call is terminated when that call returns); a public page requires browser.allowedHosts. Use it only when runtime/UI state is the question; for source questions prefer read/grep/structure. A successful act only means input was dispatched — call assert to verify the transition actually happened. To verify persistence across reload, act, open the same URL again, then observe/assert the restored state. Observation returns URL, title, bounded visible text, and per-selector facts; screenshots happen only on capture.",
+		"Drive one persistent headless browser page: open a URL, observe bounded page and element facts, click/press/release/type/fill (press then release holds a control), assert an expected state transition, or capture a screenshot for human review. The default target is a loopback dev server (start it as a live background job, for example bash with background=true, then open http://127.0.0.1:PORT; a server started with '&' in a foreground bash call is terminated when that call returns); a public page requires browser.allowedHosts. Use it only when runtime/UI state is the question; for source questions prefer read/grep/structure. A successful act only means input was dispatched — call assert to verify the transition actually happened. To verify persistence across reload, act, open the same URL again, then observe/assert the restored state. Observation returns URL, title, bounded visible text, and per-selector facts; screenshots happen only on capture.",
 		map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -131,8 +131,8 @@ func NewLiveBrowserTool(cfg LiveBrowserConfig) *LiveBrowserTool {
 				},
 				"action": map[string]any{
 					"type":        "string",
-					"enum":        []any{"click", "type", "fill"},
-					"description": "Interaction for the act operation. type appends via keyboard input; fill replaces the value.",
+					"enum":        []any{"click", "press", "release", "type", "fill"},
+					"description": "Interaction for the act operation. click presses and releases; press holds the mouse button on the selector until a later release on that control; type appends via keyboard input; fill replaces the value.",
 				},
 				"selector": map[string]any{
 					"type": "string", "minLength": 1,
@@ -149,7 +149,7 @@ func NewLiveBrowserTool(cfg LiveBrowserConfig) *LiveBrowserTool {
 				},
 				"kind": map[string]any{
 					"type":        "string",
-					"enum":        []any{"exists", "absent", "visible", "hidden", "text_equals", "text_contains", "value_equals", "attr_equals", "checked", "unchecked", "number_lt", "number_gt", "number_lte", "number_gte", "number_equals"},
+					"enum":        []any{"exists", "absent", "visible", "hidden", "text_equals", "text_contains", "text_not_contains", "value_equals", "attr_equals", "checked", "unchecked", "number_lt", "number_gt", "number_lte", "number_gte", "number_equals"},
 					"description": "Assertion kind for the assert operation.",
 				},
 				"expected": map[string]any{
@@ -158,6 +158,15 @@ func NewLiveBrowserTool(cfg LiveBrowserConfig) *LiveBrowserTool {
 				"attr": map[string]any{
 					"type": "string", "minLength": 1,
 					"description": "Attribute name for attr_equals.",
+				},
+				"timeout_ms": map[string]any{
+					"type": "integer", "minimum": 0, "maximum": float64(maxLiveAssertTimeout / time.Millisecond),
+					"description": "Bound a state-transition assertion: poll the selector until the expected state holds or this window expires. Omit or use 0 for one immediate check; a bounded poll produces temporal evidence.",
+				},
+				"adversarial_kind": map[string]any{
+					"type":        "string",
+					"enum":        []any{"negative", "secrets", "scope", "transaction"},
+					"description": "Optional classification for a negative assertion (absent, hidden, unchecked, text_not_contains). Default negative; use secrets for a no-leakage check, scope for no scope creep, or transaction for no out-of-transaction mutation.",
 				},
 			},
 		},
@@ -263,7 +272,7 @@ func (t *LiveBrowserTool) execute(ctx agent.Context, args map[string]any) agent.
 	case "act":
 		action, err := strArg(args, "action", "")
 		if err != nil || action == "" {
-			return argumentError("act requires an action (click, type, or fill)")
+			return argumentError("act requires an action (click, press, release, type, or fill)")
 		}
 		selector, err := strArg(args, "selector", "")
 		if err != nil || strings.TrimSpace(selector) == "" {
@@ -326,6 +335,28 @@ type assertSpec struct {
 	expected string
 	number   float64
 	attr     string
+	timeout  time.Duration
+}
+
+const (
+	// maxLiveAssertTimeout bounds a polled browser assertion. The bound keeps
+	// a stuck page from holding a turn indefinitely; a state that has not
+	// settled inside it is a real temporal failure, not a transient flake.
+	maxLiveAssertTimeout = 30 * time.Second
+	// liveAssertPollInterval is how often a bounded assertion re-observes the
+	// selector until the expected state holds or the window expires.
+	liveAssertPollInterval = 75 * time.Millisecond
+)
+
+// negativeAssertKind reports whether an assertion proves a negative property
+// (absence or a forbidden value) rather than a positive state.
+func negativeAssertKind(kind string) bool {
+	switch kind {
+	case "absent", "hidden", "unchecked", "text_not_contains":
+		return true
+	default:
+		return false
+	}
 }
 
 // assert evaluates one expectation against freshly observed facts. The
@@ -345,7 +376,7 @@ func (t *LiveBrowserTool) assert(ctx agent.Context, args map[string]any) agent.R
 	switch kind {
 	case "exists", "absent", "visible", "hidden", "checked", "unchecked":
 		// No expected value.
-	case "text_equals", "text_contains", "value_equals":
+	case "text_equals", "text_contains", "text_not_contains", "value_equals":
 		value, ok := args["expected"].(string)
 		if !ok {
 			return argumentError("assert kind %s requires a string expected value", kind)
@@ -370,16 +401,113 @@ func (t *LiveBrowserTool) assert(ctx agent.Context, args map[string]any) agent.R
 	default:
 		return argumentError("unsupported assert kind %q", kind)
 	}
+	if raw, present := args["timeout_ms"]; present && raw != nil {
+		ms, ok := numberArg(raw)
+		if !ok || ms < 0 || ms > float64(maxLiveAssertTimeout/time.Millisecond) {
+			return argumentError("timeout_ms must be a number between 0 and %d", maxLiveAssertTimeout/time.Millisecond)
+		}
+		spec.timeout = time.Duration(ms * float64(time.Millisecond))
+	}
+	adversarialKind := contract.AdversarialNegative
+	if raw, present := args["adversarial_kind"]; present && raw != nil {
+		value, ok := raw.(string)
+		if !ok {
+			return argumentError("adversarial_kind must be a string")
+		}
+		adversarialKind = contract.AdversarialKind(strings.TrimSpace(value))
+		if !adversarialKind.Valid() || adversarialKind == contract.AdversarialAny {
+			return argumentError("adversarial_kind must be negative, secrets, scope, or transaction")
+		}
+		if !negativeAssertKind(kind) {
+			return argumentError("adversarial_kind requires a negative assert kind (absent, hidden, unchecked, or text_not_contains)")
+		}
+	}
 
-	facts, fault := t.provider.observe(ctx.Ctx, []string{selector})
-	if fault != nil {
-		return liveFaultResult(fault)
+	started := time.Now()
+	deadline := started.Add(spec.timeout)
+	polls := 0
+	var (
+		facts         livePageFacts
+		element       liveElementFacts
+		verdict       string
+		observed      string
+		wanted        string
+		firstObserved string
+		firstFound    bool
+	)
+	for {
+		polls++
+		observedFacts, fault := t.provider.observe(ctx.Ctx, []string{selector})
+		if fault != nil {
+			return liveFaultResult(fault)
+		}
+		if len(observedFacts.Elements) != 1 {
+			return liveFaultResult(liveTargetFault("selector %q produced no facts", selector))
+		}
+		facts = observedFacts
+		element = observedFacts.Elements[0]
+		verdict, observed, wanted = evaluateAssert(spec, element)
+		if polls == 1 {
+			firstObserved, firstFound = observed, element.Found
+		}
+		if verdict == "PASS" || spec.timeout <= 0 {
+			break
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		wait := liveAssertPollInterval
+		if remaining < wait {
+			wait = remaining
+		}
+		timer := time.NewTimer(wait)
+		if ctx.Ctx == nil {
+			<-timer.C
+			continue
+		}
+		select {
+		case <-ctx.Ctx.Done():
+			timer.Stop()
+			return liveFaultResult(liveTargetFault("assert wait interrupted: %v", ctx.Ctx.Err()))
+		case <-timer.C:
+		}
 	}
-	if len(facts.Elements) != 1 {
-		return liveFaultResult(liveTargetFault("selector %q produced no facts", selector))
+	ended := time.Now()
+	firstState := firstObserved
+	if !firstFound {
+		firstState = "missing"
 	}
-	element := facts.Elements[0]
-	verdict, observed, wanted := evaluateAssert(spec, element)
+	finalState := observed
+	if !element.Found {
+		finalState = "missing"
+	}
+	var temporal *agent.TemporalEvidence
+	if spec.timeout > 0 {
+		temporal = &agent.TemporalEvidence{
+			StartedAt: started,
+			EndedAt:   ended,
+			TimeoutMS: int64(spec.timeout / time.Millisecond),
+			Polls:     polls,
+			Settled:   verdict == "PASS",
+			From:      firstState,
+			To:        finalState,
+		}
+	}
+	var adversarial *agent.AdversarialEvidence
+	if negativeAssertKind(kind) {
+		adversarial = &agent.AdversarialEvidence{
+			Kind:   adversarialKind,
+			Passed: verdict == "PASS",
+			Detail: fmt.Sprintf("%s %s", kind, selector),
+		}
+	}
+	tier := contract.VerificationTier("")
+	if adversarial != nil {
+		tier = contract.TierAdversarial
+	} else if temporal != nil {
+		tier = contract.TierTemporal
+	}
 	hits := t.noteAssert(selector, kind, wanted, observed, verdict)
 	// An assertion after a dispatched interaction observed a state
 	// transition. The same assertion on a page that was only opened observed
@@ -397,6 +525,12 @@ func (t *LiveBrowserTool) assert(ctx agent.Context, args map[string]any) agent.R
 		"observed": observed, "expected": wanted,
 		"element": elementFactsMap(element),
 	}
+	if spec.timeout > 0 {
+		details["timeout_ms"] = spec.timeout / time.Millisecond
+		details["polls"] = polls
+		details["from"] = firstState
+		details["to"] = finalState
+	}
 	if verdict == "PASS" {
 		details["verdict"] = "PASS"
 		// A passed assert is behaviour evidence: the runtime counts it as a
@@ -404,15 +538,22 @@ func (t *LiveBrowserTool) assert(ctx agent.Context, args map[string]any) agent.R
 		// this the BUILD → browser-verify loop stalled ("a change was
 		// observed but no successful check followed it") even though the
 		// transition had just been observed.
+		text := fmt.Sprintf("ASSERT PASS %s %s: observed %q matches expectation %q on %s", kind, selector, observed, wanted, facts.URL)
+		if temporal != nil {
+			text += fmt.Sprintf(" within %dms after %d poll(s)", temporal.TimeoutMS, temporal.Polls)
+		}
 		return agent.Result{
-			Text:     fmt.Sprintf("ASSERT PASS %s %s: observed %q matches expectation %q on %s", kind, selector, observed, wanted, facts.URL),
+			Text:     text,
 			Details:  details,
 			Verifies: true,
 			Verification: &agent.VerificationEvidence{
-				Command: "browser_live assert",
-				Check:   contract.CheckAny,
-				Class:   agent.VerificationBehavioral,
-				Target:  target,
+				Command:     "browser_live assert",
+				Check:       contract.CheckAny,
+				Class:       agent.VerificationBehavioral,
+				Tier:        tier,
+				Temporal:    temporal,
+				Adversarial: adversarial,
+				Target:      target,
 			},
 		}
 	}
@@ -422,6 +563,9 @@ func (t *LiveBrowserTool) assert(ctx agent.Context, args map[string]any) agent.R
 	}
 	text := fmt.Sprintf("ASSERT FAIL %s %s: observed %q, expected %q on %s — the interaction may have dispatched, but the expected state transition did not occur.\n%s",
 		kind, selector, observed, wanted, facts.URL, elementFactsLine(element))
+	if temporal != nil && temporal.Polls > 1 {
+		text += fmt.Sprintf("\nThe bounded observation window (%dms) expired after %d poll(s); the expected state did not settle.", temporal.TimeoutMS, temporal.Polls)
+	}
 	if advice := assertFailureAdvice(spec, element, hits); advice != "" {
 		text += "\n" + advice
 	}
@@ -431,9 +575,12 @@ func (t *LiveBrowserTool) assert(ctx agent.Context, args map[string]any) agent.R
 		IsError:      true,
 		FailureClass: agent.ToolFailureVerification,
 		Diagnosis: &agent.VerificationEvidence{
-			Command: "browser_live assert",
-			Class:   agent.VerificationBehavioral,
-			Target:  target,
+			Command:     "browser_live assert",
+			Class:       agent.VerificationBehavioral,
+			Tier:        tier,
+			Temporal:    temporal,
+			Adversarial: adversarial,
+			Target:      target,
 		},
 	}
 }
@@ -526,6 +673,8 @@ func evaluateAssert(spec assertSpec, element liveElementFacts) (verdict, observe
 		observed, wanted = element.Text, spec.expected
 	case "text_contains":
 		observed, wanted = element.Text, spec.expected
+	case "text_not_contains":
+		observed, wanted = element.Text, spec.expected
 	case "value_equals":
 		observed, wanted = element.Value, spec.expected
 	case "attr_equals":
@@ -558,6 +707,8 @@ func evaluateAssert(spec assertSpec, element liveElementFacts) (verdict, observe
 		return passFail(observed == wanted), observed, wanted
 	case "text_contains":
 		return passFail(strings.Contains(observed, wanted)), observed, wanted
+	case "text_not_contains":
+		return passFail(!strings.Contains(observed, wanted)), observed, wanted
 	default:
 		value, err := strconv.ParseFloat(strings.TrimSpace(observed), 64)
 		if err != nil {

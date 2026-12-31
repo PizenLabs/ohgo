@@ -119,7 +119,11 @@ const (
 	// Version 14 adds Source.TransactionID for staged transaction evidence.
 	// Version 15 adds Source.TypeChange for staged typechange classification
 	// and Source.Command for task-specific check receipts.
-	EvidenceVersion = 15
+	// Version 16 adds Source.Tier/Temporal/Adversarial and Source.Untransacted
+	// for the verification tier decomposition. A version-15 reader would drop
+	// those fields on its next write and could accept an ordinary check for a
+	// temporal/adversarial requirement, so the barrier is required.
+	EvidenceVersion = 16
 )
 
 // Source records where one observation came from.
@@ -203,6 +207,21 @@ type Source struct {
 	// relative to the host. It keeps metadata-only transaction classification
 	// from accepting a symlink materialization as an ordinary metadata edit.
 	TypeChange bool `json:"typeChange,omitempty"`
+	// Untransacted marks a mutation observed outside any agent-tx transaction.
+	// It is evidence that the adversarial transaction tier failed; its absence
+	// on legacy rows is not proof of containment.
+	Untransacted bool `json:"untransacted,omitempty"`
+	// Tier is the verification evidence tier (invariant, temporal, or
+	// adversarial) the producing check recorded. Empty means invariant.
+	Tier string `json:"tier,omitempty"`
+	// Temporal carries the bounded observation window of a temporal check.
+	// It is additive and optional; a legacy item has none and cannot satisfy a
+	// temporal requirement.
+	Temporal *agent.TemporalEvidence `json:"temporal,omitempty"`
+	// Adversarial carries the negative evidence of an adversarial check.
+	// Additive and optional; a legacy item has none and cannot satisfy an
+	// adversarial requirement.
+	Adversarial *agent.AdversarialEvidence `json:"adversarial,omitempty"`
 }
 
 // EvidenceItem is one durable fact.
@@ -818,6 +837,14 @@ func (s *EvidenceState) Clone() *EvidenceState {
 	}
 	for i := range out.Items {
 		out.Items[i].Facets = append([]EvidenceFacet(nil), out.Items[i].Facets...)
+		if temporal := out.Items[i].Source.Temporal; temporal != nil {
+			copied := *temporal
+			out.Items[i].Source.Temporal = &copied
+		}
+		if adversarial := out.Items[i].Source.Adversarial; adversarial != nil {
+			copied := *adversarial
+			out.Items[i].Source.Adversarial = &copied
+		}
 	}
 	out.Requirements = append([]Requirement(nil), s.Requirements...)
 	out.ObservedCalls = make(map[string]bool, len(s.ObservedCalls))
@@ -1720,6 +1747,12 @@ func (s *EvidenceState) observe(outcome agent.ToolOutcome) (fact, changed bool) 
 		// projection can replace the repeated payload with its derived summary.
 		s.addReused(outcome)
 		s.trim()
+		return false, false
+	}
+	if outcome.Result.EnvelopeFragment != nil {
+		// A staged fragment is transaction progress, not repository evidence:
+		// nothing applied yet, and the logical call's outcome will be observed
+		// when the final fragment executes it.
 		return false, false
 	}
 	defer s.trim()
@@ -3757,6 +3790,9 @@ func (s *EvidenceState) addMutation(outcome agent.ToolOutcome, path string, deta
 	if path == "" {
 		id = "mutation:" + outcome.CallID
 	}
+	untransacted := outcome.Result.TransactionOutcome == "" &&
+		strings.TrimSpace(outcome.Result.TransactionID) == "" &&
+		len(outcome.Result.StagedChanges) == 0
 	changed := s.upsert(EvidenceItem{
 		ID:         id,
 		Status:     StatusKnown,
@@ -3765,7 +3801,7 @@ func (s *EvidenceState) addMutation(outcome agent.ToolOutcome, path string, deta
 		Summary:    bound(summary, MaxEvidenceSummaryBytes),
 		Value:      value,
 		Digest:     digest(value),
-		Source:     Source{Tool: outcome.ToolName, CallID: outcome.CallID, Path: path},
+		Source:     Source{Tool: outcome.ToolName, CallID: outcome.CallID, Path: path, Untransacted: untransacted},
 		Seq:        seq,
 	})
 	if path != "" {
@@ -3898,7 +3934,7 @@ func (s *EvidenceState) ObserveJournal(provenance agent.MutationProvenance, posi
 			Retention:  RetentionExact,
 			Provenance: ProvenanceObservation,
 			Summary:    bound("changed "+path, MaxEvidenceSummaryBytes),
-			Source:     Source{Tool: "edit-journal", Path: path},
+			Source:     Source{Tool: "edit-journal", Path: path, Untransacted: true},
 			Seq:        position,
 		})
 		s.LastMutationSeq[path] = position
@@ -4322,6 +4358,9 @@ func (s *EvidenceState) addVerificationEvidence(outcome agent.ToolOutcome, seq i
 	reference := ""
 	txID := ""
 	command := ""
+	tier := ""
+	var temporal *agent.TemporalEvidence
+	var adversarial *agent.AdversarialEvidence
 	if outcome.Result.Verification != nil {
 		check = string(outcome.Result.Verification.EffectiveCheck())
 		class = string(outcome.Result.Verification.Class.EffectiveClass())
@@ -4330,6 +4369,18 @@ func (s *EvidenceState) addVerificationEvidence(outcome agent.ToolOutcome, seq i
 		reference = outcome.Result.Verification.Reference
 		txID = outcome.Result.Verification.TransactionID
 		command = strings.TrimSpace(outcome.Result.Verification.Command)
+		tier = string(outcome.Result.Verification.Tier)
+		if temporalEvidence := outcome.Result.Verification.Temporal; temporalEvidence != nil {
+			copied := *temporalEvidence
+			temporal = &copied
+		}
+		if adversarialEvidence := outcome.Result.Verification.Adversarial; adversarialEvidence != nil {
+			copied := *adversarialEvidence
+			adversarial = &copied
+		}
+		if tier == "" && (temporal != nil || adversarial != nil) {
+			tier = string(outcome.Result.Verification.EffectiveTier())
+		}
 		for _, s := range outcome.Result.Verification.Scopes {
 			if s.All {
 				scope = "*"
@@ -4355,7 +4406,8 @@ func (s *EvidenceState) addVerificationEvidence(outcome agent.ToolOutcome, seq i
 		Source: Source{Tool: outcome.ToolName, CallID: outcome.CallID, Check: check,
 			Class: class, Scope: scope, Target: target, CandidateID: candidate, Reference: reference,
 			TransactionID: txID, Command: command,
-			TaskSpecific: outcome.Result.Verification != nil && outcome.Result.Verification.TaskSpecific},
+			TaskSpecific: outcome.Result.Verification != nil && outcome.Result.Verification.TaskSpecific,
+			Tier:         tier, Temporal: temporal, Adversarial: adversarial},
 		Seq:      seq,
 		Executed: true,
 		Runtime:  runtime,

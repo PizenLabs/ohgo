@@ -231,15 +231,21 @@ func Extract(obs Observation) []Event {
 	}
 
 	if obs.Outcome == OutcomeNeedsReview {
+		// The pause cause is the incident's target so a flake gap and a
+		// contract gap stay distinct records; telemetry can then count
+		// flake_rate without parsing summaries.
+		cause := string(obs.PauseCause)
 		if review := strings.TrimSpace(obs.Projection.EvidenceReview()); review != "" {
 			add(Event{
 				Kind:    EventEvidenceGap,
+				Target:  cause,
 				Summary: "the run stopped without the evidence its objective required: " + review,
 				Refs:    []string{"projection"},
 			})
 		} else if obs.Projection.Sufficiency == "CONFLICTING" || obs.Projection.Sufficiency == "BLOCKED" {
 			add(Event{
 				Kind:    EventEvidenceGap,
+				Target:  cause,
 				Summary: "the run stopped on a conflicting or blocked evidence state",
 				Refs:    []string{"projection"},
 			})
@@ -248,6 +254,7 @@ func Extract(obs Observation) []Event {
 			!obs.Projection.Provenance.HasImplementation {
 			add(Event{
 				Kind:    EventEvidenceGap,
+				Target:  cause,
 				Summary: "the answer relied on documentation without an implementation observation",
 				Refs:    []string{"provenance"},
 			})

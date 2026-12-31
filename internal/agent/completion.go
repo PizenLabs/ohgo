@@ -402,6 +402,10 @@ type completionEvidence struct {
 	// mutationUnattributed records a host change whose path could not be named.
 	// Such a change is never metadata-only.
 	mutationUnattributed bool
+	// untransactedMutation reports that at least one definite mutation was
+	// performed outside an agent-tx transaction. The adversarial transaction
+	// tier requires this to be false.
+	untransactedMutation bool
 	// terminalConclusion records a successful FINAL conclusion. A defect
 	// investigation's deliverable is the conclusion; its failing check is the
 	// observation, not an unmet post-change verification.
@@ -633,6 +637,9 @@ func scanCompletionEvidence(turns []Turn, mutationIntent bool, journalCaptured b
 			if definite {
 				evidence.mutated = true
 				evidence.lastPotentialMutation = position
+				if !txBound {
+					evidence.untransactedMutation = true
+				}
 				if evidence.firstMutation < 0 {
 					evidence.firstMutation = position
 				}
@@ -2251,6 +2258,67 @@ type verificationNeed struct {
 	check       contract.VerificationCheck
 	class       VerificationClass
 	observation contract.Observation
+	tier        contract.VerificationTier
+	adversarial contract.AdversarialKind
+}
+
+// adversarialNeedSatisfiedWithoutRecord evaluates the negative properties the
+// runtime already knows from its own evidence: whether any mutation escaped
+// the requested scope and whether every mutation was transaction-bound. These
+// are adversarial-tier proofs produced by runtime accounting rather than a
+// separate tool call; secret leakage and negative assertions still require
+// explicit adversarial evidence from a check.
+func adversarialNeedSatisfiedWithoutRecord(need verificationNeed, evidence completionEvidence, intent contract.IntentContract, snapshot *TargetSnapshot) bool {
+	if need.tier != contract.TierAdversarial {
+		return false
+	}
+	switch need.adversarial {
+	case contract.AdversarialScope:
+		return mutationWithinRequestedScope(evidence, intent, snapshot)
+	case contract.AdversarialTransaction:
+		return !evidence.untransactedMutation
+	default:
+		return false
+	}
+}
+
+// mutationWithinRequestedScope reports whether every attributed host mutation
+// stayed inside the contract's mutation scope. A mutation that could not be
+// attributed to a path fails the property: it cannot prove containment.
+func mutationWithinRequestedScope(evidence completionEvidence, intent contract.IntentContract, snapshot *TargetSnapshot) bool {
+	workspaceScoped, files, dirs := mutationScopeForIntent(intent, snapshot)
+	if workspaceScoped {
+		return true
+	}
+	if evidence.mutationUnattributed {
+		return false
+	}
+	allowedPath := func(path string) bool {
+		clean := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(path)), "./")
+		if clean == "" || files[clean] {
+			return true
+		}
+		for _, dir := range dirs {
+			dir = strings.Trim(filepath.ToSlash(strings.TrimSpace(dir)), "/")
+			if dir == "" || dir == "." || clean == dir || strings.HasPrefix(clean, dir+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	for path := range evidence.hostMutationPaths {
+		if !allowedPath(path) {
+			return false
+		}
+	}
+	for _, tx := range evidence.transactions {
+		for path := range tx.changes {
+			if !allowedPath(path) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // requirementNeedsInteraction reports the one observation that ordinary
@@ -2389,6 +2457,8 @@ func AssessBehavior(intent contract.IntentContract, snapshot *TargetSnapshot, ev
 			check:       requirement.EffectiveCheck(),
 			class:       ObservationClass(requirement.Observation),
 			observation: requirement.Observation,
+			tier:        requirement.EffectiveTier(),
+			adversarial: requirement.EffectiveAdversarial(),
 		}
 		if requirement.Kind == contract.VerifyScope {
 			need.scope = requirement.Scope
@@ -2436,6 +2506,9 @@ func AssessBehavior(intent contract.IntentContract, snapshot *TargetSnapshot, ev
 					!record.evidence.EffectiveClass().CoversClass(need.class) {
 					continue
 				}
+				if !record.evidence.SatisfiesTier(need.tier, need.adversarial) {
+					continue
+				}
 				if requirementNeedsInteraction(need) && !recordProvesInteraction(record.evidence) {
 					continue
 				}
@@ -2443,6 +2516,9 @@ func AssessBehavior(intent contract.IntentContract, snapshot *TargetSnapshot, ev
 					covered = true
 					break
 				}
+			}
+			if !covered && adversarialNeedSatisfiedWithoutRecord(need, evidence, intent, snapshot) {
+				covered = true
 			}
 			label := verificationNeedLabel(scope, need)
 			if scope != "" {
@@ -2556,6 +2632,9 @@ func assessDiagnosis(intent contract.IntentContract, evidence completionEvidence
 				continue
 			}
 			if need.class != VerificationStatic && !record.evidence.EffectiveClass().CoversClass(need.class) {
+				continue
+			}
+			if !record.evidence.SatisfiesTier(need.tier, need.adversarial) {
 				continue
 			}
 			successClass = true
@@ -2793,10 +2872,40 @@ func verificationLabel(scope string, check contract.VerificationCheck) string {
 	return scope + " (" + string(check) + ")"
 }
 
+// tierRequirementLabel names a non-default evidence tier in review wording.
+// Empty for invariant requirements so legacy messages stay unchanged.
+func tierRequirementLabel(need verificationNeed) string {
+	switch need.tier {
+	case contract.TierTemporal:
+		return "a bounded temporal observation (a settled polling window)"
+	case contract.TierAdversarial:
+		switch need.adversarial {
+		case contract.AdversarialSecrets:
+			return "adversarial evidence that no secret leaked"
+		case contract.AdversarialScope:
+			return "adversarial evidence that no change escaped the requested scope"
+		case contract.AdversarialTransaction:
+			return "adversarial evidence that no mutation occurred outside a transaction"
+		case contract.AdversarialNegative:
+			return "a passed adversarial negative assertion"
+		default:
+			return "adversarial evidence"
+		}
+	default:
+		return ""
+	}
+}
+
 // verificationNeedLabel names the check and the observation class it must
 // provide, so a review says what was missing rather than only that something
 // was.
 func verificationNeedLabel(scope string, need verificationNeed) string {
+	if tierLabel := tierRequirementLabel(need); tierLabel != "" {
+		if scope != "" {
+			return tierLabel + " covering " + scope
+		}
+		return tierLabel
+	}
 	label := verificationLabel(scope, need.check)
 	if need.class == "" || need.class == VerificationStatic {
 		return label

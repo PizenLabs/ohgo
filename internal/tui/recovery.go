@@ -303,6 +303,7 @@ func (p *Program) markUndoneTask(taskID string) string {
 			if detached := p.task.Detach(); detached.Err != "" {
 				return "\ntask state was recorded as UNDONE but its live binding could not be cleared: " + detached.Err
 			}
+			p.recordTaskBinding("")
 		}
 	}
 	p.clearParkedTask(taskID)

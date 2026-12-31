@@ -53,6 +53,41 @@ func persistTurn(store *session.Store, sess session.Session, turn agent.Turn) {
 			fmt.Fprintf(os.Stderr, "ohgo: could not save tool result: %v\n", err)
 		}
 	}
+	// Tool calls, probe observations, and diffs live in the append-only fact
+	// log, separate from the transcript and the materialized session state.
+	// Arguments and result text stay in the transcript; the log records the
+	// auditable metadata and prefix position. Failure is reported, never fatal
+	// to a working turn.
+	if err := store.AppendTurnFacts(sess.ID, turn); err != nil {
+		fmt.Fprintf(os.Stderr, "ohgo: could not save turn facts: %v\n", err)
+	}
+}
+
+// resumeSessionFromStore reconciles a stored session's materialized state
+// against its append-only fact log and records the resume boundary.
+//
+// A cached row that disagrees with the log is rebuilt from the log, so a
+// resumed session never runs on a stale prefix or conflicting state. A corrupt
+// fact chain fails closed instead of trusting either copy. The returned notice
+// is non-empty when reconciliation repaired or baselined the view.
+func resumeSessionFromStore(store *session.Store, id int64, source string) (session.Session, string, error) {
+	sess, report, err := store.Reconcile(id)
+	if err != nil {
+		return session.Session{}, "", err
+	}
+	notice := ""
+	switch {
+	case report.Repaired:
+		notice = "session state rebuilt from its fact log: " + report.Reason
+	case report.Baseline:
+		notice = "session fact log baselined from the stored session"
+	}
+	if _, err := store.AppendFact(id, session.FactSessionResumed, map[string]any{"source": source}); err == nil {
+		if updated, getErr := store.Get(id); getErr == nil {
+			sess = updated
+		}
+	}
+	return sess, notice, nil
 }
 
 // openStore opens the session database without creating a session. A store
@@ -89,7 +124,7 @@ func openSession(opts options, resumeID int64) (*session.Store, *session.Session
 	}
 
 	if resumeID > 0 {
-		sess, err := store.Get(resumeID)
+		sess, _, err := resumeSessionFromStore(store, resumeID, "open")
 		if err != nil {
 			_ = store.Close()
 			if errors.Is(err, session.ErrSessionNotFound) {
@@ -217,7 +252,7 @@ func installSessionManager(program *tui.Program, store *session.Store, held *har
 			return items, nil
 		},
 		func(id int64) (*session.Session, tui.OpenedSession, error) {
-			sess, err := store.Get(id)
+			sess, notice, err := resumeSessionFromStore(store, id, "session-manager")
 			if err != nil {
 				return nil, tui.OpenedSession{}, err
 			}
@@ -233,10 +268,14 @@ func installSessionManager(program *tui.Program, store *session.Store, held *har
 			if opts.sessionID != nil {
 				opts.sessionID.Store(sess.ID)
 			}
+			resumeNotice := fmt.Sprintf("resumed session %d (%d messages)", id, len(history))
+			if notice != "" {
+				resumeNotice += "; " + notice
+			}
 			return &sess, tui.OpenedSession{
 				History: history,
 				Entries: tui.EntriesFromMessages(history),
-				Notice:  fmt.Sprintf("resumed session %d (%d messages)", id, len(history)),
+				Notice:  resumeNotice,
 			}, nil
 		},
 	)
@@ -263,6 +302,14 @@ func installSessionManager(program *tui.Program, store *session.Store, held *har
 		SetProtected: func(id int64, protected bool) error { return store.SetProtected(id, protected) },
 		Archive:      func(id int64) error { return store.SetArchived(id, true) },
 		Delete:       func(id int64) error { return store.Delete(id) },
+		BindTask: func(id int64, taskID string) error {
+			_, err := store.BindTask(id, taskID)
+			return err
+		},
+		DetachTask: func(id int64) error {
+			_, err := store.DetachTask(id)
+			return err
+		},
 	})
 }
 

@@ -207,6 +207,80 @@ const (
 // decoration: completion matches it against the requirement.
 type VerificationCheck string
 
+// VerificationTier groups a verification requirement by the kind of evidence
+// that can establish it.
+//
+// The tiers are evidence classes, not confidence levels:
+//
+//	INVARIANT    a stable state independent of time: file/diff integrity,
+//	             schema shape, counters, persistent data, a passing check.
+//	TEMPORAL     a property established over an explicit bounded observation
+//	             window: a polled state transition, waiting for an async
+//	             result, or a value that must settle within a declared bound.
+//	             A single discrete assertion is not temporal evidence.
+//	ADVERSARIAL  a negative property proved by trying to violate it: no secret
+//	             leakage, no scope creep, no mutation outside a transaction.
+type VerificationTier string
+
+// Verification tiers.
+const (
+	// TierInvariant is evidence of a stable state independent of time. It is
+	// the default for requirements that do not name a stronger tier, so legacy
+	// contracts keep their ordinary check semantics.
+	TierInvariant VerificationTier = "invariant"
+	// TierTemporal is evidence gathered within a bounded polling or waiting
+	// window whose end state settled. A discrete assertion outside a window
+	// cannot satisfy it.
+	TierTemporal VerificationTier = "temporal"
+	// TierAdversarial is negative evidence: the check attempted the forbidden
+	// condition (leak, scope creep, out-of-transaction mutation) and observed
+	// it absent.
+	TierAdversarial VerificationTier = "adversarial"
+)
+
+// Valid reports whether the tier is one this build defines.
+func (t VerificationTier) Valid() bool {
+	switch t {
+	case TierInvariant, TierTemporal, TierAdversarial:
+		return true
+	default:
+		return false
+	}
+}
+
+// AdversarialKind names the negative property an adversarial requirement
+// proves. Empty and any mean the requirement accepts any passed adversarial
+// check; a specific kind binds the evidence to that property.
+type AdversarialKind string
+
+// Adversarial kinds.
+const (
+	// AdversarialAny accepts any passed adversarial check.
+	AdversarialAny AdversarialKind = "any"
+	// AdversarialSecrets proves no secret, credential, or token leaked into
+	// the observed surface.
+	AdversarialSecrets AdversarialKind = "secrets"
+	// AdversarialScope proves no mutation occurred outside the requested
+	// mutation scope.
+	AdversarialScope AdversarialKind = "scope"
+	// AdversarialTransaction proves no mutation occurred outside an active
+	// transaction.
+	AdversarialTransaction AdversarialKind = "transaction"
+	// AdversarialNegative proves a negative assertion (an element is absent,
+	// hidden, unchecked, or text does not contain a forbidden value).
+	AdversarialNegative AdversarialKind = "negative"
+)
+
+// Valid reports whether the kind is one this build defines.
+func (k AdversarialKind) Valid() bool {
+	switch k {
+	case AdversarialAny, AdversarialSecrets, AdversarialScope, AdversarialTransaction, AdversarialNegative:
+		return true
+	default:
+		return false
+	}
+}
+
 // Verification checks.
 const (
 	// CheckAny accepts any recognised successful check.
@@ -343,6 +417,63 @@ type VerificationRequirement struct {
 	// requirement. Empty accepts any successful check. It is additive and
 	// serialized so a resumed task keeps the modality its objective required.
 	Observation Observation `json:"observation,omitempty"`
+	// Tier is the evidence tier the requirement demands. Empty means
+	// TierInvariant, preserving the ordinary check semantics for legacy
+	// contracts.
+	Tier VerificationTier `json:"tier,omitempty"`
+	// Adversarial names the negative property a TierAdversarial requirement
+	// proves. Empty or AdversarialAny accepts any passed adversarial check.
+	Adversarial AdversarialKind `json:"adversarial,omitempty"`
+}
+
+// EffectiveTier returns Tier, or TierInvariant when the field is unset.
+func (r VerificationRequirement) EffectiveTier() VerificationTier {
+	if r.Tier == "" {
+		return TierInvariant
+	}
+	return r.Tier
+}
+
+// EffectiveAdversarial returns Adversarial, or AdversarialAny when unset.
+func (r VerificationRequirement) EffectiveAdversarial() AdversarialKind {
+	if r.Adversarial == "" {
+		return AdversarialAny
+	}
+	return r.Adversarial
+}
+
+// VerificationTiers is the three-tier decomposition of a verification contract.
+//
+// Decomposition is a view, not a second contract: the original requirements
+// keep their order and fields, and the dated task or review reason can name
+// which tier is still missing.
+type VerificationTiers struct {
+	// Invariant holds stable-state requirements (including untiered legacy
+	// requirements).
+	Invariant []VerificationRequirement
+	// Temporal holds bounded observation-window requirements.
+	Temporal []VerificationRequirement
+	// Adversarial holds negative-evidence requirements.
+	Adversarial []VerificationRequirement
+}
+
+// DecomposeVerification separates requirements into the invariant, bounded
+// temporal, and adversarial evidence tiers. Unknown tier values are treated as
+// invariant so a corrupted persisted value cannot silently drop a requirement
+// from the mandatory set.
+func DecomposeVerification(requirements []VerificationRequirement) VerificationTiers {
+	var out VerificationTiers
+	for _, requirement := range requirements {
+		switch requirement.EffectiveTier() {
+		case TierTemporal:
+			out.Temporal = append(out.Temporal, requirement)
+		case TierAdversarial:
+			out.Adversarial = append(out.Adversarial, requirement)
+		default:
+			out.Invariant = append(out.Invariant, requirement)
+		}
+	}
+	return out
 }
 
 // AcceptanceKind names how an inferred acceptance condition is proved.

@@ -56,6 +56,10 @@ type TurnFooter struct {
 	Progress string
 	// Next names the one or two recovery actions available to the user.
 	Next string
+	// PauseHandoff is the structured 3-tuple a review boundary emits: verified
+	// artifacts, the missing-proof cause, and the minimal resume selector.
+	// Empty for a non-review footer.
+	PauseHandoff agent.PauseHandoff
 	// Resolution classifies the settled outcome: RESOLVED, PARTIAL_WITH_GAPS,
 	// or UNRESOLVED. Empty leaves the footer unchanged.
 	Resolution string
@@ -104,6 +108,13 @@ func collectTurnFacts(turns []agent.Turn) turnFacts {
 	for _, turn := range turns {
 		for _, outcome := range turn.Results {
 			facts.calls++
+			if outcome.Result.EnvelopeFragment != nil {
+				// A staged fragment has not been applied: it is not a changed
+				// file and not a check. The pause handoff reports the pending
+				// fragment separately so a paused fragmented transaction is
+				// not mistaken for applied work.
+				continue
+			}
 			name := strings.ToLower(strings.TrimSpace(outcome.ToolName))
 			if !outcome.Refused() {
 				// A transaction receipt records real edits in the shadow even
@@ -250,6 +261,91 @@ func reviewFooter(detail string, turns []agent.Turn, taskID string) *TurnFooter 
 	}
 }
 
+// pauseHandoffFor builds the 3-tuple a review boundary carries: the observed
+// work the turn can build on, the runtime's missing-proof cause, and the
+// smallest command the durable task identity supports.
+//
+// The cause comes from agent.ClassifyPause over the durable conclusion and the
+// observed turns, so the footer card, the durable conclusion, and the
+// experience tag all name the same classification.
+func pauseHandoffFor(conclusion *agent.RunConclusion, reason string, turns []agent.Turn, taskID, txID string) agent.PauseHandoff {
+	facts := collectTurnFacts(turns)
+	artifacts := make([]string, 0, len(facts.changed)+1)
+	for _, path := range facts.changed {
+		if name := footerPathTail(path); name != "" {
+			artifacts = appendUnique(artifacts, name)
+		}
+	}
+	if facts.checks > 0 {
+		artifacts = append(artifacts, countLabel(facts.checks, "check")+" passed")
+	}
+	for _, staged := range pendingFragmentArtifacts(turns) {
+		artifacts = appendUnique(artifacts, staged)
+	}
+	return agent.PauseHandoff{
+		VerifiedArtifacts:     artifacts,
+		MissingProofReason:    agent.ClassifyPause(conclusion, reason, turns),
+		MinimalResumeSelector: minimalResumeSelector(taskID, txID),
+	}
+}
+
+// pendingFragmentArtifacts reports the staged-but-unapplied fragments a pause
+// hands off. A later completed call for the same transaction key clears the
+// entry, so a pause after assembly does not keep reporting stale fragments.
+func pendingFragmentArtifacts(turns []agent.Turn) []string {
+	pending := map[string]string{}
+	var order []string
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			if frag := outcome.Result.EnvelopeFragment; frag != nil {
+				label := fmt.Sprintf("%s fragment %d staged (%d bytes)", outcome.ToolName, frag.Index, frag.StagedBytes)
+				if frag.Total > 0 {
+					label = fmt.Sprintf("%s fragment %d/%d staged (%d bytes)", outcome.ToolName, frag.Index, frag.Total, frag.StagedBytes)
+				}
+				if _, seen := pending[frag.Key]; !seen {
+					order = append(order, frag.Key)
+				}
+				pending[frag.Key] = label
+				continue
+			}
+			if key := fragmentKeyFromDetails(outcome.Result.Details); key != "" {
+				delete(pending, key)
+			}
+		}
+	}
+	out := make([]string, 0, len(order))
+	for _, key := range order {
+		if label, ok := pending[key]; ok {
+			out = append(out, label)
+		}
+	}
+	return out
+}
+
+// fragmentKeyFromDetails reads the transaction key a completed assembled call
+// carries in its details payload.
+func fragmentKeyFromDetails(details any) string {
+	payload, ok := details.(map[string]any)
+	if !ok {
+		return ""
+	}
+	key, _ := payload["envelope_fragment_key"].(string)
+	return strings.TrimSpace(key)
+}
+
+// minimalResumeSelector names the smallest command that continues the parked
+// work: the durable task resume when one is attached, else the staged
+// transaction commit, else the generic retry.
+func minimalResumeSelector(taskID, txID string) string {
+	if id := strings.TrimSpace(taskID); id != "" {
+		return "/task resume " + shortTaskID(id)
+	}
+	if id := strings.TrimSpace(txID); id != "" {
+		return "tx commit " + id
+	}
+	return "/retry"
+}
+
 // turnResolution classifies a review outcome from the durable verdict and
 // observed work. A change with no check is PARTIAL_WITH_GAPS, not a dead end;
 // a closed action surface with no verdict remains UNRESOLVED.
@@ -267,11 +363,30 @@ func turnResolution(proof agent.Proof, conclusion *agent.RunConclusion, turns []
 	return string(agent.ResolutionUnresolved)
 }
 
+// isIncompleteToolCall reports whether a review detail or raw stop reason
+// names a streamed tool call whose argument JSON never completed. The
+// conclusion summary and the loop's TOOL_CALL_INCOMPLETE reason phrase the same
+// event differently, so both shapes must reach the same operator handoff.
+func isIncompleteToolCall(detail string) bool {
+	lower := strings.ToLower(strings.TrimSpace(detail))
+	return strings.Contains(lower, "tool_call_incomplete") ||
+		strings.Contains(lower, "argument json is incomplete") ||
+		strings.Contains(lower, "argument json exceeded") ||
+		strings.Contains(lower, "arguments could not be decoded") ||
+		strings.Contains(lower, "previous tool call did not complete")
+}
+
 // reviewNextFor names the recovery action the stop reason actually requires.
 // A refused or failed edit is not repaired by resuming the same call; the user
 // must approve it or the model must correct the target/anchor first.
 func reviewNextFor(detail, taskID string) string {
 	lower := strings.ToLower(strings.TrimSpace(detail))
+	if isIncompleteToolCall(lower) {
+		if id := strings.TrimSpace(taskID); id != "" {
+			return "Resume with /task resume " + id + "; re-emit the call with complete arguments and split large writes into smaller edits · /new starts fresh"
+		}
+		return "Re-emit the call with complete arguments and split large writes into smaller edits · /retry · /new starts fresh"
+	}
 	if strings.Contains(lower, "blocked_env") || strings.Contains(lower, "staged in tx, ready for commit") {
 		txID := transactionIDFromSummary(detail)
 		if txID != "" {
@@ -383,6 +498,8 @@ func transactionIDFromSummary(text string) string {
 func reviewHeadline(detail string) string {
 	lower := strings.ToLower(strings.TrimSpace(detail))
 	switch {
+	case isIncompleteToolCall(lower):
+		return "Paused — the previous tool call was incomplete, so nothing from it ran."
 	case strings.Contains(lower, "blocked_env") || strings.Contains(lower, "staged in tx, ready for commit"):
 		return "Blocked — the staged change passed its task check; full workspace verification is blocked by a pre-existing environment defect."
 	case strings.Contains(lower, "not applied") || strings.Contains(lower, "edit was refused") ||
@@ -751,7 +868,7 @@ func footerRows(footer *TurnFooter, width int) []footerRow {
 	if headline == "" {
 		headline = reviewHeadline(footer.Detail)
 	}
-	const maxReviewRows = 7
+	const maxReviewRows = 9
 	rows := hangingRows(footerReviewGlyph+" ", sanitizeInline(headline), width, 2, footerRoleStatus)
 	progressText := sanitizeInline(footer.Progress)
 	if resolution := strings.TrimSpace(footer.Resolution); resolution != "" {
@@ -762,6 +879,7 @@ func footerRows(footer *TurnFooter, width int) []footerRow {
 		}
 	}
 	progress := hangingRows("  ", progressText, width, 2, footerRoleEvidence)
+	handoff := hangingRows("  ", sanitizeInline(footer.PauseHandoff.Label()), width, 2, footerRoleEvidence)
 	action := ""
 	if strings.TrimSpace(footer.Next) != "" {
 		action = "Next: " + sanitizeInline(footer.Next)
@@ -772,6 +890,9 @@ func footerRows(footer *TurnFooter, width int) []footerRow {
 	// path: the user can always ask /task for the full snapshot.
 	if len(rows)+len(progress)+len(actionRows) <= maxReviewRows {
 		rows = append(rows, progress...)
+	}
+	if len(rows)+len(handoff)+len(actionRows) <= maxReviewRows {
+		rows = append(rows, handoff...)
 	}
 	if pendingTx := strings.TrimSpace(sanitizeInline(footer.PendingTx)); pendingTx != "" {
 		pendingRows := hangingRows("  ", pendingTx, width, 2, footerRoleEvidence)

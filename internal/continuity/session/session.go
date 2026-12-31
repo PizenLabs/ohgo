@@ -49,7 +49,11 @@ CREATE TABLE IF NOT EXISTS sessions (
     input_tokens       INTEGER NOT NULL DEFAULT 0,
     output_tokens      INTEGER NOT NULL DEFAULT 0,
     cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
-    cache_write_tokens INTEGER NOT NULL DEFAULT 0
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    fact_seq   INTEGER NOT NULL DEFAULT 0,
+    fact_hash  TEXT NOT NULL DEFAULT '',
+    task_id    TEXT NOT NULL DEFAULT '',
+    task_epoch INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -76,6 +80,25 @@ CREATE TABLE IF NOT EXISTS artifacts (
 );
 
 CREATE INDEX IF NOT EXISTS artifacts_by_session ON artifacts(session_id, id);
+
+-- session_facts is the append-only event log for one session. A fact is never
+-- updated or deleted while the session exists; the sessions row is a
+-- materialized view derived from these facts and is rebuilt from them when it
+-- diverges. session_id is part of the chain key, so one conversation's prefix
+-- can never be merged into another.
+CREATE TABLE IF NOT EXISTS session_facts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    seq        INTEGER NOT NULL,
+    kind       TEXT NOT NULL,
+    payload    TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    prev       TEXT NOT NULL DEFAULT '',
+    hash       TEXT NOT NULL,
+    UNIQUE(session_id, seq)
+);
+
+CREATE INDEX IF NOT EXISTS session_facts_by_session ON session_facts(session_id, seq);
 `
 
 // DefaultWorkspace is the authority a session runs under when none is
@@ -216,6 +239,18 @@ type Session struct {
 	// Known distinguishes a measured zero from no measurement: a provider
 	// that reported no usage must not be rendered as a zero-token run.
 	Usage Usage
+	// FactSeq and FactHash identify the fact-log prefix this session row was
+	// materialized from. They are the view version, not authority: a stale or
+	// divergent row is rebuilt from the append-only fact log on reconcile.
+	FactSeq  int64
+	FactHash string
+	// TaskID is the durable task currently bound to this session, materialized
+	// from task.bound/task.detached facts. Empty means no task is attached.
+	// A resumed session never inherits the prior session's binding.
+	TaskID string
+	// TaskEpoch increments on every task binding transition, so a resumed
+	// session can tell a reopened binding from the one it left behind.
+	TaskEpoch int64
 }
 
 // Usage is the measured token ledger for one session.
@@ -288,16 +323,26 @@ func (s *Store) Create(cwd, model string) (Session, error) {
 }
 
 // CreateWith opens a new session recording its workspace and project.
+//
+// The row insert and its session.created fact commit in one transaction: a
+// session never exists without an origin fact, and the row starts as the
+// materialized view of that fact.
 func (s *Store) CreateWith(opts CreateOptions) (Session, error) {
 	workspace := opts.Workspace
 	if workspace == "" {
 		workspace = DefaultWorkspace
 	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	result, err := s.db.Exec(
+	now := time.Now().UTC()
+	nowText := now.Format(time.RFC3339Nano)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return Session{}, fmt.Errorf("session: create: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	result, err := tx.Exec(
 		`INSERT INTO sessions (created_at, updated_at, cwd, model, workspace, project, title)
 		 VALUES (?, ?, ?, ?, ?, ?, '')`,
-		now, now, opts.Cwd, opts.Model, workspace, opts.Project,
+		nowText, nowText, opts.Cwd, opts.Model, workspace, opts.Project,
 	)
 	if err != nil {
 		return Session{}, fmt.Errorf("session: create: %w", err)
@@ -306,68 +351,52 @@ func (s *Store) CreateWith(opts CreateOptions) (Session, error) {
 	if err != nil {
 		return Session{}, fmt.Errorf("session: read new id: %w", err)
 	}
-	return Session{
-		ID:        id,
-		CreatedAt: time.Now().UTC(),
-		UpdatedAt: time.Now().UTC(),
-		Cwd:       opts.Cwd,
-		Model:     opts.Model,
-		Workspace: workspace,
-		Project:   opts.Project,
-	}, nil
+	if _, err := appendFactTx(tx, id, FactSessionCreated, sessionCreatedPayload{
+		Cwd: opts.Cwd, Model: opts.Model, Workspace: workspace, Project: opts.Project,
+	}, "", now); err != nil {
+		return Session{}, fmt.Errorf("session: create fact: %w", err)
+	}
+	sess, err := loadSessionTx(tx, id)
+	if err != nil {
+		return Session{}, fmt.Errorf("session: read created session: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Session{}, fmt.Errorf("session: create: %w", err)
+	}
+	return sess, nil
 }
 
 // SetAuthority records the effective workspace and model for a session.
 //
 // It is used at resolution time so the stored snapshot matches what actually
-// executes, which is what makes a later restart truthful (§13, §31).
+// executes, which is what makes a later restart truthful (§13, §31). The
+// change is appended as a session.authority fact; the row is its materialized
+// view.
 func (s *Store) SetAuthority(id int64, workspace, model string) error {
 	if workspace == "" {
 		workspace = DefaultWorkspace
 	}
-	result, err := s.db.Exec(
-		`UPDATE sessions SET workspace = ?, model = ?, updated_at = ? WHERE id = ?`,
-		workspace, model, time.Now().UTC().Format(time.RFC3339Nano), id,
-	)
-	if err != nil {
+	if err := s.appendStateFact(id, FactSessionAuthority, sessionAuthorityPayload{
+		Workspace: workspace, Model: model,
+	}); err != nil {
 		return fmt.Errorf("session: set authority: %w", err)
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("session: confirm authority: %w", err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("%w: session %d", ErrSessionNotFound, id)
 	}
 	return nil
 }
 
 // AddUsage folds one run's measured provider usage into the session ledger.
 //
-// It is additive inside one SQL statement, so two runs resuming the same
-// session cannot lose an update between a read and a write. A run that
-// measured nothing is a no-op: the ledger must not turn "provider returned no
-// usage" into a measured zero.
+// It is additive, so two runs resuming the same session cannot lose an update
+// between a read and a write. A run that measured nothing is a no-op: the
+// ledger must not turn "provider returned no usage" into a measured zero. The
+// delta is appended as a session.usage fact and folded into the view.
 func (s *Store) AddUsage(id int64, usage Usage) error {
 	if !usage.Known() && usage.Input == 0 && usage.Output == 0 &&
 		usage.CacheRead == 0 && usage.CacheWrite == 0 {
 		return nil
 	}
-	result, err := s.db.Exec(
-		`UPDATE sessions SET usage_turns = usage_turns + ?, input_tokens = input_tokens + ?,
-		 output_tokens = output_tokens + ?, cache_read_tokens = cache_read_tokens + ?,
-		 cache_write_tokens = cache_write_tokens + ? WHERE id = ?`,
-		usage.Turns, usage.Input, usage.Output, usage.CacheRead, usage.CacheWrite, id,
-	)
-	if err != nil {
+	if err := s.appendStateFact(id, FactSessionUsage, usageFact(usage)); err != nil {
 		return fmt.Errorf("session: add usage: %w", err)
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("session: confirm usage: %w", err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("%w: session %d", ErrSessionNotFound, id)
 	}
 	return nil
 }
@@ -375,7 +404,7 @@ func (s *Store) AddUsage(id int64, usage Usage) error {
 // Get returns one session by id.
 func (s *Store) Get(id int64) (Session, error) {
 	row := s.db.QueryRow(
-		`SELECT id, created_at, updated_at, cwd, model, workspace, project, title, archived, protected, usage_turns, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM sessions WHERE id = ?`, id)
+		`SELECT id, created_at, updated_at, cwd, model, workspace, project, title, archived, protected, usage_turns, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, fact_seq, fact_hash, task_id, task_epoch FROM sessions WHERE id = ?`, id)
 	return scanSession(row)
 }
 
@@ -385,7 +414,7 @@ func (s *Store) List(limit int) ([]Session, error) {
 		limit = 50
 	}
 	rows, err := s.db.Query(
-		`SELECT id, created_at, updated_at, cwd, model, workspace, project, title, archived, protected, usage_turns, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+		`SELECT id, created_at, updated_at, cwd, model, workspace, project, title, archived, protected, usage_turns, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, fact_seq, fact_hash, task_id, task_epoch
 		 FROM sessions WHERE archived = 0 ORDER BY updated_at DESC LIMIT ?`,
 		limit)
 	if err != nil {
@@ -410,7 +439,7 @@ func (s *Store) ListByProject(project string, limit int) ([]Session, error) {
 		limit = 50
 	}
 	rows, err := s.db.Query(
-		`SELECT id, created_at, updated_at, cwd, model, workspace, project, title, archived, protected, usage_turns, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+		`SELECT id, created_at, updated_at, cwd, model, workspace, project, title, archived, protected, usage_turns, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, fact_seq, fact_hash, task_id, task_epoch
 		 FROM sessions WHERE (project = ? OR project = '') AND archived = 0
 		 ORDER BY updated_at DESC LIMIT ?`,
 		project, limit)
@@ -448,7 +477,8 @@ func (s *Store) Append(sessionID int64, msg StoredMessage) error {
 		return fmt.Errorf("session: encode message: %w", err)
 	}
 
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	nowTime := time.Now().UTC()
+	now := nowTime.Format(time.RFC3339Nano)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return fmt.Errorf("session: begin: %w", err)
@@ -463,8 +493,16 @@ func (s *Store) Append(sessionID int64, msg StoredMessage) error {
 	); err != nil {
 		return fmt.Errorf("session: insert message: %w", err)
 	}
-	if _, err := tx.Exec(`UPDATE sessions SET updated_at = ? WHERE id = ?`, now, sessionID); err != nil {
-		return fmt.Errorf("session: touch session: %w", err)
+	var seq int64
+	if err := tx.QueryRow(
+		`SELECT seq FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT 1`, sessionID,
+	).Scan(&seq); err != nil {
+		return fmt.Errorf("session: read message seq: %w", err)
+	}
+	if _, err := appendFactTx(tx, sessionID, FactMessageAppended, messageFactPayload{
+		Seq: seq, Role: msg.Role, Digest: messageDigest(payload),
+	}, "", nowTime); err != nil {
+		return fmt.Errorf("session: append message fact: %w", err)
 	}
 	return tx.Commit()
 }
@@ -517,16 +555,8 @@ func (s *Store) Messages(sessionID int64, limit int) ([]StoredMessage, error) {
 
 // SetTitle labels a session for listing.
 func (s *Store) SetTitle(sessionID int64, title string) error {
-	result, err := s.db.Exec(`UPDATE sessions SET title = ? WHERE id = ?`, title, sessionID)
-	if err != nil {
+	if err := s.appendStateFact(sessionID, FactSessionTitle, sessionTitlePayload{Title: title}); err != nil {
 		return fmt.Errorf("session: set title: %w", err)
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("session: confirm title: %w", err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("%w: session %d", ErrSessionNotFound, sessionID)
 	}
 	return nil
 }
@@ -535,20 +565,8 @@ func (s *Store) SetTitle(sessionID int64, title string) error {
 // restores it. It never deletes the transcript, so an archived conversation
 // stays resumable by id.
 func (s *Store) SetArchived(sessionID int64, archived bool) error {
-	value := 0
-	if archived {
-		value = 1
-	}
-	result, err := s.db.Exec(`UPDATE sessions SET archived = ? WHERE id = ?`, value, sessionID)
-	if err != nil {
+	if err := s.appendStateFact(sessionID, FactSessionArchived, sessionFlagPayload{Value: archived}); err != nil {
 		return fmt.Errorf("session: set archived: %w", err)
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("session: confirm archived: %w", err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("%w: session %d", ErrSessionNotFound, sessionID)
 	}
 	return nil
 }
@@ -559,20 +577,8 @@ func (s *Store) SetArchived(sessionID int64, archived bool) error {
 // still removes the session because the human retains authority over their own
 // history.
 func (s *Store) SetProtected(sessionID int64, protected bool) error {
-	value := 0
-	if protected {
-		value = 1
-	}
-	result, err := s.db.Exec(`UPDATE sessions SET protected = ? WHERE id = ?`, value, sessionID)
-	if err != nil {
+	if err := s.appendStateFact(sessionID, FactSessionProtected, sessionFlagPayload{Value: protected}); err != nil {
 		return fmt.Errorf("session: set protected: %w", err)
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("session: confirm protected: %w", err)
-	}
-	if rows == 0 {
-		return fmt.Errorf("%w: session %d", ErrSessionNotFound, sessionID)
 	}
 	return nil
 }
@@ -695,6 +701,9 @@ func (s *Store) Delete(sessionID int64) error {
 	if _, err := tx.Exec(`DELETE FROM artifacts WHERE session_id = ?`, sessionID); err != nil {
 		return fmt.Errorf("session: delete artifacts: %w", err)
 	}
+	if _, err := tx.Exec(`DELETE FROM session_facts WHERE session_id = ?`, sessionID); err != nil {
+		return fmt.Errorf("session: delete facts: %w", err)
+	}
 	result, err := tx.Exec(`DELETE FROM sessions WHERE id = ?`, sessionID)
 	if err != nil {
 		return fmt.Errorf("session: delete session: %w", err)
@@ -746,7 +755,7 @@ func (s *Store) PruneSessionsExcept(keep int, excludeID int64) (PruneResult, err
 		keep = DefaultKeepRecent
 	}
 	rows, err := s.db.Query(
-		`SELECT id, created_at, updated_at, cwd, model, workspace, project, title, archived, protected, usage_turns, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens FROM sessions`)
+		`SELECT id, created_at, updated_at, cwd, model, workspace, project, title, archived, protected, usage_turns, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, fact_seq, fact_hash, task_id, task_epoch FROM sessions`)
 	if err != nil {
 		return PruneResult{}, fmt.Errorf("session: list for prune: %w", err)
 	}
@@ -807,6 +816,9 @@ func (s *Store) PruneSessionsExcept(keep int, excludeID int64) (PruneResult, err
 		}
 		if _, err := tx.Exec(`DELETE FROM artifacts WHERE session_id = ?`, id); err != nil {
 			return PruneResult{}, fmt.Errorf("session: prune artifacts for %d: %w", id, err)
+		}
+		if _, err := tx.Exec(`DELETE FROM session_facts WHERE session_id = ?`, id); err != nil {
+			return PruneResult{}, fmt.Errorf("session: prune facts for %d: %w", id, err)
 		}
 		if _, err := tx.Exec(`DELETE FROM sessions WHERE id = ?`, id); err != nil {
 			return PruneResult{}, fmt.Errorf("session: prune session %d: %w", id, err)
@@ -1104,7 +1116,8 @@ func scanSession(row rowScanner) (Session, error) {
 		protected int
 	)
 	if err := row.Scan(&sess.ID, &createdAt, &updatedAt, &sess.Cwd, &sess.Model, &sess.Workspace, &sess.Project, &sess.Title, &archived, &protected,
-		&sess.Usage.Turns, &sess.Usage.Input, &sess.Usage.Output, &sess.Usage.CacheRead, &sess.Usage.CacheWrite); err != nil {
+		&sess.Usage.Turns, &sess.Usage.Input, &sess.Usage.Output, &sess.Usage.CacheRead, &sess.Usage.CacheWrite,
+		&sess.FactSeq, &sess.FactHash, &sess.TaskID, &sess.TaskEpoch); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Session{}, ErrSessionNotFound
 		}
@@ -1153,6 +1166,10 @@ func migrate(db *sql.DB) error {
 		{"output_tokens", `ALTER TABLE sessions ADD COLUMN output_tokens INTEGER NOT NULL DEFAULT 0`},
 		{"cache_read_tokens", `ALTER TABLE sessions ADD COLUMN cache_read_tokens INTEGER NOT NULL DEFAULT 0`},
 		{"cache_write_tokens", `ALTER TABLE sessions ADD COLUMN cache_write_tokens INTEGER NOT NULL DEFAULT 0`},
+		{"fact_seq", `ALTER TABLE sessions ADD COLUMN fact_seq INTEGER NOT NULL DEFAULT 0`},
+		{"fact_hash", `ALTER TABLE sessions ADD COLUMN fact_hash TEXT NOT NULL DEFAULT ''`},
+		{"task_id", `ALTER TABLE sessions ADD COLUMN task_id TEXT NOT NULL DEFAULT ''`},
+		{"task_epoch", `ALTER TABLE sessions ADD COLUMN task_epoch INTEGER NOT NULL DEFAULT 0`},
 	}
 	for _, add := range additions {
 		if columns[add.name] {
