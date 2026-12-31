@@ -738,3 +738,85 @@ func TestFooterNamesAllPendingTransactionsAndForeignState(t *testing.T) {
 		}
 	}
 }
+
+// A review boundary renders its 3-tuple handoff: the classified proof gap,
+// the verified artifacts, and the minimal resume selector.
+func TestReviewFooterRendersPauseHandoff(t *testing.T) {
+	footer := &TurnFooter{
+		Kind:     FooterReview,
+		Headline: "Paused — verification did not establish the requested behavior.",
+		Progress: "Read: game.js · Checks: 4 · Edits: 3 files",
+		PauseHandoff: agent.PauseHandoff{
+			VerifiedArtifacts:     []string{"game.js", "4 checks passed"},
+			MissingProofReason:    agent.PauseCauseFlake,
+			MinimalResumeSelector: "/task resume 47dffc8c",
+		},
+		Next: "Run the required check on the changed target, then /task resume task-1 · /new starts fresh",
+	}
+	rows := strings.Join(footerLines(footer, 120), "\n")
+	for _, want := range []string{
+		"Proof gap: flake",
+		"Verified: game.js, 4 checks passed",
+		"Resume: /task resume 47dffc8c",
+	} {
+		if !strings.Contains(rows, want) {
+			t.Fatalf("handoff row lost %q:\n%s", want, rows)
+		}
+	}
+}
+
+// A verification pause whose failed browser assertions observed the same
+// element in two different states is a timing flake, and the handoff carries
+// the observed artifacts and the minimal task resume selector.
+func TestPauseHandoffClassifiesMovingBrowserAssertionsAsFlake(t *testing.T) {
+	assertion := func(observed string) agent.ToolOutcome {
+		return agent.ToolOutcome{
+			ToolName: "browser_live",
+			Result: agent.Result{
+				Text:    "ASSERT FAIL",
+				IsError: true,
+				Details: map[string]any{
+					"operation": "assert", "verdict": "FAIL", "found": true,
+					"url": "http://127.0.0.1:8765/index.html", "selector": "#actionText",
+					"kind": "text_contains", "observed": observed,
+				},
+			},
+		}
+	}
+	turns := []agent.Turn{{Results: []agent.ToolOutcome{
+		{
+			ToolName: "edit",
+			Args:     map[string]any{"path": "game.js"},
+			Result:   agent.Result{Text: "edited", Mutates: true},
+		},
+		{
+			ToolName: "bash",
+			Args:     map[string]any{"command": "node --check game.js"},
+			Result:   agent.Result{Text: "OK"},
+		},
+		assertion("HOOK IT!"),
+		assertion("Cast Line"),
+	}}}
+	conclusion := &agent.RunConclusion{
+		Status: agent.ConclusionUnresolved,
+		Reason: agent.ConclusionVerificationNotEstablished,
+	}
+	handoff := pauseHandoffFor(conclusion, "verification window closed", turns, "47dffc8c72a99172097bd9e", "")
+	if handoff.MissingProofReason != agent.PauseCauseFlake {
+		t.Fatalf("missing proof cause = %q, want flake", handoff.MissingProofReason)
+	}
+	if handoff.MinimalResumeSelector != "/task resume 47dffc8c" {
+		t.Fatalf("resume selector = %q, want the minimal task resume", handoff.MinimalResumeSelector)
+	}
+	for _, want := range []string{"game.js", "1 check passed"} {
+		found := false
+		for _, artifact := range handoff.VerifiedArtifacts {
+			if artifact == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("verified artifacts = %v, want %q", handoff.VerifiedArtifacts, want)
+		}
+	}
+}

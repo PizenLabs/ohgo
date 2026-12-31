@@ -1,0 +1,200 @@
+package agent
+
+import (
+	"fmt"
+	"strings"
+)
+
+// PauseCause classifies why a review boundary could not close the proof it
+// needed. It is derived from the durable conclusion and the observed turns,
+// never from model prose, so every shell renders and tags the same cause.
+type PauseCause string
+
+// Pause cause classes. Only these three exist because they name the three
+// things that can close a proof gap: re-observe a moving target, change the
+// contract or environment, or re-emit an incomplete call.
+const (
+	// PauseCauseFlake means a verification attempt failed while observing a
+	// live target whose state moved between attempts. The missing proof is
+	// timing-sensitive; re-observing the stable state can close it.
+	PauseCauseFlake PauseCause = "flake"
+	// PauseCauseContractIssue means the remaining proof cannot be closed by
+	// another observation of the same shape: the requirement, environment,
+	// authority, or work itself must change first.
+	PauseCauseContractIssue PauseCause = "contract_issue"
+	// PauseCauseIncompleteCall means the run stopped on a streamed tool call
+	// whose argument JSON never completed, so nothing from it executed.
+	PauseCauseIncompleteCall PauseCause = "incomplete_call"
+)
+
+// Valid reports whether the cause is one this runtime can record. An unknown
+// cause is refused rather than silently treated as a contract issue.
+func (c PauseCause) Valid() bool {
+	switch c {
+	case PauseCauseFlake, PauseCauseContractIssue, PauseCauseIncompleteCall:
+		return true
+	default:
+		return false
+	}
+}
+
+// maxHandoffArtifacts bounds one rendered handoff label; the durable slice
+// keeps every observed artifact.
+const maxHandoffArtifacts = 4
+
+// PauseHandoff is the three-field handoff every paused turn emits:
+//
+//   - VerifiedArtifacts — the work the runtime actually observed and can carry
+//     into a resumed turn (changed paths, passing checks).
+//   - MissingProofReason — why the remaining proof is missing, as a cause.
+//   - MinimalResumeSelector — the smallest command that resumes the parked work.
+//
+// It is a projection of runtime facts, never authority and never model prose.
+type PauseHandoff struct {
+	VerifiedArtifacts     []string   `json:"verifiedArtifacts,omitempty"`
+	MissingProofReason    PauseCause `json:"missingProofReason,omitempty"`
+	MinimalResumeSelector string     `json:"minimalResumeSelector,omitempty"`
+}
+
+// Label renders the handoff as one stable line for a pause card or task view.
+// Empty fields are omitted so an unclassified handoff never invents a cause.
+func (h PauseHandoff) Label() string {
+	parts := make([]string, 0, 3)
+	if cause := strings.TrimSpace(string(h.MissingProofReason)); cause != "" {
+		parts = append(parts, "Proof gap: "+cause)
+	}
+	if artifacts := handoffArtifactsLabel(h.VerifiedArtifacts); artifacts != "" {
+		parts = append(parts, "Verified: "+artifacts)
+	}
+	if selector := strings.TrimSpace(h.MinimalResumeSelector); selector != "" {
+		parts = append(parts, "Resume: "+selector)
+	}
+	return strings.Join(parts, " · ")
+}
+
+// handoffArtifactsLabel bounds the rendered artifact list. The durable slice
+// stays complete; the label shows the newest bounded set plus the remainder.
+func handoffArtifactsLabel(artifacts []string) string {
+	clean := make([]string, 0, len(artifacts))
+	for _, artifact := range artifacts {
+		if value := strings.TrimSpace(artifact); value != "" {
+			clean = append(clean, value)
+		}
+	}
+	if len(clean) == 0 {
+		return ""
+	}
+	if len(clean) <= maxHandoffArtifacts {
+		return strings.Join(clean, ", ")
+	}
+	return strings.Join(clean[:maxHandoffArtifacts], ", ") +
+		fmt.Sprintf(" (+%d)", len(clean)-maxHandoffArtifacts)
+}
+
+// ClassifyPause derives the missing-proof cause of a review boundary from the
+// durable conclusion and the observed turns.
+//
+// An incomplete tool call is its own cause because nothing from it ran. A
+// verification boundary whose failed checks observed a live element changing
+// state is a timing flake, not a contract defect. Any other gap is a contract
+// issue: another probe of the same shape cannot close it.
+func ClassifyPause(conclusion *RunConclusion, reason string, turns []Turn) PauseCause {
+	if incompleteToolCall(conclusion, reason) {
+		return PauseCauseIncompleteCall
+	}
+	if verificationPause(conclusion, reason) && transientVerification(turns) {
+		return PauseCauseFlake
+	}
+	return PauseCauseContractIssue
+}
+
+// incompleteToolCall reports whether the durable conclusion, or the raw stop
+// reason when the conclusion is absent, names a streamed tool call whose
+// argument JSON never completed. A conclusion with another reason stays
+// authoritative over a reason string that happens to mention arguments.
+func incompleteToolCall(conclusion *RunConclusion, reason string) bool {
+	if conclusion != nil && strings.TrimSpace(conclusion.Reason) != "" {
+		return conclusion.Reason == ConclusionToolCallIncomplete
+	}
+	lower := strings.ToLower(strings.TrimSpace(reason))
+	return strings.Contains(lower, "tool_call_incomplete") ||
+		strings.Contains(lower, "argument json is incomplete") ||
+		strings.Contains(lower, "argument json exceeded") ||
+		strings.Contains(lower, "arguments could not be decoded") ||
+		strings.Contains(lower, "previous tool call did not complete")
+}
+
+// verificationPause reports whether the boundary is a verification gap whose
+// timing could matter. A blocked environment or a missing pre-change baseline
+// is a prerequisite gap, not a transient check, even when it reports the
+// verification reason code.
+func verificationPause(conclusion *RunConclusion, reason string) bool {
+	if conclusion != nil {
+		if conclusion.Status == ConclusionBlockedEnvironment {
+			return false
+		}
+		if blockerText(conclusion.Reason) || blockerText(conclusion.Summary) {
+			return false
+		}
+		if strings.TrimSpace(conclusion.Reason) != "" {
+			return conclusion.Reason == ConclusionVerificationNotEstablished
+		}
+	}
+	return strings.Contains(strings.ToLower(strings.TrimSpace(reason)), "verification")
+}
+
+// blockerText reports whether text names a prerequisite or environment gap
+// rather than a timing-sensitive verification failure.
+func blockerText(text string) bool {
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, "environment blocker") ||
+		strings.Contains(lower, "missing pre-existing path") ||
+		strings.Contains(lower, "blocked_env") ||
+		strings.Contains(lower, "environment_blocked") ||
+		strings.Contains(lower, "pre-change baseline")
+}
+
+// transientVerification reports whether the run's failed checks observed a
+// live element whose state changed between attempts. A browser assertion that
+// fails on a found element with one observed value and fails again on the same
+// element with another is a moving target: the expectation was asserted
+// against a state that had already transitioned.
+func transientVerification(turns []Turn) bool {
+	observed := make(map[string]string)
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			if outcome.Refused() || outcome.ToolName != "browser_live" {
+				continue
+			}
+			if detailString(outcome.Result.Details, "operation") != "assert" ||
+				detailString(outcome.Result.Details, "verdict") != "FAIL" {
+				continue
+			}
+			if !detailBool(outcome.Result.Details, "found") {
+				continue
+			}
+			state := strings.TrimSpace(detailString(outcome.Result.Details, "observed"))
+			if state == "" {
+				continue
+			}
+			key := detailString(outcome.Result.Details, "url") + "\x00" +
+				detailString(outcome.Result.Details, "selector") + "\x00" +
+				detailString(outcome.Result.Details, "kind")
+			if previous, ok := observed[key]; ok && previous != state {
+				return true
+			}
+			observed[key] = state
+		}
+	}
+	return false
+}
+
+// detailBool reads a boolean field from a tool result's Details map.
+func detailBool(details any, key string) bool {
+	values, ok := details.(map[string]any)
+	if !ok {
+		return false
+	}
+	value, _ := values[key].(bool)
+	return value
+}

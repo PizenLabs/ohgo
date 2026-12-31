@@ -56,6 +56,10 @@ type TurnFooter struct {
 	Progress string
 	// Next names the one or two recovery actions available to the user.
 	Next string
+	// PauseHandoff is the structured 3-tuple a review boundary emits: verified
+	// artifacts, the missing-proof cause, and the minimal resume selector.
+	// Empty for a non-review footer.
+	PauseHandoff agent.PauseHandoff
 	// Resolution classifies the settled outcome: RESOLVED, PARTIAL_WITH_GAPS,
 	// or UNRESOLVED. Empty leaves the footer unchanged.
 	Resolution string
@@ -248,6 +252,44 @@ func reviewFooter(detail string, turns []agent.Turn, taskID string) *TurnFooter 
 		Progress: reviewProgress(turns),
 		Next:     reviewNextFor(detail, taskID),
 	}
+}
+
+// pauseHandoffFor builds the 3-tuple a review boundary carries: the observed
+// work the turn can build on, the runtime's missing-proof cause, and the
+// smallest command the durable task identity supports.
+//
+// The cause comes from agent.ClassifyPause over the durable conclusion and the
+// observed turns, so the footer card, the durable conclusion, and the
+// experience tag all name the same classification.
+func pauseHandoffFor(conclusion *agent.RunConclusion, reason string, turns []agent.Turn, taskID, txID string) agent.PauseHandoff {
+	facts := collectTurnFacts(turns)
+	artifacts := make([]string, 0, len(facts.changed)+1)
+	for _, path := range facts.changed {
+		if name := footerPathTail(path); name != "" {
+			artifacts = appendUnique(artifacts, name)
+		}
+	}
+	if facts.checks > 0 {
+		artifacts = append(artifacts, countLabel(facts.checks, "check")+" passed")
+	}
+	return agent.PauseHandoff{
+		VerifiedArtifacts:     artifacts,
+		MissingProofReason:    agent.ClassifyPause(conclusion, reason, turns),
+		MinimalResumeSelector: minimalResumeSelector(taskID, txID),
+	}
+}
+
+// minimalResumeSelector names the smallest command that continues the parked
+// work: the durable task resume when one is attached, else the staged
+// transaction commit, else the generic retry.
+func minimalResumeSelector(taskID, txID string) string {
+	if id := strings.TrimSpace(taskID); id != "" {
+		return "/task resume " + shortTaskID(id)
+	}
+	if id := strings.TrimSpace(txID); id != "" {
+		return "tx commit " + id
+	}
+	return "/retry"
 }
 
 // turnResolution classifies a review outcome from the durable verdict and
@@ -772,7 +814,7 @@ func footerRows(footer *TurnFooter, width int) []footerRow {
 	if headline == "" {
 		headline = reviewHeadline(footer.Detail)
 	}
-	const maxReviewRows = 7
+	const maxReviewRows = 9
 	rows := hangingRows(footerReviewGlyph+" ", sanitizeInline(headline), width, 2, footerRoleStatus)
 	progressText := sanitizeInline(footer.Progress)
 	if resolution := strings.TrimSpace(footer.Resolution); resolution != "" {
@@ -783,6 +825,7 @@ func footerRows(footer *TurnFooter, width int) []footerRow {
 		}
 	}
 	progress := hangingRows("  ", progressText, width, 2, footerRoleEvidence)
+	handoff := hangingRows("  ", sanitizeInline(footer.PauseHandoff.Label()), width, 2, footerRoleEvidence)
 	action := ""
 	if strings.TrimSpace(footer.Next) != "" {
 		action = "Next: " + sanitizeInline(footer.Next)
@@ -793,6 +836,9 @@ func footerRows(footer *TurnFooter, width int) []footerRow {
 	// path: the user can always ask /task for the full snapshot.
 	if len(rows)+len(progress)+len(actionRows) <= maxReviewRows {
 		rows = append(rows, progress...)
+	}
+	if len(rows)+len(handoff)+len(actionRows) <= maxReviewRows {
+		rows = append(rows, handoff...)
 	}
 	if pendingTx := strings.TrimSpace(sanitizeInline(footer.PendingTx)); pendingTx != "" {
 		pendingRows := hangingRows("  ", pendingTx, width, 2, footerRoleEvidence)

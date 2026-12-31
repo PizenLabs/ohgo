@@ -7983,6 +7983,17 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 				Summary: "The UI interaction check could not run because no browser runner is available: " + detail + ". Install a supported browser and resume the task.",
 			}
 		}
+		if conclusion != nil {
+			// Classify the pause once, at the durable boundary: the footer
+			// card, the persisted conclusion, and the experience tag all
+			// project this same 3-tuple.
+			txID := ""
+			if pending := p.agentTxPendingSnapshot(); pending != nil {
+				txID = pending.TxID
+			}
+			handoff := pauseHandoffFor(conclusion, reason, turns, taskID, txID)
+			conclusion.Pause = &handoff
+		}
 		if conclusion != nil && conclusion.Reason == agent.ConclusionToolSurfaceClosed {
 			p.trace(surfaceClosureTraceEvent(taskID, turnSessID, *conclusion, reason))
 		}
@@ -8021,6 +8032,12 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	// The terminal transition has landed. Record the structured run outcome for
 	// the optional experience layer. It is advisory only and cannot change the
 	// transition that just committed, the task's proof, or the workspace.
+	pauseCause := ""
+	if action == taskActionReview || action == taskActionPause {
+		// Tag the classified cause so telemetry can separate timing flakes from
+		// contract gaps without parsing the prose reason.
+		pauseCause = string(agent.ClassifyPause(conclusion, reason, turns))
+	}
 	if !ephemeral && p.experience.Observe != nil {
 		report := agent.ProjectionReport{}
 		if p.task.LastProjection != nil {
@@ -8045,6 +8062,7 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 			PriorEvidence:     priorEvidence,
 			Outcome:           observedOutcome,
 			Reason:            reason,
+			PauseCause:        pauseCause,
 			PriorStatus:       priorStatus,
 			PriorReviewReason: priorReview,
 			StartedAt:         turnStarted,
@@ -8093,6 +8111,17 @@ func (p *Program) executeTurn(text string, choice workspace.Workspace, seq int, 
 	footer := turnFooterForOutcomeWithTask(action, reason, reviewNotice, loopErr, turns, activeAuthority, proof, taskID)
 	if footer != nil && footer.Kind == FooterReview {
 		footer.Resolution = turnResolution(proof, conclusion, turns)
+		if conclusion != nil && conclusion.Pause != nil {
+			footer.PauseHandoff = *conclusion.Pause
+		} else {
+			// A pause or failure has no durable conclusion; classify the same
+			// 3-tuple for the card so no review footer is missing its handoff.
+			txID := ""
+			if pendingTx != nil {
+				txID = pendingTx.TxID
+			}
+			footer.PauseHandoff = pauseHandoffFor(conclusion, reason, turns, taskID, txID)
+		}
 	} else if footer != nil && action == taskActionCompleteLimited {
 		footer.Resolution = string(agent.ResolutionPartialWithGaps)
 	} else if footer != nil && action == taskActionComplete {

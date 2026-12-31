@@ -434,19 +434,23 @@ type Explanation struct {
 // transcript messages: turns are the loop's structured outcomes, and evidence
 // is the runtime's own bounded state.
 type Observation struct {
-	TaskID            string
-	ProjectID         string
-	SessionID         string
-	Workspace         string
-	PriorWorkspace    string
-	Intent            contract.IntentContract
-	Shape             cognition.TaskShape
-	Turns             []agent.Turn
-	Projection        agent.ProjectionReport
-	Evidence          *cognition.EvidenceState
-	PriorEvidence     *cognition.EvidenceState
-	Outcome           Outcome
-	Reason            string
+	TaskID         string
+	ProjectID      string
+	SessionID      string
+	Workspace      string
+	PriorWorkspace string
+	Intent         contract.IntentContract
+	Shape          cognition.TaskShape
+	Turns          []agent.Turn
+	Projection     agent.ProjectionReport
+	Evidence       *cognition.EvidenceState
+	PriorEvidence  *cognition.EvidenceState
+	Outcome        Outcome
+	Reason         string
+	// PauseCause classifies why a review or pause boundary left proof missing:
+	// a timing flake, a contract gap, or an incomplete tool call. It is
+	// derived by the runtime classifier, never by model prose.
+	PauseCause        agent.PauseCause
 	PriorStatus       string
 	PriorReviewReason string
 	StartedAt         time.Time

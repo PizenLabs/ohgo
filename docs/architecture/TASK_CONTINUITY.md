@@ -208,6 +208,19 @@ boundary or real blocker. `Task.Resolution()` and `RunConclusion.Resolution()`
 are the single classifiers; a bare `continue` is refused only for a deadlocked
 closed boundary, not for ordinary verification gaps.
 
+Every review boundary also carries a structured pause handoff as a 3-tuple:
+`verified_artifacts` (the changed paths and passing checks the run actually
+observed), `missing_proof_reason` (classified as `flake` for a timing-sensitive
+observation whose live target state changed between failed attempts,
+`contract_issue` for a prerequisite, authority, or requirement gap, or
+`incomplete_call` for a streamed tool call whose arguments never completed), and
+`minimal_resume_selector` (the smallest command that resumes the parked task).
+`agent.ClassifyPause` is the single classifier, derived from the durable
+conclusion and the observed turns rather than prose; the review footer card and
+`RunConclusion.Pause` project it, and the experience layer tags the same cause
+on the evidence-gap incident so timing flakes are counted apart from true
+contract gaps.
+
 When a review-boundary target drifts outside ohgo, the operator can restore
 the automatic mutation-failure snapshot with `/restore` (explicit confirmation;
 a pre-restore backup of the overwritten state is retained). Restoring does not

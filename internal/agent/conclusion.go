@@ -148,6 +148,10 @@ type RunConclusion struct {
 	// or zero when no structural result carried one. It lets a stale
 	// structural view be distinguished from the current one after the fact.
 	Generation uint64 `json:"generation,omitempty"`
+	// Pause is the structured 3-tuple handoff a review boundary emits: what
+	// the run verified, why the remaining proof is missing, and the smallest
+	// selector that resumes the work. It is classification, never authority.
+	Pause *PauseHandoff `json:"pause,omitempty"`
 	// At is when the durable task recorded the conclusion. A live projection
 	// leaves it zero; the task boundary stamps it.
 	At time.Time `json:"at,omitempty"`
@@ -160,6 +164,9 @@ func (c RunConclusion) Validate() error {
 		return ErrInvalidConclusion
 	}
 	if strings.TrimSpace(c.Reason) == "" {
+		return ErrInvalidConclusion
+	}
+	if c.Pause != nil && c.Pause.MissingProofReason != "" && !c.Pause.MissingProofReason.Valid() {
 		return ErrInvalidConclusion
 	}
 	return nil

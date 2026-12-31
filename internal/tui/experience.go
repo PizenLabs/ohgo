@@ -18,19 +18,23 @@ import (
 // advisory guidance. It contains completed turns and bounded evidence, never a
 // raw transcript replay.
 type ExperienceObservation struct {
-	TaskID            string
-	ProjectID         string
-	SessionID         string
-	Workspace         string
-	PriorWorkspace    string
-	Intent            contract.IntentContract
-	Shape             cognition.TaskShape
-	Turns             []agent.Turn
-	Projection        agent.ProjectionReport
-	Evidence          *cognition.EvidenceState
-	PriorEvidence     *cognition.EvidenceState
-	Outcome           string
-	Reason            string
+	TaskID         string
+	ProjectID      string
+	SessionID      string
+	Workspace      string
+	PriorWorkspace string
+	Intent         contract.IntentContract
+	Shape          cognition.TaskShape
+	Turns          []agent.Turn
+	Projection     agent.ProjectionReport
+	Evidence       *cognition.EvidenceState
+	PriorEvidence  *cognition.EvidenceState
+	Outcome        string
+	Reason         string
+	// PauseCause is the classified missing-proof cause for a review or pause
+	// boundary ("flake", "contract_issue", or "incomplete_call"). Empty for a
+	// completed run.
+	PauseCause        string
 	PriorStatus       string
 	PriorReviewReason string
 	StartedAt         time.Time

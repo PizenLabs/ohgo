@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/control/workspace"
 )
 
 // A run that cannot establish verification records both the lifecycle
@@ -160,5 +161,50 @@ func TestReviewUnresolvedRejectsAnInvalidConclusion(t *testing.T) {
 	current, ok := controller.Current()
 	if !ok || current.Status != StatusRunning || current.Conclusion != nil {
 		t.Fatalf("a refused conclusion changed the task: %+v", current)
+	}
+}
+
+// The pause handoff recorded with a review conclusion survives a restart and
+// is projected into the task view, so an operator can read what was verified,
+// why proof is missing, and how to resume.
+func TestReviewUnresolvedPersistsPauseHandoff(t *testing.T) {
+	store := NewStore(t.TempDir())
+	controller := NewController(store, nil)
+	if _, err := controller.Begin(testIntent("fix the parser"), nil); err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	handoff := agent.PauseHandoff{
+		VerifiedArtifacts:     []string{"game.js", "1 check passed"},
+		MissingProofReason:    agent.PauseCauseFlake,
+		MinimalResumeSelector: "/task resume 47dffc8c",
+	}
+	review, err := controller.ReviewUnresolved("verification window closed", agent.RunConclusion{
+		Status:  agent.ConclusionUnresolved,
+		Reason:  agent.ConclusionVerificationNotEstablished,
+		Summary: "the requested verification was not established.",
+		Pause:   &handoff,
+	})
+	if err != nil {
+		t.Fatalf("ReviewUnresolved: %v", err)
+	}
+	if review.Status != StatusNeedsReview {
+		t.Fatalf("status = %s, want NEEDS_REVIEW", review.Status)
+	}
+	restored, found, err := NewController(store, nil).Restore()
+	if err != nil || !found {
+		t.Fatalf("Restore: found=%v err=%v", found, err)
+	}
+	if restored.Conclusion == nil || restored.Conclusion.Pause == nil {
+		t.Fatalf("pause handoff did not survive the checkpoint: %+v", restored.Conclusion)
+	}
+	if got := restored.Conclusion.Pause; got.MissingProofReason != agent.PauseCauseFlake ||
+		got.MinimalResumeSelector != "/task resume 47dffc8c" {
+		t.Fatalf("pause handoff = %+v", got)
+	}
+	viewed := strings.Join(ContextFor(restored, workspace.Ask, ""), "\n")
+	for _, want := range []string{"Pause handoff", "Proof gap: flake", "Resume: /task resume 47dffc8c"} {
+		if !strings.Contains(viewed, want) {
+			t.Fatalf("task view lost %q:\n%s", want, viewed)
+		}
 	}
 }
