@@ -216,6 +216,25 @@ task is archived rather than reinterpreted, and completion requires an observed
 change and a later check. The classifier never turns a question about a rework
 (“should the site be redesigned?”) into the change itself.
 
+Sizing and fit reports become mutation objectives through the same change-frame
+rule. A rendered-size outcome (“the game screen is a bit small”, “the content is
+being cut off”, “expand the game screen”) pairs with a sizing verb or a passive
+requirement frame (“it needs to be expanded and adjusted”, “the screen should
+be enlarged”) to classify as a layout mutation with a rendered observation
+obligation. The vocabulary names rendered surfaces in singular or plural, the
+overflow shorthand (“overflow-x”), and the Han sizing vocabulary (matching as
+contiguous text, because Han scripts do not separate words). An anaphoric
+sizing clause after a description (“the content is clipped; widen it”) names
+the change without turning the semicolon into a universal clause boundary, so
+optional guidance (“use them if relevant”) keeps its existing grounding. The
+vocabulary alone stays advisory: “the screen looks small in the screenshot”,
+“let me know if it’s worth fixing”, and “should the header be expanded?” are
+READ, the explanatory idiom “expand on that” is not a resize, and non-English
+sizing verbs route as mutation with the existing target grounding rules. A
+bare deictic follow-up after such a request (`this project`) resolves to the
+mutation contract, so it cannot become a read-only survey whose answer plan
+closes the tool surface before the edit.
+
 **Ambiguity resolves downward.** A request the classifier cannot place becomes
 `READ`, the lowest-authority interpretation, so a misclassification can only
 reduce authority. When a request asks to both probe and change ("reproduce and

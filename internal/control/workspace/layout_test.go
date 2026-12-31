@@ -131,6 +131,120 @@ func TestCodeLayoutSubjectDoesNotRequireARenderedObservation(t *testing.T) {
 	}
 }
 
+// A sizing or clipping report phrased as a required change is a mutation
+// objective, and a bare deictic follow-up inherits it. The recorded failure
+// classified "the game screen is still a bit small and the content is being
+// cut off; it needs to be expanded and adjusted" as informational, so the
+// follow-up "this project" became a read-only survey and the answer plan
+// closed the tool surface before any edit.
+func TestSizingAndClippingReportIsAMutationObjective(t *testing.T) {
+	const objective = "Currently, the game screen is still a bit small and the content is being cut off; it needs to be expanded and adjusted more reasonably."
+
+	if got := Classify(objective); got != IntentExecute {
+		t.Fatalf("Classify = %s, want %s", got, IntentExecute)
+	}
+	if !RequestsMutation(objective) {
+		t.Fatal("RequestsMutation = false, want a repository change")
+	}
+	intent := BuildIntentContract(objective)
+	if intent.Kind != contract.ObjectiveMutation {
+		t.Fatalf("kind = %s, want mutation", intent.Kind)
+	}
+	if intent.Ambiguous || !intent.BehavioralObjective {
+		t.Fatalf("contract = ambiguous:%v behavioral:%v, want a bounded layout objective",
+			intent.Ambiguous, intent.BehavioralObjective)
+	}
+	if !contract.LayoutObjective(objective) || !contract.RenderedLayoutObjective(objective) {
+		t.Fatalf("layout vocabulary = %v rendered = %v, want a rendered fit outcome",
+			contract.LayoutObjective(objective), contract.RenderedLayoutObjective(objective))
+	}
+	layoutObserved := false
+	for _, requirement := range intent.Verification {
+		if requirement.Observation == contract.ObserveBehavioral {
+			layoutObserved = true
+		}
+	}
+	if !layoutObserved {
+		t.Fatalf("verification = %+v, want an observed layout requirement", intent.Verification)
+	}
+	if requirement := AnalyzeRequest(objective); requirement.Capability != CapabilityMutate ||
+		requirement.Strength != StrengthStrong {
+		t.Fatalf("requirement = %+v, want a strong mutation requirement", requirement)
+	}
+
+	resolved := BuildIntentContractWithContext("this project", objective)
+	if resolved.Kind != contract.ObjectiveMutation {
+		t.Fatalf("follow-up kind = %s, want mutation", resolved.Kind)
+	}
+	if resolved.Objective != objective {
+		t.Fatalf("follow-up objective = %q, want the prior request %q", resolved.Objective, objective)
+	}
+	// The follow-up names only the referent; without the prior mutation it
+	// stays an informational survey.
+	followUp := AnalyzeRequestWithContext(RequestContext{Text: "this project", PreviousUser: objective})
+	if followUp.Capability != CapabilityMutate || followUp.Intent != IntentExecute {
+		t.Fatalf("follow-up requirement = %+v, want mutate/execute", followUp)
+	}
+
+	// Sizing vocabulary alone is a description, a question, or a request for an
+	// evaluation; it is not a change request. The explanatory "expand on" idiom
+	// is not a resize either.
+	for _, text := range []string{
+		"the screen looks small in the screenshot",
+		"the modal is too small, let me know if it's worth fixing",
+		"the screen looks clipped in the screenshot, compare it with v1",
+		"should the header be expanded?",
+		"is the dashboard panel too small?",
+		"why is the content cut off at the bottom?",
+		"explain why the screen is too small",
+		"the modal is too small; can you check whether it needs to be expanded?",
+		"test whether the panel is clipped on small screens",
+		"expand on that",
+		"explain what needs to be expanded and why",
+		"界面太小了，内容被裁切",
+	} {
+		if RequestsMutation(text) {
+			t.Errorf("RequestsMutation(%q) = true, want no change request", text)
+		}
+	}
+
+	// A semicolon boundary or technical shorthand must expose the sizing change
+	// instead of collapsing it into the preceding description, and the request
+	// still names a rendered oracle (bounded, not ambiguous).
+	for _, text := range []string{
+		"the game screen is a bit small and the content is cut off; expand it",
+		"the dialog content is clipped; widen it",
+		"the canvas is 16:9 and still looks cramped; make it 1280x720 and adjust the panels.",
+		"overflow-x is hiding the last column; fix the container so all columns fit",
+		"increase the app width so the sidebar doesn't wrap",
+		"the viewport is too small at 1024x768; enlarge it",
+		"调整游戏界面，现在有点小而且内容被裁切了",
+	} {
+		shorthand := BuildIntentContract(text)
+		if shorthand.Kind != contract.ObjectiveMutation {
+			t.Errorf("kind(%q) = %s, want mutation", text, shorthand.Kind)
+		}
+		if shorthand.Ambiguous || !shorthand.BehavioralObjective {
+			t.Errorf("contract(%q) = ambiguous:%v behavioral:%v, want bounded layout objective",
+				text, shorthand.Ambiguous, shorthand.BehavioralObjective)
+		}
+	}
+
+	// Non-English sizing prompts route as mutation. The rendered oracle stays
+	// scoped to the English and Han vocabularies, so these keep the existing
+	// target grounding rules instead of being misread as a read-only survey.
+	for _, text := range []string{
+		"redimensionne l'écran du jeu",
+		"amplía la pantalla del juego",
+		"vergrößere das Panel",
+		"ingrandisci il pannello",
+	} {
+		if !RequestsMutation(text) {
+			t.Errorf("RequestsMutation(%q) = false, want mutation", text)
+		}
+	}
+}
+
 // A correction can supply the oracle an ambiguous objective never named. The
 // strengthened contract is no longer ambiguous, and its completion now
 // requires an observed behavior.
