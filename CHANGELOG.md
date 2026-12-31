@@ -7,6 +7,7 @@ immutable.
 
 ### Added
 
+- Paused turns now emit a structured 3-tuple handoff: `verified_artifacts` (changed paths and passing checks the run observed), `missing_proof_reason` (`flake`, `contract_issue`, or `incomplete_call`), and `minimal_resume_selector`. The runtime classifies the cause from the durable conclusion and observed turns; a verification pause whose failed browser assertions observed the same live element in two different states is a timing `flake`, not a contract defect. The review card renders `Proof gap: … · Verified: … · Resume: …`, `RunConclusion.Pause` persists it for `/task`, and the experience evidence-gap incident carries the cause so flake rate can be counted apart from real gate catches.
 - Agent-tx staged shadow diffs now render as a `[tx-preview]` child block
   directly beneath the bash tool row in the turn's timeline. The block is
   auto-expanded independently of collapsed raw stdout, marks the transaction
