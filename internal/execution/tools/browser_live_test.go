@@ -41,6 +41,26 @@ func liveTestApp(t *testing.T) *httptest.Server {
 	return server
 }
 
+// liveHoldApp serves a control whose state is owned by pointerdown/pointerup
+// handlers: pressing and holding it must leave the charging state observable
+// before the release ends it.
+func liveHoldApp(t *testing.T) *httptest.Server {
+	t.Helper()
+	page := `<!doctype html><html><head><title>Hold</title></head><body>` +
+		`<button id="hold-btn">Cast</button><div id="hold-state">idle</div>` +
+		`<script>` +
+		`const state = document.getElementById('hold-state');` +
+		`document.getElementById('hold-btn').addEventListener('pointerdown', function(){ state.textContent = 'charging'; });` +
+		`window.addEventListener('pointerup', function(){ if (state.textContent === 'charging') state.textContent = 'released'; });` +
+		`</script></body></html>`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprint(w, page)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
 // liveBrowserProbe records, once per test binary, whether this host can
 // actually launch Chromium. A binary can exist and still fail to start in a
 // container that denies the namespaces the zygote sandbox needs; the
@@ -223,6 +243,55 @@ func TestLiveBrowserVerifiesStateTransition(t *testing.T) {
 	}
 	if target := result.Verification.Target; target.Kind != "browser" || target.Primary != "#hp" || target.Modality != "interaction" {
 		t.Fatalf("verification target = %+v, want browser/#hp/interaction after a dispatched act", target)
+	}
+}
+
+// Hold-based controls need the press/release split: a single click dispatches
+// both mouse events before the page can observe the held state, while press
+// leaves the pointer down for an assertion and release ends the gesture.
+func TestLiveBrowserPressAndReleaseHoldsControl(t *testing.T) {
+	server := liveHoldApp(t)
+	tool := liveTestTool(t, LiveBrowserConfig{})
+
+	if result := liveCall(tool, map[string]any{"operation": "open", "url": server.URL + "/"}); result.IsError {
+		t.Fatalf("open failed: %s", result.Text)
+	}
+	if result := liveCall(tool, map[string]any{"operation": "act", "action": "release", "selector": "#hold-btn"}); !result.IsError ||
+		result.FailureClass != agent.ToolFailureInvalidArgument {
+		t.Fatalf("release without press = error:%v class:%s text:%s, want invalid-argument rejection",
+			result.IsError, result.FailureClass, result.Text)
+	}
+	if result := liveCall(tool, map[string]any{"operation": "act", "action": "press", "selector": "#hold-btn"}); result.IsError {
+		t.Fatalf("press failed: %s (%s)", result.Text, result.FailureClass)
+	}
+	held := liveCall(tool, map[string]any{
+		"operation": "assert", "selector": "#hold-state", "kind": "text_equals", "expected": "charging",
+	})
+	if held.IsError {
+		t.Fatalf("held state was not observable while pressed: %s", held.Text)
+	}
+	if held.Verification == nil || held.Verification.Target.Modality != "interaction" {
+		t.Fatalf("assert after press carried %+v, want interaction evidence", held.Verification)
+	}
+	if result := liveCall(tool, map[string]any{"operation": "act", "action": "release", "selector": "#hold-btn"}); result.IsError {
+		t.Fatalf("release failed: %s (%s)", result.Text, result.FailureClass)
+	}
+	released := liveCall(tool, map[string]any{
+		"operation": "assert", "selector": "#hold-state", "kind": "text_equals", "expected": "released",
+	})
+	if released.IsError {
+		t.Fatalf("released state was not observable: %s", released.Text)
+	}
+	if result := liveCall(tool, map[string]any{"operation": "act", "action": "press", "selector": "#hold-btn"}); result.IsError {
+		t.Fatalf("second press failed: %s", result.Text)
+	}
+	if result := liveCall(tool, map[string]any{"operation": "act", "action": "click", "selector": "#hold-btn"}); !result.IsError ||
+		result.FailureClass != agent.ToolFailureInvalidArgument {
+		t.Fatalf("click while pressed = error:%v class:%s text:%s, want invalid-argument rejection",
+			result.IsError, result.FailureClass, result.Text)
+	}
+	if result := liveCall(tool, map[string]any{"operation": "act", "action": "release", "selector": "#hold-btn"}); result.IsError {
+		t.Fatalf("cleanup release failed: %s", result.Text)
 	}
 }
 

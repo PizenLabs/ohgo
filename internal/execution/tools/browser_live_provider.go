@@ -164,6 +164,10 @@ type liveSession struct {
 	// watchStop closes when the session is torn down so its liveness monitor
 	// exits even if a probe is in flight.
 	watchStop chan struct{}
+	// mouseDown records a press that has not been released yet. The browser
+	// page keeps a real pointerdown state across calls, so a second press or a
+	// release without one is a request error rather than a second gesture.
+	mouseDown bool
 }
 
 // liveProvider owns browser mechanism only: process lifecycle, CDP calls,
@@ -231,6 +235,9 @@ func (p *liveProvider) open(ctx context.Context, rawURL string) (livePageFacts, 
 	}
 	s.url = target.String()
 	s.lastUsed = time.Now()
+	// A navigation cancels the document that held any pending press; the new
+	// document starts with no held button.
+	s.mouseDown = false
 	facts, fault := p.factsLocked(opCtx, s, nil)
 	if fault != nil {
 		return livePageFacts{}, fault
@@ -881,12 +888,21 @@ func (p *liveProvider) evaluateLocked(ctx context.Context, s *liveSession, expre
 	return json.Unmarshal(evaluated.Result.Value, result)
 }
 
-// dispatchLocked performs one interaction. Clicks go through real mouse
+// dispatchLocked performs one interaction. Mouse input goes through real
 // input at the element's centre so hit-testing is the page's own; a click
-// on a covered element truthfully lands elsewhere.
+// on a covered element truthfully lands elsewhere. `click` dispatches press
+// and release together, while `press` and `release` split the gesture across
+// calls so a hold-to-charge or drag control can be held while asserted.
 func (p *liveProvider) dispatchLocked(ctx context.Context, s *liveSession, action, selector, text string) *liveFault {
 	sel, _ := json.Marshal(selector)
-	if action == "click" {
+	if action == "click" || action == "press" || action == "release" {
+		if action == "release" {
+			if !s.mouseDown {
+				return liveArgumentFault("release requires a preceding press on the control")
+			}
+		} else if s.mouseDown {
+			return liveArgumentFault("a mouse press is already held; release it before another %s", action)
+		}
 		var point struct {
 			Found   bool    `json:"found"`
 			Visible bool    `json:"visible"`
@@ -912,13 +928,21 @@ func (p *liveProvider) dispatchLocked(ctx context.Context, s *liveSession, actio
 		if !point.Visible {
 			return liveTargetFault("selector %q matched an element with no visible box", selector)
 		}
-		for _, eventType := range []string{"mousePressed", "mouseReleased"} {
+		events := []string{"mousePressed", "mouseReleased"}
+		switch action {
+		case "press":
+			events = []string{"mousePressed"}
+		case "release":
+			events = []string{"mouseReleased"}
+		}
+		for _, eventType := range events {
 			if err := s.client.call("Input.dispatchMouseEvent", map[string]any{
 				"type": eventType, "x": point.X, "y": point.Y, "button": "left", "clickCount": 1,
 			}, nil); err != nil {
 				return p.transportFault(s, "dispatch click", err)
 			}
 		}
+		s.mouseDown = action == "press"
 		return nil
 	}
 	if action == "type" || action == "fill" {
@@ -961,7 +985,7 @@ func (p *liveProvider) dispatchLocked(ctx context.Context, s *liveSession, actio
 		}
 		return nil
 	}
-	return liveArgumentFault("unsupported action %q; use click, type, or fill", action)
+	return liveArgumentFault("unsupported action %q; use click, press, release, type, or fill", action)
 }
 
 // liveFactsExpression builds the bounded observation script. Selectors are

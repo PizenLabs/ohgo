@@ -2258,7 +2258,7 @@ func nextEvidenceText(key string) string {
 		case contract.ObserveBehavioral:
 			return "run a live service or browser verify check that observes the rendered result; a build or isolated unit test cannot establish it"
 		case contract.ObserveInteraction:
-			return "use browser_live: keep the page served with the background-job path (a foreground bash '&' server and verify's service block both end when their call finishes), open the URL, observe the control, act on it, observe the resulting state, and assert the expected transition; geometry or an appearance check cannot prove that the control did anything"
+			return "use browser_live: serve the page again with a background job (the task boundary stops the previous server; a foreground bash '&' server and verify's service block both end when their call finishes), open the URL, observe the control, act on it — click, or press and then release for a hold control — observe the resulting state, and assert the expected transition; geometry or an appearance check cannot prove that the control did anything"
 		case contract.ObserveVisual:
 			return "run a browser verify check with appearance.selector and appearance.effect; a behavioral check proves the page ran, not how the surface looked"
 		case contract.ObserveTest:

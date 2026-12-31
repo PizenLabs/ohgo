@@ -32,8 +32,8 @@ type ExperienceObservation struct {
 	Outcome        string
 	Reason         string
 	// PauseCause is the classified missing-proof cause for a review or pause
-	// boundary ("flake", "contract_issue", or "incomplete_call"). Empty for a
-	// completed run.
+	// boundary ("flake", "capability_gap", "contract_issue", or
+	// "incomplete_call"). Empty for a completed run.
 	PauseCause        string
 	PriorStatus       string
 	PriorReviewReason string

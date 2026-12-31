@@ -112,6 +112,48 @@ func TestTodoBookkeepingDoesNotConsumeVerificationWindow(t *testing.T) {
 	}
 }
 
+// A request-level rejection is correction feedback only when every outcome in
+// the turn was such a rejection. A batch that also completed a real observation
+// is a verification wait turn and must charge the window.
+func TestMixedBatchWithContractRejectionConsumesVerificationWindow(t *testing.T) {
+	shape := BuildShape(readContract("Write README.md."), ShapeParams{Authority: "build"})
+	evidence := NewEvidenceState()
+	evidence.ObserveOutcome(writeEvidence("write-1", "README.md"))
+	projector := NewProjector(shape, evidence, RepositoryFacts{Go: true})
+	projector.Options.VerificationTurns = 4
+	request := func(turns []agent.Turn) agent.ProjectionResult {
+		return projector.Project(agent.ProjectionRequest{Turns: turns, Tools: workingTools()})
+	}
+	first := request(nil)
+	if first.Report.Terminal {
+		t.Fatalf("initial verification request closed: %+v", first.Report)
+	}
+	baseline := first.Report.VerificationTurns
+	reject := agent.Turn{Results: []agent.ToolOutcome{{
+		CallID: "bad-1", ToolName: "browser_live",
+		Args: map[string]any{"action": "click"},
+		Result: agent.Result{
+			Text:         "Invalid arguments for \"browser_live\": missing required property \"operation\"",
+			IsError:      true,
+			FailureClass: agent.ToolFailureInvalidArgument,
+		},
+	}}}
+	rejected := request([]agent.Turn{reject})
+	if rejected.Report.VerificationTurns != baseline {
+		t.Fatalf("rejection-only turn moved verification turns from %d to %d",
+			baseline, rejected.Report.VerificationTurns)
+	}
+	mixed := agent.Turn{Results: []agent.ToolOutcome{
+		readTurn("read-1", "README.md", "# Readme\n").Results[0],
+		reject.Results[0],
+	}}
+	projected := request([]agent.Turn{reject, mixed})
+	if projected.Report.VerificationTurns != baseline+1 {
+		t.Fatalf("mixed batch verification turns = %d, want %d",
+			projected.Report.VerificationTurns, baseline+1)
+	}
+}
+
 // A provider request that ends with incomplete tool arguments is retried
 // without a completed turn. The retry must not consume the verification
 // window or render a closed surface beside the still-offered tools.

@@ -724,6 +724,9 @@ func terminalRunConclusion(shape TaskShape, suff *Sufficiency, execution Executi
 		reason = agent.ConclusionVerificationNotEstablished
 		blocked = "the requested verification was not established within the bounded verification window."
 		next = "Run the required check on the changed target; if the endpoint is already serving, call verify without a service block."
+		if containsString(suff.Missing, "interaction_verification") {
+			next = "Serve the changed page with a background job again, then use browser_live: open it, act on the control (click, or press and release for hold controls), and assert the resulting state transition."
+		}
 	case shape.Kind == contract.ObjectiveMutation && shape.DiagnosisRequired &&
 		(containsString(suff.Missing, "hypothesis") || hasRequirementPrefix(suff.Missing, "diagnosis:")):
 		reason = agent.ConclusionDiagnosisNotEstablished

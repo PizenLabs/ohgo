@@ -68,6 +68,47 @@ func TestClassifyPauseEnvironmentBlockerIsNotAFlake(t *testing.T) {
 	}
 }
 
+// A missing runner or required capability is a capability gap: no retry with
+// the same runtime can close it. A refused proposal is a control decision and
+// stays a contract question.
+func TestClassifyPauseCapabilityGapIsNotContractIssue(t *testing.T) {
+	blocked := &RunConclusion{
+		Status:  ConclusionBlockedEnvironment,
+		Reason:  ConclusionEnvironmentBlocked,
+		Summary: "no headless browser is available",
+	}
+	if got := ClassifyPause(blocked, "", nil); got != PauseCauseCapabilityGap {
+		t.Fatalf("blocked environment cause = %q, want %q", got, PauseCauseCapabilityGap)
+	}
+	verification := &RunConclusion{
+		Status: ConclusionUnresolved,
+		Reason: ConclusionVerificationNotEstablished,
+	}
+	envFailure := []Turn{{Results: []ToolOutcome{{
+		ToolName: "browser_live",
+		Result: Result{
+			Text:         "no headless browser is available",
+			FailureClass: ToolFailureEnvironmentUnavailable,
+			IsError:      true,
+		},
+	}}}}
+	if got := ClassifyPause(verification, "", envFailure); got != PauseCauseCapabilityGap {
+		t.Fatalf("environment failure cause = %q, want %q", got, PauseCauseCapabilityGap)
+	}
+	refused := []Turn{{Results: []ToolOutcome{{
+		ToolName: "browser_live",
+		Result: Result{
+			Text:              "browser_live is not offered in this stage",
+			FailureClass:      ToolFailureCapabilityUnavailable,
+			IsError:           true,
+			CandidateRejected: true,
+		},
+	}}}}
+	if got := ClassifyPause(verification, "", refused); got != PauseCauseContractIssue {
+		t.Fatalf("refused proposal cause = %q, want %q", got, PauseCauseContractIssue)
+	}
+}
+
 // The durable conclusion's reason is authoritative: an incomplete call is its
 // own cause, and another reason is not relabeled by a raw reason string.
 func TestClassifyPauseIncompleteCallIsItsOwnCause(t *testing.T) {

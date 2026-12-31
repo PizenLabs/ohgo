@@ -448,8 +448,8 @@ type Observation struct {
 	Outcome        Outcome
 	Reason         string
 	// PauseCause classifies why a review or pause boundary left proof missing:
-	// a timing flake, a contract gap, or an incomplete tool call. It is
-	// derived by the runtime classifier, never by model prose.
+	// a timing flake, a capability gap, a contract gap, or an incomplete tool
+	// call. It is derived by the runtime classifier, never by model prose.
 	PauseCause        agent.PauseCause
 	PriorStatus       string
 	PriorReviewReason string

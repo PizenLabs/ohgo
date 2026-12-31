@@ -10,14 +10,19 @@ import (
 // never from model prose, so every shell renders and tags the same cause.
 type PauseCause string
 
-// Pause cause classes. Only these three exist because they name the three
-// things that can close a proof gap: re-observe a moving target, change the
-// contract or environment, or re-emit an incomplete call.
+// Pause cause classes. Each names what can close the proof gap: re-observe a
+// moving target, enable a missing runtime capability, change the contract or
+// environment, or re-emit an incomplete call.
 const (
 	// PauseCauseFlake means a verification attempt failed while observing a
 	// live target whose state moved between attempts. The missing proof is
 	// timing-sensitive; re-observing the stable state can close it.
 	PauseCauseFlake PauseCause = "flake"
+	// PauseCauseCapabilityGap means the runtime could not perform the proof it
+	// required — a missing local runner (for example no browser) or a required
+	// capability it does not offer — so another turn with the same capability
+	// cannot close the gap.
+	PauseCauseCapabilityGap PauseCause = "capability_gap"
 	// PauseCauseContractIssue means the remaining proof cannot be closed by
 	// another observation of the same shape: the requirement, environment,
 	// authority, or work itself must change first.
@@ -31,7 +36,7 @@ const (
 // cause is refused rather than silently treated as a contract issue.
 func (c PauseCause) Valid() bool {
 	switch c {
-	case PauseCauseFlake, PauseCauseContractIssue, PauseCauseIncompleteCall:
+	case PauseCauseFlake, PauseCauseCapabilityGap, PauseCauseContractIssue, PauseCauseIncompleteCall:
 		return true
 	default:
 		return false
@@ -95,17 +100,47 @@ func handoffArtifactsLabel(artifacts []string) string {
 // durable conclusion and the observed turns.
 //
 // An incomplete tool call is its own cause because nothing from it ran. A
-// verification boundary whose failed checks observed a live element changing
-// state is a timing flake, not a contract defect. Any other gap is a contract
-// issue: another probe of the same shape cannot close it.
+// missing runner or required capability is a capability gap: no unchanged
+// retry of the work can establish the proof. A verification boundary whose
+// failed checks observed a live element changing state is a timing flake, not
+// a contract defect. Any other gap is a contract issue: another probe of the
+// same shape cannot close it.
 func ClassifyPause(conclusion *RunConclusion, reason string, turns []Turn) PauseCause {
 	if incompleteToolCall(conclusion, reason) {
 		return PauseCauseIncompleteCall
+	}
+	if capabilityGap(conclusion, turns) {
+		return PauseCauseCapabilityGap
 	}
 	if verificationPause(conclusion, reason) && transientVerification(turns) {
 		return PauseCauseFlake
 	}
 	return PauseCauseContractIssue
+}
+
+// capabilityGap reports whether the run lacked a capability the proof needed:
+// an unavailable local runner, a blocked environment, or a required
+// capability the runtime does not hold. Only an executed failure with one of
+// those structured classes counts; a refused proposal is a control decision
+// and stays a contract or requirement question.
+func capabilityGap(conclusion *RunConclusion, turns []Turn) bool {
+	if conclusion != nil &&
+		(conclusion.Status == ConclusionBlockedEnvironment ||
+			conclusion.Reason == ConclusionCapabilityUnavailable) {
+		return true
+	}
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			if outcome.Refused() {
+				continue
+			}
+			switch outcome.Result.FailureClass {
+			case ToolFailureEnvironmentUnavailable, ToolFailureCapabilityUnavailable:
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // incompleteToolCall reports whether the durable conclusion, or the raw stop

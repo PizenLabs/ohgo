@@ -114,7 +114,7 @@ func NewLiveBrowserTool(cfg LiveBrowserConfig) *LiveBrowserTool {
 	tool.provider = newLiveProvider(tool.Config)
 	tool.provider.onSessionClosed = tool.notifySession
 	tool.Base = NewBase("browser_live",
-		"Drive one persistent headless browser page: open a URL, observe bounded page and element facts, click/type/fill, assert an expected state transition, or capture a screenshot for human review. The default target is a loopback dev server (start it as a live background job, for example bash with background=true, then open http://127.0.0.1:PORT; a server started with '&' in a foreground bash call is terminated when that call returns); a public page requires browser.allowedHosts. Use it only when runtime/UI state is the question; for source questions prefer read/grep/structure. A successful act only means input was dispatched — call assert to verify the transition actually happened. To verify persistence across reload, act, open the same URL again, then observe/assert the restored state. Observation returns URL, title, bounded visible text, and per-selector facts; screenshots happen only on capture.",
+		"Drive one persistent headless browser page: open a URL, observe bounded page and element facts, click/press/release/type/fill (press then release holds a control), assert an expected state transition, or capture a screenshot for human review. The default target is a loopback dev server (start it as a live background job, for example bash with background=true, then open http://127.0.0.1:PORT; a server started with '&' in a foreground bash call is terminated when that call returns); a public page requires browser.allowedHosts. Use it only when runtime/UI state is the question; for source questions prefer read/grep/structure. A successful act only means input was dispatched — call assert to verify the transition actually happened. To verify persistence across reload, act, open the same URL again, then observe/assert the restored state. Observation returns URL, title, bounded visible text, and per-selector facts; screenshots happen only on capture.",
 		map[string]any{
 			"type":                 "object",
 			"additionalProperties": false,
@@ -131,8 +131,8 @@ func NewLiveBrowserTool(cfg LiveBrowserConfig) *LiveBrowserTool {
 				},
 				"action": map[string]any{
 					"type":        "string",
-					"enum":        []any{"click", "type", "fill"},
-					"description": "Interaction for the act operation. type appends via keyboard input; fill replaces the value.",
+					"enum":        []any{"click", "press", "release", "type", "fill"},
+					"description": "Interaction for the act operation. click presses and releases; press holds the mouse button on the selector until a later release on that control; type appends via keyboard input; fill replaces the value.",
 				},
 				"selector": map[string]any{
 					"type": "string", "minLength": 1,
@@ -272,7 +272,7 @@ func (t *LiveBrowserTool) execute(ctx agent.Context, args map[string]any) agent.
 	case "act":
 		action, err := strArg(args, "action", "")
 		if err != nil || action == "" {
-			return argumentError("act requires an action (click, type, or fill)")
+			return argumentError("act requires an action (click, press, release, type, or fill)")
 		}
 		selector, err := strArg(args, "selector", "")
 		if err != nil || strings.TrimSpace(selector) == "" {
