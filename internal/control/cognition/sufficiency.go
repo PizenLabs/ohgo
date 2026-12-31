@@ -282,6 +282,17 @@ type VerificationRecord struct {
 	// TaskSpecific marks a repository check-script receipt accepted only for
 	// metadata-only mutations.
 	TaskSpecific bool
+	// Tier is the evidence tier the producer recorded.
+	Tier contract.VerificationTier
+	// Temporal carries a bounded observation window for a temporal check.
+	Temporal *agent.TemporalEvidence
+	// Adversarial carries the negative evidence of an adversarial check.
+	Adversarial *agent.AdversarialEvidence
+}
+
+// SatisfiesTier reports whether this record establishes the required tier.
+func (r VerificationRecord) SatisfiesTier(tier contract.VerificationTier, adversarial contract.AdversarialKind) bool {
+	return agent.VerificationTierSatisfied(tier, adversarial, r.Temporal, r.Adversarial)
 }
 
 // ExecutionState is the runtime's summary of what the run has done.
@@ -300,6 +311,9 @@ type ExecutionState struct {
 	MutatedPaths []string
 	// MutatedUnattributed reports a mutation whose path could not be named.
 	MutatedUnattributed bool
+	// UntransactedMutation reports a definite mutation performed outside an
+	// agent-tx transaction. The adversarial transaction tier requires false.
+	UntransactedMutation bool
 	// LastMutation is the outcome position of the last change.
 	LastMutation int
 	// LastVerification is the outcome position of the last successful check.
@@ -480,6 +494,10 @@ func SummarizeExecution(turns []agent.Turn) ExecutionState {
 			if definite {
 				state.Mutated = true
 				state.LastMutation = position
+				if outcome.Result.TransactionOutcome == "" && outcome.Result.TransactionID == "" &&
+					len(outcome.Result.StagedChanges) == 0 {
+					state.UntransactedMutation = true
+				}
 				if state.FirstMutation < 0 {
 					state.FirstMutation = position
 				}
@@ -534,15 +552,22 @@ func SummarizeExecution(turns []agent.Turn) ExecutionState {
 					CandidateID:  outcome.Result.Verification.CandidateID,
 					Reference:    outcome.Result.Verification.Reference,
 					TaskSpecific: outcome.Result.Verification.TaskSpecific,
+					Tier:         outcome.Result.Verification.Tier,
 				}
-				if outcome.Result.Verification != nil {
-					for _, scope := range outcome.Result.Verification.Scopes {
-						if scope.All {
-							record.Scopes = append(record.Scopes, "*")
-							continue
-						}
-						record.Scopes = append(record.Scopes, scope.Path)
+				if outcome.Result.Verification.Temporal != nil {
+					copied := *outcome.Result.Verification.Temporal
+					record.Temporal = &copied
+				}
+				if outcome.Result.Verification.Adversarial != nil {
+					copied := *outcome.Result.Verification.Adversarial
+					record.Adversarial = &copied
+				}
+				for _, scope := range outcome.Result.Verification.Scopes {
+					if scope.All {
+						record.Scopes = append(record.Scopes, "*")
+						continue
 					}
+					record.Scopes = append(record.Scopes, scope.Path)
 				}
 				state.Verifications = append(state.Verifications, record)
 				// A successful check proves the current final state is sound,
@@ -616,6 +641,9 @@ func ExecutionFromEvidence(state *EvidenceState) ExecutionState {
 			}
 			out.Mutated = true
 			out.LastMutation = maxInt(out.LastMutation, item.Seq)
+			if item.Source.Untransacted {
+				out.UntransactedMutation = true
+			}
 			if out.FirstMutation < 0 || item.Seq < out.FirstMutation {
 				out.FirstMutation = item.Seq
 			}
@@ -659,6 +687,15 @@ func ExecutionFromEvidence(state *EvidenceState) ExecutionState {
 				Target:      persistedTargetIdentity(item.Source.Target),
 				CandidateID: item.Source.CandidateID, Reference: item.Source.Reference,
 				TaskSpecific: item.Source.TaskSpecific,
+				Tier:         contract.VerificationTier(item.Source.Tier),
+			}
+			if item.Source.Temporal != nil {
+				copied := *item.Source.Temporal
+				record.Temporal = &copied
+			}
+			if item.Source.Adversarial != nil {
+				copied := *item.Source.Adversarial
+				record.Adversarial = &copied
 			}
 			if scope != "" {
 				record.Scopes = append(record.Scopes, scope)
@@ -758,6 +795,111 @@ func maxInt(a, b int) int {
 // It is the execution-frontier half of the completion rule: the model must not
 // answer while the required modality is still missing, because another check
 // could produce it.
+// syntheticAdversarialRequirement evaluates the adversarial properties the
+// runtime knows from its own accounting: no mutation escaped the requested
+// scope, and no mutation occurred outside a transaction. Secret leakage and
+// negative assertions still require explicit adversarial evidence from a
+// check.
+func syntheticAdversarialRequirement(requirement contract.VerificationRequirement, shape TaskShape, execution ExecutionState) (string, bool) {
+	if requirement.EffectiveTier() != contract.TierAdversarial {
+		return "", false
+	}
+	switch requirement.EffectiveAdversarial() {
+	case contract.AdversarialScope:
+		if shape.Mutation.Workspace || len(shape.Mutation.Paths) == 0 {
+			return "no change escaped the requested scope", true
+		}
+		if execution.MutatedUnattributed {
+			return "", false
+		}
+		for _, path := range execution.MutatedPaths {
+			clean := strings.TrimPrefix(strings.TrimSpace(path), "./")
+			if clean == "" {
+				continue
+			}
+			allowed := false
+			for _, base := range shape.Mutation.Paths {
+				base = strings.Trim(strings.TrimPrefix(strings.TrimSpace(base), "./"), "/")
+				if base == "" {
+					continue
+				}
+				if clean == base || strings.HasPrefix(clean, base+"/") {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				return "", false
+			}
+		}
+		return "no change escaped the requested scope", true
+	case contract.AdversarialTransaction:
+		if execution.UntransactedMutation {
+			return "", false
+		}
+		return "no mutation occurred outside a transaction", true
+	default:
+		return "", false
+	}
+}
+
+// verificationTierKey is the stable proof key for a tier requirement.
+func verificationTierKey(requirement contract.VerificationRequirement) string {
+	key := "verification:" + string(requirement.EffectiveTier())
+	if requirement.EffectiveTier() == contract.TierAdversarial &&
+		requirement.EffectiveAdversarial() != contract.AdversarialAny {
+		key += ":" + string(requirement.EffectiveAdversarial())
+	}
+	return key
+}
+
+// tierRequirementReason explains the missing tier evidence in task terms.
+func tierRequirementReason(requirement contract.VerificationRequirement) string {
+	switch requirement.EffectiveTier() {
+	case contract.TierTemporal:
+		return "a bounded temporal observation (a settled polling window) has not followed the change"
+	case contract.TierAdversarial:
+		switch requirement.EffectiveAdversarial() {
+		case contract.AdversarialSecrets:
+			return "adversarial evidence that no secret leaked has not followed the change"
+		case contract.AdversarialScope:
+			return "adversarial evidence that no change escaped the requested scope has not followed the change"
+		case contract.AdversarialTransaction:
+			return "adversarial evidence that no mutation occurred outside a transaction has not followed the change"
+		default:
+			return "a passed adversarial check has not followed the change"
+		}
+	default:
+		return "the requested verification tier has not followed the change"
+	}
+}
+
+// unsatisfiedTierRequirement returns the first non-invariant tier requirement
+// with no satisfying evidence after the relevant anchor.
+func unsatisfiedTierRequirement(shape TaskShape, execution ExecutionState) (contract.VerificationRequirement, bool) {
+	anchor := execution.LastMutation
+	if shape.Kind == contract.ObjectiveExecution && execution.LastExecution > anchor {
+		anchor = execution.LastExecution
+	}
+	if anchor < 0 {
+		anchor = 0
+	}
+	for _, requirement := range shape.Verification {
+		tier := requirement.EffectiveTier()
+		if tier == "" || tier == contract.TierInvariant {
+			continue
+		}
+		if _, ok := syntheticAdversarialRequirement(requirement, shape, execution); ok {
+			continue
+		}
+		if _, ok := matchingVerification(execution, requirement, anchor); ok {
+			continue
+		}
+		return requirement, true
+	}
+	return contract.VerificationRequirement{}, false
+}
+
 // requiresPerformance reports whether the contract asks for a timing or
 // resource observation this runtime cannot measure.
 func requiresPerformance(shape TaskShape) bool {
@@ -1398,6 +1540,15 @@ func evaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 				}
 				return result
 			}
+			if requirement, missing := unsatisfiedTierRequirement(shape, execution); missing {
+				result.State = Insufficient
+				result.Stage = StageVerify
+				key := verificationTierKey(requirement)
+				result.Missing = append(result.Missing, key)
+				result.Next = append(result.Next, nextVerificationEvidence(evidence, execution, key))
+				result.Reasons = append(result.Reasons, tierRequirementReason(requirement))
+				return result
+			}
 			if evidence.Requires("interaction_verification") &&
 				!evidence.Satisfied("interaction_verification", execution) {
 				result.State = Insufficient
@@ -1546,6 +1697,15 @@ func evaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 				result.Reasons = append(result.Reasons,
 					"no "+string(required)+" observation followed the requested execution")
 			}
+			return result
+		}
+		if requirement, missing := unsatisfiedTierRequirement(shape, execution); missing {
+			result.State = Insufficient
+			result.Stage = StageVerify
+			key := verificationTierKey(requirement)
+			result.Missing = append(result.Missing, key)
+			result.Next = append(result.Next, nextVerificationEvidence(evidence, execution, key))
+			result.Reasons = append(result.Reasons, tierRequirementReason(requirement))
 			return result
 		}
 		if requiresPerformance(shape) {
@@ -2073,6 +2233,19 @@ func nextEvidenceText(key string) string {
 			return "choose a target that does not currently exhibit the requested behavior, then run a live service or browser verify check; a failing sample is the expected baseline"
 		default:
 			return "observe a target without the requested behavior before changing it; a failing sample is the expected baseline"
+		}
+	case key == "verification:temporal":
+		return "run a bounded observation (for example browser_live assert with timeout_ms) that polls until the expected state transition settles before the window expires; a single discrete assertion is not temporal evidence"
+	case strings.HasPrefix(key, "verification:adversarial"):
+		switch {
+		case strings.HasSuffix(key, ":"+string(contract.AdversarialSecrets)):
+			return "run a negative check that proves no secret leaked (for example browser_live assert kind=text_not_contains with adversarial_kind=secrets on the rendered surface); a positive check is not adversarial evidence"
+		case strings.HasSuffix(key, ":"+string(contract.AdversarialScope)):
+			return "keep every change inside the requested mutation scope; an out-of-scope or unattributed mutation fails this adversarial requirement"
+		case strings.HasSuffix(key, ":"+string(contract.AdversarialTransaction)):
+			return "stage every mutation through an agent-tx transaction; a host mutation outside a transaction fails this adversarial requirement"
+		default:
+			return "run a negative check that proves the forbidden condition is absent; a positive check is not adversarial evidence"
 		}
 	case strings.HasPrefix(key, "verification:"):
 		switch contract.Observation(strings.TrimPrefix(key, "verification:")) {

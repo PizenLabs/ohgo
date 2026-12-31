@@ -214,7 +214,31 @@ advisory and records a limited proof when the surface was not observed; an
 explicit "verify visually" makes it required. A "no gap" outcome in a moving row
 requires `COVERAGE`, not
 only a closed cycle: the verifier samples the repeated cards at each phase and
-fails when a viewport-spanning hole exceeds its tolerance. Completion is also
+fails when a viewport-spanning hole exceeds its tolerance.
+
+The verification contract is decomposed into three evidence tiers
+(`contract.DecomposeVerification`): **invariant** (a stable state independent of
+time: file/diff integrity, schema shape, counters, persistent data, ordinary
+build/test checks), **bounded temporal** (a property observed within a declared
+polling or waiting window whose end state settled: `agent.TemporalEvidence`
+carries start/end, timeout, poll count, and settled state; a single discrete
+assertion is not temporal evidence), and **adversarial** (a negative property
+proved by trying to violate it: no secret leakage, no scope creep, no mutation
+outside a transaction). Requirements default to invariant for legacy
+compatibility; requests that explicitly ask to wait, poll, or verify a bounded
+eventuality, or that name a negative property, add a tier requirement. Evidence
+carries `VerificationEvidence.Temporal` / `Adversarial`, persisted in
+`cognition.Source` and matched by completion, acceptance, and sufficiency
+through one `agent.VerificationTierSatisfied` rule: an ordinary check cannot
+close a temporal or adversarial requirement, while an invariant requirement
+accepts any valid stable evidence. `browser_live assert` with `timeout_ms` polls
+until the state settles or the window expires and records the bounded window;
+negative assertions (`absent`, `hidden`, `unchecked`, `text_not_contains`)
+record adversarial evidence, optionally classified with `adversarial_kind`
+(`secrets`, `scope`, `transaction`, or `negative`) so a negative check can bind
+to the requirement it proves. Scope and transaction adversarial requirements are
+also proved by runtime accounting: an out-of-scope or unattributed mutation, or
+a host mutation outside an agent-tx transaction, fails them. Completion is also
 causal, not merely existential: a request that repairs a stated rendered or
 runtime defect must carry a failing observation of one target before the change
 and a successful observation of that same target after it. Check evidence carries a target

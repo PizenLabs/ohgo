@@ -101,12 +101,19 @@ import (
 // verification boundary, so the downgrade barrier is required; older
 // checkpoints load without planned files.
 //
+// Version 14 adds the verification tier vocabulary (requirement tier and
+// adversarial kind, and tier evidence in the cognition Source record). A
+// version-13 reader would drop the tier fields on its next write and could
+// certify a temporal or adversarial requirement with an ordinary check, so
+// the downgrade barrier is required; older checkpoints load with invariant
+// defaults.
+//
 // Phase 9's evidenceState and audit fields are additive and optional. Phase 1's
 // structured context is an additive, self-versioned subdocument
 // (ContextVersion), and Phase 2's handoff record is additive in the same way.
 // None of them change the meaning of an existing field, so none of them move
 // the version on their own.
-const ProgressVersion = 13
+const ProgressVersion = 14
 
 // File names inside the project-local .ohgo directory.
 const (

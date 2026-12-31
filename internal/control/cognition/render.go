@@ -665,16 +665,32 @@ func verificationObservation(execution ExecutionState) string {
 	}
 }
 
-// verificationSummary renders the contract's verification requirements.
+// verificationSummary renders the contract's verification requirements,
+// including the evidence tier when one is demanded so the model sees which
+// checks need a bounded window or negative proof instead of another positive
+// check.
 func verificationSummary(requirements []contract.VerificationRequirement) string {
 	var parts []string
 	for _, requirement := range requirements {
 		check := requirement.EffectiveCheck()
+		var part string
 		if requirement.Kind == contract.VerifyScope {
-			parts = append(parts, string(check)+" check covering "+requirement.Scope)
+			part = string(check) + " check covering " + requirement.Scope
 		} else {
-			parts = append(parts, string(check)+" check")
+			part = string(check) + " check"
 		}
+		switch requirement.EffectiveTier() {
+		case contract.TierTemporal:
+			part += " [temporal: bounded polling window, state must settle]"
+		case contract.TierAdversarial:
+			kind := requirement.EffectiveAdversarial()
+			if kind == "" || kind == contract.AdversarialAny {
+				part += " [adversarial: negative evidence required]"
+			} else {
+				part += " [adversarial " + string(kind) + ": negative evidence required]"
+			}
+		}
+		parts = append(parts, part)
 	}
 	return strings.Join(parts, "; ")
 }
