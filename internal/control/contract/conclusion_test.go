@@ -77,6 +77,17 @@ func TestComprehensiveReviewIsAnAnswerNotADefectVerdict(t *testing.T) {
 	}
 }
 
+// An investigation that asks for an issue list and a fix plan is a review
+// checklist, not a failure-mode investigation. The checklist mentions "bugs",
+// but the model's natural ANSWERED conclusion must be accepted instead of
+// forcing a single BUG/SAFE verdict.
+func TestIssueListAndPlanRequestIsAReviewAnswer(t *testing.T) {
+	objective := "Investigate and list issues related to bugs and completeness, then write a plan to proceed with fixes"
+	if mode := ConclusionModeFor(ObjectiveInformational, objective); mode != ConclusionAnswer {
+		t.Fatalf("review checklist mode = %q, want %q", mode, ConclusionAnswer)
+	}
+}
+
 // A specific defect investigation keeps the defect vocabulary.
 func TestSpecificFailureInvestigationKeepsTheDefectVocabulary(t *testing.T) {
 	for _, objective := range []string{
