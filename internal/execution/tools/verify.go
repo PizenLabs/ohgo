@@ -100,7 +100,12 @@ func NewVerifyTool(root string) *VerifyTool {
 			"preference. Derive the service command from the project's own run "+
 			"configuration (manifest scripts, Makefile, README run instructions) "+
 			"or from a build artifact the run observed; never guess a framework "+
-			"default. An identical plan that already passed at the current "+
+			"default. A script check runs a deterministic Playwright/Node/shell "+
+			"command; set assertion=interaction when the script performs an "+
+			"explicit state-transition assertion and exits non-zero on failure, "+
+			"which carries labeled scripted interaction evidence (the script "+
+			"authored the assertion, not the runtime's browser observation). "+
+			"An identical plan that already passed at the current "+
 			"workspace state is not re-run: answer from that result.",
 		map[string]any{
 			"type":                 "object",
@@ -157,7 +162,14 @@ func NewVerifyTool(root string) *VerifyTool {
 						"properties": map[string]any{
 							"kind": map[string]any{
 								"type": "string",
-								"enum": []any{"http", "browser", "command"},
+								"enum": []any{"http", "browser", "command", "script"},
+							},
+							"assertion": map[string]any{
+								"type": "string",
+								"enum": []any{"interaction"},
+								"description": "For script checks: declare that the command is an explicit state-transition assertion " +
+									"(for example a Playwright or Node script that exits non-zero unless a click/press changed the expected state). " +
+									"A passing script then carries labeled scripted interaction evidence. Use this when browser_live cannot complete the interaction.",
 							},
 							"name": map[string]any{
 								"type": "string", "description": "Short label for this check.",
@@ -189,8 +201,10 @@ func NewVerifyTool(root string) *VerifyTool {
 							"measure":    verifyMeasureSchema(),
 							"appearance": verifyAppearanceSchema(),
 							"command": map[string]any{
-								"type":        "string",
-								"description": "Command for a command check.",
+								"type": "string",
+								"description": "Command for a command or script check. For a script check, {url} and {port} " +
+									"expand to the service origin and port (also exported as VERIFY_URL and VERIFY_PORT), so a " +
+									"Playwright/Node script can open the live target and exit non-zero when its explicit assertion fails.",
 							},
 							"timeout_ms": map[string]any{
 								"type":    "integer",
@@ -360,7 +374,11 @@ type verifyCheckPlan struct {
 	Measure    []string
 	Appearance []verifyAppearanceAssertion
 	Command    string
-	Timeout    time.Duration
+	// Assertion is the explicit claim a script check makes: "interaction"
+	// means the script's exit status asserts a state transition. Empty means
+	// the script is a plain command check.
+	Assertion string
+	Timeout   time.Duration
 	// Notes are plan-normalization warnings the check must surface in its
 	// result, so a narrowed plan is visible instead of looking fully satisfied.
 	Notes []string
@@ -778,9 +796,15 @@ func verifyRetryWithoutService(args map[string]any, endpoint string) (string, bo
 		for key, value := range check {
 			copied[key] = value
 		}
-		if kind, _ := copied["kind"].(string); kind != "command" {
+		kind, _ := copied["kind"].(string)
+		if kind != "command" {
 			url, _ := copied["url"].(string)
 			copied["url"] = absoluteVerifyRetryURL(url, base)
+		}
+		if kind == "script" {
+			if command, ok := copied["command"].(string); ok {
+				copied["command"] = absoluteVerifyRetryCommand(command, base)
+			}
 		}
 		checks = append(checks, copied)
 	}
@@ -789,6 +813,19 @@ func verifyRetryWithoutService(args map[string]any, endpoint string) (string, bo
 		return "", false
 	}
 	return string(encoded), true
+}
+
+// absoluteVerifyRetryCommand folds the service placeholders in a script check
+// command to the endpoint that is already accepting, so the retry JSON works
+// without a service block.
+func absoluteVerifyRetryCommand(command, base string) string {
+	command = strings.ReplaceAll(command, "{url}", strings.TrimSuffix(base, "/"))
+	if parsed, err := url.Parse(base); err == nil {
+		if port := parsed.Port(); port != "" {
+			command = strings.ReplaceAll(command, "{port}", port)
+		}
+	}
+	return command
 }
 
 // absoluteVerifyRetryURL rewrites a service-relative check URL against the
@@ -1318,6 +1355,21 @@ func (t *VerifyTool) runChecks(ctx agent.Context, plan verifyPlan, service *veri
 		if check.Kind != "command" && check.URL == "" && baseURL != "" {
 			check.URL = baseURL
 		}
+		if check.Kind == "script" {
+			// A scripted browser check needs the live origin without baking a
+			// port into the plan; the same placeholders the URL field accepts
+			// expand in the command and are exported to the script as
+			// VERIFY_URL / VERIFY_PORT. With no service, the check's own URL
+			// supplies the origin.
+			scriptBase, scriptPort := baseURL, port
+			if scriptBase == "" {
+				scriptBase = verifyOrigin(check.URL)
+				if parsed, err := url.Parse(scriptBase); err == nil {
+					scriptPort = parsed.Port()
+				}
+			}
+			check.Command = expandVerifyURL(check.Command, scriptBase, scriptPort)
+		}
 		results[index] = t.runCheck(ctx, check)
 	}
 	if !plan.Parallel {
@@ -1435,11 +1487,13 @@ type verifyCheckResult struct {
 	HTTPStatus   int
 	Bytes        int
 	Command      string
-	ExitCode     int
-	Output       string
-	Geometry     []verifyGeometryMeasurement
-	Motion       []verifyMotionMeasurement
-	Appearance   []verifyAppearanceMeasurement
+	// Assertion records the declared claim of a script check ("interaction").
+	Assertion  string
+	ExitCode   int
+	Output     string
+	Geometry   []verifyGeometryMeasurement
+	Motion     []verifyMotionMeasurement
+	Appearance []verifyAppearanceMeasurement
 	// Asserts reports whether the check made a claim that can pass or fail.
 	// A measure-only browser check observes values but proves nothing.
 	Asserts      bool
@@ -1565,24 +1619,7 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 			return result
 		}
 		result.Target = check.Command
-		root, txID := t.workspace()
-		commandForRun := check.Command
-		if txID != "" {
-			if rebased, _, changed := agenttx.RebaseWorkspaceCommand(check.Command, t.Root, t.Root, root); changed {
-				commandForRun = rebased
-			}
-		}
-		bash := NewBashTool(root)
-		outcome := bash.Execute(agent.Context{
-			Ctx:      ctx.Ctx,
-			ToolName: "verify",
-			ReadOnly: ctx.ReadOnly,
-			Budget:   ctx.Budget,
-			Deadline: ctx.Deadline,
-		}, map[string]any{
-			"command": commandForRun,
-			"timeout": float64(timeout.Milliseconds()),
-		})
+		outcome, commandForRun, root, txID := t.executeCheckCommand(ctx, check, timeout)
 		result.Duration = time.Since(started)
 		result.ExitCode = verificationExitCode(outcome)
 		result.Output = outcome.Text
@@ -1605,8 +1642,6 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 			result.Status = "FAIL"
 			result.FailureClass = outcome.FailureClass
 			if result.FailureClass == "" {
-				var exitErr *exec.ExitError
-				_ = exitErr
 				result.FailureClass = agent.ToolFailureVerification
 			}
 			result.Detail = "command failed"
@@ -1614,6 +1649,85 @@ func (t *VerifyTool) runCheck(ctx agent.Context, check verifyCheckPlan) verifyCh
 		}
 		result.Status = "PASS"
 		result.Detail = "command exited 0"
+		return result
+	case "script":
+		if strings.TrimSpace(check.Command) == "" {
+			result.Status = "FAIL"
+			result.FailureClass = agent.ToolFailureInvalidArgument
+			result.Detail = "script check requires command"
+			return result
+		}
+		if strings.TrimSpace(check.URL) != "" {
+			if _, err := loopbackURL(check.URL); err != nil {
+				result.Status = "FAIL"
+				result.FailureClass = agent.ToolFailureInvalidArgument
+				result.Detail = fmt.Sprintf("script check target %q is not a loopback http(s) URL: %v", check.URL, err)
+				return result
+			}
+		}
+		if check.Assertion == "interaction" && strings.TrimSpace(check.URL) == "" {
+			result.Status = "FAIL"
+			result.FailureClass = agent.ToolFailureInvalidArgument
+			result.Detail = "script check with assertion=interaction requires a live URL (a url field or a declared service)"
+			return result
+		}
+		result.Assertion = check.Assertion
+		result.Target = scriptTargetPrimary(check)
+		outcome, commandForRun, root, txID := t.executeCheckCommand(ctx, check, timeout)
+		result.Duration = time.Since(started)
+		result.ExitCode = verificationExitCode(outcome)
+		result.Output = outcome.Text
+		// A script inside the transaction shadow changes staged bytes, not the
+		// host workspace.
+		result.Mutated = outcome.Mutates && txID == ""
+		if check.Assertion == "interaction" {
+			result.Verification = &agent.VerificationEvidence{
+				Command: check.Command,
+				Check:   contract.CheckAny,
+				Class:   agent.VerificationBehavioral,
+				Target: agent.TargetIdentity{
+					Kind:       "script",
+					Primary:    result.Target,
+					Modality:   "interaction",
+					Supporting: "scripted interaction assertion (script exit status)",
+				},
+				TransactionID: txID,
+			}
+		} else {
+			result.Verification = VerificationForIn(root, commandForRun)
+			if result.Verification == nil {
+				result.Verification = &agent.VerificationEvidence{
+					Command: check.Command,
+					Check:   contract.CheckAny,
+					Class:   agent.VerificationStatic,
+				}
+			}
+			if result.Verification.Target.Empty() {
+				result.Verification.Target = verifyCommandTarget(check.Command)
+			}
+			result.Verification.TransactionID = txID
+		}
+		if outcome.IsError {
+			result.Status = "FAIL"
+			switch {
+			case check.Assertion == "interaction" && (outcome.FailureClass == "" || outcome.FailureClass == agent.ToolFailureCommand || outcome.FailureClass == agent.ToolFailureVerification):
+				result.FailureClass = agent.ToolFailureVerification
+				result.Detail = "scripted interaction assertion failed: the script must exit 0 only when its state-transition assertion holds"
+			case outcome.FailureClass != "":
+				result.FailureClass = outcome.FailureClass
+				result.Detail = "script failed: " + firstNonEmptyLine(outcome.Text, 200)
+			default:
+				result.FailureClass = agent.ToolFailureVerification
+				result.Detail = "script failed"
+			}
+			return result
+		}
+		result.Status = "PASS"
+		if check.Assertion == "interaction" {
+			result.Detail = "scripted interaction assertion passed (exit 0); script-authored evidence, not a runtime-observed DOM transition"
+		} else {
+			result.Detail = "script exited 0"
+		}
 		return result
 	default:
 		result.Status = "UNSUPPORTED"
@@ -1781,7 +1895,7 @@ func verificationVerdict(results []verifyCheckResult) verificationOutcome {
 
 func anyCommandCheck(results []verifyCheckResult) bool {
 	for _, result := range results {
-		if result.Kind == "command" {
+		if result.Kind == "command" || result.Kind == "script" {
 			return true
 		}
 	}
@@ -1847,7 +1961,19 @@ func verificationEvidence(plan verifyPlan, results []verifyCheckResult) *agent.V
 		found = true
 		class := candidate.Class.Rank()
 		rank := verificationCheckRank(candidate.EffectiveCheck())
-		if class > bestClass || (class == bestClass && rank > bestRank) {
+		prefer := false
+		switch {
+		case candidate.Target.ProvesInteraction() && !evidence.Target.ProvesInteraction():
+			// A plan that asserts an interaction must emit that evidence: a
+			// single result carries one verification target, and selecting a
+			// higher-class rendering check would drop the transition proof.
+			prefer = true
+		case evidence.Target.ProvesInteraction() && !candidate.Target.ProvesInteraction():
+			prefer = false
+		default:
+			prefer = class > bestClass || (class == bestClass && rank > bestRank)
+		}
+		if prefer {
 			bestClass = class
 			bestRank = rank
 			evidence = candidate
@@ -2024,6 +2150,9 @@ func verificationDetails(plan verifyPlan, service *verifyService, results []veri
 		if result.Command != "" {
 			item["command"] = result.Command
 		}
+		if result.Assertion != "" {
+			item["assertion"] = result.Assertion
+		}
 		if result.Output != "" && result.Status == "FAIL" {
 			item["output"] = result.Output
 		}
@@ -2173,6 +2302,15 @@ func parseVerifyPlan(args map[string]any) (verifyPlan, error) {
 			if check.Kind == "command" {
 				continue
 			}
+			if check.Kind == "script" {
+				// A script can open its own target, but a declared interaction
+				// assertion must still name the live URL it asserted against so
+				// the evidence target is anchored to a concrete document.
+				if check.Assertion == "interaction" && strings.TrimSpace(check.URL) == "" {
+					return plan, fmt.Errorf("script check with assertion=interaction requires a url or a declared service")
+				}
+				continue
+			}
 			if strings.TrimSpace(check.URL) == "" {
 				return plan, fmt.Errorf("%s check requires a URL when no service is declared", check.Kind)
 			}
@@ -2233,12 +2371,29 @@ func parseCheckPlan(raw map[string]any) (verifyCheckPlan, error) {
 	kind, _ := raw["kind"].(string)
 	plan.Kind = strings.ToLower(strings.TrimSpace(kind))
 	if plan.Kind == "" {
-		return plan, fmt.Errorf("kind is required (http, browser, or command)")
+		return plan, fmt.Errorf("kind is required (http, browser, command, or script)")
 	}
 	switch plan.Kind {
-	case "http", "browser", "command":
+	case "http", "browser", "command", "script":
 	default:
-		return plan, fmt.Errorf("unknown kind %q; use http, browser, or command", plan.Kind)
+		return plan, fmt.Errorf("unknown kind %q; use http, browser, command, or script", plan.Kind)
+	}
+	if rawAssertion, ok := raw["assertion"]; ok && rawAssertion != nil {
+		assertion, ok := rawAssertion.(string)
+		if !ok {
+			return plan, fmt.Errorf("assertion must be a string")
+		}
+		plan.Assertion = strings.ToLower(strings.TrimSpace(assertion))
+	}
+	if plan.Assertion != "" {
+		if plan.Kind != "script" {
+			return plan, fmt.Errorf("assertion applies only to script checks")
+		}
+		switch plan.Assertion {
+		case "interaction":
+		default:
+			return plan, fmt.Errorf("unknown script assertion %q; use interaction", plan.Assertion)
+		}
 	}
 	if name, ok := raw["name"].(string); ok {
 		plan.Name = name
@@ -2339,8 +2494,8 @@ func parseCheckPlan(raw map[string]any) (verifyCheckPlan, error) {
 	if plan.Timeout > MaxVerifyCheckTimeout {
 		plan.Timeout = MaxVerifyCheckTimeout
 	}
-	if plan.Kind == "command" && strings.TrimSpace(plan.Command) == "" {
-		return plan, fmt.Errorf("command check requires command")
+	if (plan.Kind == "command" || plan.Kind == "script") && strings.TrimSpace(plan.Command) == "" {
+		return plan, fmt.Errorf("%s check requires command", plan.Kind)
 	}
 	return plan, nil
 }
@@ -2476,6 +2631,75 @@ func verifyCommandTarget(command string) agent.TargetIdentity {
 		return agent.TargetIdentity{}
 	}
 	return agent.TargetIdentity{Kind: "command", Primary: command}
+}
+
+// executeCheckCommand runs one command or script check through the same shell
+// path (sandbox, transaction shadow, timeout) so both kinds observe the same
+// workspace and report the same output evidence. Script checks also receive
+// the live target as VERIFY_URL / VERIFY_PORT when the plan named one.
+func (t *VerifyTool) executeCheckCommand(ctx agent.Context, check verifyCheckPlan, timeout time.Duration) (agent.Result, string, string, string) {
+	root, txID := t.workspace()
+	commandForRun := check.Command
+	if txID != "" {
+		if rebased, _, changed := agenttx.RebaseWorkspaceCommand(check.Command, t.Root, t.Root, root); changed {
+			commandForRun = rebased
+		}
+	}
+	bash := NewBashTool(root)
+	if check.Kind == "script" {
+		bash.Env = scriptCheckEnv(check)
+	}
+	outcome := bash.Execute(agent.Context{
+		Ctx:      ctx.Ctx,
+		ToolName: "verify",
+		ReadOnly: ctx.ReadOnly,
+		Budget:   ctx.Budget,
+		Deadline: ctx.Deadline,
+	}, map[string]any{
+		"command": commandForRun,
+		"timeout": float64(timeout.Milliseconds()),
+	})
+	return outcome, commandForRun, root, txID
+}
+
+// scriptCheckEnv exports the live target a script check may drive. The
+// placeholders {url} and {port} in the command are the primary path; the
+// variables let a script read the same target without string templating.
+func scriptCheckEnv(check verifyCheckPlan) []string {
+	raw := strings.TrimSpace(check.URL)
+	if raw == "" {
+		return nil
+	}
+	parsed, err := loopbackURL(raw)
+	if err != nil {
+		return nil
+	}
+	env := []string{"VERIFY_URL=" + parsed.String()}
+	if port := parsed.Port(); port != "" {
+		env = append(env, "VERIFY_PORT="+port)
+	}
+	return env
+}
+
+// scriptTargetPrimary is the stable object a script check asserted against:
+// the URL path when a live target is named, otherwise the command identity.
+// The origin is excluded so restarting the service on another port does not
+// change the target identity.
+func scriptTargetPrimary(check verifyCheckPlan) string {
+	if raw := strings.TrimSpace(check.URL); raw != "" {
+		if parsed, err := url.Parse(raw); err == nil && parsed.Host != "" {
+			path := parsed.Path
+			if path == "" {
+				path = "/"
+			}
+			return path
+		}
+		return raw
+	}
+	if identity := verificationCommandIdentity(check.Command); identity != "" {
+		return identity
+	}
+	return strings.TrimSpace(check.Command)
 }
 
 // verifyBrowserTarget identifies the component a browser check asserts. A

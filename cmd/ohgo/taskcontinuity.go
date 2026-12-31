@@ -18,6 +18,21 @@ import (
 	"github.com/PizenLabs/ohgo/internal/vcs"
 )
 
+// stoppedTaskProcesses adapts the tools job table's stopped-job report to the
+// task boundary vocabulary, so a detach records the commands and ports it
+// terminated for the resumed session.
+func stoppedTaskProcesses(toolSet []agent.Tool, taskID string) []task.StoppedProcess {
+	stopped := tools.StopTaskProcessJobs(toolSet, taskID)
+	if len(stopped) == 0 {
+		return nil
+	}
+	out := make([]task.StoppedProcess, 0, len(stopped))
+	for _, job := range stopped {
+		out = append(out, task.StoppedProcess{JobID: job.JobID, Command: job.Command, Port: job.Port})
+	}
+	return out
+}
+
 // installTaskContinuity wires the durable task continuity layer behind the
 // TUI.
 //
@@ -38,8 +53,8 @@ func installTaskContinuity(program *tui.Program, root string, toolSet []agent.To
 	if reset := todoResetter(toolSet); reset != nil {
 		controller.SetTodoResetter(reset)
 	}
-	controller.SetTaskBoundaryHook(func(taskID string) {
-		tools.StopTaskProcesses(toolSet, taskID)
+	controller.SetTaskBoundaryHook(func(taskID string) []task.StoppedProcess {
+		return stoppedTaskProcesses(toolSet, taskID)
 	})
 	controller.SetRoleSource(role)
 	// The artifact tool runs on the loop goroutine and the task layer has one
@@ -698,8 +713,8 @@ func newHeadlessTaskHost(root string, toolSet []agent.Tool, role func() workspac
 	if reset := todoResetter(toolSet); reset != nil {
 		controller.SetTodoResetter(reset)
 	}
-	controller.SetTaskBoundaryHook(func(taskID string) {
-		tools.StopTaskProcesses(toolSet, taskID)
+	controller.SetTaskBoundaryHook(func(taskID string) []task.StoppedProcess {
+		return stoppedTaskProcesses(toolSet, taskID)
 	})
 	if role != nil {
 		controller.SetRoleSource(role)

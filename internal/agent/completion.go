@@ -2328,16 +2328,15 @@ func requirementNeedsInteraction(need verificationNeed) bool {
 	return need.observation == contract.ObserveInteraction
 }
 
-// recordProvesInteraction reports a live browser state transition: the
-// browser tool marks an assertion after a dispatched interaction with the
-// "interaction" modality. A page, geometry, motion, or appearance observation
-// on the same selector is a different subject.
+// recordProvesInteraction reports a state-transition proof: the browser
+// tool's assertion after a dispatched interaction, or a declared scripted
+// check with an interaction assertion. A page, geometry, motion, or
+// appearance observation on the same selector is a different subject.
 func recordProvesInteraction(evidence *VerificationEvidence) bool {
 	if evidence == nil {
 		return false
 	}
-	target := evidence.Target
-	return target.Kind == "browser" && target.Modality == "interaction"
+	return evidence.Target.ProvesInteraction()
 }
 
 // unmeasurableObservation returns a required observation no capability in

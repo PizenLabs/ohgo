@@ -11,9 +11,9 @@ type processStopper interface {
 
 // taskProcessStopper is the task-boundary seam for detached processes. It
 // stops only processes owned by the task, so ending one task cannot kill a
-// concurrent task's server.
+// concurrent task's server, and reports what it stopped.
 type taskProcessStopper interface {
-	StopTaskJobs(taskID string) int
+	StopTaskJobs(taskID string) []StoppedJob
 }
 
 // StopToolProcesses terminates detached processes owned by a tool set.
@@ -33,19 +33,29 @@ func StopToolProcesses(toolSet []agent.Tool) int {
 	return stopped
 }
 
-// StopTaskProcesses terminates detached processes owned by one durable task.
+// StopTaskProcesses terminates detached processes owned by one durable task
+// and returns how many were stopped.
 //
-// It is called when the task leaves RUNNING (complete, pause, review, fail,
-// cancel, or detach). A job from another task or an unattached run is left
-// alone; session shutdown still stops every remaining process.
+// It is called when the task becomes terminal (complete, fail, cancel, undo)
+// or detaches at a session boundary; a resumable pause or review keeps the
+// task's verification target alive. A job from another task or an unattached
+// run is left alone; session shutdown still stops every remaining process.
 func StopTaskProcesses(toolSet []agent.Tool, taskID string) int {
+	return len(StopTaskProcessJobs(toolSet, taskID))
+}
+
+// StopTaskProcessJobs terminates detached processes owned by one durable task
+// and reports each stopped job with its command and explicit listen port. The
+// detach boundary records the report on the task so a later session can tell
+// the model which servers are gone instead of sending it to a dead port.
+func StopTaskProcessJobs(toolSet []agent.Tool, taskID string) []StoppedJob {
 	if taskID == "" {
-		return 0
+		return nil
 	}
-	stopped := 0
+	var stopped []StoppedJob
 	for _, tool := range toolSet {
 		if stopper, ok := tool.(taskProcessStopper); ok {
-			stopped += stopper.StopTaskJobs(taskID)
+			stopped = append(stopped, stopper.StopTaskJobs(taskID)...)
 		}
 	}
 	return stopped

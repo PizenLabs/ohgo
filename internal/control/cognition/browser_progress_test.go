@@ -1,6 +1,7 @@
 package cognition
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
@@ -300,5 +301,52 @@ func TestInteractionRequirementSurvivesResumeRearm(t *testing.T) {
 	state.ensureRequirements(shape)
 	if !state.Requires("interaction_verification") {
 		t.Fatal("interaction verification was lost after resume rearm")
+	}
+}
+
+// A declared scripted interaction check (verify kind=script,
+// assertion=interaction) is persisted as verification evidence whose target
+// is Kind "script", Modality "interaction". It satisfies the interaction
+// frontier and acceptance ledger exactly like the browser tool's post-act
+// assertion, while remaining labeled by its distinct target family.
+func TestScriptedInteractionEvidenceSatisfiesInteractionRequirement(t *testing.T) {
+	shape := interactionMutationShape()
+	state := NewEvidenceState()
+	state.ObserveTurns(shape, []agent.Turn{mutationTurn("edit-1", "js/search.js")})
+	execution := ExecutionFromEvidence(state)
+	if required, missing := unsatisfiedObservation(shape, execution); !missing || required != contract.ObserveInteraction {
+		t.Fatalf("pre-script frontier = required:%q missing:%v, want interaction", required, missing)
+	}
+
+	scriptTurn := agent.Turn{Results: []agent.ToolOutcome{{
+		CallID:   "script-1",
+		ToolName: "verify",
+		Args:     map[string]any{"checks": []any{map[string]any{"kind": "script", "assertion": "interaction"}}},
+		Result: agent.Result{
+			Text:     "verification: PASS",
+			Executes: true,
+			Finished: true,
+			Verifies: true,
+			Details:  map[string]any{"assertion": "interaction"},
+			Verification: &agent.VerificationEvidence{
+				Command: "node verify.mjs",
+				Check:   contract.CheckAny,
+				Class:   agent.VerificationBehavioral,
+				Target: agent.TargetIdentity{
+					Kind: "script", Primary: "/", Modality: "interaction",
+					Supporting: "scripted interaction assertion (script exit status)",
+				},
+			},
+		},
+	}}}
+	state.ObserveTurns(shape, []agent.Turn{scriptTurn})
+	execution = ExecutionFromEvidence(state)
+	if required, missing := unsatisfiedObservation(shape, execution); missing {
+		t.Fatalf("scripted interaction evidence left %q missing: %+v", required, execution.Verifications)
+	}
+	ledger := AcceptanceLedger(shape, execution, state)
+	interaction, ok := criterionByKey(ledger, "verification:interaction")
+	if !ok || interaction.Status != ProofSatisfied || !strings.Contains(interaction.Evidence, "interaction") {
+		t.Fatalf("scripted interaction criterion = %+v, want satisfied", interaction)
 	}
 }

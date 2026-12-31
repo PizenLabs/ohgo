@@ -1019,9 +1019,9 @@ func (e ExecutionState) verifiesObservationAfter(position int, observation contr
 		}
 		if observation == contract.ObserveInteraction {
 			// Interaction is not implied by a rendered check, even though both
-			// carry the behavioural class. Only an assertion on a transition
-			// the browser tool observed after a dispatched act counts.
-			if record.Target.Kind != "browser" || record.Target.Modality != "interaction" {
+			// carry the behavioural class. Only the browser tool's post-act
+			// assertion or a declared scripted interaction assertion counts.
+			if !record.Target.ProvesInteraction() {
 				continue
 			}
 		}
@@ -2258,7 +2258,7 @@ func nextEvidenceText(key string) string {
 		case contract.ObserveBehavioral:
 			return "run a live service or browser verify check that observes the rendered result; a build or isolated unit test cannot establish it"
 		case contract.ObserveInteraction:
-			return "use browser_live: serve the page again with a background job (the task boundary stops the previous server; a foreground bash '&' server and verify's service block both end when their call finishes), open the URL, observe the control, act on it — click, or press and then release for a hold control — observe the resulting state, and assert the expected transition; geometry or an appearance check cannot prove that the control did anything"
+			return "use browser_live: if the page is not already open, start its server as a background job (a resumable task keeps its jobs across pause and review; a server from a previous detached session or a foreground bash '&' call must be started again), open the URL, observe the control, act on it — click, or press and then release for a hold control — observe the resulting state, and assert the expected transition; do not call open again once the page is open, and geometry or an appearance check cannot prove that the control did anything. If browser_live cannot complete the interaction within the bounded window (for example a canvas or hold-to-wait control), declare a deterministic scripted check with verify: kind=script, assertion=interaction, command running a Playwright/Node/shell script that exits non-zero unless its explicit state-transition assertion holds; a passing script carries labeled scripted interaction evidence"
 		case contract.ObserveVisual:
 			return "run a browser verify check with appearance.selector and appearance.effect; a behavioral check proves the page ran, not how the surface looked"
 		case contract.ObserveTest:

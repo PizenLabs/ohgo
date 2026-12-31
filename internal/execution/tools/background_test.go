@@ -2,6 +2,9 @@ package tools
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -598,4 +601,101 @@ func waitForProcessGone(t *testing.T, pid string) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("process %s survived stop", pid)
+}
+
+// Starting the same background command twice while the first is still running
+// is refused before a second process is created; the message names the job to
+// reuse or stop.
+func TestBackgroundDuplicateCommandRefused(t *testing.T) {
+	bash, _ := spawnPair(t.TempDir())
+	// The comment names a port for the spawn guard without changing what the
+	// shell runs; the second spawn is the same server command.
+	command := "sleep 30 # --port 40127"
+	if first := bash.Execute(bgCtx(), bgArgs(command)); first.IsError {
+		t.Fatalf("spawn first: %s", first.Text)
+	}
+	defer bash.StopJobs()
+
+	second := bash.Execute(bgCtx(), bgArgs("sleep   30 # --port 40127"))
+	if !second.IsError || !second.Refused {
+		t.Fatalf("duplicate spawn = %+v, want refusal", second)
+	}
+	for _, want := range []string{"job-1", "already running", "reuse it"} {
+		if !strings.Contains(second.Text, want) {
+			t.Fatalf("duplicate refusal = %q, want %q", second.Text, want)
+		}
+	}
+}
+
+// A background command that names a port already accepting connections is
+// refused with the existing URL, so a model reuses the running server instead
+// of spawning a second one that will fail to bind.
+func TestBackgroundServerOnListeningPortRefused(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	defer server.Close()
+	parsed, err := url.Parse(server.URL)
+	if err != nil || parsed.Port() == "" {
+		t.Fatalf("parse test server URL %q: %v", server.URL, err)
+	}
+	bash, _ := spawnPair(t.TempDir())
+	result := bash.Execute(bgCtx(), bgArgs("python3 -m http.server "+parsed.Port()))
+	if !result.IsError || !result.Refused {
+		t.Fatalf("spawn on listening port = %+v, want refusal", result)
+	}
+	for _, want := range []string{"already accepting connections", "browser_live open", parsed.Port()} {
+		if !strings.Contains(result.Text, want) {
+			t.Fatalf("port refusal = %q, want %q", result.Text, want)
+		}
+	}
+}
+
+// The port parser recognises the direct-server spellings a model writes and
+// does not invent a port from arbitrary commands or a bind address.
+func TestCommandListenPortRecognisesServerCommands(t *testing.T) {
+	cases := []struct {
+		command string
+		want    int
+		ok      bool
+	}{
+		{"python3 -m http.server 8765", 8765, true},
+		{"python3 -m http.server --bind 127.0.0.1 8799", 8799, true},
+		{"python3 -m http.server 8080 --bind 127.0.0.1", 8080, true},
+		{"npx http-server -p 3000", 3000, true},
+		{"npx serve --listen=3020", 3020, true},
+		{"PORT=4173 npm run dev", 4173, true},
+		{"echo hello", 0, false},
+		{"python3 -m http.server --bind 127.0.0.1", 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := commandListenPort(tc.command)
+		if ok != tc.ok || (tc.ok && got != tc.want) {
+			t.Errorf("commandListenPort(%q) = (%d, %v), want (%d, %v)", tc.command, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+// Task cleanup reports which jobs it stopped, with their command and explicit
+// listen port, so a detached task can tell its resumed session which servers
+// are gone instead of sending it to a dead port.
+func TestStopTaskProcessJobsReportsStoppedCommandAndPort(t *testing.T) {
+	root := t.TempDir()
+	bash, _ := spawnPair(root)
+	ctx := agent.Context{Ctx: context.Background(), TaskID: "task-a"}
+	command := "sleep 30 # --port 40127"
+	if spawned := bash.Execute(ctx, bgArgs(command)); spawned.IsError {
+		t.Fatalf("spawn: %s", spawned.Text)
+	}
+	defer bash.StopJobs()
+
+	stopped := StopTaskProcessJobs([]agent.Tool{bash}, "task-a")
+	if len(stopped) != 1 {
+		t.Fatalf("StopTaskProcessJobs = %+v, want one stopped job", stopped)
+	}
+	got := stopped[0]
+	if got.JobID != "job-1" || got.Command != command || got.Port != 40127 {
+		t.Fatalf("stopped job = %+v, want job-1 %q port 40127", got, command)
+	}
+	if other := StopTaskProcessJobs([]agent.Tool{bash}, "task-b"); len(other) != 0 {
+		t.Fatalf("another task's cleanup reported %+v", other)
+	}
 }

@@ -398,8 +398,7 @@ func matchingVerification(execution ExecutionState, requirement contract.Verific
 			if observation == contract.ObservePerformance {
 				continue
 			}
-			if observation == contract.ObserveInteraction &&
-				(record.Target.Kind != "browser" || record.Target.Modality != "interaction") {
+			if observation == contract.ObserveInteraction && !record.Target.ProvesInteraction() {
 				continue
 			}
 			if !record.Class.SatisfiesObservation(observation) {
@@ -571,10 +570,55 @@ func pendingBrowserInteraction(evidence *EvidenceState) string {
 
 // nextVerificationEvidence renders the next proof for a missing verification
 // requirement, naming the pending browser assertion when one exists.
+//
+// It also reads the observed browser state: a page already opened after the
+// last change has the URL right there, so the model is told to act on the
+// control and assert rather than repeating open or restarting a server.
 func nextVerificationEvidence(evidence *EvidenceState, execution ExecutionState, key string) string {
 	if pending := pendingBrowserInteraction(evidence); pending != "" {
 		return "call browser_live assert on the state changed by " + pending +
 			" now; a dispatched act is not verification, and no other observation substitutes for the assert"
 	}
+	if key == "verification:"+string(contract.ObserveInteraction) {
+		if url := openBrowserURLAfter(evidence, execution.LastMutation); url != "" {
+			return "the page is already open at " + url +
+				"; do not call browser_live open again or start another server. " +
+				"Call browser_live act on a control (click, or press then release for a hold control), " +
+				"observe the resulting state, then browser_live assert the expected transition. " +
+				"If browser_live cannot complete the interaction, declare a deterministic verify script check " +
+				"with kind=script, assertion=interaction, and a command that exits non-zero unless the state transition holds"
+		}
+	}
 	return nextEvidenceFor(execution, key)
+}
+
+// openBrowserURLAfter names the document a live browser session has open when
+// its open/observe evidence is newer than the last observed change. A page
+// opened before the change may serve the old code, so it does not count.
+func openBrowserURLAfter(evidence *EvidenceState, afterSeq int) string {
+	if evidence == nil {
+		return ""
+	}
+	items := append([]EvidenceItem(nil), evidence.Items...)
+	sort.SliceStable(items, func(i, j int) bool { return items[i].Seq < items[j].Seq })
+	url := ""
+	seq := -1
+	for _, item := range items {
+		if item.Status != StatusKnown || !strings.HasPrefix(item.ID, "browser:") {
+			continue
+		}
+		rest := strings.TrimPrefix(item.ID, "browser:")
+		switch {
+		case strings.HasPrefix(rest, "close"):
+			url, seq = "", -1
+		case strings.HasPrefix(rest, "open:"):
+			url, seq = strings.TrimPrefix(rest, "open:"), item.Seq
+		case strings.HasPrefix(rest, "observe:"):
+			url, seq = strings.TrimPrefix(rest, "observe:"), item.Seq
+		}
+	}
+	if seq <= afterSeq {
+		return ""
+	}
+	return url
 }

@@ -275,6 +275,30 @@ func (t TargetIdentity) Empty() bool {
 	return strings.TrimSpace(t.Kind) == "" && strings.TrimSpace(t.Primary) == ""
 }
 
+// ProvesInteraction reports whether this target names a state-transition
+// observation. Two producers exist and stay distinct by Kind:
+//
+//   - Kind "browser", Modality "interaction": the runtime's live browser tool
+//     asserted a transition after dispatching an act.
+//   - Kind "script", Modality "interaction": a declared deterministic script
+//     check (Playwright, Node, or shell with explicit assertions) exited zero;
+//     the script authored the assertion, so the evidence is labeled scripted
+//     rather than presented as a runtime-observed DOM transition.
+//
+// Geometry, appearance, motion, and a page-open observation are different
+// subjects and never prove interaction.
+func (t TargetIdentity) ProvesInteraction() bool {
+	if strings.TrimSpace(t.Modality) != "interaction" {
+		return false
+	}
+	switch strings.TrimSpace(t.Kind) {
+	case "browser", "script":
+		return true
+	default:
+		return false
+	}
+}
+
 // Key returns the comparable identity. Two checks observed the same target
 // only when their keys are equal. The key is the subject: observation family,
 // modality, primary selector/URL/command, and viewport set. Sampling counts,

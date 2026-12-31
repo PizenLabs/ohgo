@@ -2,6 +2,7 @@ package tools
 
 import (
 	"fmt"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,6 +37,16 @@ type LiveBrowserTool struct {
 	// act. An assertion after it observes a real state transition; the same
 	// assertion on a page that was only opened observes rendering.
 	interactionPending bool
+
+	// navMu guards the current document identity. A live session already
+	// sitting on the URL a model asks to open again is a repeated call, not
+	// new evidence: on a page that was only opened, no click or assertion
+	// happened yet, and the next required step is the interaction. Re-opening
+	// stays allowed after an act or assert (a fresh document is how reload
+	// persistence is verified) and after the session was retired.
+	navMu           sync.Mutex
+	lastOpenURL     string
+	documentSettled bool
 
 	// sessionMu guards the human-facing session projection. The observer is
 	// presentation only: it cannot grant authority, change evidence, or decide
@@ -210,7 +221,88 @@ func (t *LiveBrowserTool) Capability(args map[string]any) agent.Tier {
 // CloseSessions terminates the persistent browser process, if any.
 func (t *LiveBrowserTool) CloseSessions() {
 	t.provider.close()
+	t.clearDocumentState()
 	t.notifySession()
+}
+
+// noteOpenDocument records the URL of the document a successful open loaded.
+// The next act or assert settles it; another open of the same URL before then
+// is refused as redundant.
+func (t *LiveBrowserTool) noteOpenDocument(rawURL string) {
+	t.navMu.Lock()
+	t.lastOpenURL = rawURL
+	t.documentSettled = false
+	t.navMu.Unlock()
+}
+
+// noteDocumentAction records an act or assert on the current document. Either
+// is a real page event, so a later open is a deliberate reload rather than a
+// repeated no-op.
+func (t *LiveBrowserTool) noteDocumentAction() {
+	t.navMu.Lock()
+	t.documentSettled = true
+	t.navMu.Unlock()
+}
+
+// clearDocumentState forgets the tracked document on close or retirement.
+func (t *LiveBrowserTool) clearDocumentState() {
+	t.navMu.Lock()
+	t.lastOpenURL = ""
+	t.documentSettled = false
+	t.navMu.Unlock()
+}
+
+// redundantOpenFault reports why opening rawURL again is a repeated call. The
+// provider session is authoritative for liveness: a retired session (target
+// server stopped, browser exited, TTL elapsed) is allowed to open again.
+func (t *LiveBrowserTool) redundantOpenFault(rawURL string) *liveFault {
+	t.navMu.Lock()
+	last, settled := t.lastOpenURL, t.documentSettled
+	t.navMu.Unlock()
+	if last == "" || settled {
+		return nil
+	}
+	active, sessionURL, _, _ := t.provider.sessionInfo()
+	if !active {
+		t.clearDocumentState()
+		return nil
+	}
+	openURL := sessionURL
+	if openURL == "" {
+		openURL = last
+	}
+	if !sameLiveURL(rawURL, last) && !sameLiveURL(rawURL, openURL) {
+		return nil
+	}
+	return liveArgumentFault(
+		"open %q is redundant: that page is already open in the live session. Do not call browser_live open again. "+
+			"The next required step is browser_live act on a control (click, or press then release for a hold control), "+
+			"observe the resulting state, and browser_live assert the expected transition; a re-open is only useful after an act or assert (for example to verify persistence across a reload)",
+		openURL)
+}
+
+// sameLiveURL compares two absolute URLs by the parts the browser treats as
+// the document address. The trailing slash difference between a typed origin
+// and a parsed URL is not a new page.
+func sameLiveURL(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == b {
+		return true
+	}
+	ua, errA := url.Parse(a)
+	ub, errB := url.Parse(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	pathA, pathB := ua.Path, ub.Path
+	if pathA == "" {
+		pathA = "/"
+	}
+	if pathB == "" {
+		pathB = "/"
+	}
+	return ua.Scheme == ub.Scheme && ua.Host == ub.Host && pathA == pathB &&
+		ua.RawQuery == ub.RawQuery && ua.Fragment == ub.Fragment
 }
 
 // Execute implements agent.Tool.
@@ -249,6 +341,9 @@ func (t *LiveBrowserTool) execute(ctx agent.Context, args map[string]any) agent.
 		if err != nil || strings.TrimSpace(rawURL) == "" {
 			return argumentError("open requires a url argument")
 		}
+		if fault := t.redundantOpenFault(rawURL); fault != nil {
+			return liveFaultResult(fault)
+		}
 		facts, fault := t.provider.open(ctx.Ctx, rawURL)
 		if fault != nil {
 			return liveFaultResult(fault)
@@ -258,6 +353,7 @@ func (t *LiveBrowserTool) execute(ctx agent.Context, args map[string]any) agent.
 		// has happened on this document yet.
 		t.resetAssertStreak()
 		t.clearInteraction()
+		t.noteOpenDocument(facts.URL)
 		return liveFactsResult("open", facts)
 	case "observe":
 		selectors, fault := t.selectorList(args)
@@ -296,6 +392,7 @@ func (t *LiveBrowserTool) execute(ctx agent.Context, args map[string]any) agent.
 		// repetition of the previous failure.
 		t.resetAssertStreak()
 		t.noteInteraction()
+		t.noteDocumentAction()
 		return liveActResult(action, selector, before, after)
 	case "assert":
 		return t.assert(ctx, args)
@@ -319,6 +416,7 @@ func (t *LiveBrowserTool) execute(ctx agent.Context, args map[string]any) agent.
 		t.provider.close()
 		t.resetAssertStreak()
 		t.clearInteraction()
+		t.clearDocumentState()
 		return agent.Result{
 			Text:    "live browser session closed",
 			Details: map[string]any{"operation": "close", "session_live": false},
@@ -509,6 +607,9 @@ func (t *LiveBrowserTool) assert(ctx agent.Context, args map[string]any) agent.R
 		tier = contract.TierTemporal
 	}
 	hits := t.noteAssert(selector, kind, wanted, observed, verdict)
+	// An assert is an intervening observation: a later open is a deliberate
+	// reload, not the repeated no-op this tool refuses.
+	t.noteDocumentAction()
 	// An assertion after a dispatched interaction observed a state
 	// transition. The same assertion on a page that was only opened observed
 	// rendering, so the two must not share a verification identity: completion

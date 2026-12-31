@@ -2010,12 +2010,28 @@ serialised. Both tools are built from one `BashTool` instance — two job
 tables would let `bash` start jobs no `wait` could ever see.
 
 A detached job survives the turn so `wait` can observe it, but it is scoped to
-the durable task that started it. A committed task transition out of `RUNNING`
-(complete, pause, review, failure, cancel, or detach) stops that task's running
-job process groups; another task's jobs stay alive. Session shutdown terminates
-whatever remains, and unattached jobs (no task identity) belong to the session.
-"Detached from the turn" is not "orphaned", and one task's cleanup cannot kill
-another task's server.
+the durable task that started it. A resumable pause or review keeps the task's
+running job process groups alive as its verification target, so `/task resume`
+returns to a live server instead of restarting it on a new port. A terminal
+transition (complete, failure, cancel, undo) or a session detach stops that
+task's job process groups; another task's jobs stay alive. Session shutdown
+terminates whatever remains, and unattached jobs (no task identity) belong to
+the session. "Detached from the turn" is not "orphaned", and one task's cleanup
+cannot kill another task's server.
+
+A background spawn that would start a second server for the same target is
+refused before a process is created: an identical server command (one that
+names a listen port) already running in the same workspace, or a named port
+that already accepts connections, returns the existing job id or URL and the
+`wait {jobId, stop:true}` replacement path. This is a coordination guard, not
+a new authority; arbitrary duplicate non-server commands remain allowed.
+
+A session detach records the jobs it stopped on the archived task
+(`StoppedAtDetach`): job id, command, and explicit listen port. A later session
+that resumes the task sees them in the resume directive and is told the ports
+are no longer active, so it restarts the server instead of probing a dead
+endpoint. This is continuity metadata, never a claim that the process is still
+running.
 
 `wait` also owns the per-job stop control: `wait {jobId, stop:true}` signals
 only the recorded process group, reports `stopped` rather than a command failure,
@@ -2041,7 +2057,7 @@ mechanical lifecycle:
 ```
 service command
   → STARTING → RUNNING → READY (HTTP / TCP / output / process)
-  → independent checks (HTTP, command, optional headless browser)
+  → independent checks (HTTP, command, script, optional headless browser)
   → bounded evidence
   → STOPPING → STOPPED (process group killed on every path)
 ```
@@ -2133,6 +2149,19 @@ literal for `checks[].contains` is the same assertion as a one-element list.
 These are contract normalisations, not relaxations: the containment and
 assertion semantics are unchanged, and a shape mistake no longer costs a turn
 that teaches the model nothing about the project.
+
+A `script` check runs a deterministic command (Playwright, Node, or shell)
+through the same shell path as a command check. `{url}` and `{port}` expand in
+the command and are exported as `VERIFY_URL` / `VERIFY_PORT`, and the command's
+exit status is the assertion result. With `assertion: interaction` the passing
+result carries behavioral interaction evidence with target family `script` and
+modality `interaction`; the script's declared interaction assertion requires a
+live target (a loopback `url` or a declared service), a non-zero exit is a
+verification failure with a diagnosis, and the evidence is explicitly labeled
+script-authored rather than the runtime's own DOM observation. This is the
+optional scripted path for interactions the browser tool cannot complete within
+its bounded window; geometry, appearance, and a plain script check still never
+satisfy `ObserveInteraction`.
 
 The result carries the same `Executes`/`Finished`/`Verifies` evidence every
 other capability uses, plus compact structured details (service state, pid,

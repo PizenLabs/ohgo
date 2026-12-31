@@ -290,10 +290,30 @@ type Task struct {
 	// outside ohgo is reported instead of silently invalidating the model's
 	// next edit anchor. It is evidence, never authority.
 	SourceHashes map[string]string `json:"sourceHashes,omitempty"`
+	// StoppedAtDetach records the background jobs a session detach
+	// terminated, with their commands and explicit listen ports. Those
+	// servers are no longer active when the archived task is resumed in a
+	// later session, so the resume directive names them instead of sending the
+	// model to a dead port. It is continuity metadata, never authority.
+	StoppedAtDetach []StoppedProcess `json:"stoppedAtDetach,omitempty"`
 	// UpdatedAt is when the task last changed. It is the checkpoint ordering
 	// key: a write carrying an older stamp must never overwrite a newer one.
 	UpdatedAt time.Time `json:"updatedAt"`
 }
+
+// StoppedProcess is one background job terminated at a session detach. It is
+// continuity metadata: it names what the next session must restart rather
+// than a promise that any process is still running.
+type StoppedProcess struct {
+	JobID   string `json:"jobId,omitempty"`
+	Command string `json:"command,omitempty"`
+	Port    int    `json:"port,omitempty"`
+}
+
+// maxStoppedAtDetach bounds the persisted detach report. The job table caps
+// running jobs well below this; the bound keeps a corrupt archive from
+// expanding the resume directive without limit.
+const maxStoppedAtDetach = 16
 
 // ErrInvalidTransition means a lifecycle transition is not permitted from the
 // task's current status.
@@ -371,6 +391,14 @@ func (t Task) Validate() error {
 			return fmt.Errorf("%w: todo %q has unknown status %q", ErrInvalidTask, todo.ID, todo.Status)
 		}
 	}
+	if len(t.StoppedAtDetach) > maxStoppedAtDetach {
+		return fmt.Errorf("%w: %d stopped processes exceed the bound of %d", ErrInvalidTask, len(t.StoppedAtDetach), maxStoppedAtDetach)
+	}
+	for i, process := range t.StoppedAtDetach {
+		if process.Port < 0 || process.Port > 65535 {
+			return fmt.Errorf("%w: stopped process %d has invalid port %d", ErrInvalidTask, i, process.Port)
+		}
+	}
 	if err := t.ValidateTimeline(); err != nil {
 		return err
 	}
@@ -443,6 +471,7 @@ func (t Task) Clone() Task {
 			out.SourceHashes[path] = hash
 		}
 	}
+	out.StoppedAtDetach = append([]StoppedProcess(nil), t.StoppedAtDetach...)
 	out.Timeline = make([]TimelineEvent, len(t.Timeline))
 	for i, event := range t.Timeline {
 		out.Timeline[i] = event.Clone()

@@ -271,6 +271,25 @@ second transition: `open` the same URL again after `act` to load a fresh
 document, then `observe` or `assert` the restored state; a state observed only
 before navigation is not persistence evidence.
 
+When a page opened after the last change is already live, the verification
+next-step reads that evidence and names the URL: it requires `browser_live act`
+on a control and a following `assert`, explicitly forbidding another `open` or
+a restarted server. A page opened before the last change is stale and is not
+named as open. The redundant-open refusal in the tool enforces the same rule on
+the call itself.
+
+An optional scripted interaction path exists for cases the live browser tool
+cannot complete within its bounded window (for example canvas or hold-to-wait
+controls): `verify` accepts a `script` check with `assertion: "interaction"`,
+a loopback `url` (or a declared service), and a deterministic Playwright/Node/
+shell `command` that exits non-zero unless its explicit state-transition
+assertion holds. `{url}`/`{port}` expand in the command and are exported as
+`VERIFY_URL`/`VERIFY_PORT`. A passing script carries behavioral interaction
+evidence with target family `script` and modality `interaction` — distinct from
+`browser` so it is always labeled as script-authored evidence, never presented
+as the runtime's own DOM observation. It satisfies `ObserveInteraction`; a
+geometry, appearance, or plain script check still does not.
+
 ## Fault Classification
 
 Existing taxonomy only:
@@ -280,7 +299,9 @@ Existing taxonomy only:
 | malformed args / unknown operation / bad predicate / release without a held press / gesture while a press is held | `tool_invalid_arguments` (`argumentError`) | request; corrected retry eligible |
 | selector not found / not visible / not editable for `act` | `tool_invalid_target` (`targetError`) | request; capability healthy, next corrected act runs |
 | host/scheme refused | `tool_invalid_target` | request |
-| admitted URL not serving yet / navigation failed | `tool_transport_failed`, state-dependent | environment; one intervening readiness/state observation re-arms the same open within a bounded retry budget. A foreground `bash` call that starts a server with `&` terminates it when that call returns, so use the background-job path or `verify`'s service block. The task boundary stops the task's background job groups, and `wait {jobId, stop:true}` stops one owned server without `pkill`. |
+| admitted URL not serving yet / navigation failed | `tool_transport_failed`, state-dependent | environment; one intervening readiness/state observation re-arms the same open within a bounded retry budget. A foreground `bash` call that starts a server with `&` terminates it when that call returns, so use the background-job path or `verify`'s service block. The task boundary stops the task's background job groups only when the task is terminal or detached; a resumable pause/review keeps them alive so `/task resume` returns to a live server. Starting a duplicate background server (same server command or a port already accepting connections) is refused with the existing job/URL, and `wait {jobId, stop:true}` stops one owned server without `pkill`. |
+| `open` the same URL again before any `act` or `assert` on the live document | `tool_invalid_arguments` | request; the refusal names the already-open URL and the required `act` then `assert` path. A re-open after an `act`/`assert` (reload persistence) or after session retirement proceeds. |
+| `observe`/`act` after the provider retired the session | `tool_invalid_target` | request; the message names the retirement cause (target server stopped accepting connections, browser exited, idle TTL, or explicit close) and the background-job restart path instead of a generic "call open first". |
 | assert expectation false | `tool_verification_failed` + Diagnosis | target app bug evidence |
 | browser binary missing / process start failed | `tool_start_failed` | capability; fail fast, no retry loop |
 | CDP disconnect mid-operation | `tool_transport_failed`, retryable within ledger bound | provider; next `open` relaunches |

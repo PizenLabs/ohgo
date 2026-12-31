@@ -410,3 +410,55 @@ func TestArtifactPlacementAndExternalCheckAreDistinct(t *testing.T) {
 		}
 	}
 }
+
+// When the page is already open after the last change, the next-step text
+// names the open URL and forbids another open: repeating open/observe instead
+// of acting on the control was how a bounded verification window was spent.
+func TestRuntimeStateNamesTheAlreadyOpenPage(t *testing.T) {
+	shape := interactionMutationShape()
+	evidence := NewEvidenceState()
+	evidence.Items = append(evidence.Items, EvidenceItem{
+		ID:     "browser:open:http://127.0.0.1:8080/",
+		Status: StatusKnown,
+		Seq:    3,
+	})
+	execution := ExecutionState{
+		Mutated:          true,
+		LastMutation:     2,
+		FirstMutation:    2,
+		LastVerification: -1,
+		LastExecution:    -1,
+	}
+	suff := EvaluateSufficiency(shape, evidence, execution, false)
+	next := strings.Join(suff.Next, " ")
+	for _, want := range []string{
+		"already open at http://127.0.0.1:8080/",
+		"do not call browser_live open again",
+		"browser_live act",
+		"browser_live assert",
+	} {
+		if !strings.Contains(next, want) {
+			t.Fatalf("sufficiency next = %q, want %q", next, want)
+		}
+	}
+
+	ledger := AcceptanceLedger(shape, execution, evidence)
+	interaction, ok := criterionByKey(ledger, "verification:interaction")
+	if !ok || interaction.Status != ProofPending ||
+		!strings.Contains(interaction.Next, "already open at http://127.0.0.1:8080/") {
+		t.Fatalf("interaction criterion = %+v, want the already-open page guidance", interaction)
+	}
+
+	// A page opened before the last change may serve the old build; the
+	// guidance must not tell the model to act on that stale document.
+	stale := NewEvidenceState()
+	stale.Items = append(stale.Items, EvidenceItem{
+		ID:     "browser:open:http://127.0.0.1:8080/",
+		Status: StatusKnown,
+		Seq:    1,
+	})
+	staleNext := strings.Join(EvaluateSufficiency(shape, stale, execution, false).Next, " ")
+	if strings.Contains(staleNext, "already open at") {
+		t.Fatalf("stale pre-change page was named as open: %q", staleNext)
+	}
+}

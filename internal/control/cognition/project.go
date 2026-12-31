@@ -724,8 +724,13 @@ func terminalRunConclusion(shape TaskShape, suff *Sufficiency, execution Executi
 		reason = agent.ConclusionVerificationNotEstablished
 		blocked = "the requested verification was not established within the bounded verification window."
 		next = "Run the required check on the changed target; if the endpoint is already serving, call verify without a service block."
-		if containsString(suff.Missing, "interaction_verification") {
-			next = "Serve the changed page with a background job again, then use browser_live: open it, act on the control (click, or press and release for hold controls), and assert the resulting state transition."
+		if missingInteractionVerification(suff.Missing) {
+			if execution.VerifiedAfterMutation {
+				blocked = "the implementation was written and an earlier check or page observation passed, but the required live interaction proof (act then assert on the control) was not established within the bounded verification window; the code was not shown to be broken."
+			} else {
+				blocked = "the required live interaction proof (act then assert on the control) was not established within the bounded verification window."
+			}
+			next = "Reuse the live target (background jobs stay alive across a resumable review); use browser_live act on the control — click, or press then release for hold controls — then assert the resulting state transition; if the page is not open, start the background job and open its URL first. If browser_live cannot complete the interaction, declare a deterministic verify script check with kind=script, assertion=interaction, and a command that exits non-zero unless the state transition holds."
 		}
 	case shape.Kind == contract.ObjectiveMutation && shape.DiagnosisRequired &&
 		(containsString(suff.Missing, "hypothesis") || hasRequirementPrefix(suff.Missing, "diagnosis:")):
@@ -748,6 +753,19 @@ func terminalRunConclusion(shape TaskShape, suff *Sufficiency, execution Executi
 		Reason:  reason,
 		Summary: bound(summary, 720),
 	}
+}
+
+// missingInteractionVerification reports whether the missing evidence set
+// names the live interaction proof. Both spellings are produced by the
+// sufficiency frontier: the derived requirement key and the verification
+// observation key.
+func missingInteractionVerification(missing []string) bool {
+	for _, key := range missing {
+		if key == "interaction_verification" || key == "verification:interaction" {
+			return true
+		}
+	}
+	return false
 }
 
 // observedRunProgressSummary describes what the run actually observed without
@@ -1140,12 +1158,24 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 			// flake (a live target whose observed state moved between failed
 			// attempts) keeps the surface open for a bounded read-only probe
 			// window; any other verification gap closes it, as before.
+			summary := fmt.Sprintf(
+				"the requested verification was not established after %d turns at the verification boundary; missing: %s. No further turn in this run can establish it; the task remains resumable.",
+				p.verifyTurns, missing)
+			if missingInteractionVerification(suff.Missing) {
+				if execution.VerifiedAfterMutation {
+					summary = fmt.Sprintf(
+						"the implementation was written and an earlier check or page observation passed, but the live interaction proof (act then assert on the control) was not established after %d turns at the verification boundary; missing: %s. The code was not shown to be broken; no further turn in this run can establish the interaction, and the task remains resumable.",
+						p.verifyTurns, missing)
+				} else {
+					summary = fmt.Sprintf(
+						"the live interaction proof (act then assert on the control) was not established after %d turns at the verification boundary; missing: %s. No further turn in this run can establish it; the task remains resumable.",
+						p.verifyTurns, missing)
+				}
+			}
 			conclusion := &agent.RunConclusion{
-				Status: agent.ConclusionUnresolved,
-				Reason: agent.ConclusionVerificationNotEstablished,
-				Summary: fmt.Sprintf(
-					"the requested verification was not established after %d turns at the verification boundary; missing: %s. No further turn in this run can establish it; the task remains resumable.",
-					p.verifyTurns, missing),
+				Status:  agent.ConclusionUnresolved,
+				Reason:  agent.ConclusionVerificationNotEstablished,
+				Summary: summary,
 			}
 			flake := agent.ClassifyPause(conclusion, "", req.Turns) == agent.PauseCauseFlake
 			probeAvailable := false

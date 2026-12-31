@@ -90,3 +90,36 @@ func TestDispatchedActAloneDoesNotCompleteInteractionObjective(t *testing.T) {
 		t.Fatalf("a passing interaction assertion did not close the same objective: %+v", after)
 	}
 }
+
+// A declared scripted interaction assertion (Playwright/Node/shell exiting
+// non-zero on failure) is labeled by Kind "script" and satisfies the same
+// interaction requirement as the browser tool's own post-act assertion.
+// A script target without the interaction modality still does not qualify.
+func TestScriptedInteractionProofSatisfiesInteractionRequirement(t *testing.T) {
+	intent := interactionIntent()
+	scriptTarget := func(modality string) Turn {
+		return Turn{Results: []ToolOutcome{{
+			ToolName: "verify",
+			Result: Result{
+				Text:     "verification: PASS",
+				Executes: true,
+				Finished: true,
+				Verifies: true,
+				Verification: &VerificationEvidence{
+					Command: "node verify.mjs",
+					Check:   contract.CheckAny,
+					Class:   VerificationBehavioral,
+					Target:  TargetIdentity{Kind: "script", Primary: "/", Modality: modality},
+				},
+			},
+		}}}
+	}
+	interaction := scanCompletionEvidence([]Turn{mutationTurn(), scriptTarget("interaction")}, true, true)
+	if got := AssessBehavior(intent, nil, interaction, nil); !got.Satisfied {
+		t.Fatalf("scripted interaction proof did not satisfy the interaction requirement: %+v", got)
+	}
+	plain := scanCompletionEvidence([]Turn{mutationTurn(), scriptTarget("state")}, true, true)
+	if got := AssessBehavior(intent, nil, plain, nil); got.Satisfied {
+		t.Fatalf("script proof without the interaction modality satisfied interaction: %+v", got)
+	}
+}

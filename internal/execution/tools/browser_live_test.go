@@ -883,3 +883,66 @@ func TestMacAppBundleResolution(t *testing.T) {
 		}
 	}
 }
+
+// Re-opening the same URL before any act or assert is a repeated call, not
+// new evidence: the live session already sits on that page and the next
+// required step is the interaction and its assertion. A re-open after an
+// assert/act stays allowed (reload persistence), as does an open after the
+// session retired.
+func TestLiveBrowserRefusesRedundantReopen(t *testing.T) {
+	tool := NewLiveBrowserTool(LiveBrowserConfig{})
+	const target = "http://127.0.0.1:8080/"
+	tool.provider.session = &liveSession{url: target}
+	tool.noteOpenDocument(target)
+	result := liveCall(tool, map[string]any{"operation": "open", "url": target})
+	if !result.IsError || result.FailureClass != agent.ToolFailureInvalidArgument {
+		t.Fatalf("redundant open = %+v, want invalid-argument refusal", result)
+	}
+	for _, want := range []string{"redundant", "already open", "browser_live act", "browser_live assert"} {
+		if !strings.Contains(result.Text, want) {
+			t.Fatalf("redundant open text = %q, want %q", result.Text, want)
+		}
+	}
+
+	// The origin with and without a trailing slash is the same document.
+	tool.clearDocumentState()
+	tool.noteOpenDocument(strings.TrimSuffix(target, "/"))
+	if fault := tool.redundantOpenFault(target); fault == nil {
+		t.Fatal("trailing-slash variant was not treated as the same open page")
+	}
+
+	// An assert or act settles the document, so a deliberate reload is allowed.
+	tool.noteDocumentAction()
+	if fault := tool.redundantOpenFault(target); fault != nil {
+		t.Fatalf("open after interact/assert was refused: %s", fault.message)
+	}
+
+	// A different URL is a new navigation, not a repeat.
+	tool.clearDocumentState()
+	tool.noteOpenDocument(target)
+	if fault := tool.redundantOpenFault("http://127.0.0.1:9090/"); fault != nil {
+		t.Fatalf("different URL was refused: %s", fault.message)
+	}
+
+	// A retired session has no page to repeat; open must relaunch.
+	tool.provider.session = nil
+	if fault := tool.redundantOpenFault(target); fault != nil {
+		t.Fatalf("open after session retirement was refused: %s", fault.message)
+	}
+}
+
+// The next observe/act explains why the live session ended instead of a
+// generic "call open first": a stopped target server is the usual cause.
+func TestLiveBrowserReportsRetirementReason(t *testing.T) {
+	tool := NewLiveBrowserTool(LiveBrowserConfig{})
+	tool.provider.retireReason = "the target server at http://127.0.0.1:8080/ stopped accepting connections"
+	result := liveCall(tool, map[string]any{"operation": "observe"})
+	if !result.IsError || result.FailureClass != agent.ToolFailureInvalidTarget {
+		t.Fatalf("observe after retirement = %+v, want invalid-target fault", result)
+	}
+	for _, want := range []string{"stopped accepting connections", "background job"} {
+		if !strings.Contains(result.Text, want) {
+			t.Fatalf("retirement diagnostic = %q, want %q", result.Text, want)
+		}
+	}
+}
