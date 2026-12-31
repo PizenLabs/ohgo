@@ -706,17 +706,22 @@ oversized payload and requires a small complete skeleton followed by separate
 smaller edits, and gets one bounded second attempt.
 
 An incomplete tool call also arms a harness-enforced raw argument-JSON byte
-cap for the same session/task (`ToolArgumentRecoveryLimit`, default 8 KiB).
-The cap persists across `Run` calls within the task, so a user continuation
-cannot reset it and repeat the same oversized write. On subsequent requests
-the stream drain observes `EventToolCallDelta`; when a call crosses the cap it
-cancels the provider stream before the rest of the completion is produced, and
-returns a typed `LimitExceeded` argument error. That is a runtime bound, not
-model advice: the recovery directive names the byte limit and requires a
-complete call under it (skeleton first, then smaller edits). It gets a bounded
-attempt and then stops, so a model that ignores the directive cannot consume
-another full output ceiling or loop indefinitely. A small complete call under
-the cap still executes normally.
+cap for the same session/task (`ToolArgumentRecoveryLimit`, default 64 KiB).
+The default is a floor sized for an ordinary source-file write: when an
+incomplete call was not an output-limit truncation and its observed payload
+already exceeded the floor, the armed cap rises to twice that payload so a
+complete retry is not cancelled below the bytes it had already produced. An
+explicit `ToolArgumentRecoveryLimit` is honored verbatim. The cap persists
+across `Run` calls within the task, so a user continuation cannot reset it and
+repeat the same oversized write. On subsequent requests the stream drain
+observes `EventToolCallDelta`; when a call crosses the cap it cancels the
+provider stream before the rest of the completion is produced, and returns a
+typed `LimitExceeded` argument error. That is a runtime bound, not model
+advice: the recovery directive names the byte limit and requires a complete
+call under it (skeleton first, then smaller edits). It gets a bounded attempt
+and then stops, so a model that ignores the directive cannot consume another
+full output ceiling or loop indefinitely. A small complete call under the cap
+still executes normally.
 
 The cap counts the raw argument JSON bytes of one call only (not a batch
 total): JSON escaping and UTF-8 bytes count as they appear on the wire, the
@@ -1441,7 +1446,10 @@ the model said. Two properties keep the loop honest and small:
   observation cache; each `Run` and session switch starts with an empty cache, a
   workspace change invalidates it, and the reused replay is recorded as a
   derived evidence item so the projection summarizes it instead of repeating
-  the payload. A general execution that cannot be proven read-only stays exact
+  the payload. A replay payload is retained up to 32 KiB; a cut replay states
+  that the omitted tail is not included and that repeating the exact call
+  returns the same bounded record, so only a narrower range or changed
+  coordinate can retrieve the tail. A general execution that cannot be proven read-only stays exact
   in compaction and keeps the conservative verification-debt rule.
 - **A targetless defect repair starts with a Hypothesis Gate.** A mutation
   objective that states a defect without naming a concrete path, symbol, or
@@ -2669,7 +2677,10 @@ tool / MCP / browser / shell / delegation result
   value`) are not key assignments and are never redacted as credential values.
   Generic source constants such as `const KEY = 'cache-name'` are application
   identifiers, not credentials; higher-confidence names (`API_KEY`, `SECRET_KEY`)
-  and token shapes still redact.
+  and token shapes still redact. Shell commands derive the same source context
+  from source-file operands (`sed`/`cat`/`grep` on `.js`, `.ts`, `.html`, `.css`,
+  …), so inline tool results carrying source code are not masked as secrets,
+  while a command naming a credential file keeps its sensitive context.
 - Structured findings carry path, kind, positions, confidence, and source only.
   The action ledger records detection/redaction/blocked status and unique
   kinds/paths/sources, never a secret value. A secret read does not create an

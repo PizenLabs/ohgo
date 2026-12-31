@@ -1321,7 +1321,11 @@ a terminal verdict must not inherit a stale outcome. Resuming, pausing,
 completing, failing, or cancelling also clears it. The TUI publishes the
 conclusion as one runtime-authored final explanation (labelled, and never sent
 to the provider as conversation) when the model produced no committed answer,
-so a stalled run ends with an outcome rather than only a footer.
+so a stalled run ends with an outcome rather than only a footer. The review
+footer classifies `tool_call_incomplete` with the same operator clarity: its
+headline says the previous tool call was incomplete and nothing from it ran,
+and its recovery line asks for complete arguments with large writes split into
+smaller edits before `/task resume`, never the generic evidence-boundary text.
 
 `NEEDS_REVIEW` is the lifecycle position (the task is resumable and no
 completion is claimed), while `UNRESOLVED` is the semantic conclusion for this
