@@ -533,7 +533,12 @@ An assert after an act is interaction evidence; an assert on an untouched
 page is rendering evidence. To verify persistence across a reload, act on the
 control, re-open the same URL (a fresh document load), then observe or assert
 the restored state; a state observed only before navigation is not persistence
-evidence.
+evidence. If browser_live cannot complete the interaction (for example a
+canvas or hold-to-wait control), declare a deterministic scripted check with
+verify: kind=script, assertion=interaction, command running a Playwright,
+Node, or shell script that exits non-zero unless its explicit state-transition
+assertion holds. A passing script is labeled scripted interaction evidence,
+not a runtime-observed DOM transition.
 When the investigation asks for a verdict, call conclude once the required
 entrypoint, reference flow, validation boundary, persistence ordering, and
 bypass-path question are established. Another survey cannot satisfy a verdict.
@@ -598,7 +603,12 @@ An assert after an act is interaction evidence; an assert on an untouched
 page is rendering evidence. To verify persistence across a reload, act on the
 control, re-open the same URL (a fresh document load), then observe or assert
 the restored state; a state observed only before navigation is not persistence
-evidence. Capture a screenshot only when visual evidence
+evidence. If browser_live cannot complete the interaction (for example a
+canvas or hold-to-wait control), declare a deterministic scripted check with
+verify: kind=script, assertion=interaction, command running a Playwright,
+Node, or shell script that exits non-zero unless its explicit state-transition
+assertion holds. A passing script is labeled scripted interaction evidence,
+not a runtime-observed DOM transition. Capture a screenshot only when visual evidence
 is materially stronger than the structured facts. A screenshot is
 human-review evidence: do not claim you inspected its pixels.
 Mutations remain subject to the runtime security policy.`
