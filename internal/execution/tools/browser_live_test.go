@@ -947,6 +947,29 @@ func TestLiveBrowserReportsRetirementReason(t *testing.T) {
 	}
 }
 
+// A failed navigation must not leave a browser process behind with an empty
+// URL: the footer would show BROWSER LIVE with no target, and because a fresh
+// session only starts its liveness monitor after a successful load, the blank
+// process would never be retired by TTL or target probing.
+func TestLiveBrowserFailedOpenClosesSession(t *testing.T) {
+	server := liveTestApp(t)
+	deadURL := server.URL + "/"
+	server.Close()
+	tool := liveTestTool(t, LiveBrowserConfig{})
+
+	result := liveCall(tool, map[string]any{"operation": "open", "url": deadURL})
+	if !result.IsError {
+		t.Fatalf("open of a stopped server succeeded: %s", result.Text)
+	}
+	if active, url, _, _ := tool.provider.sessionInfo(); active || url != "" {
+		t.Fatalf("failed open left a live session (active=%v url=%q)", active, url)
+	}
+	next := liveCall(tool, map[string]any{"operation": "observe"})
+	if !next.IsError || !strings.Contains(next.Text, "failed to load") {
+		t.Fatalf("observe after failed open = %q, want the failed-load retirement reason", next.Text)
+	}
+}
+
 // Session shutdown owns the persistent browser process and its temp profile:
 // the shared StopToolProcesses seam must close the live session, not just the
 // bash job table. Before this seam a normal session exit never called

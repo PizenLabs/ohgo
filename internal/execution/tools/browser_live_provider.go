@@ -234,6 +234,15 @@ func (p *liveProvider) open(ctx context.Context, rawURL string) (livePageFacts, 
 		return livePageFacts{}, p.transportFault(s, "navigate", err)
 	}
 	if nav.ErrorText != "" {
+		// A navigation error leaves the document on Chromium's error page and
+		// the session has no valid URL. Retiring it here keeps a failed first
+		// open from leaving a blank "BROWSER LIVE" session and Chromium process
+		// behind (it was never watched because a session only starts its
+		// liveness monitor after a successful load).
+		if p.session == s {
+			p.retireReason = "the requested page failed to load"
+			p.closeLocked()
+		}
 		return livePageFacts{}, liveNavigationFault(target.String(), nav.ErrorText)
 	}
 	if err := s.client.waitEvent("Page.loadEventFired"); err != nil {
