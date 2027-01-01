@@ -506,6 +506,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 				})
 			})
 			program.SetBrowserFocus(live.FocusWindow)
+			program.SetBrowserStop(live.StopSession)
 		}
 		scratch := installPromptScratch(program, opts.root)
 		stopScratchSignals := installScratchSignalCleanup(func() { _ = scratch.ReleaseAll() })

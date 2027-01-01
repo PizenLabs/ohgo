@@ -16,11 +16,25 @@ import (
 //
 // A visual request can therefore be implemented and behaviorally verified while
 // its appearance remains unobserved. That is a limited proof, not a failed fix.
-//
-// A tier is evidence, not an answer lifecycle. Whether the model's prose was
-// committed is recorded by Proof.Answer; an informational objective has no
-// change tier because it requested none.
 type ProofTier string
+
+// unverifiedLayoutProof downgrades a proof whose passing check did not
+// establish the requested rendered layout outcome or the changed rendered
+// surface. The change remains implemented; the behavior claim is not verified.
+func unverifiedLayoutProof(proof Proof) Proof {
+	if proof.Tier == ProofBehaviorVerified || proof.Tier == ProofVisualVerified {
+		proof.Tier = ProofImplemented
+	}
+	proof.BehaviorVerified = false
+	proof.VisualVerified = false
+	for _, item := range proof.Missing {
+		if item == "rendered layout proof" {
+			return proof
+		}
+	}
+	proof.Missing = append(proof.Missing, "rendered layout proof")
+	return proof
+}
 
 // Proof tiers, ordered from weakest to strongest.
 const (

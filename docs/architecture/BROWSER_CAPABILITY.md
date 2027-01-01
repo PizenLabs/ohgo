@@ -198,15 +198,22 @@ the live session may omit `--headless`.
 The tool publishes `LiveBrowserSession{Active, URL, Headed, PID}` after every
 operation and whenever its liveness monitor retires an idle session: the
 browser process exited, the idle TTL lapsed, or the target server stopped
-accepting connections. The TUI renders an active session as one footer item
+accepting connections. Session shutdown (`tools.StopToolProcesses`, deferred by
+the CLI/TUI entrypoints) closes the live session through `CloseSessions`, so a
+normal exit kills the Chromium process and removes its `ohgo-livebrowser-*`
+profile directory instead of leaking one per session. The TUI renders an active session as one footer item
 and offers `/browser`; a stopped target server therefore hides a stale
-`BROWSER ● LIVE host:port` row without waiting for another tool call. That
-command calls `FocusWindow`, which activates the application bundle containing
-the launched binary (`open -a` on macOS; no Automation permission is needed).
-A binary outside a bundle reports that focus is unavailable; on a non-macOS
-host it reports the same. It never starts a browser, grants authority, or
-changes evidence. A headless session is labelled `headless` rather than
-pretending a window exists.
+`BROWSER ● LIVE host:port` row without waiting for another tool call.
+`/browser view` calls `FocusWindow`, which activates the application bundle
+containing the launched binary (`open -a` on macOS; no Automation permission is
+needed). A binary outside a bundle reports that focus is unavailable; on a
+non-macOS host it reports the same. `/browser stop` (or an explicit live-browser
+stop prompt such as “stop browser live”) is a host control: it closes the
+session through `StopSession` and clears the footer without routing to the
+model. That keeps a provider failure or a paused mutation task from holding the
+browser open or from resuming the task just to stop it. Commands never start a
+browser, grant authority, or change evidence. A headless session is labelled
+`headless` rather than pretending a window exists.
 
 ### Progress and Scope
 
@@ -261,15 +268,36 @@ Interaction is a distinct evidence property. A request that names how a
 control behaves ("interact with important controls", "the menu opens",
 "verify that it behaves correctly"), or an execution request that sequences a
 control action with an explicit assertion ("click #start, assert #hud becomes
-visible"), attaches `ObserveInteraction`; only a browser assertion whose target
-modality is `interaction` satisfies it. A source-prose mention such as "click
-handler" does not attach it. A passing geometry, appearance, motion, or
+visible"), attaches `ObserveInteraction`; only an interaction observation
+satisfies it: the browser tool's assertion after a dispatched `act`, or a
+declared scripted `verify` check with `assertion: "interaction"` (the labeled
+fallback described under Verification Model). A source-prose mention such as
+"click handler" does not attach it. A passing geometry, appearance, motion, or
 page-render check is behavioural
 evidence but not interaction evidence, and completion reports the missing
 state transition instead of certifying it. Persistence across a reload is a
 second transition: `open` the same URL again after `act` to load a fresh
 document, then `observe` or `assert` the restored state; a state observed only
 before navigation is not persistence evidence.
+
+When a page opened after the last change is already live, the verification
+next-step reads that evidence and names the URL: it requires `browser_live act`
+on a control and a following `assert`, explicitly forbidding another `open` or
+a restarted server. A page opened before the last change is stale and is not
+named as open. The redundant-open refusal in the tool enforces the same rule on
+the call itself.
+
+An optional scripted interaction path exists for cases the live browser tool
+cannot complete within its bounded window (for example canvas or hold-to-wait
+controls): `verify` accepts a `script` check with `assertion: "interaction"`,
+a loopback `url` (or a declared service), and a deterministic Playwright/Node/
+shell `command` that exits non-zero unless its explicit state-transition
+assertion holds. `{url}`/`{port}` expand in the command and are exported as
+`VERIFY_URL`/`VERIFY_PORT`. A passing script carries behavioral interaction
+evidence with target family `script` and modality `interaction` — distinct from
+`browser` so it is always labeled as script-authored evidence, never presented
+as the runtime's own DOM observation. It satisfies `ObserveInteraction`; a
+geometry, appearance, or plain script check still does not.
 
 ## Fault Classification
 
@@ -280,7 +308,9 @@ Existing taxonomy only:
 | malformed args / unknown operation / bad predicate / release without a held press / gesture while a press is held | `tool_invalid_arguments` (`argumentError`) | request; corrected retry eligible |
 | selector not found / not visible / not editable for `act` | `tool_invalid_target` (`targetError`) | request; capability healthy, next corrected act runs |
 | host/scheme refused | `tool_invalid_target` | request |
-| admitted URL not serving yet / navigation failed | `tool_transport_failed`, state-dependent | environment; one intervening readiness/state observation re-arms the same open within a bounded retry budget. A foreground `bash` call that starts a server with `&` terminates it when that call returns, so use the background-job path or `verify`'s service block. The task boundary stops the task's background job groups, and `wait {jobId, stop:true}` stops one owned server without `pkill`. |
+| admitted URL not serving yet / navigation failed | `tool_transport_failed`, state-dependent | environment; one intervening readiness/state observation re-arms the same open within a bounded retry budget. A navigation failure retires the session and removes its profile: the document is on Chromium's error page, and a fresh session that was never loaded would otherwise leave an unwatched Chromium process and a blank `BROWSER ● LIVE` footer behind. A foreground `bash` call that starts a server with `&` terminates it when that call returns, so use the background-job path or `verify`'s service block. The task boundary stops the task's background job groups only when the task is terminal or detached; a resumable pause/review keeps them alive so `/task resume` returns to a live server. Starting a duplicate background server (same server command or a port already accepting connections) is refused with the existing job/URL, and `wait {jobId, stop:true}` stops one owned server without `pkill`. |
+| `open` the same URL again before any `act` or `assert` on the live document | `tool_invalid_arguments` | request; the refusal names the already-open URL and the required `act` then `assert` path. A re-open after an `act`/`assert` (reload persistence) or after session retirement proceeds. |
+| `observe`/`act` after the provider retired the session | `tool_invalid_target` | request; the message names the retirement cause (target server stopped accepting connections, browser exited, idle TTL, or explicit close) and the background-job restart path instead of a generic "call open first". |
 | assert expectation false | `tool_verification_failed` + Diagnosis | target app bug evidence |
 | browser binary missing / process start failed | `tool_start_failed` | capability; fail fast, no retry loop |
 | CDP disconnect mid-operation | `tool_transport_failed`, retryable within ledger bound | provider; next `open` relaunches |
@@ -309,8 +339,11 @@ exactly that way — its withheld-tool plan read "browser_live: the task does
 not require external knowledge" — so an execution-class tool plus the BUILD
 contract naming the interaction case is the tested integration. The BUILD
 and FUZZ workspace contracts both name `browser_live` for interaction and
-state transitions, and state that `verify` measures layout, appearance, and
-motion without clicking or typing.
+state transitions, name the `verify` script check with
+`assertion: "interaction"` as the labeled scripted fallback when the live
+browser cannot complete the interaction, and state that ordinary `verify`
+browser checks measure layout, appearance, and motion without clicking or
+typing.
 
 ## Performance Constraints
 
@@ -357,7 +390,9 @@ browser pays only the tool description.
     and inactive on close or when the idle liveness monitor retires the
     session (browser exit, TTL expiry, stopped target server); the footer
     shows `BROWSER ● LIVE host` plus `/browser`; a headless session is
-    labelled and `/browser` refuses to claim a window.
+    labelled and `/browser` refuses to claim a window. `/browser stop` and an
+    explicit live-browser stop prompt close the session locally without a model
+    turn or task continuation.
 11. Interaction evidence: an assert after an act targets modality
     `interaction`, an assert on a freshly opened page targets `state`, and
     `AssessBehavior` rejects a geometry-only proof for `ObserveInteraction`.

@@ -178,6 +178,12 @@ type liveProvider struct {
 	allowed map[string]bool
 	mu      sync.Mutex
 	session *liveSession
+	// retireReason explains why the last session ended without a tool call
+	// (browser exit, idle TTL, or the target server stopped listening). It is
+	// diagnostic only: the next observe/act reports it instead of a generic
+	// "call open first", so a model can tell a stopped server from a live
+	// page it never opened.
+	retireReason string
 
 	// watchInterval and probeTarget are the liveness monitor's clock and
 	// network seams. newLiveProvider sets the production defaults; tests
@@ -228,6 +234,15 @@ func (p *liveProvider) open(ctx context.Context, rawURL string) (livePageFacts, 
 		return livePageFacts{}, p.transportFault(s, "navigate", err)
 	}
 	if nav.ErrorText != "" {
+		// A navigation error leaves the document on Chromium's error page and
+		// the session has no valid URL. Retiring it here keeps a failed first
+		// open from leaving a blank "BROWSER LIVE" session and Chromium process
+		// behind (it was never watched because a session only starts its
+		// liveness monitor after a successful load).
+		if p.session == s {
+			p.retireReason = "the requested page failed to load"
+			p.closeLocked()
+		}
 		return livePageFacts{}, liveNavigationFault(target.String(), nav.ErrorText)
 	}
 	if err := s.client.waitEvent("Page.loadEventFired"); err != nil {
@@ -235,6 +250,7 @@ func (p *liveProvider) open(ctx context.Context, rawURL string) (livePageFacts, 
 	}
 	s.url = target.String()
 	s.lastUsed = time.Now()
+	p.retireReason = ""
 	// A navigation cancels the document that held any pending press; the new
 	// document starts with no held button.
 	s.mouseDown = false
@@ -373,6 +389,9 @@ func (p *liveProvider) capture(ctx context.Context) (path string, width, height,
 func (p *liveProvider) close() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.session != nil {
+		p.retireReason = "the browser session was closed by the previous close operation"
+	}
 	p.closeLocked()
 }
 
@@ -434,7 +453,7 @@ func (p *liveProvider) watchSession(s *liveSession, stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-s.browser.exited:
-			p.retireSession(s, "", time.Time{}, true)
+			p.retireSession(s, "", time.Time{}, true, "the browser process exited")
 			return
 		case <-ticker.C:
 			p.mu.Lock()
@@ -447,7 +466,7 @@ func (p *liveProvider) watchSession(s *liveSession, stop <-chan struct{}) {
 			lastUsed := s.lastUsed
 			p.mu.Unlock()
 			if expired {
-				p.retireSession(s, "", time.Time{}, true)
+				p.retireSession(s, "", time.Time{}, true, "the browser session idle TTL expired")
 				return
 			}
 			if target == "" || p.probeTarget == nil || p.probeTarget(ctx, target) {
@@ -455,7 +474,8 @@ func (p *liveProvider) watchSession(s *liveSession, stop <-chan struct{}) {
 			}
 			// A probe runs outside mu while operations can navigate or
 			// refresh the session; only retire the exact state probed.
-			if p.retireSession(s, target, lastUsed, false) {
+			if p.retireSession(s, target, lastUsed, false,
+				fmt.Sprintf("the target server at %s stopped accepting connections (a task boundary, session detach, or an external stop can end it)", target)) {
 				return
 			}
 		}
@@ -464,8 +484,9 @@ func (p *liveProvider) watchSession(s *liveSession, stop <-chan struct{}) {
 
 // retireSession drops s when it is still the session the monitor observed.
 // expectedTarget and lastUsed let a failed probe that raced with an operation
-// decline to kill a session that moved or was refreshed.
-func (p *liveProvider) retireSession(s *liveSession, expectedTarget string, lastUsed time.Time, force bool) bool {
+// decline to kill a session that moved or was refreshed. reason explains the
+// retirement for the next liveSessionLocked fault.
+func (p *liveProvider) retireSession(s *liveSession, expectedTarget string, lastUsed time.Time, force bool, reason string) bool {
 	p.mu.Lock()
 	if p.session != s {
 		p.mu.Unlock()
@@ -475,6 +496,7 @@ func (p *liveProvider) retireSession(s *liveSession, expectedTarget string, last
 		p.mu.Unlock()
 		return false
 	}
+	p.retireReason = reason
 	p.closeLocked()
 	notify := p.onSessionClosed
 	p.mu.Unlock()
@@ -776,9 +798,16 @@ func (p *liveProvider) sessionExpired(s *liveSession) bool {
 
 func (p *liveProvider) liveSessionLocked() (*liveSession, *liveFault) {
 	if p.session == nil {
+		if p.retireReason != "" {
+			return nil, liveTargetFault(
+				"no live browser session: the previous session ended because %s; "+
+					"if that server was stopped, start it again as a background job and then call open with its URL",
+				p.retireReason)
+		}
 		return nil, liveTargetFault("no live browser session; call open first")
 	}
 	if p.sessionExpired(p.session) {
+		p.retireReason = "the browser session idle TTL expired"
 		p.closeLocked()
 		return nil, liveTargetFault("browser session expired; call open to start a fresh one")
 	}

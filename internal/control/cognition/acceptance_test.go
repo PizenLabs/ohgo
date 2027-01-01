@@ -410,3 +410,149 @@ func TestArtifactPlacementAndExternalCheckAreDistinct(t *testing.T) {
 		}
 	}
 }
+
+// When the page is already open after the last change, the next-step text
+// names the open URL and forbids another open: repeating open/observe instead
+// of acting on the control was how a bounded verification window was spent.
+func TestRuntimeStateNamesTheAlreadyOpenPage(t *testing.T) {
+	shape := interactionMutationShape()
+	evidence := NewEvidenceState()
+	evidence.Items = append(evidence.Items, EvidenceItem{
+		ID:     "browser:open:http://127.0.0.1:8080/",
+		Status: StatusKnown,
+		Seq:    3,
+	})
+	execution := ExecutionState{
+		Mutated:          true,
+		LastMutation:     2,
+		FirstMutation:    2,
+		LastVerification: -1,
+		LastExecution:    -1,
+	}
+	suff := EvaluateSufficiency(shape, evidence, execution, false)
+	next := strings.Join(suff.Next, " ")
+	for _, want := range []string{
+		"already open at http://127.0.0.1:8080/",
+		"do not call browser_live open again",
+		"browser_live act",
+		"browser_live assert",
+	} {
+		if !strings.Contains(next, want) {
+			t.Fatalf("sufficiency next = %q, want %q", next, want)
+		}
+	}
+
+	ledger := AcceptanceLedger(shape, execution, evidence)
+	interaction, ok := criterionByKey(ledger, "verification:interaction")
+	if !ok || interaction.Status != ProofPending ||
+		!strings.Contains(interaction.Next, "already open at http://127.0.0.1:8080/") {
+		t.Fatalf("interaction criterion = %+v, want the already-open page guidance", interaction)
+	}
+
+	// A page opened before the last change may serve the old build; the
+	// guidance must not tell the model to act on that stale document.
+	stale := NewEvidenceState()
+	stale.Items = append(stale.Items, EvidenceItem{
+		ID:     "browser:open:http://127.0.0.1:8080/",
+		Status: StatusKnown,
+		Seq:    1,
+	})
+	staleNext := strings.Join(EvaluateSufficiency(shape, stale, execution, false).Next, " ")
+	if strings.Contains(staleNext, "already open at") {
+		t.Fatalf("stale pre-change page was named as open: %q", staleNext)
+	}
+}
+
+func layoutMutationShape(outcomes ...contract.LayoutOutcome) TaskShape {
+	return TaskShape{
+		Version:   ShapeVersion,
+		Kind:      contract.ObjectiveMutation,
+		Objective: "expand the game screen because the content is cut off",
+		Authority: Authority{Workspace: "build", ExecutionAllowed: true, MutationAllowed: true},
+		Mutation:  MutationScope{Allowed: true, Workspace: true},
+		Intent:    "execute",
+		Verification: []contract.VerificationRequirement{{
+			Kind:        contract.VerifyAny,
+			Observation: contract.ObserveBehavioral,
+		}},
+		LayoutOutcomes: outcomes,
+	}
+}
+
+func sizingDiagnosisOutcome() agent.ToolOutcome {
+	return agent.ToolOutcome{ToolName: "verify", Result: agent.Result{
+		Text: "layout: FAIL", IsError: true, FailureClass: agent.ToolFailureVerification,
+		Diagnosis: &agent.VerificationEvidence{
+			Class:  agent.VerificationBehavioral,
+			Target: agent.TargetIdentity{Kind: "browser", Primary: ".panel,.stage", Modality: "geometry", Viewport: "1280x800"},
+		},
+	}}
+}
+
+func sizingPassOutcome(assertions []agent.LayoutAssertion, rects []agent.LayoutRect) agent.ToolOutcome {
+	return agent.ToolOutcome{ToolName: "verify", Result: agent.Result{
+		Text: "layout: PASS", Verifies: true, Executes: true, Finished: true,
+		Verification: &agent.VerificationEvidence{
+			Class:  agent.VerificationBehavioral,
+			Target: agent.TargetIdentity{Kind: "browser", Primary: ".panel,.stage", Modality: "geometry", Viewport: "1280x800"},
+			Layout: &agent.LayoutEvidence{
+				Viewports:  []string{"1280x800"},
+				Assertions: assertions,
+				Rects:      rects,
+			},
+		},
+	}}
+}
+
+// A passing containment check cannot close a rendered expansion outcome. The
+// projection stays in verification and names the missing measured proof so the
+// model runs a size assertion instead of answering early.
+func TestLayoutOutcomeKeepsProjectionInVerification(t *testing.T) {
+	shape := layoutMutationShape(contract.LayoutGrow, contract.LayoutFit)
+	baseRects := []agent.LayoutRect{
+		{Viewport: "1280x800", Selector: ".panel", Left: 200, Top: 150, Right: 700, Bottom: 400, Width: 500, Height: 250},
+		{Viewport: "1280x800", Selector: ".stage", Left: 100, Top: 80, Right: 1100, Bottom: 675, Width: 1000, Height: 595},
+	}
+	edit := agent.Turn{Results: []agent.ToolOutcome{{
+		ToolName: "edit",
+		Result:   agent.Result{Text: "edited", Mutates: true, AffectedPaths: []string{"index.html"}},
+	}}}
+	turns := []agent.Turn{
+		{Results: []agent.ToolOutcome{sizingDiagnosisOutcome()}},
+		edit,
+		{Results: []agent.ToolOutcome{sizingPassOutcome(
+			[]agent.LayoutAssertion{{Selector: ".panel", Within: ".stage"}}, baseRects)}},
+	}
+	execution := SummarizeExecution(turns)
+	suff := EvaluateSufficiency(shape, NewEvidenceState(), execution, false)
+	if suff.Stage != StageVerify || suff.State != Insufficient {
+		t.Fatalf("sufficiency = state:%s stage:%s kind:%s missing:%v reasons:%v, want insufficient verify", suff.State, suff.Stage, suff.Kind, suff.Missing, suff.Reasons)
+	}
+	if !containsString(suff.Missing, "layout:grow") {
+		t.Fatalf("missing = %v, want layout:grow", suff.Missing)
+	}
+	grow, ok := criterionByKey(suff.Acceptance, "layout:grow")
+	if !ok || grow.Status != ProofPending || !strings.Contains(grow.Next, "min") {
+		t.Fatalf("layout:grow criterion = %+v (ok=%v), want pending with the min-bound guidance", grow, ok)
+	}
+	fit, ok := criterionByKey(suff.Acceptance, "layout:fit")
+	if !ok || fit.Status != ProofSatisfied {
+		t.Fatalf("layout:fit criterion = %+v (ok=%v), want satisfied by the measured containment", fit, ok)
+	}
+
+	minWidth := 900.0
+	turns = append(turns, agent.Turn{Results: []agent.ToolOutcome{sizingPassOutcome(
+		[]agent.LayoutAssertion{
+			{Selector: ".stage", Edge: "width", Min: &minWidth},
+			{Selector: ".panel", Within: ".stage"},
+		}, baseRects)}})
+	execution = SummarizeExecution(turns)
+	suff = EvaluateSufficiency(shape, NewEvidenceState(), execution, false)
+	if containsString(suff.Missing, "layout:grow") || containsString(suff.Missing, "layout:fit") {
+		t.Fatalf("missing = %v, want the measured outcome proofs accepted", suff.Missing)
+	}
+	grow, ok = criterionByKey(suff.Acceptance, "layout:grow")
+	if !ok || grow.Status != ProofSatisfied || !strings.Contains(grow.Evidence, ".stage width") {
+		t.Fatalf("layout:grow criterion = %+v (ok=%v), want satisfied by the measured size", grow, ok)
+	}
+}

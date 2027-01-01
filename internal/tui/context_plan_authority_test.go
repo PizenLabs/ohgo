@@ -12,6 +12,7 @@ import (
 	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/control/workspace"
 	"github.com/PizenLabs/ohgo/internal/execution/tools"
+	"github.com/PizenLabs/ohgo/internal/jsonschema"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
 
@@ -59,6 +60,191 @@ func TestDeicticProjectFollowUpKeepsBuildMutationSurface(t *testing.T) {
 	}
 	if report.AnswerEligible {
 		t.Fatalf("follow-up reached an answer boundary before the split: %+v", report)
+	}
+}
+
+// The recorded sizing failure: a request to expand the game screen because
+// the content is cut off, answered with a question, then the deictic "this
+// project". The follow-up must carry the mutation contract into BUILD so the
+// answer-plan gate cannot close the surface before an edit.
+func TestSizingReportFollowUpKeepsBuildMutationSurface(t *testing.T) {
+	root := t.TempDir()
+	const prompt = "Currently, the game screen is still a bit small and the content is being cut off; it needs to be expanded and adjusted more reasonably."
+	if err := os.WriteFile(filepath.Join(root, "game.html"), []byte("<div>fish</div>\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := newReadinessRuntime(t, root, workspace.Build,
+		[]agent.Tool{
+			tools.NewReadTool(root),
+			tools.NewWriteTool(root),
+			tools.NewBashTool(root),
+		},
+		[]ai.AssistantMessage{
+			readinessAnswer("Could you share the repo path or file?"),
+			readinessToolCall("read-1", "read", map[string]any{"path": "game.html"}),
+			readinessAnswer("The page can be expanded."),
+		})
+
+	r.turn(prompt)
+	r.turn("this project")
+
+	current := r.currentTask()
+	if current.Contract == nil || current.Contract.Kind != contract.ObjectiveMutation {
+		t.Fatalf("follow-up contract = %+v, want mutation", current.Contract)
+	}
+	if current.Objective != prompt {
+		t.Fatalf("objective = %q, want the resolved prior request", current.Objective)
+	}
+	report, ok := r.controller.LastProjection()
+	if !ok {
+		t.Fatal("no projection recorded for the follow-up")
+	}
+	if strings.Contains(report.Shape, "mutation=forbidden") {
+		t.Fatalf("follow-up shape = %q, want mutation authority", report.Shape)
+	}
+	if report.AnswerEligible {
+		t.Fatalf("follow-up reached an answer boundary before the change: %+v", report)
+	}
+	if !report.ActionRequired {
+		t.Fatalf("follow-up projection did not require repository work: %+v", report)
+	}
+	if report.SurfaceClosedBy != "" {
+		t.Fatalf("follow-up closed the surface at %q: %+v", report.SurfaceClosedBy, report)
+	}
+	if !slices.Contains(report.ToolNames, "read") {
+		t.Fatalf("offered tools = %v, want the exploration surface open", report.ToolNames)
+	}
+	// A stated defect owes its diagnosis before the write surface opens; the
+	// projection must either offer write or name the pending reproduction.
+	writeOffered := slices.Contains(report.ToolNames, "write")
+	writeGatedForDiagnosis := false
+	for _, excluded := range report.Excluded {
+		if excluded.Tool == "write" && strings.Contains(excluded.Reason, "reproduce") {
+			writeGatedForDiagnosis = true
+		}
+	}
+	if !writeOffered && !writeGatedForDiagnosis {
+		t.Fatalf("write neither offered nor gated for diagnosis: tools=%v excluded=%+v",
+			report.ToolNames, report.Excluded)
+	}
+}
+
+// sizingLayoutVerifyTool models the browser geometry check: the first call
+// diagnoses the clipped stage before the edit, the second verifies the fix.
+type sizingLayoutVerifyTool struct{ calls int }
+
+func (v *sizingLayoutVerifyTool) Name() string        { return "verify" }
+func (v *sizingLayoutVerifyTool) Description() string { return "observe the rendered layout" }
+func (v *sizingLayoutVerifyTool) Parameters() *jsonschema.Schema {
+	return jsonschema.MustCompile([]byte(`{"type":"object"}`))
+}
+func (v *sizingLayoutVerifyTool) Approval() agent.Approval {
+	return agent.Approval{Tier: agent.TierExec, Policy: agent.PolicyAllow}
+}
+func (v *sizingLayoutVerifyTool) Exclusive(map[string]any) bool { return false }
+func (v *sizingLayoutVerifyTool) Execute(agent.Context, map[string]any) agent.Result {
+	v.calls++
+	const viewport = "1280x800"
+	baseline := &agent.VerificationEvidence{
+		Command: "verify", Check: contract.CheckAny,
+		Class:  agent.VerificationBehavioral,
+		Target: agent.TargetIdentity{Kind: "browser", Primary: ".panel,.stage", Modality: "geometry", Viewport: viewport},
+		Layout: &agent.LayoutEvidence{
+			Viewports:  []string{viewport},
+			Assertions: []agent.LayoutAssertion{{Selector: ".panel", Within: ".stage"}},
+			Rects: []agent.LayoutRect{
+				{Viewport: viewport, Selector: ".panel", Left: 120, Top: 100, Right: 620, Bottom: 700, Width: 500, Height: 600},
+				{Viewport: viewport, Selector: ".stage", Left: 100, Top: 100, Right: 1100, Bottom: 660, Width: 1000, Height: 560},
+			},
+		},
+	}
+	if v.calls == 1 {
+		return agent.Result{
+			Text:    "layout: FAIL; .panel is 600px tall and does not fit .stage (560px)",
+			IsError: true, Executes: true, Finished: true,
+			FailureClass: agent.ToolFailureVerification,
+			Diagnosis:    baseline,
+		}
+	}
+	minWidth := 900.0
+	passing := &agent.VerificationEvidence{
+		Command: "verify", Check: contract.CheckAny,
+		Class:  agent.VerificationBehavioral,
+		Target: agent.TargetIdentity{Kind: "browser", Primary: "#game,.panel,.stage", Modality: "geometry", Viewport: viewport},
+		Layout: &agent.LayoutEvidence{
+			Viewports: []string{viewport},
+			Assertions: []agent.LayoutAssertion{
+				{Selector: "#game", Edge: "width", Min: &minWidth},
+				{Selector: ".panel", Within: ".stage"},
+			},
+			Rects: []agent.LayoutRect{
+				{Viewport: viewport, Selector: "#game", Left: 140, Top: 80, Right: 1140, Bottom: 642.5, Width: 1000, Height: 562.5},
+				{Viewport: viewport, Selector: ".panel", Left: 200, Top: 150, Right: 700, Bottom: 400, Width: 500, Height: 250},
+				{Viewport: viewport, Selector: ".stage", Left: 140, Top: 80, Right: 1140, Bottom: 675, Width: 1000, Height: 595},
+			},
+		},
+	}
+	return agent.Result{
+		Text:     "layout: PASS; #game renders at 1000x562.5 and .panel fits .stage",
+		Executes: true, Finished: true, Verifies: true,
+		Verification: passing,
+	}
+}
+
+// The turn that follows the sizing request must reach an actual edit and a
+// post-change rendered check, not stop at a read-only survey. The diagnosis
+// gates the write; once observed, the real write tool modifies the stage and
+// the passing geometry check completes the task.
+func TestSizingRequestEditsAndVerifiesRenderedSurface(t *testing.T) {
+	root := t.TempDir()
+	const prompt = "Currently, the game screen is still a bit small and the content is being cut off; it needs to be expanded and adjusted more reasonably."
+	const page = "<div class=\"stage\"><canvas id=\"game\" width=\"960\" height=\"540\"></canvas><div class=\"panel\"></div></div>\n"
+	expanded := strings.Replace(page, `width="960" height="540"`, `width="1280" height="720"`, 1)
+	if expanded == page {
+		t.Fatal("fixture replacement did not apply")
+	}
+	if err := os.WriteFile(filepath.Join(root, "index.html"), []byte(page), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	verify := &sizingLayoutVerifyTool{}
+	r := newReadinessRuntime(t, root, workspace.Build,
+		[]agent.Tool{
+			tools.NewReadTool(root),
+			tools.NewWriteTool(root),
+			tools.NewBashTool(root),
+			verify,
+		},
+		[]ai.AssistantMessage{
+			readinessToolCall("read-1", "read", map[string]any{"path": "index.html"}),
+			readinessToolCall("verify-1", "verify", map[string]any{}),
+			readinessToolCall("write-1", "write", map[string]any{"path": "index.html", "content": expanded}),
+			readinessToolCall("verify-2", "verify", map[string]any{}),
+			readinessAnswer("Expanded the game stage and verified the layout fits."),
+		})
+
+	r.turn(prompt)
+
+	if verify.calls != 2 {
+		t.Fatalf("verify calls = %d, want the failing diagnosis and the passing check", verify.calls)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != expanded {
+		t.Fatalf("index.html = %q, want the expanded stage", got)
+	}
+	for _, result := range r.toolResults() {
+		if result.ToolName == "write" && result.IsError {
+			t.Fatalf("the write result was refused: %s", result.Text())
+		}
+	}
+	current := r.currentTask()
+	if current.Status != task.StatusCompleted {
+		t.Fatalf("task status = %s, want COMPLETED; reason %q", current.Status, current.ReviewReason)
+	}
+	if current.Objective != prompt {
+		t.Fatalf("objective = %q, want the request", current.Objective)
 	}
 }
 

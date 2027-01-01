@@ -216,6 +216,49 @@ task is archived rather than reinterpreted, and completion requires an observed
 change and a later check. The classifier never turns a question about a rework
 (“should the site be redesigned?”) into the change itself.
 
+Sizing and fit reports become mutation objectives through the same change-frame
+rule. A rendered-size outcome (“the game screen is a bit small”, “the content is
+being cut off”, “expand the game screen”) pairs with a sizing verb or a passive
+requirement frame (“it needs to be expanded and adjusted”, “the screen should
+be enlarged”) to classify as a layout mutation with a rendered observation
+obligation. The vocabulary names rendered surfaces in singular or plural, the
+overflow shorthand (“overflow-x”), and the Han sizing vocabulary (matching as
+contiguous text, because Han scripts do not separate words). An anaphoric
+sizing clause after a description (“the content is clipped; widen it”) names
+the change without turning the semicolon into a universal clause boundary, so
+optional guidance (“use them if relevant”) keeps its existing grounding. The
+vocabulary alone stays advisory: “the screen looks small in the screenshot”,
+“let me know if it’s worth fixing”, and “should the header be expanded?” are
+READ, the explanatory idiom “expand on that” is not a resize, and non-English
+sizing verbs route as mutation with the existing target grounding rules. A
+bare deictic follow-up after such a request (`this project`) resolves to the
+mutation contract, so it cannot become a read-only survey whose answer plan
+closes the tool surface before the edit.
+
+A flat behavioral failure report is also a mutation objective. A sentence that
+names the observed malfunction rather than an imperative verb (“the game hangs
+when I hook an old boot”, “the game won’t hang when I hook an old boot instead
+of a fish”, “the app stops responding when I open the dialog”) classifies as a
+defect repair with a diagnosis obligation and a test-strength outcome, while
+the same report inside a question or a read-headed clause (“why does the game
+hang”, “explain why it hangs”) stays informational. A bare deictic follow-up
+(`in this project`) resolves to that mutation contract instead of reopening a
+read-only survey.
+
+A layout mutation's completion is not satisfied by any passing behavioral
+check. The contract records the rendered outcomes the request names (`grow`,
+`shrink`, `fit`), and the browser geometry evidence must prove each one: a
+width/height size assertion (a bound, or measured growth or reduction against
+the pre-change observation) for a sizing outcome, and a measured containment
+relation for `fit`. The changed intrinsic-size element itself (a canvas, image,
+video, iframe, or svg with explicit dimensions) must be measured in the passing
+check, with its rendered aspect ratio matching its intrinsic dimensions and its
+box inside the viewport; measuring only a surrounding container is not coverage,
+and a stretched or horizontally cropped element stays in review. The projection
+keeps the task in verification until these measured proofs exist, and an
+incomplete structural observation leaves the rendered change as limited
+verification rather than proven.
+
 **Ambiguity resolves downward.** A request the classifier cannot place becomes
 `READ`, the lowest-authority interpretation, so a misclassification can only
 reduce authority. When a request asks to both probe and change ("reproduce and

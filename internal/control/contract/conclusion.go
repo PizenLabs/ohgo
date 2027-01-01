@@ -183,9 +183,12 @@ func FailureInvestigation(objective string) bool {
 	// "Investigate the parser for malformed-input failures" names a failure
 	// mode without an article. The investigation verb makes the weak noun the
 	// subject of the work rather than one item in a checklist, so the defect
-	// vocabulary still applies.
+	// vocabulary still applies. Broad review wording ("list issues related to
+	// bugs and completeness", "comprehensive review") names a checklist whose
+	// answer is a report; forcing the single failure verdict there rejected
+	// ANSWERED and pushed a review into a false BUG verdict.
 	investigationVerb := regexp.MustCompile(`\b(?:investigate|diagnose|reproduce|determine|debug|triage)\b`)
-	if investigationVerb.MatchString(normalized) {
+	if investigationVerb.MatchString(normalized) && !reviewChecklistLanguage.MatchString(normalized) {
 		for _, noun := range []string{" failure ", " failures ", " failing ", " bug ", " bugs "} {
 			if strings.Contains(normalized, noun) {
 				return true
@@ -194,6 +197,11 @@ func FailureInvestigation(objective string) bool {
 	}
 	return false
 }
+
+// reviewChecklistLanguage names broad review/audit wording that asks for an
+// issue inventory rather than whether one failure is production-reachable.
+var reviewChecklistLanguage = regexp.MustCompile(`(?i)\b(?:review|audit|checklist|inventory|` +
+	`list\s+(?:the\s+)?(?:issues|problems|defects|bugs|gaps)|completeness)\b`)
 
 // nonDefectFailureRequirement names failure language that is a requirement or
 // a test type rather than the subject of an investigation.

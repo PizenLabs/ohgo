@@ -186,14 +186,16 @@ func (t *BashTool) StopJobs() int {
 	return t.jobs.StopAll()
 }
 
-// StopTaskJobs terminates running background jobs owned by taskID. Task
-// lifecycle transitions call it through StopTaskProcesses so a completed,
-// paused, reviewed, or detached task cannot leave a server holding a port.
-func (t *BashTool) StopTaskJobs(taskID string) int {
+// StopTaskJobs terminates running background jobs owned by taskID and reports
+// which jobs were stopped. Task lifecycle transitions call it through
+// StopTaskProcesses/StopTaskProcessJobs so a completed, failed, cancelled, or
+// detached task cannot leave a server holding a port; a detached task keeps
+// the report so its resume names the stopped jobs and inactive ports.
+func (t *BashTool) StopTaskJobs(taskID string) []StoppedJob {
 	if t == nil || t.jobs == nil {
-		return 0
+		return nil
 	}
-	return t.jobs.StopTask(taskID)
+	return t.jobs.StopTaskDetailed(taskID)
 }
 
 // Exclusive implements agent.Tool: concurrent foreground shell commands
@@ -1037,6 +1039,104 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	}
 }
 
+// duplicateBackgroundRefusal reports why spawning this background command
+// would start a redundant server. It checks two independent signals: an
+// identical command already running in the same workspace, and a port the
+// command names that already accepts connections. Both are refused before a
+// process is created, so the model is pointed at the existing target instead
+// of leaking another process or fighting over a port.
+func duplicateBackgroundRefusal(command string, jobs *BackgroundJobs, root string) *agent.Result {
+	port, ok := commandListenPort(command)
+	if !ok {
+		// The guard targets a second server for the same port. An arbitrary
+		// identical command (two test runs, two builds) stays allowed unless
+		// it names the port it will bind.
+		return nil
+	}
+	if id, ok := jobs.RunningDuplicate(command, root); ok {
+		return &agent.Result{
+			Text: fmt.Sprintf(
+				"command refused: background job %s is already running the same command in this workspace; "+
+					"reuse it (wait jobId=%s to read its output) or stop it with wait {jobId:%q, stop:true} before starting another",
+				id, id, id),
+			IsError:      true,
+			Refused:      true,
+			FailureClass: agent.ToolFailureInvocationRejected,
+		}
+	}
+	target := fmt.Sprintf("http://127.0.0.1:%d/", port)
+	if probeLiveTarget(context.Background(), target) {
+		return &agent.Result{
+			Text: fmt.Sprintf(
+				"command refused: port %d is already accepting connections at %s; do not start another server. "+
+					"Reuse the existing target with browser_live open %s (or the existing background job); "+
+					"stop an owned job with wait {jobId, stop:true} only if you must replace it",
+				port, strings.TrimSuffix(target, "/"), target),
+			IsError:      true,
+			Refused:      true,
+			FailureClass: agent.ToolFailureInvocationRejected,
+		}
+	}
+	return nil
+}
+
+// commandListenPort extracts an explicit TCP port a command is asked to listen
+// on. It recognises the common direct-server spellings instead of guessing
+// from arbitrary text, so a probe is attempted only when the command itself
+// names a port.
+func commandListenPort(command string) (int, bool) {
+	for _, segment := range shellSegments(command) {
+		words := shellWords(segment)
+		for i := range words {
+			lower := strings.ToLower(words[i])
+			switch {
+			case lower == "--port" || lower == "-p" || lower == "-l" || lower == "--listen":
+				if i+1 < len(words) {
+					if port, ok := parseListenPort(words[i+1]); ok {
+						return port, true
+					}
+				}
+			case strings.HasPrefix(lower, "--port="), strings.HasPrefix(lower, "-p="),
+				strings.HasPrefix(lower, "--listen="), strings.HasPrefix(lower, "-l="):
+				if idx := strings.IndexByte(lower, '='); idx >= 0 {
+					if port, ok := parseListenPort(lower[idx+1:]); ok {
+						return port, true
+					}
+				}
+			case strings.HasPrefix(lower, "port="):
+				if port, ok := parseListenPort(lower[len("port="):]); ok {
+					return port, true
+				}
+			case strings.Contains(lower, "http.server"):
+				for j := i + 1; j < len(words); j++ {
+					word := words[j]
+					if word == "--bind" || word == "-b" {
+						j++
+						continue
+					}
+					if strings.HasPrefix(word, "-") {
+						continue
+					}
+					if port, ok := parseListenPort(word); ok {
+						return port, true
+					}
+				}
+			}
+		}
+	}
+	return 0, false
+}
+
+// parseListenPort validates one numeric port token.
+func parseListenPort(raw string) (int, bool) {
+	raw = strings.Trim(raw, `"'.;,)`)
+	port, err := strconv.Atoi(raw)
+	if err != nil || port < 1 || port > 65535 {
+		return 0, false
+	}
+	return port, true
+}
+
 // processKillRefusal reports why a shell command's process termination must
 // not run. pkill/killall are host-wide and can hit another task's server;
 // kill is allowed only for a positive pid owned by the caller's task in this
@@ -1197,6 +1297,13 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 
 	jobs := t.Jobs()
 	taskID := strings.TrimSpace(ctx.TaskID)
+	// A second server for the same target is not progress: an identical live
+	// job or a port already accepting connections means the model should reuse
+	// the running target instead of consuming a turn and a process slot on a
+	// spawn that will fail or fight for the same port.
+	if refusal := duplicateBackgroundRefusal(command, jobs, verifyRoot); refusal != nil {
+		return *refusal
+	}
 	id, err := jobs.reserve(command, hostMutates, verifyRoot, taskID)
 	if err != nil {
 		return agent.ErrorResult("%v", err)

@@ -191,6 +191,15 @@ func groundingActions(text string) []contract.GroundingAction {
 			add(contract.GroundingRead)
 			continue
 		}
+		if planAuthoringRequest(clauseText) {
+			// "write a plan to proceed with fixes" is an informational
+			// deliverable, not a repository change. Leaving it to the generic
+			// mutation head marked Grounding.MutationIntent true while the
+			// contract was informational, so preflight blocked the turn as a
+			// contract conflict before any model request.
+			add(contract.GroundingRead)
+			continue
+		}
 		head := clauseHead(clauseText)
 		switch {
 		case instrumentalMutationClause(clauseText):

@@ -314,10 +314,12 @@ const (
 	// rendered result. A build or an isolated unit test does not observe it.
 	ObserveBehavioral Observation = "behavioral"
 	// ObserveInteraction requires a real state transition: a live interaction
-	// (click, type, toggle) followed by an observation of the resulting state.
-	// Geometry, appearance, and a rendered snapshot prove what the page looks
-	// like, not that a control did anything. It is a distinct property, so only
-	// an interaction observation covers it.
+	// (click, type, toggle) followed by an observation of the resulting state,
+	// established either by the runtime's live browser assertion or by a
+	// declared deterministic scripted check (Playwright/Node/shell with an
+	// explicit interaction assertion). Geometry, appearance, and a rendered
+	// snapshot prove what the page looks like, not that a control did anything.
+	// It is a distinct property, so only an interaction observation covers it.
 	ObserveInteraction Observation = "interaction"
 	// ObserveVisual requires an observation of the rendered appearance: the
 	// resolved compositing a visitor sees (an edge fade, opacity, border, or
@@ -561,6 +563,11 @@ type IntentContract struct {
 	// a named check ("fix the failing tests"), so no explicit target is needed
 	// to assess alignment.
 	BehavioralObjective bool
+	// LayoutOutcomes are the rendered layout effects a layout mutation names
+	// (grow, shrink, fit). Each needs measured geometry evidence that proves
+	// the effect; a containment-only check of an unrelated element cannot
+	// satisfy an expansion. Empty for non-layout objectives.
+	LayoutOutcomes []LayoutOutcome `json:"layoutOutcomes,omitempty"`
 	// Acceptance lists the minimal concrete acceptance conditions inferred from
 	// a well-defined request that named no file target or behavioural check
 	// (for example "add discord with link: https://…": the changed source must

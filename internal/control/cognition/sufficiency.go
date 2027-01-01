@@ -288,6 +288,8 @@ type VerificationRecord struct {
 	Temporal *agent.TemporalEvidence
 	// Adversarial carries the negative evidence of an adversarial check.
 	Adversarial *agent.AdversarialEvidence
+	// Layout carries the measured geometry of a browser geometry check.
+	Layout *agent.LayoutEvidence
 }
 
 // SatisfiesTier reports whether this record establishes the required tier.
@@ -470,6 +472,7 @@ func SummarizeExecution(turns []agent.Turn) ExecutionState {
 					Position: position, Check: diagnosis.EffectiveCheck(),
 					Class: diagnosis.Class.EffectiveClass(), Target: diagnosis.Target,
 					CandidateID: diagnosis.CandidateID, Reference: diagnosis.Reference,
+					Layout: diagnosis.Layout.Clone(),
 				})
 			}
 			if outcome.Result.IsError {
@@ -553,6 +556,7 @@ func SummarizeExecution(turns []agent.Turn) ExecutionState {
 					Reference:    outcome.Result.Verification.Reference,
 					TaskSpecific: outcome.Result.Verification.TaskSpecific,
 					Tier:         outcome.Result.Verification.Tier,
+					Layout:       outcome.Result.Verification.Layout.Clone(),
 				}
 				if outcome.Result.Verification.Temporal != nil {
 					copied := *outcome.Result.Verification.Temporal
@@ -661,6 +665,7 @@ func ExecutionFromEvidence(state *EvidenceState) ExecutionState {
 				Position: item.Seq, Class: agent.VerificationClass(item.Source.Class).EffectiveClass(),
 				Target:      persistedTargetIdentity(item.Source.Target),
 				CandidateID: item.Source.CandidateID, Reference: item.Source.Reference,
+				Layout: item.Source.Layout.Clone(),
 			})
 		case isVerificationEvidenceItem(item):
 			if item.Source.TaskSpecific && !metadataOnly {
@@ -688,6 +693,7 @@ func ExecutionFromEvidence(state *EvidenceState) ExecutionState {
 				CandidateID: item.Source.CandidateID, Reference: item.Source.Reference,
 				TaskSpecific: item.Source.TaskSpecific,
 				Tier:         contract.VerificationTier(item.Source.Tier),
+				Layout:       item.Source.Layout.Clone(),
 			}
 			if item.Source.Temporal != nil {
 				copied := *item.Source.Temporal
@@ -1009,6 +1015,98 @@ func unsatisfiedObservation(shape TaskShape, execution ExecutionState) (contract
 	return missing, true
 }
 
+// executionLayoutPassing collects the measured geometry of checks that
+// followed the last change.
+func executionLayoutPassing(execution ExecutionState) []*agent.LayoutEvidence {
+	if !execution.Mutated || execution.LastMutation < 0 {
+		return nil
+	}
+	var out []*agent.LayoutEvidence
+	for _, record := range execution.Verifications {
+		if record.Position < execution.LastMutation || record.Layout == nil {
+			continue
+		}
+		out = append(out, record.Layout)
+	}
+	return out
+}
+
+// executionLayoutBaseline collects the measured geometry of pre-change
+// diagnoses, which bounds a growth or reduction claimed by comparison.
+func executionLayoutBaseline(execution ExecutionState) []*agent.LayoutEvidence {
+	var out []*agent.LayoutEvidence
+	for _, record := range execution.Diagnoses {
+		if record.Layout == nil {
+			continue
+		}
+		if execution.FirstMutation >= 0 && record.Position >= execution.FirstMutation {
+			continue
+		}
+		out = append(out, record.Layout)
+	}
+	return out
+}
+
+// missingLayoutOutcome reports the first rendered layout outcome without
+// measured proof after the change. A containment check of one overlay is not
+// an expansion proof; the outcome keeps the task in verification until a
+// geometry assertion establishes it.
+func missingLayoutOutcome(shape TaskShape, execution ExecutionState) (contract.LayoutOutcome, bool) {
+	if len(shape.LayoutOutcomes) == 0 || !execution.Mutated {
+		return "", false
+	}
+	passing := executionLayoutPassing(execution)
+	baseline := executionLayoutBaseline(execution)
+	for _, outcome := range shape.LayoutOutcomes {
+		if !agent.LayoutOutcomeSatisfied(outcome, passing, baseline) {
+			return outcome, true
+		}
+	}
+	return "", false
+}
+
+// layoutOutcomeNext names the concrete check that closes a missing layout
+// outcome proof.
+func layoutOutcomeNext(outcome contract.LayoutOutcome) string {
+	switch outcome {
+	case contract.LayoutGrow:
+		return "run a browser geometry check that asserts the expanded surface's size (selector + edge width/height + min, or measured growth against the pre-change box), and measure any resized canvas/image at its rendered size"
+	case contract.LayoutShrink:
+		return "run a browser geometry check that asserts the reduced surface's size (selector + edge width/height + max, or measured reduction against the pre-change box)"
+	case contract.LayoutFit:
+		return "run a browser geometry check that asserts the content stays inside its container (selector + within with measured boxes)"
+	default:
+		return "run a measured browser geometry check that establishes the requested layout outcome"
+	}
+}
+
+// layoutOutcomeEvidence summarizes the passing measured assertion that
+// satisfies an outcome for the acceptance ledger.
+func layoutOutcomeEvidence(outcome contract.LayoutOutcome, passing []*agent.LayoutEvidence) string {
+	for _, layout := range passing {
+		if layout == nil {
+			continue
+		}
+		for _, assertion := range layout.Assertions {
+			switch outcome {
+			case contract.LayoutGrow:
+				if assertion.Edge != "" && assertion.Min != nil {
+					return "measured " + assertion.Selector + " " + assertion.Edge
+				}
+			case contract.LayoutShrink:
+				if assertion.Edge != "" && assertion.Max != nil {
+					return "measured " + assertion.Selector + " " + assertion.Edge
+				}
+			case contract.LayoutFit:
+				if assertion.Within != "" {
+					return "measured " + assertion.Selector + " within " + assertion.Within
+				}
+			}
+		}
+	}
+	return "passing rendered geometry establishes the outcome"
+}
+
 // verifiesObservationAfter reports any check after position that can establish
 // the observation. Independent modalities (appearance and motion) cannot be
 // judged by the single strongest class alone.
@@ -1019,9 +1117,9 @@ func (e ExecutionState) verifiesObservationAfter(position int, observation contr
 		}
 		if observation == contract.ObserveInteraction {
 			// Interaction is not implied by a rendered check, even though both
-			// carry the behavioural class. Only an assertion on a transition
-			// the browser tool observed after a dispatched act counts.
-			if record.Target.Kind != "browser" || record.Target.Modality != "interaction" {
+			// carry the behavioural class. Only the browser tool's post-act
+			// assertion or a declared scripted interaction assertion counts.
+			if !record.Target.ProvesInteraction() {
 				continue
 			}
 		}
@@ -1547,6 +1645,17 @@ func evaluateSufficiency(shape TaskShape, evidence *EvidenceState, execution Exe
 				result.Missing = append(result.Missing, key)
 				result.Next = append(result.Next, nextVerificationEvidence(evidence, execution, key))
 				result.Reasons = append(result.Reasons, tierRequirementReason(requirement))
+				return result
+			}
+			if outcome, missing := missingLayoutOutcome(shape, execution); missing {
+				result.State = Insufficient
+				result.Stage = StageVerify
+				key := "layout:" + string(outcome)
+				result.Missing = append(result.Missing, key)
+				result.Next = append(result.Next, layoutOutcomeNext(outcome))
+				result.Reasons = append(result.Reasons,
+					"the rendered layout outcome \""+string(outcome)+"\" does not yet have measured proof: "+
+						agent.LayoutOutcomeRequirement(outcome))
 				return result
 			}
 			if evidence.Requires("interaction_verification") &&
@@ -2258,7 +2367,7 @@ func nextEvidenceText(key string) string {
 		case contract.ObserveBehavioral:
 			return "run a live service or browser verify check that observes the rendered result; a build or isolated unit test cannot establish it"
 		case contract.ObserveInteraction:
-			return "use browser_live: serve the page again with a background job (the task boundary stops the previous server; a foreground bash '&' server and verify's service block both end when their call finishes), open the URL, observe the control, act on it — click, or press and then release for a hold control — observe the resulting state, and assert the expected transition; geometry or an appearance check cannot prove that the control did anything"
+			return "use browser_live: if the page is not already open, start its server as a background job (a resumable task keeps its jobs across pause and review; a server from a previous detached session or a foreground bash '&' call must be started again), open the URL, observe the control, act on it — click, or press and then release for a hold control — observe the resulting state, and assert the expected transition; do not call open again once the page is open, and geometry or an appearance check cannot prove that the control did anything. If browser_live cannot complete the interaction within the bounded window (for example a canvas or hold-to-wait control), declare a deterministic scripted check with verify: kind=script, assertion=interaction, command running a Playwright/Node/shell script that exits non-zero unless its explicit state-transition assertion holds; a passing script carries labeled scripted interaction evidence"
 		case contract.ObserveVisual:
 			return "run a browser verify check with appearance.selector and appearance.effect; a behavioral check proves the page ran, not how the surface looked"
 		case contract.ObserveTest:

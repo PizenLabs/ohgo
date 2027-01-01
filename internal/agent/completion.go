@@ -1413,6 +1413,10 @@ type BehavioralEvidence struct {
 	BehavioralVerifications int
 	// Satisfied reports whether every behavioural requirement was met.
 	Satisfied bool
+	// LayoutProofMissing reports that a passing behavioral check did not
+	// establish the requested rendered layout outcome or the changed rendered
+	// surface. It is not ProofBehaviorVerified even though a check passed.
+	LayoutProofMissing bool
 	// DiagnosisRequired reports that the contract states a defect and must
 	// therefore bind the recovery to a pre-change failing observation.
 	DiagnosisRequired bool
@@ -1861,6 +1865,24 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	structural.Unattributed = uniqueSorted(structural.Unattributed)
 	behavioral := AssessBehavior(scoped, input.Snapshot, evidence,
 		goSourceDirectories(observedPaths))
+	// A rendered layout change that alters an intrinsic-size element (a
+	// canvas, image, video, or iframe) must observe that element rendered, not
+	// only a neighboring container. The passing check must also keep its
+	// rendered aspect ratio aligned with its intrinsic dimensions, or the
+	// content is visibly stretched even when the container fits.
+	if len(effective.LayoutOutcomes) > 0 && behavioral.Satisfied {
+		surfaces := RequiredRenderedSurfaces(root, observedPaths, input.Turns)
+		reason := AssessRenderedSurfaces(surfaces,
+			passingLayoutEvidence(evidence.verificationsAfter(evidence.lastPotentialMutation)))
+		if reason != "" {
+			behavioral.Satisfied = false
+			behavioral.LayoutProofMissing = true
+			if behavioral.Detail != "" {
+				behavioral.Detail += "; "
+			}
+			behavioral.Detail += reason
+		}
+	}
 	assessment := AssessAlignment(scoped, structural, behavioral)
 	if limited != "" {
 		// Verification is unavailable, so the behavioural oracle cannot be
@@ -1954,6 +1976,12 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 		// exact contradiction the completion verdict refuses: a check that
 		// proves some behavior ran, presented as proof of the change.
 		proof = unattributedBehaviorProof(proof)
+	}
+	if behavioral.LayoutProofMissing {
+		// A passing check on an unrelated element is not proof of the
+		// requested rendered layout outcome; the change is implemented, the
+		// behavior claim is not verified.
+		proof = unverifiedLayoutProof(proof)
 	}
 	if !acceptance.Satisfied {
 		// The requested concrete artifact (for example the exact link URL) was
@@ -2053,6 +2081,16 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	}
 	if proof.VisualMissing() {
 		limitations = append(limitations, visualLimitation(proof))
+	}
+	// A rendered layout change that rested on an incomplete structural
+	// observation cannot claim full coverage: the pending source files are
+	// exactly where hardcoded coordinates coupled to the changed surface live.
+	if effective.Kind == contract.ObjectiveMutation && len(effective.LayoutOutcomes) > 0 {
+		if coverage := ObserveStructuralCoverage(input.Turns); coverage.Seen && !coverage.Complete() {
+			limitations = append(limitations, fmt.Sprintf(
+				"structural coverage is incomplete (%s); the rendered change was not checked against a complete structural view",
+				coverage.Gap()))
+		}
 	}
 	if effective.Kind == contract.ObjectiveInformational {
 		if verdict, ok := staticDefectVerdict(input.Turns); ok {
@@ -2328,16 +2366,15 @@ func requirementNeedsInteraction(need verificationNeed) bool {
 	return need.observation == contract.ObserveInteraction
 }
 
-// recordProvesInteraction reports a live browser state transition: the
-// browser tool marks an assertion after a dispatched interaction with the
-// "interaction" modality. A page, geometry, motion, or appearance observation
-// on the same selector is a different subject.
+// recordProvesInteraction reports a state-transition proof: the browser
+// tool's assertion after a dispatched interaction, or a declared scripted
+// check with an interaction assertion. A page, geometry, motion, or
+// appearance observation on the same selector is a different subject.
 func recordProvesInteraction(evidence *VerificationEvidence) bool {
 	if evidence == nil {
 		return false
 	}
-	target := evidence.Target
-	return target.Kind == "browser" && target.Modality == "interaction"
+	return evidence.Target.ProvesInteraction()
 }
 
 // unmeasurableObservation returns a required observation no capability in
@@ -2541,6 +2578,24 @@ func AssessBehavior(intent contract.IntentContract, snapshot *TargetSnapshot, ev
 		result.Detail = "the successful verification did not cover " +
 			strings.Join(result.MissingScopes, ", ")
 	}
+	// A rendered layout outcome is proven by measured geometry, not by any
+	// passing behavioral verdict. A containment check of one overlay element
+	// does not prove that the surface the request asked to expand grew, so the
+	// outcome keeps the task in verification until the evidence asserts it.
+	if len(intent.LayoutOutcomes) > 0 && len(after) > 0 {
+		reason := AssessLayoutOutcomes(
+			intent.LayoutOutcomes,
+			passingLayoutEvidence(after),
+			baselineLayoutEvidence(evidence.diagnoses, evidence.firstMutation))
+		if reason != "" {
+			result.Satisfied = false
+			result.LayoutProofMissing = true
+			if result.Detail != "" {
+				result.Detail += "; "
+			}
+			result.Detail += reason
+		}
+	}
 	if intent.DiagnosisRequired || intent.BaselineRequired {
 		// A defect and an added behavior share one causal shape: a failing
 		// observation of the target before the change, then a recovery on that
@@ -2689,6 +2744,8 @@ func assessDiagnosis(intent contract.IntentContract, evidence completionEvidence
 	}
 	failedBefore := map[string]string{}
 	failedAfter := map[string]string{}
+	failedBeforeTargets := map[string]TargetIdentity{}
+	failedAfterTargets := map[string]TargetIdentity{}
 	scopedForDiagnosis := scopedCandidates(intent, evidence.candidates)
 	filterDiagnosisScope := len(scopedForDiagnosis) < len(evidence.candidates)
 	if referenceScopeApplies(intent, scopedForDiagnosis, evidence.candidates) {
@@ -2704,9 +2761,29 @@ func assessDiagnosis(intent contract.IntentContract, evidence completionEvidence
 		target := diagnosis.evidence.Target
 		if diagnosis.position < evidence.firstMutation {
 			failedBefore[target.Key()] = target.Label()
+			failedBeforeTargets[target.Key()] = target
 		} else {
 			failedAfter[target.Key()] = target.Label()
+			failedAfterTargets[target.Key()] = target
 		}
+	}
+	// A passing check that asserts the diagnosed selectors plus additional
+	// surfaces still re-observes the diagnosed target. Exact key equality
+	// would reject that richer recovery check and force a weaker assertion.
+	coveredFailure := func(successKey string, labels map[string]string, targets map[string]TargetIdentity) (string, bool) {
+		if label, ok := labels[successKey]; ok {
+			return label, true
+		}
+		success := successEvidence[successKey]
+		if success == nil {
+			return "", false
+		}
+		for key, label := range labels {
+			if failed, ok := targets[key]; ok && success.Target.Covers(failed) {
+				return label, true
+			}
+		}
+		return "", false
 	}
 	targets := make([]string, 0, len(failedBefore))
 	for _, label := range failedBefore {
@@ -2729,19 +2806,21 @@ func assessDiagnosis(intent contract.IntentContract, evidence completionEvidence
 		// a symptom the change created or left behind. The additive form is
 		// the same mistake: a behavior measured only after the change cannot
 		// be distinguished from one that already existed.
-		for key, label := range failedAfter {
-			if _, ok := successTargets[key]; ok {
-				if baseline {
+		for _, label := range failedAfter {
+			for successKey := range successTargets {
+				if matched, ok := coveredFailure(successKey, failedAfter, failedAfterTargets); ok && matched == label {
+					if baseline {
+						return diagnosisAssessment{
+							ok:      false,
+							targets: []string{label},
+							detail:  "the requested " + strings.ToLower(string(required)) + " behavior on " + label + " was observed only after the change; observe the target lacking it before editing",
+						}
+					}
 					return diagnosisAssessment{
 						ok:      false,
 						targets: []string{label},
-						detail:  "the requested " + strings.ToLower(string(required)) + " behavior on " + label + " was observed only after the change; observe the target lacking it before editing",
+						detail:  "the defect on " + label + " was observed only after the change; reproduce it before editing",
 					}
-				}
-				return diagnosisAssessment{
-					ok:      false,
-					targets: []string{label},
-					detail:  "the defect on " + label + " was observed only after the change; reproduce it before editing",
 				}
 			}
 		}
@@ -2772,7 +2851,7 @@ func assessDiagnosis(intent contract.IntentContract, evidence completionEvidence
 		}
 	}
 	for key := range successTargets {
-		if _, ok := failedBefore[key]; ok {
+		if _, ok := coveredFailure(key, failedBefore, failedBeforeTargets); ok {
 			return diagnosisAssessment{ok: true, targets: targets}
 		}
 	}

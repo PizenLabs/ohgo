@@ -1,6 +1,8 @@
 package agent_test
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -267,5 +269,250 @@ func TestFailedCheckCannotBackAPositiveMotionClaim(t *testing.T) {
 	}
 	if verdict.Proof.BehaviorVerified {
 		t.Fatalf("proof = %+v, want behavioral verification refused", verdict.Proof)
+	}
+}
+
+// sizingPromptContract is the recorded sizing request: a layout mutation whose
+// rendered outcomes are expansion and fit.
+func sizingPromptContract(t *testing.T) contract.IntentContract {
+	t.Helper()
+	intent := workspace.BuildIntentContract("Currently, the game screen is still a bit small and the content is being cut off; it needs to be expanded and adjusted more reasonably.")
+	if intent.Kind != contract.ObjectiveMutation || len(intent.LayoutOutcomes) != 2 {
+		t.Fatalf("fixture contract = %+v, want a layout mutation with grow and fit", intent)
+	}
+	return intent
+}
+
+const sizingViewport = "1280x800"
+
+const sizingCanvasPage = "<div class=\"stage\"><canvas id=\"game\" width=\"1280\" height=\"720\"></canvas><div class=\"panel\"></div></div>\n"
+
+func sizingFixture(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "index.html"), []byte(sizingCanvasPage), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func sizingDiagnosis() agent.ToolOutcome {
+	return agent.ToolOutcome{ToolName: "verify", Result: agent.Result{
+		Text: "layout: FAIL; .panel overflows .stage", IsError: true, Executes: true, Finished: true,
+		FailureClass: agent.ToolFailureVerification,
+		Diagnosis: &agent.VerificationEvidence{
+			Command: "verify", Check: contract.CheckAny, Class: agent.VerificationBehavioral,
+			Target: agent.TargetIdentity{Kind: "browser", Primary: ".panel,.stage", Modality: "geometry", Viewport: sizingViewport},
+			Layout: &agent.LayoutEvidence{
+				Viewports:  []string{sizingViewport},
+				Assertions: []agent.LayoutAssertion{{Selector: ".panel", Within: ".stage"}},
+				Rects: []agent.LayoutRect{
+					{Viewport: sizingViewport, Selector: ".panel", Left: 100, Top: 100, Right: 600, Bottom: 700, Width: 500, Height: 600},
+					{Viewport: sizingViewport, Selector: ".stage", Left: 100, Top: 100, Right: 1100, Bottom: 660, Width: 1000, Height: 560},
+				},
+			},
+		},
+	}}
+}
+
+func sizingPass(target string, assertions []agent.LayoutAssertion, rects []agent.LayoutRect) agent.ToolOutcome {
+	return agent.ToolOutcome{ToolName: "verify", Result: agent.Result{
+		Text: "layout: PASS", Executes: true, Finished: true, Verifies: true,
+		Verification: &agent.VerificationEvidence{
+			Command: "verify", Check: contract.CheckAny, Class: agent.VerificationBehavioral,
+			Target: agent.TargetIdentity{Kind: "browser", Primary: target, Modality: "geometry", Viewport: sizingViewport},
+			Layout: &agent.LayoutEvidence{
+				Viewports:  []string{sizingViewport},
+				Assertions: assertions,
+				Rects:      rects,
+			},
+		},
+	}}
+}
+
+func sizingEditTurn(t *testing.T) agent.Turn {
+	t.Helper()
+	return agent.Turn{Results: []agent.ToolOutcome{{
+		ToolName: "edit",
+		Args: map[string]any{
+			"path":       "index.html",
+			"old_string": `<canvas id="game" width="960" height="540">`,
+			"new_string": `<canvas id="game" width="1280" height="720">`,
+		},
+		Result: agent.Result{Text: "edited", Mutates: true, AffectedPaths: []string{"index.html"}},
+	}}}
+}
+
+func sizingRects(includeCanvas bool, canvasWidth, canvasHeight float64) []agent.LayoutRect {
+	rects := []agent.LayoutRect{
+		{Viewport: sizingViewport, Selector: ".panel", Left: 200, Top: 150, Right: 700, Bottom: 400, Width: 500, Height: 250},
+		{Viewport: sizingViewport, Selector: ".stage", Left: 100, Top: 80, Right: 1100, Bottom: 675, Width: 1000, Height: 595},
+	}
+	if includeCanvas {
+		rects = append([]agent.LayoutRect{{
+			Viewport: sizingViewport, Selector: "#game",
+			Left: 100, Top: 80, Right: 100 + canvasWidth, Bottom: 80 + canvasHeight,
+			Width: canvasWidth, Height: canvasHeight,
+		}}, rects...)
+	}
+	return rects
+}
+
+// A containment check on the overlay does not prove the surface the request
+// asked to expand grew. The completion gate must not mark the task proven with
+// that check alone.
+func TestContainmentOnlyVerificationCannotProveLayoutExpansion(t *testing.T) {
+	root := sizingFixture(t)
+	intent := sizingPromptContract(t)
+	assertions := []agent.LayoutAssertion{{Selector: ".panel", Within: ".stage"}}
+	verdict := agent.EvaluateTaskCompletion(agent.CompletionInput{
+		Root: root,
+		Turns: []agent.Turn{
+			{Results: []agent.ToolOutcome{sizingDiagnosis()}},
+			sizingEditTurn(t),
+			{Results: []agent.ToolOutcome{sizingPass("#game,.panel,.stage", assertions, sizingRects(true, 1000, 562.5))}},
+			answer("Expanded the game stage to 1280x720."),
+		},
+		Contract: intent,
+	})
+	if verdict.State != agent.CompletionNeedsReview {
+		t.Fatalf("state = %s reason=%q, want needs review", verdict.State, verdict.Reason)
+	}
+	for _, want := range []string{"grow", "minimum bound"} {
+		if !strings.Contains(verdict.Reason, want) {
+			t.Fatalf("reason = %q, want %q named", verdict.Reason, want)
+		}
+	}
+	if verdict.Proof.BehaviorVerified || verdict.Proof.Tier != agent.ProofImplemented {
+		t.Fatalf("proof = %+v, want behavior unverified while the change is implemented", verdict.Proof)
+	}
+}
+
+// Resizing a canvas's intrinsic dimensions requires observing that canvas in
+// the rendered check; measuring only its container does not show the element
+// rendered or undistorted.
+func TestRenderedCanvasMustBeMeasuredAfterIntrinsicResize(t *testing.T) {
+	root := sizingFixture(t)
+	intent := sizingPromptContract(t)
+	minWidth := 900.0
+	assertions := []agent.LayoutAssertion{
+		{Selector: ".stage", Edge: "width", Min: &minWidth},
+		{Selector: ".panel", Within: ".stage"},
+	}
+	verdict := agent.EvaluateTaskCompletion(agent.CompletionInput{
+		Root: root,
+		Turns: []agent.Turn{
+			{Results: []agent.ToolOutcome{sizingDiagnosis()}},
+			sizingEditTurn(t),
+			{Results: []agent.ToolOutcome{sizingPass(".panel,.stage", assertions, sizingRects(false, 0, 0))}},
+			answer("Expanded the stage and kept the panel inside it."),
+		},
+		Contract: intent,
+	})
+	if verdict.State != agent.CompletionNeedsReview {
+		t.Fatalf("state = %s reason=%q, want needs review", verdict.State, verdict.Reason)
+	}
+	for _, want := range []string{"<canvas id=\"game\">", "not measured"} {
+		if !strings.Contains(verdict.Reason, want) {
+			t.Fatalf("reason = %q, want %q named", verdict.Reason, want)
+		}
+	}
+	if verdict.Proof.BehaviorVerified {
+		t.Fatalf("proof = %+v, want the unmeasured canvas not behavior verified", verdict.Proof)
+	}
+}
+
+// A measured canvas whose rendered aspect ratio differs from its intrinsic
+// dimensions is stretched, even when the container assertions pass.
+func TestDistortedCanvasAspectIsNotProven(t *testing.T) {
+	root := sizingFixture(t)
+	intent := sizingPromptContract(t)
+	minWidth := 900.0
+	assertions := []agent.LayoutAssertion{
+		{Selector: "#game", Edge: "width", Min: &minWidth},
+		{Selector: ".panel", Within: ".stage"},
+	}
+	verdict := agent.EvaluateTaskCompletion(agent.CompletionInput{
+		Root: root,
+		Turns: []agent.Turn{
+			{Results: []agent.ToolOutcome{sizingDiagnosis()}},
+			sizingEditTurn(t),
+			{Results: []agent.ToolOutcome{sizingPass("#game,.panel,.stage", assertions, sizingRects(true, 1000, 400))}},
+			answer("Expanded the game stage and verified the canvas."),
+		},
+		Contract: intent,
+	})
+	if verdict.State != agent.CompletionNeedsReview {
+		t.Fatalf("state = %s reason=%q, want needs review", verdict.State, verdict.Reason)
+	}
+	if !strings.Contains(verdict.Reason, "stretched or compressed") {
+		t.Fatalf("reason = %q, want the aspect mismatch named", verdict.Reason)
+	}
+}
+
+// A recovery check may assert the diagnosed selectors plus the resized canvas;
+// the measured geometry then proves the expansion, fit, and canvas scale.
+func TestMeasuredCanvasLayoutCompletes(t *testing.T) {
+	root := sizingFixture(t)
+	intent := sizingPromptContract(t)
+	minWidth := 900.0
+	assertions := []agent.LayoutAssertion{
+		{Selector: "#game", Edge: "width", Min: &minWidth},
+		{Selector: ".panel", Within: ".stage"},
+	}
+	verdict := agent.EvaluateTaskCompletion(agent.CompletionInput{
+		Root: root,
+		Turns: []agent.Turn{
+			{Results: []agent.ToolOutcome{sizingDiagnosis()}},
+			sizingEditTurn(t),
+			{Results: []agent.ToolOutcome{sizingPass("#game,.panel,.stage", assertions, sizingRects(true, 1000, 562.5))}},
+			answer("Expanded the game stage to 1280x720 and verified the rendered canvas and panel fit."),
+		},
+		Contract: intent,
+	})
+	if verdict.State != agent.CompletionComplete {
+		t.Fatalf("state = %s reason=%q, want complete", verdict.State, verdict.Reason)
+	}
+	if !verdict.Proof.BehaviorVerified {
+		t.Fatalf("proof = %+v, want behavior verified", verdict.Proof)
+	}
+}
+
+// An overview-only structural observation leaves source files unparsed. A
+// rendered layout change verified on that incomplete view is a limited
+// completion, not a proven one.
+func TestIncompleteStructuralCoverageLimitsLayoutCompletion(t *testing.T) {
+	root := sizingFixture(t)
+	intent := sizingPromptContract(t)
+	minWidth := 900.0
+	assertions := []agent.LayoutAssertion{
+		{Selector: "#game", Edge: "width", Min: &minWidth},
+		{Selector: ".panel", Within: ".stage"},
+	}
+	structureTurn := agent.Turn{Results: []agent.ToolOutcome{{
+		ToolName: "structure",
+		Args:     map[string]any{"view": "overview"},
+		Result: agent.Result{Text: "structural: UNPARSED", Details: map[string]any{
+			"view": "overview", "parsed_files": 0, "pending_files": 1,
+			"structural_complete": false, "inventory_complete": true,
+		}},
+	}}}
+	verdict := agent.EvaluateTaskCompletion(agent.CompletionInput{
+		Root: root,
+		Turns: []agent.Turn{
+			structureTurn,
+			{Results: []agent.ToolOutcome{sizingDiagnosis()}},
+			sizingEditTurn(t),
+			{Results: []agent.ToolOutcome{sizingPass("#game,.panel,.stage", assertions, sizingRects(true, 1000, 562.5))}},
+			answer("Expanded the game stage to 1280x720 and verified the rendered canvas and panel fit."),
+		},
+		Contract: intent,
+	})
+	if verdict.State != agent.CompletionCompletedLimited {
+		t.Fatalf("state = %s reason=%q, want completed limited", verdict.State, verdict.Reason)
+	}
+	if !strings.Contains(verdict.Limitation, "structural coverage is incomplete") ||
+		!strings.Contains(verdict.Limitation, "0 of 1 source files parsed") {
+		t.Fatalf("limitation = %q, want the partial parse named", verdict.Limitation)
 	}
 }

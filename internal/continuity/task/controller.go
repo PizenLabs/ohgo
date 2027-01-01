@@ -101,11 +101,13 @@ type Controller struct {
 	audit      string
 	lastReport agent.ProjectionReport
 	hasReport  bool
-	// taskBoundaryHook runs after a committed transition leaves a task
-	// RUNNING, so the host can stop detached resources that task owns. It is
-	// a lifecycle notification, never authority or policy; nil keeps
-	// bookkeeping-only controllers unchanged.
-	taskBoundaryHook func(taskID string)
+	// taskBoundaryHook runs after a committed terminal transition (or a
+	// detach) so the host can stop detached resources that task owns and
+	// report which jobs were stopped. A resumable pause or review keeps them
+	// alive as the task's verification target. It is a lifecycle
+	// notification, never authority or policy; nil keeps bookkeeping-only
+	// controllers unchanged.
+	taskBoundaryHook func(taskID string) []StoppedProcess
 }
 
 // NewController returns a controller backed by a store.
@@ -152,18 +154,23 @@ func (c *Controller) SetTodoResetter(reset func()) {
 }
 
 // SetTaskBoundaryHook installs the callback invoked after a committed
-// transition ends the active task's running phase (complete, pause, review,
-// failure, cancel, undo, or detach). The argument is the task id whose
-// detached work must be stopped; a nil hook disables the notification.
-func (c *Controller) SetTaskBoundaryHook(hook func(taskID string)) {
+// transition ends the active task's work (complete, failure, cancel, undo, or
+// detach). A resumable pause or review does not fire it: the task's detached
+// verification target stays alive until the task is terminal or the session
+// detaches. The argument is the task id whose detached work must be stopped;
+// a nil hook disables the notification.
+func (c *Controller) SetTaskBoundaryHook(hook func(taskID string) []StoppedProcess) {
 	c.taskBoundaryHook = hook
 }
 
-func (c *Controller) notifyTaskBoundary(taskID string) {
+// notifyTaskBoundary runs the boundary hook and returns what it stopped. The
+// detach path stores the report on the archived task; terminal transitions
+// only need the cleanup.
+func (c *Controller) notifyTaskBoundary(taskID string) []StoppedProcess {
 	if c == nil || c.taskBoundaryHook == nil || taskID == "" {
-		return
+		return nil
 	}
-	c.taskBoundaryHook(taskID)
+	return c.taskBoundaryHook(taskID)
 }
 
 // CurrentRole returns the role currently used for context assembly.
@@ -1235,6 +1242,11 @@ func (c *Controller) resumeDirective() string {
 	}
 	var parts []string
 	parts = append(parts, "Continue this task from the recorded checkpoint. Do not re-plan from the objective, and do not repeat completed discovery unless current evidence is insufficient.")
+	if resuming {
+		if stopped := stoppedProcessesLabel(c.task.StoppedAtDetach); stopped != "" {
+			parts = append(parts, "Background jobs stopped at the last session detach (their ports are no longer active): "+stopped+". Restart the server as a background job before reusing its URL.")
+		}
+	}
 	if hasChange {
 		parts = append(parts, "Last observed change: "+summary+".")
 		if pending {
@@ -1250,6 +1262,38 @@ func (c *Controller) resumeDirective() string {
 		parts = append(parts, "Outstanding evidence boundary: "+review)
 	}
 	return boundText(strings.Join(parts, " "), contextFieldCap)
+}
+
+// stoppedProcessesLabel renders a bounded summary of the background jobs a
+// detach terminated. The job id, command, and explicit listen port let the
+// resumed model restart the exact target instead of probing a stale port.
+func stoppedProcessesLabel(stopped []StoppedProcess) string {
+	if len(stopped) == 0 {
+		return ""
+	}
+	const maxShown = 4
+	parts := make([]string, 0, maxShown+1)
+	for i, process := range stopped {
+		if i >= maxShown {
+			parts = append(parts, fmt.Sprintf("(+%d more)", len(stopped)-maxShown))
+			break
+		}
+		var desc strings.Builder
+		if id := strings.TrimSpace(process.JobID); id != "" {
+			desc.WriteString(id)
+			desc.WriteByte(' ')
+		}
+		if command := boundText(strings.TrimSpace(process.Command), 120); command != "" {
+			fmt.Fprintf(&desc, "%q", command)
+		} else {
+			desc.WriteString("background job")
+		}
+		if process.Port > 0 {
+			fmt.Fprintf(&desc, " (port %d)", process.Port)
+		}
+		parts = append(parts, desc.String())
+	}
+	return strings.Join(parts, ", ")
 }
 
 // pendingVerification reports the newest durable change and whether a usable
@@ -1423,8 +1467,14 @@ func (c *Controller) commit(before Task, beforeAction string) (Task, error) {
 		return c.task.Clone(), err
 	}
 	returned := c.task.Clone()
+	// Detached background work is part of the task's live verification
+	// target, not of one turn: a resumable pause or review keeps the server
+	// and browser session alive so `/task resume` does not return to a dead
+	// port and force a restart loop. Only a terminal transition (complete,
+	// failed, cancelled, undone) tears the task's processes down; detach
+	// closes them at the session boundary.
 	if before.ID != "" && before.ID == c.task.ID && before.Status != c.task.Status &&
-		c.task.Status != StatusRunning {
+		c.task.Status.IsTerminal() {
 		c.notifyTaskBoundary(c.task.ID)
 	}
 	return returned, nil
@@ -1574,6 +1624,10 @@ func (c *Controller) Detach() (Task, bool, error) {
 			Status:  string(c.task.Status),
 			Summary: "detached terminal task: " + describeObjective(c.task.Objective),
 		})
+		// Terminal jobs usually stopped at their lifecycle transition; this
+		// call is idempotent and covers any survived until detach.
+		c.task.StoppedAtDetach = c.notifyTaskBoundary(c.task.ID)
+		detached.StoppedAtDetach = c.task.StoppedAtDetach
 		progress := ProgressFrom(c.task)
 		if progress.CheckpointAt.IsZero() {
 			progress.CheckpointAt = c.task.UpdatedAt
@@ -1610,7 +1664,6 @@ func (c *Controller) Detach() (Task, bool, error) {
 		c.pendingCarryover = carryover
 		c.pendingPlan = planCarry
 		_ = c.store.ClearActive()
-		c.notifyTaskBoundary(detached.ID)
 		return detached, false, nil
 	}
 	c.syncTodos()
@@ -1628,6 +1681,11 @@ func (c *Controller) Detach() (Task, bool, error) {
 		Status:  string(c.task.Status),
 		Summary: "detached for a new session: " + describeObjective(c.task.Objective),
 	})
+	// Stop the task's detached jobs before archiving so the stopped job list
+	// (command and port) is part of the durable record a later session reads
+	// when it resumes. Overwriting clears a stale report from an earlier
+	// detach.
+	c.task.StoppedAtDetach = c.notifyTaskBoundary(c.task.ID)
 	progress := ProgressFrom(c.task)
 	if progress.CheckpointAt.IsZero() {
 		progress.CheckpointAt = c.task.UpdatedAt
@@ -1665,7 +1723,6 @@ func (c *Controller) Detach() (Task, bool, error) {
 	if err := c.store.ClearActive(); err != nil {
 		return Task{}, false, err
 	}
-	c.notifyTaskBoundary(archived.ID)
 	return archived, true, nil
 }
 

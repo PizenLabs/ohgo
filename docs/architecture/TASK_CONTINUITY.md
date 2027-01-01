@@ -1415,7 +1415,14 @@ task as resumable; a repeated objective does not auto-attach an archived
 does not reset parent tool run state. The
 verification boundary itself has a strict turn budget (default 5, configurable
 through `ProjectorOptions.VerificationTurns` / `verificationBoundaryTurns`);
-todo bookkeeping turns do not consume it. An approved plan's file map is copied
+todo bookkeeping turns do not consume it. A resumable pause or review keeps the
+task's background jobs—including a preview server the browser is driving—alive
+until a terminal transition or session detach, and the next-step text names an
+already-open page URL and requires `act` then `assert` rather than another
+`open`. A session detach stores the stopped jobs (id, command, listen port) on
+the archived task, and a later session's resume directive names them as
+inactive so the model restarts the server instead of reusing a dead port.
+An approved plan's file map is copied
 into the completion contract as `PlannedFiles`, so verification waits until
 every planned path has changed, and plan verification checks are derived from
 the plan's explicit `verification_contract` rather than from verification-like

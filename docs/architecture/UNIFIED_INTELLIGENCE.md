@@ -470,9 +470,12 @@ uncertainty: what remains unverified
 ```
 
 `investigation_conclusion` is declared only for a failure investigation or an
-explicit request for a safety verdict. A plain analysis therefore has no
-manufactured verdict requirement; if the model records one anyway, the control
-plane rejects `SAFE`/`BUG` and keeps the invalid record for audit. The
+explicit request for a safety verdict. A broad review or issue-list checklist
+stays in the answer vocabulary even when it mentions bugs or completeness:
+forcing SAFE/BUG there rejected an honest `ANSWERED` and pushed the review into
+a single defect verdict. A plain analysis therefore has no manufactured verdict
+requirement; if the model records one anyway, the control plane rejects
+`SAFE`/`BUG` and keeps the invalid record for audit. The
 `ConclusionMode` installed for the turn is the authority, so the model cannot
 choose a category that makes its answer look terminal.
 

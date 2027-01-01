@@ -411,6 +411,7 @@ func BuildIntentContract(text string) IntentContract {
 	if contract.Kind == ObjectiveMutation && layoutMutationRequest(objective) &&
 		renderedLayoutObjective(objective) {
 		contract = addOutcomeObservations(contract, []Observation{ObserveBehavioral})
+		contract.LayoutOutcomes = deriveLayoutOutcomes(objective)
 	}
 	// An additive behavioral request is a claim that the behavior did not
 	// exist before. A passing observation after the change cannot distinguish
@@ -578,6 +579,13 @@ func visualVerificationRequested(text string) bool {
 // shadowing the package with the local IntentContract value.
 func visualAppearanceObjective(text string) bool {
 	return contract.VisualAppearanceObjective(text)
+}
+
+// deriveLayoutOutcomes delegates the rendered layout outcome vocabulary. It
+// exists outside BuildIntentContract because that function's local contract
+// value shadows the package name.
+func deriveLayoutOutcomes(text string) []contract.LayoutOutcome {
+	return contract.DeriveLayoutOutcomes(text)
 }
 
 // layoutObjective delegates to the contract vocabulary without shadowing the
@@ -1158,6 +1166,9 @@ func mentionsCheck(text string) bool {
 // fixed", and the objective must stay reviewable.
 func expectedOutcomeObjective(text string) bool {
 	normalized := strings.TrimSpace(text)
+	if behavioralDefectReport(normalized) {
+		return true
+	}
 	for _, entry := range expectedOutcomePatterns {
 		if entry.pattern.MatchString(normalized) {
 			return true
@@ -1184,6 +1195,9 @@ func expectedOutcomeObservations(text string) []contract.Observation {
 		if entry.pattern.MatchString(normalized) {
 			found[entry.observation] = true
 		}
+	}
+	if behavioralDefectReport(normalized) {
+		found[contract.ObserveTest] = true
 	}
 	out := make([]contract.Observation, 0, len(found))
 	for observation := range found {
@@ -1293,7 +1307,11 @@ var expectedOutcomePatterns = []expectedOutcomePattern{
 	// establish the reported number.
 	{contract.ObserveTest, regexp.MustCompile(`(?i)\bso\s+(?:that\s+)?(?:it|they|the\s+[a-z0-9_ -]{1,40})\s+(?:equals?|shows?|displays?|renders?|returns?)\b[^.]{0,80}?(?:\d|times|equal|same|more\s+than|less\s+than|instead\s+of)`)},
 	{contract.ObserveTest, regexp.MustCompile(`(?i)\b(?:should|must)\s+(?:be|equal|show|display|render|return)\b[^.]{0,60}?(?:\d|times|equal|same|instead\s+of)`)},
-	{contract.ObserveTest, regexp.MustCompile(`(?i)\b(?:no\s+longer|does\s+not|doesn't|must\s+not)\s+(?:crash(?:es)?|fail(?:s)?|error(?:s)?|hang(?:s)?|panic(?:s)?|leak(?:s)?|break(?:s)?|throw(?:s)?)\b`)},
+	{contract.ObserveTest, regexp.MustCompile(`(?i)\b(?:no\s+longer|does\s+not|doesn't|must\s+not|should\s+not|shouldn't|will\s+not|won't|can't|cannot)\s+(?:crash(?:es)?|fail(?:s)?|error(?:s)?|hang(?:s)?|freeze(?:s)?|stall(?:s)?|panic(?:s)?|leak(?:s)?|break(?:s)?|throw(?:s)?)\b`)},
+	// A direct report that the running surface hangs, freezes, crashes, or gets
+	// stuck is a failure-free outcome request: a build cannot establish the
+	// reported condition is gone, so the change needs an executed observation.
+	{contract.ObserveTest, regexp.MustCompile(`(?i)\b(?:game|app|application|page|screen|program|server|site|ui|window|browser|it)\b[^.]{0,48}\b(?:hang(?:s|ing)?|hung|freez(?:e|es|ing)|froze|frozen|crash(?:es|ing|ed)?|stall(?:s|ing|ed)?|gets?\s+stuck|is\s+stuck|becomes?\s+unresponsive|unresponsive)\b`)},
 	{contract.ObserveTest, regexp.MustCompile(`(?i)\bexpected\s+(?:behaviou?r|result|output|value|outcome)\b`)},
 	// A continuous outcome is observable without naming a file: "display
 	// continuously in a closed loop", "always fills the row". The seam is a
@@ -1478,6 +1496,9 @@ func addOutcomeObservations(intent IntentContract, required []contract.Observati
 // failing test". A mutation whose success condition is a failing test can be
 // verified without guessing a file, so it must not be reported as ambiguous.
 func behavioralMutationObjective(text string) bool {
+	if behavioralDefectReport(text) {
+		return true
+	}
 	normalized := " " + normalizeRequest(text) + " "
 	for _, phrase := range []string{
 		"fix the failing tests", "fix the failing test", "fix failing tests",
@@ -2911,5 +2932,5 @@ var nonRepairDefectLanguage = regexp.MustCompile(
 // words.
 func defectRepairRequest(objective string) bool {
 	cleaned := nonRepairDefectLanguage.ReplaceAllString(objective, " ")
-	return defectRequestPattern.MatchString(cleaned)
+	return defectRequestPattern.MatchString(cleaned) || behavioralDefectReport(cleaned)
 }

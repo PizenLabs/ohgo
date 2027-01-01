@@ -87,6 +87,12 @@ func TestConcludeRejectsAnAnswerVerdictForADefectInvestigation(t *testing.T) {
 	if !strings.Contains(result.Text, "SAFE") || !strings.Contains(result.Text, "BUG") {
 		t.Fatalf("error = %q, want the defect vocabulary", result.Text)
 	}
+	if !strings.Contains(result.Text, "only valid for a general answer") {
+		t.Fatalf("error = %q, want ANSWERED named as a general-answer verdict", result.Text)
+	}
+	if strings.Contains(result.Text, "only valid for a defect investigation") {
+		t.Fatalf("error = %q, misstates ANSWERED as a defect verdict", result.Text)
+	}
 }
 
 func TestConcludeRejectsAnUnsupportedVerdict(t *testing.T) {

@@ -316,9 +316,11 @@ func statusActionItems(state State, surface statusSurface) []statusItem {
 	// lie there.
 	scrolled := surface == statusSurfaceCanvas && state.Scroll > 0 && !state.Follow
 	if state.Browser.Active {
-		// The command is the affordance: it focuses the existing window and
-		// works even while a turn runs. It never starts a browser.
+		// The commands are the affordances: view focuses the existing window,
+		// stop closes the session, and both work even while a turn runs.
+		// Neither starts a browser.
 		add("/browser view")
+		add("/browser stop")
 	}
 
 	if state.Status.Busy {

@@ -98,7 +98,7 @@ func statefulUIInteractionIssue(root string, paths []string, evidence completion
 	}
 	return fmt.Sprintf(
 		interactionRequiredPrefix+" (%s) but no live interaction assertion verified their state transition; "+
-			"use browser_live to act on a control and assert the resulting state", label)
+			"use browser_live to act on a control and assert the resulting state, or declare a deterministic verify script check with assertion=interaction", label)
 }
 
 // introducedSourceLines collects the added diff lines per mutated path from

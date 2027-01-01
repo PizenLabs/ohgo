@@ -111,9 +111,13 @@ func (t *ConcludeTool) Execute(ctx agent.Context, args map[string]any) agent.Res
 		// A general answer is not a safety verdict. The request's vocabulary is
 		// installed by the control plane, not chosen by the model, so the
 		// correction cannot be argued away in prose.
+		validFor := "a defect investigation"
+		if mode == contract.ConclusionDefect {
+			validFor = "a general answer"
+		}
 		return requestError(agent.ToolFailureInvalidArgument,
-			"argument \"verdict\" must be %s for this request; %s is only valid for a defect investigation; nothing recorded.",
-			mode.VerdictList(), verdict)
+			"argument \"verdict\" must be %s for this request; %s is only valid for %s; nothing recorded.",
+			mode.VerdictList(), verdict, validFor)
 	}
 	evidence, err := strArg(args, "evidence", "")
 	if err != nil {

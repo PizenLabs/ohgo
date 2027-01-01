@@ -295,17 +295,95 @@ func (t *BackgroundJobs) StopAll() int {
 	return t.stopMatching(func(*backgroundJob) bool { return true })
 }
 
-// StopTask terminates every running job started by taskID. It is the task
-// boundary cleanup path: a completed, paused, reviewed, or detached task must
-// not leave a server or build holding a port or process group. Jobs from an
+// RunningDuplicate returns the id of a live job that already runs the same
+// command in the same workspace. The command comparison ignores surrounding
+// whitespace and repeated spaces; the workspace comparison keeps an identical
+// command text from a different task or directory from blocking a legitimate
+// spawn. This is the coordination guard against a model re-spawning the same
+// preview server because it forgot the job is still running.
+func (t *BackgroundJobs) RunningDuplicate(command, root string) (string, bool) {
+	normalized := normalizedBackgroundCommand(command)
+	if normalized == "" {
+		return "", false
+	}
+	root = strings.TrimSpace(root)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, id := range t.order {
+		job, ok := t.jobs[id]
+		if !ok || job.done {
+			continue
+		}
+		if strings.TrimSpace(job.root) != root {
+			continue
+		}
+		if normalizedBackgroundCommand(job.command) == normalized {
+			return job.id, true
+		}
+	}
+	return "", false
+}
+
+// normalizedBackgroundCommand collapses whitespace so a repeated spawn with
+// different spacing is still the same command.
+func normalizedBackgroundCommand(command string) string {
+	return strings.Join(strings.Fields(command), " ")
+}
+
+// StoppedJob describes one running background job terminated by task cleanup.
+// It is continuity metadata for a resumed session: the command and any
+// explicit listen port it held are no longer active.
+type StoppedJob struct {
+	JobID   string `json:"jobId,omitempty"`
+	Command string `json:"command,omitempty"`
+	Port    int    `json:"port,omitempty"`
+}
+
+// StopTask terminates every running job started by taskID. It is the terminal
+// task cleanup path: a completed, failed, cancelled, or detached task must not
+// leave a server or build holding a port or process group. A resumable pause
+// or review keeps jobs alive as the task's verification target. Jobs from an
 // unattached run (empty taskID) are never matched by this call; session
 // shutdown still owns those.
 func (t *BackgroundJobs) StopTask(taskID string) int {
+	return len(t.StopTaskDetailed(taskID))
+}
+
+// StopTaskDetailed terminates every running job started by taskID and reports
+// each stopped job with its command and explicit listen port. The report is
+// what lets a task detached at a session boundary tell its later resume which
+// servers are gone and which ports are no longer active.
+func (t *BackgroundJobs) StopTaskDetailed(taskID string) []StoppedJob {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
-		return 0
+		return nil
 	}
-	return t.stopMatching(func(job *backgroundJob) bool { return job.taskID == taskID })
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var stopped []StoppedJob
+	for _, id := range t.order {
+		job, ok := t.jobs[id]
+		if !ok || job.done || job.taskID != taskID {
+			continue
+		}
+		signaled := false
+		switch {
+		case job.cmd != nil && job.cmd.Process != nil:
+			if sandbox.Kill(job.cmd) == nil {
+				signaled = true
+			}
+		case job.stop != nil:
+			job.stop()
+			signaled = true
+		}
+		if !signaled {
+			continue
+		}
+		job.stopped = true
+		port, _ := commandListenPort(job.command)
+		stopped = append(stopped, StoppedJob{JobID: job.id, Command: job.command, Port: port})
+	}
+	return stopped
 }
 
 // stopMatching kills live jobs selected by match and reports how many were

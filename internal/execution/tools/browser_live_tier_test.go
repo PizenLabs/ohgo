@@ -40,11 +40,16 @@ func TestLiveAssertRejectsInvalidTimeoutBeforeLaunch(t *testing.T) {
 // A bounded assertion polls until the expected transition settles; its
 // verification evidence carries a valid temporal window instead of a single
 // discrete snapshot.
+//
+// The transition is tied to the observation read rather than a wall-clock
+// timeout: under a loaded machine the first poll could arrive after a 150ms
+// page timer and pass on Polls:1, which made this test flaky.
 func TestBoundedAssertPollsUntilStateSettles(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprint(w, `<!doctype html><html><body><div id="state">idle</div>`+
-			`<script>setTimeout(function(){document.getElementById('state').textContent='ready';}, 150);</script>`+
+			`<script>var reads=0;Object.defineProperty(document.getElementById('state'),'innerText',`+
+			`{get:function(){return reads++===0?'idle':'ready';}});</script>`+
 			`</body></html>`)
 	}))
 	defer server.Close()

@@ -227,6 +227,14 @@ func ClassifyPrediction(text string) Prediction {
 		if entry.asked {
 			continue
 		}
+		// Plan authoring names the plan as the deliverable, not a process to
+		// run or a repository edit to apply. "write a plan to proceed with
+		// fixes" otherwise carries the execute/mutate head "write", turning
+		// an investigation-and-plan request into a mutation objective that
+		// cannot complete without a repository change.
+		if planAuthoringRequest(entry.text) {
+			continue
+		}
 		token := clauseHead(entry.text)
 		requested = append(requested, entry.text)
 		// "…, using structural evidence" is a participial modifier of the
@@ -1234,6 +1242,15 @@ var executeHeads = map[string]bool{
 	"ajouter": true, "añadir": true, "hinzufügen": true, "aggiungere": true,
 	"supprimer": true, "eliminar": true, "entfernen": true, "rimuovere": true,
 	"actualiser": true, "actualizar": true, "aktualisieren": true, "aggiornare": true,
+	// Sizing verbs in the same Latin-script languages.
+	"agrandir": true, "redimensionner": true, "élargir": true, "elargir": true, "réduire": true, "reduire": true,
+	"ampliar": true, "redimensionar": true, "ensanchar": true, "reducir": true,
+	"vergrößern": true, "vergroessern": true, "verkleinern": true, "erweitern": true, "anpassen": true,
+	"ingrandire": true, "ridimensionare": true, "allargare": true, "ridurre": true,
+	"agrandis": true, "redimensionne": true, "élargis": true, "elargis": true, "réduis": true,
+	"amplía": true, "amplia": true, "redimensiona": true, "ensancha": true,
+	"vergrößere": true, "vergroessere": true, "verkleinere": true, "erweitere": true,
+	"ingrandisci": true, "ridimensiona": true, "allarga": true, "riduci": true,
 }
 
 // investigatePhrases are multi-word investigative signals that may appear
@@ -1286,6 +1303,14 @@ var executePhrases = []string{
 	"limit the", "limit this", "limit it",
 	"constrain the", "constrain this", "constrain it",
 	"align the", "align this", "align it",
+	// An anaphoric sizing clause ("the content is cut off; expand it") follows
+	// a description, so the head token is the description's article. The
+	// phrase exposes the sizing change without splitting the sentence at a
+	// semicolon, which would promote optional guidance ("use them if relevant")
+	// into an action.
+	"expand it", "enlarge it", "resize it", "widen it", "shrink it", "grow it",
+	"make it wider", "make it bigger", "make it larger", "make it smaller",
+	"make it taller", "make it shorter",
 	// Re work framing ("I want to redesign the page", "we should revamp it")
 	// puts a non-verb token at the head. The phrase keeps the change visible
 	// without promoting a question, which the clause model already filters.
@@ -1325,6 +1350,9 @@ var mutationHeads = map[string]bool{
 	// Geometry verbs change an existing object rather than describing it:
 	// "limit the marquee to the content width" is a change.
 	"limit": true, "constrain": true, "align": true,
+	// Sizing verbs ask for a rendered surface to change size. "expand on X" is
+	// an explanation request, not a resize, and clauseMutationHead excludes it.
+	"expand": true, "enlarge": true, "resize": true, "widen": true, "shrink": true,
 	// The rework family changes the existing object rather than describing it.
 	"redesign": true, "rework": true, "revamp": true, "restyle": true,
 	"redo": true, "overhaul": true, "modernize": true, "modernise": true,
@@ -1341,6 +1369,15 @@ var mutationHeads = map[string]bool{
 	"ajouter": true, "añadir": true, "hinzufügen": true, "aggiungere": true,
 	"supprimer": true, "eliminar": true, "entfernen": true, "rimuovere": true,
 	"actualiser": true, "actualizar": true, "aktualisieren": true, "aggiornare": true,
+	// Sizing verbs in the same Latin-script languages.
+	"agrandir": true, "redimensionner": true, "élargir": true, "elargir": true, "réduire": true, "reduire": true,
+	"ampliar": true, "redimensionar": true, "ensanchar": true, "reducir": true,
+	"vergrößern": true, "vergroessern": true, "verkleinern": true, "erweitern": true, "anpassen": true,
+	"ingrandire": true, "ridimensionare": true, "allargare": true, "ridurre": true,
+	"agrandis": true, "redimensionne": true, "élargis": true, "elargis": true, "réduis": true,
+	"amplía": true, "amplia": true, "redimensiona": true, "ensancha": true,
+	"vergrößere": true, "vergroessere": true, "verkleinere": true, "erweitere": true,
+	"ingrandisci": true, "ridimensiona": true, "allarga": true, "riduci": true,
 }
 
 // clauseMutationHead reports whether a clause's leading verb asks for a
@@ -1350,6 +1387,8 @@ var mutationHeads = map[string]bool{
 // works" clause is a verification outcome, not a change, and a bare "make"
 // names the build tool. "build" is creation only when it names the artifact
 // being produced ("build a site"); "build the project" is a compile request.
+// "expand" is a resize only when it names an object; "expand on that" and
+// "expand further" ask for explanation.
 func clauseMutationHead(text string) bool {
 	head := clauseHead(text)
 	switch head {
@@ -1357,8 +1396,24 @@ func clauseMutationHead(text string) bool {
 		return makeMutationClause(text)
 	case "build":
 		return buildArtifactClause(text)
+	case "expand":
+		return !expandElaboration(text)
 	}
 	return headMatches(mutationHeads, head)
+}
+
+// expandElaboration reports whether an "expand" clause asks for more detail
+// rather than for an object to grow.
+func expandElaboration(text string) bool {
+	fields := strings.Fields(text)
+	if len(fields) < 2 {
+		return true
+	}
+	switch strings.ToLower(fields[1]) {
+	case "on", "upon", "further", "more":
+		return true
+	}
+	return false
 }
 
 // makeMutationClause reports whether a "make" clause asks for a deliverable
@@ -1421,6 +1476,14 @@ var mutationPhrases = []string{
 	"limit the", "limit this", "limit it",
 	"constrain the", "constrain this", "constrain it",
 	"align the", "align this", "align it",
+	// An anaphoric sizing clause ("the content is cut off; expand it") follows
+	// a description, so the head token is the description's article. The
+	// phrase exposes the sizing change without splitting the sentence at a
+	// semicolon, which would promote optional guidance ("use them if relevant")
+	// into an action.
+	"expand it", "enlarge it", "resize it", "widen it", "shrink it", "grow it",
+	"make it wider", "make it bigger", "make it larger", "make it smaller",
+	"make it taller", "make it shorter",
 	// A rework phrase after a non-verb head ("I want to…", "we should…")
 	// still requests the change; the clause model keeps questions out.
 	"redesign the", "redesign this", "redesign that", "redesign it",
@@ -1459,6 +1522,13 @@ func clauseDesiresChange(clause string) bool {
 	return containsPhrase(clause, desiredStatePhrases)
 }
 
+// changeNeedPattern names a required change whose subject is the object, not
+// the speaker: "it needs to be expanded and adjusted", "the screen should be
+// enlarged". The clause head is a pronoun or noun rather than a verb, so the
+// head vocabulary cannot see the request; the participle whitelist keeps
+// epistemic needs ("needs to be explained") out.
+var changeNeedPattern = regexp.MustCompile(`(?i)\b(?:needs?|requires?|must|should|has\s+to|have\s+to|ought\s+to)\s+(?:to\s+)?(?:be\s+)?(?:made\s+(?:bigger|larger|smaller|wider|taller|shorter|roomier)|expanded|enlarged|resized|adjusted|scaled|widened|narrowed|shortened|heightened|reduced|increased|refined|improved|fixed|corrected|balanced|centered|aligned|moved|split|reworked|redesigned|restructured|simplified|repositioned|realigned|rescaled|grown|shrunk|expanding|enlarging|resizing|adjusting|widening|shrinking)\b`)
+
 // visualMutationPattern names the change frame around appearance vocabulary.
 // The frame is required: "the edge is soft" describes the current state, while
 // "make the edge soft" and "I would like the panels to have a soft edge" ask
@@ -1484,16 +1554,42 @@ func visualMutationRequest(text string) bool {
 // latter as informational, so BUILD exposed only observation tools and the
 // agent could not make the requested layout change.
 var layoutMutationPattern = regexp.MustCompile(`(?i)(?:` +
-	`\b(?:i|we)(?:'d| would| want| need)\b[^.]{0,160}\b(?:screen|page|section|hero|header|footer|main|content|layout|panel|card|sidebar|region|band|install|navigation|nav|viewport|row|grid)\b[^.]{0,160}\bto\s+(?:occupy|sit|span|start|begin|be\s+(?:placed|positioned|separated|detached|attached|stacked|aligned|centered|moved)|have\s+(?:its|their|a|an|the)?\s*(?:own\s+)?(?:space|room|width|band|row|column)|take\s+(?:its|their)\s+own\s+(?:space|room)|fill\s+the\s+(?:width|viewport|row))\b` +
+	`\b(?:i|we)(?:'d| would| want| need)\b[^.]{0,160}\b(?:screens?|pages?|sections?|hero|headers?|footers?|main|content|layouts?|panels?|cards?|sidebars?|regions?|band|install|navigation|nav|viewports?|rows?|grids?)\b[^.]{0,160}\bto\s+(?:occupy|sit|span|start|begin|be\s+(?:placed|positioned|separated|detached|attached|stacked|aligned|centered|moved)|have\s+(?:its|their|a|an|the)?\s*(?:own\s+)?(?:space|room|width|band|row|column)|take\s+(?:its|their)\s+own\s+(?:space|room)|fill\s+the\s+(?:width|viewport|row))\b` +
 	`|\bshould\s+(?:occupy|sit|span|start|begin|be\s+(?:placed|positioned|separated|detached|attached|stacked|aligned|centered|moved))\b` +
-	`|\b(?:move|place|position|split|separate|extract|detach|attach|stack|align|center|span|make|adjust|tweak|refine|balance|fix|correct|even|reorder|restructure|resize|widen|narrow|push|pull|give)\b[^.]{0,90}\b(?:layout|space|spacing|position|placement|band|section|hero|header|footer|column|row|grid|viewport|width|margin|padding|gap)\b` +
+	`|\b(?:move|place|position|split|separate|extract|detach|attach|stack|align|center|span|make|adjust|tweak|refine|balance|fix|correct|even|reorder|restructure|resize|widen|narrow|push|pull|give|expand|enlarge|shrink|grow|increase|reduce|decrease|rescale)\b[^.]{0,90}\b(?:layouts?|space|spacing|position|placement|band|sections?|hero|headers?|footers?|columns?|rows?|grids?|viewports?|widths?|heights?|margins?|padding|gap|screens?|pages?|windows?|canvases|panels?|cards?|dialogs?|modals?|sidebars?|containers?|contents?|ui|interfaces?)\b` +
 	`)`)
 
 // layoutMutationRequest reports a layout outcome with an explicit change frame.
-// It is a contract-kind signal only; authority still comes from the route and
-// the live gate.
+// A passive requirement frame ("it needs to be expanded") states the same
+// change from the object's side, so it pairs with the layout outcome too. A
+// Han sizing verb is itself the frame ("调整游戏界面"), because Han text has no
+// whitespace boundary for the head-token vocabulary. It is a contract-kind
+// signal only; authority still comes from the route and the live gate.
 func layoutMutationRequest(text string) bool {
-	return contract.LayoutObjective(text) && layoutMutationPattern.MatchString(text)
+	return contract.LayoutObjective(text) &&
+		(layoutMutationPattern.MatchString(text) || changeNeedPattern.MatchString(text) ||
+			hanSizingChangePattern.MatchString(text))
+}
+
+// hanSizingChangePattern names a sizing change verb in Han text.
+var hanSizingChangePattern = regexp.MustCompile(`(?:调整|扩大|放大|增大|缩小|加宽|调宽|调大|调小|拉宽|重排)`)
+
+// behavioralDefectReport names reported malfunctioning behaviour: a freeze,
+// hang, crash, stall, or a capability that does not respond. A flat statement
+// of observed failure is a repair request even when it names no imperative verb
+// ("the game hangs when I hook an old boot"). Questions and read-headed clauses
+// stay informational; the caller excludes them before consulting this pattern.
+var behavioralDefectReportPattern = regexp.MustCompile(`(?i)(?:` +
+	`\b(?:won'?t|will\s+not|doesn'?t|does\s+not|can'?t|cannot|fails?\s+to)\s+(?:[a-z][a-z0-9_-]*\s+){0,2}(?:hang|freeze|crash|stall|start|load|open|close|respond|work|play|run|advance|proceed|continue|finish|move|update|render|display|show|stop|hook|catch|reel)\b` +
+	`|\b(?:hang(?:s|ing)?|hung|freez(?:e|es|ing)|froze|frozen|crash(?:es|ing|ed)?|stall(?:s|ing|ed)?|unresponsive|unusable|soft-?lock(?:s|ed)?|goes?\s+blank|goes?\s+into\s+an?\s+infinite\s+loop|stops?\s+(?:responding|working|moving|updating|loading)|not\s+responding)\b` +
+	`|\b(?:sticks?|stuck)\b[^.!?]{0,48}\b(?:when|whenever|after|while|during|on)\b` +
+	`)`)
+
+// behavioralDefectReport reports whether text states an observed behavioural
+// malfunction rather than a neutral description. The result is a contract-kind
+// signal only; authority still comes from the route and the live gate.
+func behavioralDefectReport(text string) bool {
+	return behavioralDefectReportPattern.MatchString(text)
 }
 
 // RequestsMutation reports whether a request clearly contains a clause that
@@ -1671,6 +1767,13 @@ func clauseRequestsMutation(entry clause) bool {
 		// completion demand evidence the user never asked for.
 		return false
 	}
+	if planAuthoringRequest(entry.text) {
+		// "write a plan to proceed with fixes" asks for a plan document or
+		// answer, not a repository edit. Treating its "write" verb as a
+		// mutation clause made a completed investigation-and-plan answer end
+		// in NEEDS_REVIEW for lacking a change.
+		return false
+	}
 	if instrumentalMutationClause(entry.text) {
 		return true
 	}
@@ -1699,6 +1802,20 @@ func clauseRequestsMutation(entry clause) bool {
 		// model would otherwise fall back to READ. A read-headed clause is
 		// excluded: "describe the position of the hero" names geometry without
 		// asking to change it.
+		return true
+	}
+	if changeNeedPattern.MatchString(entry.text) && !headMatches(readHeads, head) {
+		// "it needs to be expanded and adjusted" states the required change
+		// with the object as the subject, so no verb heads the clause. The
+		// read-headed exclusion keeps "explain what needs to be expanded" a
+		// question about the work rather than a request for it.
+		return true
+	}
+	if behavioralDefectReport(entry.text) && !headMatches(readHeads, head) {
+		// A flat defect report ("the game hangs when I hook an old boot") has
+		// no imperative head but states a malfunction to repair. Questions were
+		// filtered above, and a read-headed clause ("explain why it hangs")
+		// stays a request to understand rather than a request to change.
 		return true
 	}
 	if verificationObservationPhrase(entry.text) {

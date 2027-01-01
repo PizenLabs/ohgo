@@ -578,12 +578,57 @@ func (t *VerifyTool) runGeometryCheck(ctx agent.Context, check verifyCheckPlan, 
 		// one evidence record can only carry one class.
 		class = agent.VerificationVisual
 	}
+	var layout *agent.LayoutEvidence
+	if len(check.Geometry) > 0 {
+		layout = &agent.LayoutEvidence{}
+		seenViewport := map[string]bool{}
+		for _, viewport := range viewports {
+			key := viewport.String()
+			if seenViewport[key] {
+				continue
+			}
+			seenViewport[key] = true
+			layout.Viewports = append(layout.Viewports, key)
+		}
+		for _, assertion := range check.Geometry {
+			item := agent.LayoutAssertion{
+				Selector:     assertion.Selector,
+				Edge:         assertion.Edge,
+				RelativeTo:   assertion.RelativeTo,
+				RelativeEdge: assertion.RelativeEdge,
+				Within:       assertion.Within,
+				Tolerance:    assertion.Tolerance,
+			}
+			if assertion.Min != nil {
+				value := *assertion.Min
+				item.Min = &value
+			}
+			if assertion.Max != nil {
+				value := *assertion.Max
+				item.Max = &value
+			}
+			layout.Assertions = append(layout.Assertions, item)
+		}
+		for _, measurement := range measurements {
+			layout.Rects = append(layout.Rects, agent.LayoutRect{
+				Viewport: measurement.Viewport.String(),
+				Selector: measurement.Selector,
+				Left:     measurement.Rect.Left,
+				Top:      measurement.Rect.Top,
+				Right:    measurement.Rect.Right,
+				Bottom:   measurement.Rect.Bottom,
+				Width:    measurement.Rect.Width,
+				Height:   measurement.Rect.Height,
+			})
+		}
+	}
 	if result.Asserts {
 		result.Verification = &agent.VerificationEvidence{
 			Command: check.URL,
 			Check:   contract.CheckAny,
 			Class:   class,
 			Target:  verifyBrowserTarget(check),
+			Layout:  layout,
 		}
 	}
 	result.Geometry = measurements

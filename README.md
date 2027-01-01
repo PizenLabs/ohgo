@@ -125,7 +125,10 @@ It intentionally avoids:
   session store/usage ledger adds `artifact` and `render_chart`, and `task` is
   registered when `--max-depth` is above 1. `verify` owns a service's
   start/readiness/checks/cleanup lifecycle
-  instead of making the model poll and kill it turn by turn; `check` discovers
+  instead of making the model poll and kill it turn by turn; its check kinds
+  are HTTP, command, browser, and `script` (a deterministic Playwright/Node/
+  shell command, where `assertion: "interaction"` makes a passing script
+  labeled scripted interaction evidence); `check` discovers
   the repository's own test, static-analysis, and build commands from its
   manifests, executes only the requested kinds, and returns parsed outcomes
   plus verification evidence.
@@ -1086,7 +1089,8 @@ metadata addresses are blocked by default.
 **Live browser** (`browser_live`) drives one persistent headless Chromium
 page: `open` a loopback dev server by default (start it with `bash`, then
 open `http://127.0.0.1:PORT`), bounded `observe` of element facts, `act`
-(`click`/`type`/`fill`), `assert` of an expected state transition, `capture`
+(`click`/`press`/`release`/`type`/`fill`), `assert` of an expected state
+transition, `capture`
 of a screenshot for human review, and `close`. It is registered in every
 session and starts no process until the first `open`. It is execution-class
 like `verify`, not external-knowledge-class, so BUILD/FUZZ verification sees
@@ -1095,7 +1099,11 @@ an `allowedHosts` entry; private and metadata addresses stay refused. Acting
 is execution authority (`external.browser.execute`: FUZZ/BUILD after
 approval, never ASK); a dispatched click proves nothing until `assert`
 passes against observed state, and a passing `assert` is the check the
-runtime counts after the change. `browserPath` overrides the binary.
+runtime counts after the change. When the live browser cannot complete an
+interaction, a declared `verify` script check with `assertion: "interaction"`
+provides labeled scripted interaction evidence (Playwright/Node/shell exiting
+non-zero on failure). Session shutdown closes the Chromium process and removes
+its temporary profile directory. `browserPath` overrides the binary.
 See [`docs/architecture/BROWSER_CAPABILITY.md`](docs/architecture/BROWSER_CAPABILITY.md).
 
 ```json

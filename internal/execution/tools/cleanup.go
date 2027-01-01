@@ -11,21 +11,35 @@ type processStopper interface {
 
 // taskProcessStopper is the task-boundary seam for detached processes. It
 // stops only processes owned by the task, so ending one task cannot kill a
-// concurrent task's server.
+// concurrent task's server, and reports what it stopped.
 type taskProcessStopper interface {
-	StopTaskJobs(taskID string) int
+	StopTaskJobs(taskID string) []StoppedJob
 }
 
-// StopToolProcesses terminates detached processes owned by a tool set.
+// sessionCloser is the session-shutdown seam for capabilities that own a
+// long-lived external session (for example a persistent browser process and
+// its temporary profile directory). Closing it is idempotent and safe after
+// no session was ever started.
+type sessionCloser interface {
+	CloseSessions()
+}
+
+// StopToolProcesses terminates detached processes and closes long-lived
+// external sessions owned by a tool set.
 //
 // It is called at session shutdown, not at a turn boundary: an explicit
 // background job survives the turn so `wait` can observe it, but no process
-// group may outlive the runtime that owns it. The verification capability's
-// service is call-scoped and already stopped on every path; this covers the
-// bash job table's intentional detachment.
+// group or temporary profile may outlive the runtime that owns it. The
+// verification capability's service is call-scoped and already stopped on
+// every path; this covers the bash job table's intentional detachment and the
+// live browser tool's persistent Chromium session (closing it removes the
+// `ohgo-livebrowser-*` profile directory instead of leaking one per session).
 func StopToolProcesses(toolSet []agent.Tool) int {
 	stopped := 0
 	for _, tool := range toolSet {
+		if closer, ok := tool.(sessionCloser); ok {
+			closer.CloseSessions()
+		}
 		if stopper, ok := tool.(processStopper); ok {
 			stopped += stopper.StopJobs()
 		}
@@ -33,19 +47,29 @@ func StopToolProcesses(toolSet []agent.Tool) int {
 	return stopped
 }
 
-// StopTaskProcesses terminates detached processes owned by one durable task.
+// StopTaskProcesses terminates detached processes owned by one durable task
+// and returns how many were stopped.
 //
-// It is called when the task leaves RUNNING (complete, pause, review, fail,
-// cancel, or detach). A job from another task or an unattached run is left
-// alone; session shutdown still stops every remaining process.
+// It is called when the task becomes terminal (complete, fail, cancel, undo)
+// or detaches at a session boundary; a resumable pause or review keeps the
+// task's verification target alive. A job from another task or an unattached
+// run is left alone; session shutdown still stops every remaining process.
 func StopTaskProcesses(toolSet []agent.Tool, taskID string) int {
+	return len(StopTaskProcessJobs(toolSet, taskID))
+}
+
+// StopTaskProcessJobs terminates detached processes owned by one durable task
+// and reports each stopped job with its command and explicit listen port. The
+// detach boundary records the report on the task so a later session can tell
+// the model which servers are gone instead of sending it to a dead port.
+func StopTaskProcessJobs(toolSet []agent.Tool, taskID string) []StoppedJob {
 	if taskID == "" {
-		return 0
+		return nil
 	}
-	stopped := 0
+	var stopped []StoppedJob
 	for _, tool := range toolSet {
 		if stopper, ok := tool.(taskProcessStopper); ok {
-			stopped += stopper.StopTaskJobs(taskID)
+			stopped = append(stopped, stopper.StopTaskJobs(taskID)...)
 		}
 	}
 	return stopped
