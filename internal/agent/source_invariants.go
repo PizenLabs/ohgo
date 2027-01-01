@@ -29,15 +29,32 @@ const (
 )
 
 // redactionPlaceholderIssue reports a changed source file that still contains
-// a secret-boundary redaction marker. Such a marker belongs in a model-visible
-// tool result, never in the workspace: persisting it publishes a placeholder
-// where a real value belongs.
-func redactionPlaceholderIssue(root string, paths []string) string {
+// a secret-boundary redaction marker the run introduced. Such a marker belongs
+// in a model-visible tool result, never in the workspace: persisting it
+// publishes a placeholder where a real value belongs.
+//
+// Only markers the run's own diff added (or that exist in a file the run
+// created) count. A file that already documented the marker — for example a
+// changelog quoting it — did not persist a new placeholder when an unrelated
+// line changed, so editing it must not block completion. A marker added by an
+// earlier edit and removed by a later one is gone from the final file and also
+// does not block.
+func redactionPlaceholderIssue(root string, paths []string, turns []Turn, provenance MutationProvenance) string {
 	if strings.TrimSpace(root) == "" {
 		return ""
 	}
+	introduced := introducedSourceLines(root, turns)
 	for _, rel := range inspectedSourcePaths(root, paths) {
-		if fileMatches(pathForSourcePath(root, rel), security.ContainsSecretMarker) {
+		full := pathForSourcePath(root, rel)
+		flagged := false
+		if added := introduced[rel]; strings.TrimSpace(added) != "" &&
+			security.ContainsSecretMarker([]byte(added)) {
+			flagged = fileMatches(full, security.ContainsSecretMarker)
+		}
+		if !flagged && provenanceAddedPath(provenance, rel) {
+			flagged = fileMatches(full, security.ContainsSecretMarker)
+		}
+		if flagged {
 			return fmt.Sprintf(
 				"the changed source still contains a secret-boundary placeholder marker ($$SECRETn$$) in %s; "+
 					"replace it with the real value or remove it before completing", rel)
@@ -118,18 +135,83 @@ func introducedSourceLines(root string, turns []Turn) map[string]string {
 			if diff == "" {
 				continue
 			}
+			if byPath := diffAddedLinesByPath(diff); len(byPath) > 0 {
+				for rawPath, added := range byPath {
+					rel, ok := repositoryRelative(root, rawPath)
+					if !ok || strings.TrimSpace(added) == "" {
+						continue
+					}
+					out[rel] = appendIntroducedLines(out[rel], added)
+				}
+				continue
+			}
 			added := contract.DiffAddedLines(diff)
 			if strings.TrimSpace(added) == "" {
 				continue
 			}
 			for _, rel := range introducedDiffPaths(root, outcome) {
-				if previous := out[rel]; previous != "" {
-					out[rel] = previous + "\n" + added
-				} else {
-					out[rel] = added
-				}
+				out[rel] = appendIntroducedLines(out[rel], added)
 			}
 		}
+	}
+	return out
+}
+
+func appendIntroducedLines(previous, added string) string {
+	if previous != "" {
+		return previous + "\n" + added
+	}
+	return added
+}
+
+// diffAddedLinesByPath splits a multi-file unified diff (the journal's
+// canonical workspace observation) into added lines per path. A hunk-only
+// single-file diff carries no file headers and returns nil so the caller can
+// attribute it to the outcome's own path instead.
+func diffAddedLinesByPath(diff string) map[string]string {
+	const (
+		headerBody = iota
+		headerExpectMinus
+		headerExpectPlus
+	)
+	var out map[string]string
+	current := ""
+	state := headerBody
+	for _, line := range strings.Split(diff, "\n") {
+		switch state {
+		case headerExpectMinus:
+			if strings.HasPrefix(line, "--- ") {
+				state = headerExpectPlus
+				continue
+			}
+			state = headerBody
+		case headerExpectPlus:
+			if strings.HasPrefix(line, "+++ ") {
+				path := strings.TrimSpace(strings.TrimPrefix(line, "+++ "))
+				path = strings.TrimPrefix(path, "b/")
+				if path == "/dev/null" || path == "" {
+					current = ""
+				} else {
+					current = path
+				}
+				state = headerBody
+				continue
+			}
+			current = ""
+			state = headerBody
+		}
+		if strings.HasPrefix(line, "diff --git ") {
+			current = ""
+			state = headerExpectMinus
+			continue
+		}
+		if current == "" || !strings.HasPrefix(line, "+") {
+			continue
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[current] = appendIntroducedLines(out[current], line[1:]+"\n")
 	}
 	return out
 }

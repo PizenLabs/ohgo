@@ -1832,7 +1832,7 @@ func EvaluateTaskCompletion(input CompletionInput) Completion {
 	resolvedTargets := ResolveAbsentNamedTargets(input.Snapshot, observedPaths)
 	scoped := WithResolvedTargetScope(effective, resolvedTargets)
 	acceptance := AssessAcceptance(scoped.Acceptance, root, observedPaths)
-	redactionIssue := redactionPlaceholderIssue(root, observedPaths)
+	redactionIssue := redactionPlaceholderIssue(root, observedPaths, input.Turns, input.Mutations)
 	parseIssue := finalSourceSyntaxIssue(input.SourceSyntax, root, observedPaths)
 	var interactionIssue string
 	if !contractRequiresInteraction(effective.Verification) {
