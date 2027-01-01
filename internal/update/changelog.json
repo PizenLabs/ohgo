@@ -3189,6 +3189,29 @@
           "description": "id, staged file count, the `.agent-tx` store path, and the exact commit/abort commands, and directs the model to ask the user before discarding staged work. `tx abort`, `tx rollback`, and forced `tx gc` are classified destructive, so they require explicit human approval and are never auto-approved by adaptive autonomy."
         }
       ]
+    },
+    "v0.1.14": {
+      "title": "What's new in v0.1.14",
+      "changes": [
+        {
+          "id": "mouse-reporting-is-now-enabled-by-default-with-s",
+          "type": "fixed",
+          "title": "Mouse reporting is now enabled by default with SGR `?1002+?1006`, so scrolling and clicking in the",
+          "description": "TUI work out of the box; `SIGHUP` routes through graceful quit to restore the terminal, and the settings guidance documents how to disable mouse reporting."
+        },
+        {
+          "id": "the-workspace-footer-now-refreshes-git-status-li",
+          "type": "fixed",
+          "title": "The workspace footer now refreshes git status live by polling `git status` and refreshing after",
+          "description": "commits, tool calls, and shell commands; one unified counting rule counts renames as a single staged file."
+        },
+        {
+          "id": "tui-glyphs-now-use-text-safe-characters-instead",
+          "type": "fixed",
+          "title": "TUI glyphs now use text-safe characters instead of symbols routed to emoji fonts: arrows, checks,",
+          "description": "squares, warning triangles, clock indicators, and diff stat bars use plain Unicode glyphs for consistent legibility and spacing across terminals."
+        }
+      ]
     }
   }
 }
