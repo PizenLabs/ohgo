@@ -688,7 +688,14 @@ func (c *Controller) checkDiagnosisChain(change EvidenceRecord, verified []Evide
 		if record.Target == "" || !agent.VerificationClass(record.Class).SatisfiesObservation(required) {
 			continue
 		}
-		if _, ok := diagnosed[record.Target]; !ok {
+		covered := false
+		for target := range diagnosed {
+			if agent.TargetKeyCovers(record.Target, target) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
 			continue
 		}
 		if reference != "" {

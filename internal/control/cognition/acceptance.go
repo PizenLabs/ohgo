@@ -108,6 +108,7 @@ func AcceptanceLedger(shape TaskShape, execution ExecutionState, evidence *Evide
 	switch shape.Kind {
 	case contract.ObjectiveMutation:
 		criteria = append(criteria, mutationAcceptance(shape, execution)...)
+		criteria = append(criteria, layoutAcceptance(shape, execution)...)
 		criteria = append(criteria, acceptanceCriteria(shape, execution, evidence)...)
 	case contract.ObjectiveExecution:
 		criteria = append(criteria, executionAcceptance(shape, execution)...)
@@ -216,6 +217,32 @@ func mutationAcceptance(shape TaskShape, execution ExecutionState) []ProofCriter
 		} else {
 			criterion.Next = "reproduce the stated defect with a failing " + string(required) +
 				" check on the target before changing it"
+		}
+		out = append(out, criterion)
+	}
+	return out
+}
+
+// layoutAcceptance lists the measured rendered proof each requested layout
+// outcome needs after the change.
+func layoutAcceptance(shape TaskShape, execution ExecutionState) []ProofCriterion {
+	if len(shape.LayoutOutcomes) == 0 {
+		return nil
+	}
+	passing := executionLayoutPassing(execution)
+	baseline := executionLayoutBaseline(execution)
+	out := make([]ProofCriterion, 0, len(shape.LayoutOutcomes))
+	for _, outcome := range shape.LayoutOutcomes {
+		criterion := ProofCriterion{
+			Key:         "layout:" + string(outcome),
+			Requirement: agent.LayoutOutcomeRequirement(outcome),
+			Status:      ProofPending,
+			Next:        layoutOutcomeNext(outcome),
+		}
+		if agent.LayoutOutcomeSatisfied(outcome, passing, baseline) {
+			criterion.Status = ProofSatisfied
+			criterion.Next = ""
+			criterion.Evidence = layoutOutcomeEvidence(outcome, passing)
 		}
 		out = append(out, criterion)
 	}

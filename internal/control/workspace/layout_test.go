@@ -158,6 +158,16 @@ func TestSizingAndClippingReportIsAMutationObjective(t *testing.T) {
 		t.Fatalf("layout vocabulary = %v rendered = %v, want a rendered fit outcome",
 			contract.LayoutObjective(objective), contract.RenderedLayoutObjective(objective))
 	}
+	if len(intent.LayoutOutcomes) != 2 || intent.LayoutOutcomes[0] != contract.LayoutGrow ||
+		intent.LayoutOutcomes[1] != contract.LayoutFit {
+		t.Fatalf("layout outcomes = %v, want grow then fit", intent.LayoutOutcomes)
+	}
+	const shrinkPrompt = "the dialog is too large and overflows the window; shrink it and keep it within the viewport"
+	shrunk := BuildIntentContract(shrinkPrompt)
+	if len(shrunk.LayoutOutcomes) != 2 || shrunk.LayoutOutcomes[0] != contract.LayoutShrink ||
+		shrunk.LayoutOutcomes[1] != contract.LayoutFit {
+		t.Fatalf("shrink layout outcomes = %v, want shrink then fit", shrunk.LayoutOutcomes)
+	}
 	layoutObserved := false
 	for _, requirement := range intent.Verification {
 		if requirement.Observation == contract.ObserveBehavioral {

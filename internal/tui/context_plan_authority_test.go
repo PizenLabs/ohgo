@@ -144,23 +144,50 @@ func (v *sizingLayoutVerifyTool) Approval() agent.Approval {
 func (v *sizingLayoutVerifyTool) Exclusive(map[string]any) bool { return false }
 func (v *sizingLayoutVerifyTool) Execute(agent.Context, map[string]any) agent.Result {
 	v.calls++
-	target := agent.TargetIdentity{Kind: "browser", Primary: ".stage", Modality: "geometry"}
-	evidence := &agent.VerificationEvidence{
+	const viewport = "1280x800"
+	baseline := &agent.VerificationEvidence{
 		Command: "verify", Check: contract.CheckAny,
-		Class: agent.VerificationBehavioral, Target: target,
+		Class:  agent.VerificationBehavioral,
+		Target: agent.TargetIdentity{Kind: "browser", Primary: ".panel,.stage", Modality: "geometry", Viewport: viewport},
+		Layout: &agent.LayoutEvidence{
+			Viewports:  []string{viewport},
+			Assertions: []agent.LayoutAssertion{{Selector: ".panel", Within: ".stage"}},
+			Rects: []agent.LayoutRect{
+				{Viewport: viewport, Selector: ".panel", Left: 120, Top: 100, Right: 620, Bottom: 700, Width: 500, Height: 600},
+				{Viewport: viewport, Selector: ".stage", Left: 100, Top: 100, Right: 1100, Bottom: 660, Width: 1000, Height: 560},
+			},
+		},
 	}
 	if v.calls == 1 {
 		return agent.Result{
-			Text:    "layout: FAIL; .stage is 960px wide at a 1280px viewport",
+			Text:    "layout: FAIL; .panel is 600px tall and does not fit .stage (560px)",
 			IsError: true, Executes: true, Finished: true,
 			FailureClass: agent.ToolFailureVerification,
-			Diagnosis:    evidence,
+			Diagnosis:    baseline,
 		}
 	}
+	minWidth := 900.0
+	passing := &agent.VerificationEvidence{
+		Command: "verify", Check: contract.CheckAny,
+		Class:  agent.VerificationBehavioral,
+		Target: agent.TargetIdentity{Kind: "browser", Primary: "#game,.panel,.stage", Modality: "geometry", Viewport: viewport},
+		Layout: &agent.LayoutEvidence{
+			Viewports: []string{viewport},
+			Assertions: []agent.LayoutAssertion{
+				{Selector: "#game", Edge: "width", Min: &minWidth},
+				{Selector: ".panel", Within: ".stage"},
+			},
+			Rects: []agent.LayoutRect{
+				{Viewport: viewport, Selector: "#game", Left: 140, Top: 80, Right: 1140, Bottom: 642.5, Width: 1000, Height: 562.5},
+				{Viewport: viewport, Selector: ".panel", Left: 200, Top: 150, Right: 700, Bottom: 400, Width: 500, Height: 250},
+				{Viewport: viewport, Selector: ".stage", Left: 140, Top: 80, Right: 1140, Bottom: 675, Width: 1000, Height: 595},
+			},
+		},
+	}
 	return agent.Result{
-		Text:     "layout: PASS; .stage fits the viewport",
+		Text:     "layout: PASS; #game renders at 1000x562.5 and .panel fits .stage",
 		Executes: true, Finished: true, Verifies: true,
-		Verification: evidence,
+		Verification: passing,
 	}
 }
 
@@ -171,7 +198,7 @@ func (v *sizingLayoutVerifyTool) Execute(agent.Context, map[string]any) agent.Re
 func TestSizingRequestEditsAndVerifiesRenderedSurface(t *testing.T) {
 	root := t.TempDir()
 	const prompt = "Currently, the game screen is still a bit small and the content is being cut off; it needs to be expanded and adjusted more reasonably."
-	const page = "<canvas id=\"game\" width=\"960\" height=\"540\"></canvas>\n"
+	const page = "<div class=\"stage\"><canvas id=\"game\" width=\"960\" height=\"540\"></canvas><div class=\"panel\"></div></div>\n"
 	expanded := strings.Replace(page, `width="960" height="540"`, `width="1280" height="720"`, 1)
 	if expanded == page {
 		t.Fatal("fixture replacement did not apply")

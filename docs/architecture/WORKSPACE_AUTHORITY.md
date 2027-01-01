@@ -235,6 +235,20 @@ bare deictic follow-up after such a request (`this project`) resolves to the
 mutation contract, so it cannot become a read-only survey whose answer plan
 closes the tool surface before the edit.
 
+A layout mutation's completion is not satisfied by any passing behavioral
+check. The contract records the rendered outcomes the request names (`grow`,
+`shrink`, `fit`), and the browser geometry evidence must prove each one: a
+width/height size assertion (a bound, or measured growth or reduction against
+the pre-change observation) for a sizing outcome, and a measured containment
+relation for `fit`. The changed intrinsic-size element itself (a canvas, image,
+video, iframe, or svg with explicit dimensions) must be measured in the passing
+check, with its rendered aspect ratio matching its intrinsic dimensions and its
+box inside the viewport; measuring only a surrounding container is not coverage,
+and a stretched or horizontally cropped element stays in review. The projection
+keeps the task in verification until these measured proofs exist, and an
+incomplete structural observation leaves the rendered change as limited
+verification rather than proven.
+
 **Ambiguity resolves downward.** A request the classifier cannot place becomes
 `READ`, the lowest-authority interpretation, so a misclassification can only
 reduce authority. When a request asks to both probe and change ("reproduce and

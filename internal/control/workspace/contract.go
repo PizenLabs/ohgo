@@ -411,6 +411,7 @@ func BuildIntentContract(text string) IntentContract {
 	if contract.Kind == ObjectiveMutation && layoutMutationRequest(objective) &&
 		renderedLayoutObjective(objective) {
 		contract = addOutcomeObservations(contract, []Observation{ObserveBehavioral})
+		contract.LayoutOutcomes = deriveLayoutOutcomes(objective)
 	}
 	// An additive behavioral request is a claim that the behavior did not
 	// exist before. A passing observation after the change cannot distinguish
@@ -578,6 +579,13 @@ func visualVerificationRequested(text string) bool {
 // shadowing the package with the local IntentContract value.
 func visualAppearanceObjective(text string) bool {
 	return contract.VisualAppearanceObjective(text)
+}
+
+// deriveLayoutOutcomes delegates the rendered layout outcome vocabulary. It
+// exists outside BuildIntentContract because that function's local contract
+// value shadows the package name.
+func deriveLayoutOutcomes(text string) []contract.LayoutOutcome {
+	return contract.DeriveLayoutOutcomes(text)
 }
 
 // layoutObjective delegates to the contract vocabulary without shadowing the

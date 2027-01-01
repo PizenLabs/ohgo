@@ -391,3 +391,56 @@ func TestVerifyCheckNotesSurfaceInTextAndDetails(t *testing.T) {
 		t.Fatalf("structured notes = %#v, want %q", evidence[0]["notes"], note)
 	}
 }
+
+// The passing geometry evidence carries the measured assertions and rects so
+// completion can prove a requested size or fit outcome, not only that some
+// behavioral check passed.
+func TestVerifyGeometryEvidenceCarriesMeasuredLayout(t *testing.T) {
+	tool := NewVerifyTool(t.TempDir())
+	tool.GeometryProbe = func(_ context.Context, _ string, _ verifyViewport, _ []string, _ *verifyMotionSpec, _ time.Duration) (verifyGeometryProbeResult, error) {
+		return verifyGeometryProbeResult{Rects: map[string]*verifyRect{
+			"#game":  {Left: 100, Top: 80, Right: 1100, Bottom: 642.5, Width: 1000, Height: 562.5},
+			".panel": {Left: 200, Top: 150, Right: 700, Bottom: 400, Width: 500, Height: 250},
+			".stage": {Left: 100, Top: 80, Right: 1100, Bottom: 675, Width: 1000, Height: 595},
+		}}, nil
+	}
+	plan := map[string]any{"checks": []any{map[string]any{
+		"kind": "browser",
+		"url":  "http://127.0.0.1:1/",
+		"viewports": []any{
+			map[string]any{"width": float64(1280), "height": float64(800)},
+		},
+		"geometry": []any{
+			map[string]any{"selector": "#game", "edge": "width", "min": float64(900)},
+			map[string]any{"selector": ".panel", "within": ".stage"},
+		},
+	}}}
+	result := tool.Execute(agent.Context{Ctx: context.Background()}, plan)
+	if result.IsError || !result.Verifies {
+		t.Fatalf("geometry check failed: %s", result.Text)
+	}
+	layout := result.Verification.Layout
+	if layout == nil {
+		t.Fatal("passing geometry evidence carried no measured layout")
+	}
+	if len(layout.Viewports) != 1 || layout.Viewports[0] != "1280x800" {
+		t.Fatalf("viewports = %v, want 1280x800", layout.Viewports)
+	}
+	if len(layout.Assertions) != 2 || layout.Assertions[0].Selector != "#game" ||
+		layout.Assertions[0].Edge != "width" || layout.Assertions[0].Min == nil ||
+		*layout.Assertions[0].Min != 900 || layout.Assertions[1].Within != ".stage" {
+		t.Fatalf("assertions = %+v, want the evaluated size and containment predicates", layout.Assertions)
+	}
+	if len(layout.Rects) != 3 {
+		t.Fatalf("rects = %+v, want the three measured selectors", layout.Rects)
+	}
+	var game *agent.LayoutRect
+	for i := range layout.Rects {
+		if layout.Rects[i].Selector == "#game" {
+			game = &layout.Rects[i]
+		}
+	}
+	if game == nil || game.Width != 1000 || game.Height != 562.5 || game.Viewport != "1280x800" {
+		t.Fatalf("game rect = %+v, want the measured #game box", game)
+	}
+}

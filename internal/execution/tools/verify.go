@@ -1985,12 +1985,83 @@ func verificationEvidence(plan verifyPlan, results []verifyCheckResult) *agent.V
 	if !found && len(results) > 0 {
 		return nil
 	}
+	if layout := mergedLayoutEvidence(results); layout != nil {
+		evidence.Layout = layout
+	}
+	if evidence.Target.Modality == "geometry" {
+		evidence.Target.Primary = mergedGeometryPrimary(evidence.Target, results)
+	}
 	// A service that reached readiness is live-runtime evidence, but it does
 	// not upgrade a shell assertion into a behavioral observation. HTTP and
 	// browser checks carry Behavioral class themselves; a service plus grep is
 	// still static evidence about the source. RuntimeEvidence remains the
 	// separate proof for a runtime execution objective.
 	return evidence
+}
+
+// mergedGeometryPrimary unions the selectors of every geometry check that
+// shares the selected evidence's family, modality, and viewport set. The
+// resulting observation names all the surfaces the passing plan measured, so a
+// recovery check split across several browser checks still covers the
+// diagnosed target.
+func mergedGeometryPrimary(selected agent.TargetIdentity, results []verifyCheckResult) string {
+	seen := map[string]bool{}
+	var selectors []string
+	add := func(list string) {
+		for _, selector := range strings.Split(list, ",") {
+			trimmed := strings.TrimSpace(selector)
+			if trimmed == "" || seen[trimmed] {
+				continue
+			}
+			seen[trimmed] = true
+			selectors = append(selectors, trimmed)
+		}
+	}
+	add(selected.Primary)
+	for _, result := range results {
+		candidate := result.Verification
+		if candidate == nil || candidate.Target.Modality != selected.Modality ||
+			candidate.Target.Kind != selected.Kind || candidate.Target.Viewport != selected.Viewport {
+			continue
+		}
+		add(candidate.Target.Primary)
+	}
+	sort.Strings(selectors)
+	return strings.Join(selectors, ",")
+}
+
+// mergedLayoutEvidence collects the measured geometry of every browser check
+// in the plan. A model may split size, fit, and target checks across multiple
+// browser checks; completion must read the measurements from all of them, not
+// only the single check that supplied the strongest evidence class.
+func mergedLayoutEvidence(results []verifyCheckResult) *agent.LayoutEvidence {
+	var merged *agent.LayoutEvidence
+	seenViewport := map[string]bool{}
+	seenRect := map[string]bool{}
+	for _, result := range results {
+		if result.Verification == nil || result.Verification.Layout == nil {
+			continue
+		}
+		layout := result.Verification.Layout
+		if merged == nil {
+			merged = &agent.LayoutEvidence{}
+		}
+		for _, viewport := range layout.Viewports {
+			if !seenViewport[viewport] {
+				seenViewport[viewport] = true
+				merged.Viewports = append(merged.Viewports, viewport)
+			}
+		}
+		merged.Assertions = append(merged.Assertions, layout.Assertions...)
+		for _, rect := range layout.Rects {
+			key := rect.Viewport + "\x00" + rect.Selector
+			if !seenRect[key] {
+				seenRect[key] = true
+				merged.Rects = append(merged.Rects, rect)
+			}
+		}
+	}
+	return merged
 }
 
 // verificationCheckRank prefers the strongest check a plan produced. A test is

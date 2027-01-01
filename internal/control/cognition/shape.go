@@ -80,6 +80,10 @@ type TaskShape struct {
 	// exist. The runtime must observe the same target lacking it before the
 	// change, or a pre-existing effect could be reported as the addition.
 	BaselineRequired bool `json:"baselineRequired,omitempty"`
+	// LayoutOutcomes are the rendered layout effects the request names (grow,
+	// shrink, fit). Each needs measured geometry evidence after the change;
+	// a behavioral verdict that measured another element does not satisfy it.
+	LayoutOutcomes []contract.LayoutOutcome `json:"layoutOutcomes,omitempty"`
 	// Phase reports that this shape describes the informational phase of an
 	// objective that needs a stronger authority later. A deferred phase may
 	// still need the execution tools its authority permits; it is not the same
@@ -444,6 +448,7 @@ func BuildShape(intent contract.IntentContract, params ShapeParams) TaskShape {
 		ExecutionMode:       intent.ExecutionMode,
 		DiagnosisRequired:   intent.DiagnosisRequired,
 		BaselineRequired:    intent.BaselineRequired,
+		LayoutOutcomes:      append([]contract.LayoutOutcome(nil), intent.LayoutOutcomes...),
 		Intent:              strings.ToLower(strings.TrimSpace(params.Intent)),
 		Phase:               params.Phase,
 		ConditionalMutation: intent.ConditionalMutation,

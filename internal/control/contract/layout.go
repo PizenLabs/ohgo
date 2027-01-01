@@ -57,6 +57,48 @@ var layoutFitHanPattern = regexp.MustCompile(`(?:` + layoutSurfaceHan + `[^。�
 // surface in Han text: "调整游戏界面", "扩大窗口".
 var layoutSizingHanPattern = regexp.MustCompile(`(?:调整|扩大|放大|增大|缩小|加宽|调宽|调大|调小|拉宽|重排)[^。；，]{0,20}?` + layoutSurfaceHan)
 
+// LayoutOutcome names a rendered geometry effect the request asks for.
+type LayoutOutcome string
+
+// Rendered layout outcomes that need a measured proof, not just a passing
+// behavioral check.
+const (
+	// LayoutGrow asks for a rendered surface to expand in size.
+	LayoutGrow LayoutOutcome = "grow"
+	// LayoutShrink asks for a rendered surface to reduce in size.
+	LayoutShrink LayoutOutcome = "shrink"
+	// LayoutFit asks for content to stay inside its container or viewport
+	// without being clipped, cropped, or overflowing.
+	LayoutFit LayoutOutcome = "fit"
+)
+
+var layoutGrowWords = regexp.MustCompile(`(?i)\b(?:too\s+(?:small|narrow|short)|a\s+bit\s+small|small|tiny|expand(?:s|ed|ing)?|enlarg(?:e|es|ed|ing)|widen(?:s|ed|ing)?|wider|bigger|larger|taller|grow(?:s|ing)?|increas(?:e|es|ed|ing)|roomier)\b`)
+
+var layoutShrinkWords = regexp.MustCompile(`(?i)\b(?:too\s+(?:big|large|wide|tall)|shrink(?:s|ing)?|reduc(?:e|es|ed|ing)|decreas(?:e|es|ed|ing)|smaller|narrower|shorter|compact(?:er)?)\b`)
+
+var layoutFitWords = regexp.MustCompile(`(?i)\b(?:cut[\s-]?off|clipped|clipping|cropped|truncated|overflow(?:ing|s|ed|[\s-]?[xy])?|cramped|squished|squeezed|fits?|fitting|contained|containment)\b`)
+
+var layoutGrowHanPattern = regexp.MustCompile(`(?:扩大|放大|增大|加宽|调宽|调大|拉宽|太小|过小|有点小|不够大|不够宽)`)
+
+var layoutShrinkHanPattern = regexp.MustCompile(`(?:缩小|调小|太大|过大|有点大|太宽|太高)`)
+
+// DeriveLayoutOutcomes extracts the rendered layout effects a request names.
+// The caller gates it on a layout mutation request, so describing words stay
+// the only signal.
+func DeriveLayoutOutcomes(text string) []LayoutOutcome {
+	var out []LayoutOutcome
+	if layoutGrowWords.MatchString(text) || layoutGrowHanPattern.MatchString(text) {
+		out = append(out, LayoutGrow)
+	}
+	if layoutShrinkWords.MatchString(text) || layoutShrinkHanPattern.MatchString(text) {
+		out = append(out, LayoutShrink)
+	}
+	if layoutFitWords.MatchString(text) || layoutFitHanPattern.MatchString(text) {
+		out = append(out, LayoutFit)
+	}
+	return out
+}
+
 // LayoutObjective reports whether the request names a rendered layout outcome.
 //
 // It is advisory, not a completion requirement: a request can describe or ask

@@ -123,7 +123,11 @@ const (
 	// for the verification tier decomposition. A version-15 reader would drop
 	// those fields on its next write and could accept an ordinary check for a
 	// temporal/adversarial requirement, so the barrier is required.
-	EvidenceVersion = 16
+	// Version 17 adds Source.Layout (the measured geometry of a browser check).
+	// A version-16 reader would drop it on its next write and could no longer
+	// distinguish an asserted size from an unrelated containment check, so the
+	// barrier is required.
+	EvidenceVersion = 17
 )
 
 // Source records where one observation came from.
@@ -222,6 +226,10 @@ type Source struct {
 	// Additive and optional; a legacy item has none and cannot satisfy an
 	// adversarial requirement.
 	Adversarial *agent.AdversarialEvidence `json:"adversarial,omitempty"`
+	// Layout carries the measured geometry of a browser geometry check: the
+	// assertions and the observed rects. It is what lets completion prove a
+	// requested size or fit outcome instead of accepting any behavioral pass.
+	Layout *agent.LayoutEvidence `json:"layout,omitempty"`
 }
 
 // EvidenceItem is one durable fact.
@@ -844,6 +852,9 @@ func (s *EvidenceState) Clone() *EvidenceState {
 		if adversarial := out.Items[i].Source.Adversarial; adversarial != nil {
 			copied := *adversarial
 			out.Items[i].Source.Adversarial = &copied
+		}
+		if layout := out.Items[i].Source.Layout; layout != nil {
+			out.Items[i].Source.Layout = layout.Clone()
 		}
 	}
 	out.Requirements = append([]Requirement(nil), s.Requirements...)
@@ -4024,7 +4035,8 @@ func (s *EvidenceState) addDiagnosis(outcome agent.ToolOutcome, seq int) bool {
 		Value:      bound(outcome.Result.Text, MaxEvidenceValueBytes),
 		Digest:     digest(outcome.Result.Text),
 		Source: Source{Tool: outcome.ToolName, CallID: outcome.CallID, Class: class,
-			Target: target, CandidateID: diagnosis.CandidateID, Reference: diagnosis.Reference},
+			Target: target, CandidateID: diagnosis.CandidateID, Reference: diagnosis.Reference,
+			Layout: diagnosis.Layout.Clone()},
 		Seq: seq,
 	})
 }
@@ -4361,6 +4373,7 @@ func (s *EvidenceState) addVerificationEvidence(outcome agent.ToolOutcome, seq i
 	tier := ""
 	var temporal *agent.TemporalEvidence
 	var adversarial *agent.AdversarialEvidence
+	var layout *agent.LayoutEvidence
 	if outcome.Result.Verification != nil {
 		check = string(outcome.Result.Verification.EffectiveCheck())
 		class = string(outcome.Result.Verification.Class.EffectiveClass())
@@ -4378,6 +4391,7 @@ func (s *EvidenceState) addVerificationEvidence(outcome agent.ToolOutcome, seq i
 			copied := *adversarialEvidence
 			adversarial = &copied
 		}
+		layout = outcome.Result.Verification.Layout.Clone()
 		if tier == "" && (temporal != nil || adversarial != nil) {
 			tier = string(outcome.Result.Verification.EffectiveTier())
 		}
@@ -4407,7 +4421,7 @@ func (s *EvidenceState) addVerificationEvidence(outcome agent.ToolOutcome, seq i
 			Class: class, Scope: scope, Target: target, CandidateID: candidate, Reference: reference,
 			TransactionID: txID, Command: command,
 			TaskSpecific: outcome.Result.Verification != nil && outcome.Result.Verification.TaskSpecific,
-			Tier:         tier, Temporal: temporal, Adversarial: adversarial},
+			Tier:         tier, Temporal: temporal, Adversarial: adversarial, Layout: layout},
 		Seq:      seq,
 		Executed: true,
 		Runtime:  runtime,

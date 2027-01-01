@@ -563,6 +563,11 @@ type IntentContract struct {
 	// a named check ("fix the failing tests"), so no explicit target is needed
 	// to assess alignment.
 	BehavioralObjective bool
+	// LayoutOutcomes are the rendered layout effects a layout mutation names
+	// (grow, shrink, fit). Each needs measured geometry evidence that proves
+	// the effect; a containment-only check of an unrelated element cannot
+	// satisfy an expansion. Empty for non-layout objectives.
+	LayoutOutcomes []LayoutOutcome `json:"layoutOutcomes,omitempty"`
 	// Acceptance lists the minimal concrete acceptance conditions inferred from
 	// a well-defined request that named no file target or behavioural check
 	// (for example "add discord with link: https://…": the changed source must

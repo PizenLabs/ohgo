@@ -317,6 +317,79 @@ func (t TargetIdentity) Key() string {
 	}, "\x00")
 }
 
+// Covers reports whether this observation includes every component another
+// observation named. Same family, modality, and viewport are required; a
+// browser check that asserts the diagnosed selector plus additional surfaces
+// still observes the diagnosed target, so a recovery check may grow its
+// selector set without breaking the causal link.
+func (t TargetIdentity) Covers(other TargetIdentity) bool {
+	if strings.TrimSpace(t.Kind) != strings.TrimSpace(other.Kind) ||
+		strings.TrimSpace(t.Modality) != strings.TrimSpace(other.Modality) {
+		return false
+	}
+	if strings.TrimSpace(t.Viewport) != strings.TrimSpace(other.Viewport) {
+		if strings.TrimSpace(other.Viewport) == "" ||
+			!commaListCovers(t.Viewport, other.Viewport) {
+			return false
+		}
+	}
+	if t.Primary == other.Primary {
+		return true
+	}
+	if !strings.EqualFold(strings.TrimSpace(t.Kind), "browser") {
+		return false
+	}
+	return commaListCovers(t.Primary, other.Primary)
+}
+
+// commaListCovers reports whether a comma-separated identity list contains
+// every item of another non-empty list. Selectors and viewport sets share this
+// form; order is not significant.
+func commaListCovers(covering, required string) bool {
+	if strings.TrimSpace(required) == "" {
+		return false
+	}
+	present := map[string]bool{}
+	for _, item := range strings.Split(covering, ",") {
+		if trimmed := strings.TrimSpace(item); trimmed != "" {
+			present[trimmed] = true
+		}
+	}
+	for _, item := range strings.Split(required, ",") {
+		trimmed := strings.TrimSpace(item)
+		if trimmed != "" && !present[trimmed] {
+			return false
+		}
+	}
+	return true
+}
+
+// TargetKeyCovers reports whether a recorded target key observes every
+// component of another key. It is the serialized form of TargetIdentity.Covers
+// used by the durable completion boundary, where only the key is retained.
+func TargetKeyCovers(successKey, failedKey string) bool {
+	if strings.TrimSpace(successKey) == "" || strings.TrimSpace(failedKey) == "" {
+		return false
+	}
+	if successKey == failedKey {
+		return true
+	}
+	successParts := strings.Split(successKey, "\x00")
+	failedParts := strings.Split(failedKey, "\x00")
+	if len(successParts) != 4 || len(failedParts) != 4 {
+		return false
+	}
+	success := TargetIdentity{
+		Kind: successParts[0], Modality: successParts[1],
+		Primary: successParts[2], Viewport: successParts[3],
+	}
+	failed := TargetIdentity{
+		Kind: failedParts[0], Modality: failedParts[1],
+		Primary: failedParts[2], Viewport: failedParts[3],
+	}
+	return success.Covers(failed)
+}
+
 // Label renders the target for a review reason.
 func (t TargetIdentity) Label() string {
 	if t.Empty() {
@@ -417,6 +490,73 @@ func VerificationTierSatisfied(tier contract.VerificationTier, adversarial contr
 	}
 }
 
+// LayoutEvidence is the measured geometry a browser check evaluated: the
+// selectors it asserted, their predicates, and the bounding boxes the probe
+// observed at each viewport. It lets completion verify the requested layout
+// outcome (a size change, a fit relation) instead of accepting a behavioral
+// verdict that only measured an unrelated element.
+type LayoutEvidence struct {
+	// Viewports are the measured CSS viewport keys ("1280x800").
+	Viewports []string `json:"viewports,omitempty"`
+	// Assertions are the geometry assertions the check evaluated.
+	Assertions []LayoutAssertion `json:"assertions,omitempty"`
+	// Rects are the bounding boxes the probe observed for the measured
+	// selectors.
+	Rects []LayoutRect `json:"rects,omitempty"`
+}
+
+// LayoutAssertion is one geometry assertion from a browser check. A zero
+// tolerance and empty edge follow the verify tool's defaults; the measured
+// proof reads only the fields the assertion set.
+type LayoutAssertion struct {
+	Selector     string   `json:"selector"`
+	Edge         string   `json:"edge,omitempty"`
+	RelativeTo   string   `json:"relativeTo,omitempty"`
+	RelativeEdge string   `json:"relativeEdge,omitempty"`
+	Within       string   `json:"within,omitempty"`
+	Tolerance    float64  `json:"tolerance,omitempty"`
+	Min          *float64 `json:"min,omitempty"`
+	Max          *float64 `json:"max,omitempty"`
+}
+
+// LayoutRect is one measured element box in CSS pixels.
+type LayoutRect struct {
+	Viewport string  `json:"viewport,omitempty"`
+	Selector string  `json:"selector"`
+	Left     float64 `json:"left"`
+	Top      float64 `json:"top"`
+	Right    float64 `json:"right"`
+	Bottom   float64 `json:"bottom"`
+	Width    float64 `json:"width"`
+	Height   float64 `json:"height"`
+}
+
+// Clone returns a deep copy so a persisted evidence source and a live check
+// cannot alias the same measurements.
+func (e *LayoutEvidence) Clone() *LayoutEvidence {
+	if e == nil {
+		return nil
+	}
+	out := &LayoutEvidence{
+		Viewports:  append([]string(nil), e.Viewports...),
+		Assertions: make([]LayoutAssertion, len(e.Assertions)),
+		Rects:      append([]LayoutRect(nil), e.Rects...),
+	}
+	for i, assertion := range e.Assertions {
+		copied := assertion
+		if assertion.Min != nil {
+			value := *assertion.Min
+			copied.Min = &value
+		}
+		if assertion.Max != nil {
+			value := *assertion.Max
+			copied.Max = &value
+		}
+		out.Assertions[i] = copied
+	}
+	return out
+}
+
 // VerificationEvidence records what a check actually checked.
 //
 // Scopes may be empty for a recognised check whose package arguments the
@@ -428,6 +568,10 @@ func VerificationTierSatisfied(tier contract.VerificationTier, adversarial contr
 // whose producer could not name one; a fix that requires a diagnosis must carry
 // it on both sides of the change.
 type VerificationEvidence struct {
+	// Layout is present when the check evaluated browser geometry assertions.
+	// It carries the measured proof completion reads for rendered layout
+	// outcomes.
+	Layout *LayoutEvidence `json:"layout,omitempty"`
 	// Command is the exact command that ran.
 	Command string
 	// Check is the kind of check the command performed. The zero value means
