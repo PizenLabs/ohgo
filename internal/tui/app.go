@@ -187,25 +187,35 @@ type Program struct {
 	// the process stdout.
 	termOut io.Writer
 
-	// mouseReporting records whether the terminal is asked for mouse events.
-	// Off by default: see WithMouseReporting for the trade it avoids.
+	// mouseReporting records whether the terminal is asked for real mouse
+	// events. The composition enables it unless the operator explicitly chose
+	// select mode; embedded callers and tests default to off.
 	mouseReporting bool
-	// mouseInput holds a possible SGR mouse report that arrived split across
-	// key reads. Bubble Tea's decoder can degrade a fragmented report to an
-	// esc plus a KeyRunes tail; this buffer lets the terminal-input boundary
-	// consume that tail instead of typing it into the composer.
+	// mouseInput holds a partial CSI sequence (including an SGR mouse report)
+	// that arrived split across key reads. Bubble Tea's decoder can degrade a
+	// fragmented sequence to an esc plus a KeyRunes tail; this buffer lets the
+	// terminal-input boundary consume that tail instead of typing it into the
+	// composer.
 	mouseInput string
 	// pendingEsc holds a lone ESC until the next input message proves whether
-	// it begins a fragmented SGR report. Only set when mouse reporting is on;
-	// a real Escape is dispatched by escFlushMsg or by the next ordinary key.
+	// it begins a fragmented sequence. It is only deferred while mouse
+	// reporting is on; a real Escape is dispatched by escFlushMsg or by the
+	// next ordinary key.
 	pendingEsc bool
 	// escSeq invalidates a timer whose ESC has already been claimed or
 	// dispatched.
 	escSeq int
 	// mouseEscSeen remembers that the immediately preceding key was ESC, so a
 	// bare "[" or "[<..." tail is recognised as protocol even after the
-	// deferred Escape timer has fired.
+	// deferred Escape timer has fired or in select mode where ESC dispatches
+	// immediately.
 	mouseEscSeen bool
+	// osc tracks an unterminated OSC sequence (for example a terminal reply
+	// to a colour query) so its payload is consumed instead of typed.
+	osc bool
+	// oscEsc remembers that an ESC inside an OSC sequence may be the first
+	// byte of the ST terminator (ESC \).
+	oscEsc bool
 	// mouseEvents counts semantic reports recovered from printable runes.
 	// mouseReports counts every semantic report applied, including the whole
 	// ones Bubble Tea decoded itself. They are diagnostics for tests and trace
@@ -1084,15 +1094,15 @@ func (p *Program) SetPromptScratch(scratch PromptScratch) {
 	p.promptScratch = scratch
 }
 
-// WithMouseReporting makes the program request mouse reporting from the
-// terminal, so wheel ticks arrive as real mouse events instead of as arrow
-// keys.
+// WithMouseReporting makes the program request button-event SGR mouse
+// reporting (?1002 + ?1006) from the terminal, so wheel ticks, clicks, and
+// drag motion arrive as real mouse events in every terminal and multiplexer.
 //
-// This is opt-in because it costs something real: once the terminal sends mouse
-// events it stops doing its own text selection, so drag-select and copy stop
-// working without a modifier (usually Shift, or Option on macOS). The default
-// keeps the terminal in charge of selection and reaches the wheel through
-// alternate scroll mode instead — see Run for why that is not always enough.
+// The composition enables reporting by default; "select" is the explicit
+// opt-out. Mouse reporting costs the terminal's native drag-selection, which
+// then needs a modifier (usually Shift, or Option on macOS); select mode keeps
+// terminal selection but depends on alternate scroll mode (1007), which not
+// every terminal implements. See ResolveMouse and Run.
 func WithMouseReporting() ProgramOption {
 	return func(p *Program) { p.mouseReporting = true }
 }
@@ -1357,6 +1367,8 @@ func (p *Program) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		p.escSeq++
 		p.mouseEscSeen = false
 		p.mouseInput = ""
+		p.osc = false
+		p.oscEsc = false
 		p.mouseReports++
 		if p.live != nil {
 			// Output-first mode never requests a mouse mode, so the terminal
@@ -1487,6 +1499,9 @@ func (p *Program) handleMouse(m tea.MouseMsg) (tea.Model, tea.Cmd) {
 			p.state.Apply(PostUpdateMoved{Delta: -1})
 			return p, nil
 		}
+		if p.transcriptModalOpen() {
+			return p, nil
+		}
 		p.state.Apply(ScrollMoved{Delta: mouseScrollLines})
 		return p, nil
 	case tea.MouseButtonWheelDown:
@@ -1512,6 +1527,9 @@ func (p *Program) handleMouse(m tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 		if p.state.PostUpdate != nil {
 			p.state.Apply(PostUpdateMoved{Delta: 1})
+			return p, nil
+		}
+		if p.transcriptModalOpen() {
 			return p, nil
 		}
 		p.state.Apply(ScrollMoved{Delta: -mouseScrollLines})
@@ -2116,12 +2134,11 @@ func (p *Program) handleKeyCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return p, nil
 
 	case "up":
-		// The terminal cannot say which arrows it synthesised for the wheel,
-		// so the policy is state-based: an empty composer hands the arrows to
-		// the transcript — the state a reader is in — but only while there is
-		// nothing to recall. Once history exists the arrow recalls it, which
-		// is the reason most people reach for up in the first place.
-		if wheelScrolls(p.state) {
+		// In reporting mode the wheel arrives as a mouse event, so the arrow
+		// keeps its ordinary editing and history meaning. Select mode still
+		// receives wheel ticks as arrows through 1007, so it keeps the scroll
+		// mapping while the composer is idle; ctrl+p remains history recall.
+		if !p.mouseReporting && p.live == nil && wheelScrolls(p.state) {
 			if len(p.state.Submitted) > 0 {
 				p.state.Apply(HistoryMoved{Delta: 1})
 				return p, nil
@@ -2139,7 +2156,7 @@ func (p *Program) handleKeyCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return p, nil
 
 	case "down":
-		if wheelScrolls(p.state) {
+		if !p.mouseReporting && p.live == nil && wheelScrolls(p.state) {
 			p.state.Apply(ScrollMoved{Delta: -mouseScrollLines})
 			return p, nil
 		}
@@ -5326,47 +5343,62 @@ func (p *Program) syncTranscript() {
 // translating the wheel into arrows long after the UI is gone.
 func (p *Program) enterAlternateScroll() func() {
 	setAlternateScroll(p.termOut, true)
-	return func() { setAlternateScroll(p.termOut, false) }
+	var once sync.Once
+	return func() { once.Do(func() { setAlternateScroll(p.termOut, false) }) }
+}
+
+// enterMouseReporting turns on button-event SGR mouse reporting (?1002 + ?1006)
+// and returns an idempotent function that turns it back off. The idempotence
+// lets cleanup run both before a signal re-raise and through defer.
+func (p *Program) enterMouseReporting() func() {
+	setMouseReporting(p.termOut, true)
+	var once sync.Once
+	return func() { once.Do(func() { setMouseReporting(p.termOut, false) }) }
+}
+
+// enterTerminalModes brackets the session with whichever wheel route the
+// program selected: minimal SGR reporting by default, alternate scroll only
+// when reporting was explicitly disabled.
+func (p *Program) enterTerminalModes() func() {
+	if p.mouseReporting {
+		return p.enterMouseReporting()
+	}
+	return p.enterAlternateScroll()
 }
 
 // Run starts the UI and blocks until it exits.
 //
 // Terminal ownership stays with Bubble Tea throughout: alt-screen entry,
 // raw mode, and their restoration on every exit path (normal, error,
-// signal, panic) are its shutdown sequence's job. The app's share is
-// releasing the approval bridge below so no tool outlives the UI.
+// signal, panic) are its shutdown sequence's job. This method brackets the
+// session with the mouse mode and releases it on every return path; SIGHUP is
+// routed through a graceful quit so Bubble Tea restores the terminal before
+// exit. The app's share also releases the approval bridge below so no tool
+// outlives the UI.
 //
-// Mouse reporting is off unless explicitly requested (WithMouseReporting).
-// Bubble Tea decodes SGR mouse reports only when whole in one input read; a
-// report split across reads degrades to a lone esc plus a KeyRunes tail
-// (verified against bubbletea v1.3.10: ESC then "[<64;67;30M" arrives as esc
-// + typed text), and that tail lands in the composer verbatim. Requesting
-// cell-motion reporting also maximises the split rate (a motion event per cell
-// of every drag) while hijacking drag-select from the terminal.
+// Button-event SGR reporting (?1002 + ?1006) is the default: wheel ticks,
+// presses, releases, and drag motion arrive as mouse events on native
+// terminals, inside tmux, and over SSH, so scrolling does not depend on
+// terminal support for alternate scroll (1007) or on arrow-key disambiguation,
+// and drag selection highlights live. All-motion tracking (?1003) is never
+// enabled, so idle pointer moves still generate no traffic. The input boundary
+// consumes split CSI/OSC sequences and recovers SGR mouse reports even when
+// Bubble Tea splits a sequence across reads.
 //
-// By default the wheel is therefore served without a mouse protocol at all:
-// alternate scroll mode (1007) leaves selection and copy untouched and has the
-// terminal send wheel ticks as plain arrow keys, which this program already
-// parses as whole sequences. handleKey decides what an arrow means.
-//
-// That path has limits the application cannot fix. Terminals that do not
-// implement 1007 never forward the wheel, and a multiplexer such as tmux
-// consumes wheel events for its own copy-mode before the pane's terminal sees
-// them at all. For those, WithMouseReporting asks for real mouse events —
-// which tmux does forward to a pane that requests them — at the cost of the
-// terminal's own selection.
+// Select mode (explicit opt-out) leaves selection and copy with the terminal
+// and uses alternate scroll (1007) for the wheel, which only works on
+// terminals implementing it.
 func (p *Program) Run() error {
 	defer p.closeDone()
 	p.started.Store(true)
 	defer p.started.Store(false)
-	release := p.enterAlternateScroll()
+	release := p.enterTerminalModes()
 	defer release()
 
-	opts := []tea.ProgramOption{tea.WithAltScreen(), tea.WithFPS(renderFPS)}
-	if p.mouseReporting {
-		opts = append(opts, tea.WithMouseCellMotion())
-	}
-	_, err := tea.NewProgram(p, opts...).Run()
+	tp := tea.NewProgram(p, tea.WithAltScreen(), tea.WithFPS(renderFPS))
+	stopHangup, _ := watchHangup(tp.Quit)
+	defer stopHangup()
+	_, err := tp.Run()
 	return err
 }
 
@@ -5379,8 +5411,9 @@ func (p *Program) Run() error {
 //
 // What is *not* different is the ownership boundary. Bubble Tea still owns
 // raw mode, the hidden cursor, bracketed paste, and their restoration on
-// every exit path (normal, error, signal, panic); this method is still the
-// lifecycle construction boundary. No mouse mode of any kind is requested —
+// every exit path (normal, error, signal, panic), with SIGHUP routed through a
+// graceful quit; this method is still the lifecycle construction boundary. No
+// mouse mode of any kind is requested —
 // not 1000, 1002, 1003, 1006, not alternate scroll (1007), not cell motion —
 // which is what leaves the wheel, drag selection and copy with the terminal.
 // Note that tea.WithoutRenderer is deliberately not used here: it makes
@@ -5400,7 +5433,10 @@ func (p *Program) RunLive() error {
 
 	painter := newLivePainter()
 	p.live = painter
-	_, err := tea.NewProgram(p, tea.WithFPS(renderFPS)).Run()
+	tp := tea.NewProgram(p, tea.WithFPS(renderFPS))
+	stopHangup, _ := watchHangup(tp.Quit)
+	defer stopHangup()
+	_, err := tp.Run()
 
 	// Bubble Tea has stopped and restored the terminal, so what follows is
 	// plain output: an answer whose turn was interrupted, or one still hidden

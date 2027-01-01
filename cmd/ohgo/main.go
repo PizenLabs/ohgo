@@ -81,7 +81,7 @@ func rootCmd() *cobra.Command {
 	root.PersistentFlags().Int("max-children", 0, "tree-wide delegated executions per run (0 derives from --max-depth)")
 	root.PersistentFlags().Int("max-background-jobs", 0, "tree-wide background jobs per run (0 derives from --max-turns)")
 	root.PersistentFlags().Duration("deadline", 0, "wall-clock budget for the whole run, e.g. 10m (0 = no limit)")
-	root.PersistentFlags().String("mouse", "", "wheel handling in the full-screen UI: select (default, keeps drag-copy) or report (works inside tmux, needs Shift/Option to select)")
+	root.PersistentFlags().String("mouse", "", "wheel handling in the full-screen UI: report (default, works in native terminals and tmux, needs Shift/Option to select) or select (keeps terminal drag-copy where alternate scroll is supported)")
 	root.PersistentFlags().Bool("live", false, "output-first UI: ohgo writes the transcript and the terminal owns scrolling, selection and copy")
 
 	root.AddCommand(versionCmd())

@@ -33,22 +33,17 @@ func TestNormalizeMouseKeepsSelectionOnAnythingUnrecognised(t *testing.T) {
 	}
 }
 
-// The default has to follow the environment, because the wheel is reachable
-// by different routes in different ones. Measured against tmux 3.7c: a pane
-// that enables alternate scroll alone receives NOTHING on the wheel — not with
-// `mouse off`, not in normal screen, not with the mode emitted before or after
-// alt-screen. Only a pane that requests mouse reporting is forwarded to.
-//
-// So a multiplexer in the path means reporting is the only mode that works,
-// and defaulting to select there would make the wheel dead exactly where a
-// user is most likely to have it.
-func TestMouseDefaultFollowsTheEnvironment(t *testing.T) {
-	if got := MouseDefaultFor(""); got != MouseSelect {
-		t.Errorf("outside a multiplexer the default must keep drag-copy, got %q", got)
+// Absence defaults to reporting everywhere: native terminals and multiplexers
+// all forward minimal SGR mouse events, whereas alternate scroll is optional.
+func TestMouseDefaultUsesReportingInEveryTerminal(t *testing.T) {
+	if got := ResolveMouse(""); got != MouseReport {
+		t.Errorf("unconfigured mouse mode = %q, want %q", got, MouseReport)
 	}
-	// tmux exports TMUX as its socket path, comma-delimited, for every pane.
-	if got := MouseDefaultFor("/tmp/tmux-1000/default,1234,0"); got != MouseReport {
-		t.Errorf("inside tmux the wheel needs mouse reporting, got %q", got)
+	if got := ResolveMouse("select"); got != MouseSelect {
+		t.Errorf("explicit select = %q, want %q", got, MouseSelect)
+	}
+	if got := ResolveMouse("repot"); got != MouseSelect {
+		t.Errorf("typo must degrade to selection, got %q", got)
 	}
 }
 
@@ -82,18 +77,33 @@ func TestMouseReportingIsOffByDefaultAndOptIn(t *testing.T) {
 	}
 }
 
-// Alternate scroll mode is what carries the wheel when reporting is off. It is
-// emitted either way: it costs nothing, and outside a multiplexer it is the
-// only path a wheel has.
-func TestAlternateScrollIsEmittedInBothModes(t *testing.T) {
-	for _, opts := range [][]ProgramOption{nil, {WithMouseReporting()}} {
-		var out strings.Builder
-		p := NewProgram(nil, "test", 0, opts...)
-		p.termOut = &out
-		p.enterAlternateScroll()()
-		if got := out.String(); got != "\x1b[?1007h\x1b[?1007l" {
-			t.Errorf("alternate scroll not bracketed: got %q", got)
-		}
+// Reporting brackets the session with button-event SGR tracking (?1002 +
+// ?1006) and never requests all-motion tracking (?1003); select mode keeps the
+// alternate-scroll fallback. Both must be turned back off symmetrically.
+func TestTerminalMouseModesAreBracketed(t *testing.T) {
+	cases := []struct {
+		name string
+		opts []ProgramOption
+		on   string
+		off  string
+	}{
+		{"report", []ProgramOption{WithMouseReporting()}, "\x1b[?1002h\x1b[?1006h", "\x1b[?1002l\x1b[?1006l"},
+		{"select", nil, "\x1b[?1007h", "\x1b[?1007l"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out strings.Builder
+			p := NewProgram(nil, "test", 0, tc.opts...)
+			p.termOut = &out
+			release := p.enterTerminalModes()
+			release()
+			if got := out.String(); got != tc.on+tc.off {
+				t.Errorf("terminal mode bracket = %q, want %q", got, tc.on+tc.off)
+			}
+			if strings.Contains(out.String(), "\x1b[?1003h") {
+				t.Errorf("all-motion tracking must never be requested: %q", out.String())
+			}
+		})
 	}
 }
 
@@ -173,6 +183,49 @@ func TestArrowsKeepEditingAndHistoryWhileTyping(t *testing.T) {
 	p.handleKey(navKey("ctrl+p"))
 	if p.state.Input != "earlier prompt" {
 		t.Errorf("ctrl+p did not recall history: input = %q", p.state.Input)
+	}
+}
+
+// With reporting on, the wheel arrives as a MouseMsg and must scroll the
+// transcript even with composer text and history present, while an Up arrow
+// stays a history/editing key and never steals wheel duty.
+func TestReportedWheelScrollsWithHistoryAndDraft(t *testing.T) {
+	p := NewProgram(nil, "test", 0, WithMouseReporting())
+	p.state.Apply(TerminalResized{Width: 100, Height: 30})
+	for range 40 {
+		p.state.Apply(AssistantDelta{Text: "a fairly long line of transcript content that will wrap when rendered\n"})
+	}
+	p.state.Apply(AssistantDone{})
+	p.state.Apply(InputChanged{Text: "draft"})
+	p.state.Submitted = []string{"earlier prompt"}
+	p.state.Scroll, p.state.Follow = 0, true
+
+	p.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp, Action: tea.MouseActionPress})
+	if p.state.Follow || p.state.Scroll == 0 {
+		t.Fatalf("wheel up with draft/history did not scroll: Scroll=%d Follow=%v", p.state.Scroll, p.state.Follow)
+	}
+	if p.state.Input != "draft" {
+		t.Errorf("wheel mutated composer: %q", p.state.Input)
+	}
+	p.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+	if !p.state.Follow {
+		t.Fatalf("wheel down did not restore live edge: Scroll=%d Follow=%v", p.state.Scroll, p.state.Follow)
+	}
+}
+
+// A modal overlay that is not in the transcript wheel list must not let the
+// wheel scroll the hidden transcript underneath it.
+func TestWheelDoesNotScrollHiddenTranscriptUnderModal(t *testing.T) {
+	p := NewProgram(nil, "test", 0, WithMouseReporting())
+	p.state.Apply(TerminalResized{Width: 100, Height: 30})
+	p.state.Apply(AssistantDelta{Text: "body\n"})
+	p.state.Apply(AssistantDone{})
+	p.state.SessionModal = &SessionManagerState{}
+	p.state.Scroll, p.state.Follow = 0, true
+
+	p.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp, Action: tea.MouseActionPress})
+	if p.state.Scroll != 0 || !p.state.Follow {
+		t.Fatalf("wheel scrolled transcript under modal: Scroll=%d Follow=%v", p.state.Scroll, p.state.Follow)
 	}
 }
 

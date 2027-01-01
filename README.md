@@ -482,7 +482,7 @@ ohgo version
 | `--max-children n` | Tree-wide delegated executions per run |
 | `--max-background-jobs n` | Tree-wide background jobs per run |
 | `--deadline duration` | Wall-clock budget for the whole run, e.g. `10m` |
-| `--mouse select\|report` | Pointer handling in the full-screen UI |
+| `--mouse report\|select` | Pointer handling in the full-screen UI (default `report`) |
 | `--live` | Output-first mode; the terminal owns scrolling and selection |
 
 ### In-session commands
@@ -718,14 +718,19 @@ an idle composer), `end`, or scrolling back down reattaches.
 
 Pointer behaviour follows the `--mouse` setting:
 
-- **`select`** (default outside tmux) — the terminal keeps drag-select and
-  copy. The wheel arrives through alternate-scroll mode (DEC 1007).
-- **`report`** (default inside tmux) — the application owns the pointer. Drag
-  selects logical rows; click expands an expandable tool block; alt-click
-  copies that block's canonical content; releasing a drag copies via OSC 52.
-  Copy payloads are logical text — never ANSI, cursor controls, or padding. A
-  terminal that ignores OSC 52 silently does nothing; `OHGO_CLIPBOARD=off`
-  disables the transport explicitly.
+- **`report`** (default) — the application requests button-event SGR mouse
+  events (`?1002` + `?1006`), so the wheel and live drag highlighting work in
+  native terminals, tmux, and over SSH. Motion is reported only while a button
+  is held; all-motion tracking (`?1003`) is never requested. The application
+  owns the pointer: drag selects logical rows with live highlighting; click
+  expands an expandable tool block; alt-click copies that block's canonical
+  content; releasing a drag copies via OSC 52. Terminal drag-select needs a
+  modifier (Shift, or Option on macOS). Copy payloads are logical text — never
+  ANSI, cursor controls, or padding. A terminal that ignores OSC 52 silently
+  does nothing; `OHGO_CLIPBOARD=off` disables the transport explicitly.
+- **`select`** — the terminal keeps drag-select and copy. The wheel falls back
+  to alternate-scroll mode (DEC 1007), which only terminals implementing it
+  forward (not tmux).
 
 Widths are measured in terminal cells (CJK/emoji/ANSI aware); long URLs and
 tool output wrap and bound rather than overflow. Expanding a block (`ctrl+o`

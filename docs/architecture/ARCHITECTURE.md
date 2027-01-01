@@ -2520,23 +2520,25 @@ approval, shutting down) are computed per render, never stored.
   survive, cursor-movement CSI, OSC hyperlinks, carriage returns (folded to
   newlines, or spaces inline), and stray controls do not. A cursor-aware
   variant keeps composer cursor mapping exact across sanitization.
-- `internal/tui/mode.go`: terminal mode control — alternate scroll (DEC 1007) and the
-  mouse-mode policy. Mouse reporting is **off by default** because requesting it
-  makes the terminal stop doing its own selection. The default route to the
-  wheel is 1007, which multiplexers do not forward (measured against tmux 3.7c:
-  a pane using 1007 alone receives nothing), so `MouseDefaultFor` selects
-  reporting when `$TMUX` is set. `--mouse select|report` and the `mouse` setting
-  override it; anything unrecognised degrades to `select` so a typo never costs
-  drag-copy. `select` leaves drag-copy with the terminal; `report` activates the
-  application-owned hit-test, expansion, and logical selection path. Both modes
-  are bracketed on entry and restored on every exit path. Bubble Tea decodes a
-  whole SGR report, but a report split across reads can degrade to an esc plus
-  a printable `[<Cb;Cx;CyM` tail, to an `Alt+[` followed by the remainder, or to
-  several reports concatenated into one rune batch; `terminal_input.go` is an
-  explicit `Normal → Escape → CSI → SGRMouse → Complete` recogniser at the input
-  boundary. It consumes any number of reports, retains a partial one until its
-  terminator arrives, and never returns protocol bytes as composer text. A lone
-  ESC is deferred for one frame while reporting is on so a fragmented report can
+- `internal/tui/mode.go`: terminal mode control — button-event SGR mouse
+  reporting (`?1002` + `?1006`) by default and alternate scroll (DEC 1007) only
+  as the explicit `select` fallback. Reporting is the default because native
+  terminals, tmux, and SSH all forward it; `?1002` adds drag motion only while
+  a button is held, and all-motion tracking (`?1003`) is never enabled.
+  `ResolveMouse` treats absence as `report`; `--mouse select|report` and the
+  `mouse` setting override it, and anything unrecognised degrades to `select` so
+  a typo never costs drag-copy. `select` leaves drag-copy with the terminal;
+  `report` activates the application-owned hit-test, expansion, and logical
+  selection path. Both modes are bracketed on entry and restored on every exit
+  path; `Run` also routes SIGHUP through a graceful Bubble Tea quit so the
+  terminal state is restored before exit. Bubble Tea decodes a whole SGR report,
+  but a report split across reads can degrade to an esc plus a printable
+  `[<Cb;Cx;CyM` tail, to an `Alt+[` followed by the remainder, or to several
+  reports concatenated into one rune batch; `terminal_input.go` is an explicit
+  state machine at the input boundary that consumes CSI and OSC sequences,
+  recovers SGR mouse reports, retains a partial sequence until its terminator
+  arrives, and never returns protocol bytes as composer text. A lone ESC is
+  deferred for one frame while reporting is on so a fragmented sequence can
   claim it; a real Escape still dispatches through the semantic key path.
 - `internal/tui/document.go`: the canonical transcript block model. `Entry` is the
   domain block; `BlockID` is allocated when a block enters the document and is

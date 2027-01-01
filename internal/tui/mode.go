@@ -1,60 +1,67 @@
 package tui
 
-import "io"
+import (
+	"io"
+	"strings"
+)
 
 // Terminal mode control.
 //
-// The wheel and text selection are in tension: the usual way to give a program
-// the wheel is to ask for mouse reporting, but once the terminal is sending
-// mouse events it stops performing its own selection, so drag-select and copy
-// break. That is why mouse reporting stays off (see Program.Run).
+// The wheel and text selection are in tension: mouse reporting is the only
+// route every terminal and multiplexer forwards reliably, because it puts the
+// wheel in the input stream instead of the terminal's own scrollback. It costs
+// the terminal's native drag-selection (drag needs a modifier such as Shift or
+// Option), so "select" remains an explicit opt-out that falls back to alternate
+// scroll mode (DEC private mode 1007).
 //
-// Alternate scroll mode (DEC private mode 1007) resolves the conflict without a
-// mouse protocol at all. The terminal keeps selection and copy exactly as they
-// are, and translates wheel ticks into plain arrow keys for the program. The
-// program then keeps parsing whole, well-delimited key sequences instead of a
-// mouse report that can split across input reads.
+// Reporting requests button-event tracking (?1002) and SGR encoding (?1006).
+// ?1002 delivers wheel ticks, press, release, and motion only while a button
+// is held, so a transcript drag updates its selection live. All-motion
+// tracking (?1003) is deliberately never enabled: it sends a report per cell
+// of every pointer move, which is needless traffic over SSH and takes hover
+// away from the terminal.
 const (
+	mouseReportOn  = "\x1b[?1002h\x1b[?1006h"
+	mouseReportOff = "\x1b[?1002l\x1b[?1006l"
+
 	alternateScrollOn  = "\x1b[?1007h"
 	alternateScrollOff = "\x1b[?1007l"
 )
 
-// setAlternateScroll turns the mode on or off on the program's terminal.
+// setMouseReporting turns minimal SGR mouse reporting on or off.
 //
-// It is written outside Bubble Tea's render loop, before and after the session,
-// so the sequence can never interleave with a painted frame.
+// Like alternate scroll, it is written outside Bubble Tea's render loop, before
+// and after the session, so it cannot interleave with a painted frame.
+func setMouseReporting(w io.Writer, on bool) {
+	writeTerminalMode(w, mouseReportOn, mouseReportOff, on)
+}
+
+// setAlternateScroll turns alternate scroll mode on or off. It is the explicit
+// select-mode fallback for terminals that implement 1007.
 func setAlternateScroll(w io.Writer, on bool) {
+	writeTerminalMode(w, alternateScrollOn, alternateScrollOff, on)
+}
+
+func writeTerminalMode(w io.Writer, onSeq, offSeq string, on bool) {
 	if w == nil {
 		return
 	}
-	seq := alternateScrollOff
+	seq := offSeq
 	if on {
-		seq = alternateScrollOn
+		seq = onSeq
 	}
 	_, _ = io.WriteString(w, seq)
 }
 
-// MouseDefaultFor resolves the mouse mode for an environment, given the value
-// of TMUX.
+// ResolveMouse maps a configured mouse preference to an effective mode.
 //
-// The wheel reaches a program by two different routes, and which one works
-// depends on what sits between it and the terminal:
-//
-//   - A terminal implementing alternate scroll (1007) sends wheel ticks as
-//     arrow keys, leaving selection and copy entirely to the terminal. This is
-//     the preferred route: nothing is taken away from the user.
-//   - A terminal or multiplexer that does not implement it sends nothing at
-//     all. tmux 3.7c was measured to drop wheel events for a pane that enabled
-//     1007 alone, in every combination of alt-screen and `mouse off`; only a
-//     pane that requests mouse reporting is forwarded to.
-//
-// So the default follows the environment: with a multiplexer in the path,
-// reporting is the only mode that works, and choosing otherwise would leave the
-// wheel dead. tmux exports TMUX as its socket path for every pane, which makes
-// it a reliable signal rather than a guess.
-func MouseDefaultFor(tmuxEnv string) string {
-	if tmuxEnv != "" {
+// Absence selects reporting: it is the route native terminals, tmux, and SSH
+// all forward, so scrolling no longer depends on terminal support for 1007.
+// An explicit value is normalised; an unrecognised value still degrades to
+// select so a typo never silently costs the user drag-copy.
+func ResolveMouse(configured string) string {
+	if trimmed := strings.TrimSpace(configured); trimmed == "" {
 		return MouseReport
 	}
-	return MouseSelect
+	return NormalizeMouse(configured)
 }
