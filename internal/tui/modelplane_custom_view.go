@@ -84,7 +84,7 @@ func renderCustomEndpointPane(plane *ModelPlaneState, pal *Palette, width, conte
 	}
 	heading := "MODEL · " + sanitizeInline(endpoint.DisplayName())
 	if plane.Focus == PlaneFocusModels {
-		heading = "▶ " + heading
+		heading = "▸ " + heading
 	}
 	lines := []string{pal.Title.Render(TruncateToWidth(heading, width))}
 
@@ -200,7 +200,7 @@ func renderCustomEditorPane(plane *ModelPlaneState, pal *Palette, width int) []s
 		selected := field == editor.Field
 		label := labels[field]
 		if selected {
-			label = "▶ " + label
+			label = "▸ " + label
 		}
 		lines = append(lines, TruncateToWidth("  "+pal.Muted.Render(label), width))
 		lines = append(lines, renderEditorValue(editor, field, selected, pal, width))
