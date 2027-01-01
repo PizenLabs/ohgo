@@ -29,7 +29,7 @@ func sampleDiffHunk() DiffHunk {
 // The header names the edited file with the record glyph and the Update label.
 func TestRenderDiffHunkHeaderNamesTheEditedFile(t *testing.T) {
 	first := strings.Split(ansi.Strip(RenderDiffHunk(sampleDiffHunk(), 80)), "\n")[0]
-	if want := "⏺ Update (internal/api/handler.go)"; first != want {
+	if want := "● Update (internal/api/handler.go)"; first != want {
 		t.Errorf("header = %q, want %q", first, want)
 	}
 }
@@ -178,7 +178,7 @@ func TestRenderDiffHunkTruncatesOverlongRows(t *testing.T) {
 // an empty box.
 func TestRenderDiffHunkWithoutLinesRendersHeaderOnly(t *testing.T) {
 	out := ansi.Strip(RenderDiffHunk(DiffHunk{File: "a.go"}, 40))
-	if !strings.Contains(out, "⏺ Update (a.go)") {
+	if !strings.Contains(out, "● Update (a.go)") {
 		t.Errorf("header missing:\n%s", out)
 	}
 	if strings.ContainsAny(out, "╭╰│─") {

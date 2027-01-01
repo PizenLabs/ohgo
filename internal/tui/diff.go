@@ -139,18 +139,18 @@ func RenderDiffHunkForTheme(h DiffHunk, width int, theme string) string {
 func renderDiffHunk(s diffStyles, h DiffHunk, width int) string {
 	var sb strings.Builder
 
-	// Header: ⏺ Update (<file>). The path is budgeted against the fixed
+	// Header: ● Update (<file>). The path is budgeted against the fixed
 	// chrome around it, so a long path truncates instead of pushing the row
 	// past the panel width.
 	file := sanitizeInline(h.File)
 	if width > 0 {
-		budget := width - CellWidth("⏺ Update ()")
+		budget := width - CellWidth("● Update ()")
 		if budget < 1 {
 			budget = 1
 		}
 		file = TruncateToWidth(file, budget)
 	}
-	sb.WriteString(s.glyph.Render("⏺"))
+	sb.WriteString(s.glyph.Render("●"))
 	sb.WriteString(" ")
 	sb.WriteString(s.label.Render("Update"))
 	sb.WriteString(" ")
