@@ -46,7 +46,7 @@ func TestFastToolHoldsTheExecutingFrameForTheDwellFloor(t *testing.T) {
 		t.Fatalf("semantic status = %q, want done immediately", got)
 	}
 	running := toolStatusGlyph(ToolRunning, s.Status.Spinner)
-	if got := ansi.Strip(Render(s)); !strings.Contains(got, running+" read a.go") || strings.Contains(got, "✔ read a.go") {
+	if got := ansi.Strip(Render(s)); !strings.Contains(got, running+" read a.go") || strings.Contains(got, "✓ read a.go") {
 		t.Fatalf("fast call did not hold its intent frame:\n%s", got)
 	}
 
@@ -57,7 +57,7 @@ func TestFastToolHoldsTheExecutingFrameForTheDwellFloor(t *testing.T) {
 
 	s.Apply(FrameTick{At: start.Add(toolMinDwell)})
 	done := ansi.Strip(Render(s))
-	if !strings.Contains(done, "✔ read a.go") {
+	if !strings.Contains(done, "✓ read a.go") {
 		t.Fatalf("fast call never settled:\n%s", done)
 	}
 	if !strings.Contains(done, "2ms") {
@@ -83,7 +83,7 @@ func TestRetainedLayoutSettlesTheDwellFrame(t *testing.T) {
 	s.Apply(FrameTick{At: start.Add(toolMinDwell)})
 	layout.Refresh(&s, ComputeLayout(s))
 	settled := rowsPlain(layout.AllRows())
-	if !strings.Contains(settled, "✔ read a.go") || strings.Contains(settled, running+" read a.go") {
+	if !strings.Contains(settled, "✓ read a.go") || strings.Contains(settled, running+" read a.go") {
 		t.Fatalf("retained layout kept the expired dwell frame:\n%s", settled)
 	}
 }
@@ -132,7 +132,7 @@ func TestToolBatchCollapsesIntoTelemetryFooter(t *testing.T) {
 		if i == 7 {
 			branch = "└─"
 		}
-		want := fmt.Sprintf("%s ✔ read file-c%02d (1ms) · 2 lines", branch, i)
+		want := fmt.Sprintf("%s ✓ read file-c%02d (1ms) · 2 lines", branch, i)
 		if !strings.Contains(expanded, want) {
 			t.Fatalf("expanded tree lost call %d's branch/invocation/duration/outcome:\nwant %q\n%s", i, want, expanded)
 		}
@@ -399,9 +399,9 @@ func TestExpandedTelemetryTreeUsesBranchHierarchy(t *testing.T) {
 	out := ansi.Strip(Render(s))
 	for _, want := range []string{
 		"- 3 tools · ",
-		"├─ ✔ read a.go (1ms) · 2 lines",
-		"├─ ✔ read b.go (1ms) · 2 lines",
-		"└─ ✔ read c.go (1ms) · 2 lines",
+		"├─ ✓ read a.go (1ms) · 2 lines",
+		"├─ ✓ read b.go (1ms) · 2 lines",
+		"└─ ✓ read c.go (1ms) · 2 lines",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("expanded tree missing %q:\n%s", want, out)
@@ -443,7 +443,7 @@ func TestCompletedToolTweensStatusColor(t *testing.T) {
 	if !strings.Contains(begin, "38;2;"+rgbSeq(DarkTokens().Running)) {
 		t.Fatalf("completion did not start at the running color:\n%q", begin)
 	}
-	if got := ansi.Strip(begin); !strings.Contains(got, "✔ read a.go") {
+	if got := ansi.Strip(begin); !strings.Contains(got, "✓ read a.go") {
 		t.Fatalf("terminal glyph did not occupy the running slot:\n%s", got)
 	}
 
@@ -457,7 +457,7 @@ func TestCompletedToolTweensStatusColor(t *testing.T) {
 	if settled == begin || settled == mid {
 		t.Fatalf("settled row kept a transient tween frame:\n%q", settled)
 	}
-	if got := ansi.Strip(settled); !strings.Contains(got, "✔ read a.go") {
+	if got := ansi.Strip(settled); !strings.Contains(got, "✓ read a.go") {
 		t.Fatalf("settled row lost its terminal glyph:\n%s", got)
 	}
 
