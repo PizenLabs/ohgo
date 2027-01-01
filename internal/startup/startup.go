@@ -265,11 +265,9 @@ func DescribeGit(dir string) GitState {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if summary, err := repo.Summary(ctx); err == nil {
-		state.Summary = summary
-		state.Known = true
-	}
 	if entries, err := repo.StatusEntries(ctx, vcs.StatusOptions{Untracked: "normal"}); err == nil {
+		state.Summary = vcs.SummarizeStatus(entries)
+		state.Known = true
 		paths := make([]string, 0, len(entries))
 		for _, entry := range entries {
 			if entry.Path == "" {

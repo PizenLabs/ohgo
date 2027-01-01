@@ -346,16 +346,18 @@ func wizardComplete(cmd *cobra.Command, opts *options, registry *ai.Registry, d 
 		held.projectID = identity.ID
 		opts.projectID = identity.ID
 
-		git := startup.DescribeGit(d.Dir)
-		branch, gitStatus := git.BranchStatus()
+		git := gitStatusOf(startup.DescribeGit(d.Dir))
+		// Install the live reader only after the repository decision is
+		// committed, so a pre-init poll cannot overwrite the fresh snapshot.
+		program.SetGitStatusProvider(gitStatusReader(opts.root))
 		facts := tui.IdentityUpdated{
 			User:         identity.WorkerName(),
 			Greeting:     startup.Greeting(identity.WorkerName(), time.Now()),
-			GitBranch:    branch,
-			GitStatus:    gitStatus,
-			GitStaged:    git.Summary.Staged,
-			GitModified:  git.Summary.Unstaged,
-			GitUntracked: git.Summary.Untracked,
+			GitBranch:    git.Branch,
+			GitStatus:    git.Status,
+			GitStaged:    git.Staged,
+			GitModified:  git.Modified,
+			GitUntracked: git.Untracked,
 			GitKnown:     git.Known,
 			Ready:        "ready",
 		}

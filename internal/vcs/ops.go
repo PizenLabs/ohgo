@@ -440,32 +440,30 @@ func (info *RepoInfo) CommitMessage(ctx context.Context, message string) (string
 // Counts are **files**, not hunks: a status line shows how many files changed,
 // and a file that is both staged and modified is counted once in each bucket.
 func (info *RepoInfo) Summary(ctx context.Context) (Summary, error) {
-	out, err := info.StatusPorcelain(ctx, StatusOptions{Untracked: "normal"})
+	entries, err := info.StatusEntries(ctx, StatusOptions{Untracked: "normal"})
 	if err != nil {
 		return Summary{}, err
 	}
-	return parsePorcelainSummary(out), nil
+	return SummarizeStatus(entries), nil
 }
 
-// parsePorcelainSummary counts files by porcelain status code.
+// SummarizeStatus counts parsed status entries into the summary buckets.
 //
-// The code is two columns: index status and worktree status. "??" is untracked,
-// anything in the first column is staged, anything in the second is unstaged.
-func parsePorcelainSummary(output string) Summary {
+// It is the one counting rule for both the status line and startup discovery,
+// so a rename contributes one staged file rather than counting its original
+// path a second time, and an ignored path is not a worktree change.
+func SummarizeStatus(entries []StatusEntry) Summary {
 	var summary Summary
-	for _, entry := range strings.Split(output, "\x00") {
-		entry = strings.TrimRight(entry, "\n")
-		if len(entry) < 2 {
-			continue
-		}
-		index, worktree := entry[0], entry[1]
+	for _, entry := range entries {
 		switch {
-		case index == '?' && worktree == '?':
+		case entry.Untracked():
 			summary.Untracked++
-		case index != ' ' && index != '?':
+		case entry.Ignored():
+			// An ignored path is outside the status summary.
+		case entry.Staged():
 			summary.Staged++
 		}
-		if worktree != ' ' && worktree != '?' {
+		if entry.Unstaged() {
 			summary.Unstaged++
 		}
 	}

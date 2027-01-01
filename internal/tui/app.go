@@ -425,6 +425,24 @@ type Program struct {
 	lastAppearanceCheck time.Time
 	// appearanceSeq invalidates a probe whose preference changed while it ran.
 	appearanceSeq uint64
+	// gitStatus reads the host's measured repository state for the workspace
+	// footer. Nil leaves the startup snapshot as the only repository fact.
+	// The host owns Git discovery and installs the reader before Run (or when
+	// onboarding creates the repository).
+	gitStatus func() GitStatus
+	// gitSeq pairs an in-flight measurement with its request so a stale
+	// result cannot overwrite newer chrome.
+	gitSeq uint64
+	// gitRefreshing reports that a measurement command is in flight.
+	gitRefreshing bool
+	// gitRefreshQueued records a refresh requested while one was in flight, so
+	// a commit that finishes behind a running measurement is not lost.
+	gitRefreshQueued bool
+	// gitStatusStale marks repository state ohgo changed that the next frame
+	// must re-read.
+	gitStatusStale bool
+	// lastGitPoll throttles the periodic poll. Update-goroutine-owned.
+	lastGitPoll time.Time
 	// onTaskRailChanged persists the task-rail preference. Nil means
 	// session-only, which is also the safe default for embedded hosts.
 	onTaskRailChanged func(enabled bool)
@@ -1241,10 +1259,20 @@ func (p *Program) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				p.lastSpinnerAt = at
 			}
 		}
-		if probe := p.appearancePoll(at); probe != nil {
-			return p, tea.Batch(tick(), probe)
+		cmds := []tea.Cmd{tick()}
+		if refresh := p.gitTick(at); refresh != nil {
+			cmds = append(cmds, refresh)
 		}
-		return p, tick()
+		if probe := p.appearancePoll(at); probe != nil {
+			cmds = append(cmds, probe)
+		}
+		if len(cmds) == 1 {
+			return p, cmds[0]
+		}
+		return p, tea.Batch(cmds...)
+
+	case gitStatusMsg:
+		return p, p.onGitStatus(m)
 
 	case appearanceProbeMsg:
 		// A probe belongs to the preference that scheduled it. If the user
@@ -1299,6 +1327,9 @@ func (p *Program) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// The turn the confirmation guarded is over. Disarm before draining so
 		// a queued prompt cannot inherit a stale double-tap warning.
 		p.state.resetInterruptConfirm()
+		// Tools can commit or switch branches; the footer re-reads repository
+		// state on the next frame rather than keeping the startup snapshot.
+		p.gitStatusStale = true
 		// A queued prompt starts the next execution phase, so the previous
 		// turn's context is no longer the one an action would continue. Only
 		// the last prompt of a burst earns a suggestion.
@@ -1604,6 +1635,12 @@ func (p *Program) apply(event Event) {
 	// goroutine, where the flow lives.
 	if result, ok := event.(ValidationFinished); ok {
 		p.onValidationFinished(result)
+	}
+	// A shell escape can commit, stage, or switch a branch. The footer must
+	// re-read the repository on the next frame instead of waiting for the
+	// background poll.
+	if _, ok := event.(ShellFinished); ok {
+		p.gitStatusStale = true
 	}
 }
 

@@ -569,3 +569,22 @@ func TestInitLeavesAnExistingBranchAlone(t *testing.T) {
 		t.Errorf("branch = %q, want the existing master untouched", head.Branch)
 	}
 }
+
+// A staged rename is one changed file: the original porcelain field names the
+// source path, not a second dirty file.
+func TestSummaryCountsARenameAsOneStagedFile(t *testing.T) {
+	root := initRepo(t)
+	write(t, root, "a.txt", "one\n")
+	git(t, root, "add", "a.txt")
+	git(t, root, "commit", "-m", "initial")
+	git(t, root, "mv", "a.txt", "b.txt")
+
+	info, _ := Discover(root)
+	summary, err := info.Summary(context.Background())
+	if err != nil {
+		t.Fatalf("Summary: %v", err)
+	}
+	if summary.Staged != 1 || summary.Unstaged != 0 || summary.Untracked != 0 {
+		t.Errorf("summary = %+v, want one staged rename", summary)
+	}
+}
