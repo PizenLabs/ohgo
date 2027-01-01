@@ -1547,6 +1547,12 @@ func planOperationDecisionTrue(current TaskResume, text string) bool {
 }
 
 func taskTurnDecision(current TaskResume, text, active string, next contract.IntentContract) (string, bool) {
+	if liveBrowserStopRequest(text) {
+		// A local capability control is not new work on the open task's
+		// result; attaching it as an implementation refinement would resume a
+		// paused mutation task and route a stop request to the model.
+		return "", false
+	}
 	switch {
 	case continuationPrompt(text):
 		return "EXPLICIT_RESUME", true

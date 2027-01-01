@@ -235,6 +235,16 @@ bare deictic follow-up after such a request (`this project`) resolves to the
 mutation contract, so it cannot become a read-only survey whose answer plan
 closes the tool surface before the edit.
 
+A flat behavioral failure report is also a mutation objective. A sentence that
+names the observed malfunction rather than an imperative verb (“the game hangs
+when I hook an old boot”, “the game won’t hang when I hook an old boot instead
+of a fish”, “the app stops responding when I open the dialog”) classifies as a
+defect repair with a diagnosis obligation and a test-strength outcome, while
+the same report inside a question or a read-headed clause (“why does the game
+hang”, “explain why it hangs”) stays informational. A bare deictic follow-up
+(`in this project`) resolves to that mutation contract instead of reopening a
+read-only survey.
+
 A layout mutation's completion is not satisfied by any passing behavioral
 check. The contract records the rendered outcomes the request names (`grow`,
 `shrink`, `fit`), and the browser geometry evidence must prove each one: a

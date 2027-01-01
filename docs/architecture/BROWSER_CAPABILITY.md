@@ -203,13 +203,17 @@ the CLI/TUI entrypoints) closes the live session through `CloseSessions`, so a
 normal exit kills the Chromium process and removes its `ohgo-livebrowser-*`
 profile directory instead of leaking one per session. The TUI renders an active session as one footer item
 and offers `/browser`; a stopped target server therefore hides a stale
-`BROWSER ● LIVE host:port` row without waiting for another tool call. That
-command calls `FocusWindow`, which activates the application bundle containing
-the launched binary (`open -a` on macOS; no Automation permission is needed).
-A binary outside a bundle reports that focus is unavailable; on a non-macOS
-host it reports the same. It never starts a browser, grants authority, or
-changes evidence. A headless session is labelled `headless` rather than
-pretending a window exists.
+`BROWSER ● LIVE host:port` row without waiting for another tool call.
+`/browser view` calls `FocusWindow`, which activates the application bundle
+containing the launched binary (`open -a` on macOS; no Automation permission is
+needed). A binary outside a bundle reports that focus is unavailable; on a
+non-macOS host it reports the same. `/browser stop` (or an explicit live-browser
+stop prompt such as “stop browser live”) is a host control: it closes the
+session through `StopSession` and clears the footer without routing to the
+model. That keeps a provider failure or a paused mutation task from holding the
+browser open or from resuming the task just to stop it. Commands never start a
+browser, grant authority, or change evidence. A headless session is labelled
+`headless` rather than pretending a window exists.
 
 ### Progress and Scope
 
@@ -386,7 +390,9 @@ browser pays only the tool description.
     and inactive on close or when the idle liveness monitor retires the
     session (browser exit, TTL expiry, stopped target server); the footer
     shows `BROWSER ● LIVE host` plus `/browser`; a headless session is
-    labelled and `/browser` refuses to claim a window.
+    labelled and `/browser` refuses to claim a window. `/browser stop` and an
+    explicit live-browser stop prompt close the session locally without a model
+    turn or task continuation.
 11. Interaction evidence: an assert after an act targets modality
     `interaction`, an assert on a freshly opened page targets `state`, and
     `AssessBehavior` rejects a geometry-only proof for `ObserveInteraction`.

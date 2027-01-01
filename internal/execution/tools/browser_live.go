@@ -225,6 +225,19 @@ func (t *LiveBrowserTool) CloseSessions() {
 	t.notifySession()
 }
 
+// StopSession closes the live session and reports whether one was active.
+// It is the human-invoked control behind /browser stop and an explicit
+// "stop browser live" request; closing an already closed session is safe and
+// returns false.
+func (t *LiveBrowserTool) StopSession() bool {
+	if t == nil || t.provider == nil {
+		return false
+	}
+	active, _, _, _ := t.provider.sessionInfo()
+	t.CloseSessions()
+	return active
+}
+
 // noteOpenDocument records the URL of the document a successful open loaded.
 // The next act or assert settles it; another open of the same URL before then
 // is refused as redundant.

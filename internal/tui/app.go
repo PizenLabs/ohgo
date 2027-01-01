@@ -255,6 +255,9 @@ type Program struct {
 	// browserFocus brings the live headed browser window forward. Nil when no
 	// live browser is registered; /browser then reports the limitation.
 	browserFocus func() error
+	// browserStop closes the live browser session and reports whether one was
+	// active. Nil when the host has no live browser capability.
+	browserStop func() bool
 	// traceFn receives lightweight UI events when diagnostics are enabled.
 	traceFn func(string)
 	// lastFollowing and lastScrollSeq detect transitions for instrumentation.
@@ -2014,6 +2017,9 @@ func (p *Program) handleKeyCore(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if command, ok := exec.ParseEscape(text); ok {
 			return p, p.submitEscape(command)
 		}
+		if p.interceptLiveBrowserStop(text) {
+			return p, nil
+		}
 		if p.state.Status.Busy {
 			p.queue(text)
 			return p, nil
@@ -2448,7 +2454,7 @@ func (p *Program) runCommand(command Command) tea.Cmd {
 		return nil
 
 	case "browser":
-		p.browserCommand()
+		p.browserCommand(command.Args...)
 		return nil
 
 	// Hidden compatibility commands. They stay runnable for existing scripts
@@ -5626,6 +5632,12 @@ func (p *Program) submit(text string) tea.Cmd {
 			return nil
 		}
 		return p.startSupportRun(strings.TrimSpace(question))
+	}
+	// An explicit live-browser stop is local capability control, not a model
+	// turn or a continuation of the paused task. Handle it before prediction,
+	// task attachment, or provider routing.
+	if p.interceptLiveBrowserStop(text) {
+		return nil
 	}
 	// The submitted prompt names the session before prediction, approval, or
 	// the provider can delay it. The derivation is local, so doing it on the

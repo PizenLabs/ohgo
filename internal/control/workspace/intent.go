@@ -1574,6 +1574,24 @@ func layoutMutationRequest(text string) bool {
 // hanSizingChangePattern names a sizing change verb in Han text.
 var hanSizingChangePattern = regexp.MustCompile(`(?:调整|扩大|放大|增大|缩小|加宽|调宽|调大|调小|拉宽|重排)`)
 
+// behavioralDefectReport names reported malfunctioning behaviour: a freeze,
+// hang, crash, stall, or a capability that does not respond. A flat statement
+// of observed failure is a repair request even when it names no imperative verb
+// ("the game hangs when I hook an old boot"). Questions and read-headed clauses
+// stay informational; the caller excludes them before consulting this pattern.
+var behavioralDefectReportPattern = regexp.MustCompile(`(?i)(?:` +
+	`\b(?:won'?t|will\s+not|doesn'?t|does\s+not|can'?t|cannot|fails?\s+to)\s+(?:[a-z][a-z0-9_-]*\s+){0,2}(?:hang|freeze|crash|stall|start|load|open|close|respond|work|play|run|advance|proceed|continue|finish|move|update|render|display|show|stop|hook|catch|reel)\b` +
+	`|\b(?:hang(?:s|ing)?|hung|freez(?:e|es|ing)|froze|frozen|crash(?:es|ing|ed)?|stall(?:s|ing|ed)?|unresponsive|unusable|soft-?lock(?:s|ed)?|goes?\s+blank|goes?\s+into\s+an?\s+infinite\s+loop|stops?\s+(?:responding|working|moving|updating|loading)|not\s+responding)\b` +
+	`|\b(?:sticks?|stuck)\b[^.!?]{0,48}\b(?:when|whenever|after|while|during|on)\b` +
+	`)`)
+
+// behavioralDefectReport reports whether text states an observed behavioural
+// malfunction rather than a neutral description. The result is a contract-kind
+// signal only; authority still comes from the route and the live gate.
+func behavioralDefectReport(text string) bool {
+	return behavioralDefectReportPattern.MatchString(text)
+}
+
 // RequestsMutation reports whether a request clearly contains a clause that
 // asks for a repository change.
 //
@@ -1791,6 +1809,13 @@ func clauseRequestsMutation(entry clause) bool {
 		// with the object as the subject, so no verb heads the clause. The
 		// read-headed exclusion keeps "explain what needs to be expanded" a
 		// question about the work rather than a request for it.
+		return true
+	}
+	if behavioralDefectReport(entry.text) && !headMatches(readHeads, head) {
+		// A flat defect report ("the game hangs when I hook an old boot") has
+		// no imperative head but states a malfunction to repair. Questions were
+		// filtered above, and a read-headed clause ("explain why it hangs")
+		// stays a request to understand rather than a request to change.
 		return true
 	}
 	if verificationObservationPhrase(entry.text) {

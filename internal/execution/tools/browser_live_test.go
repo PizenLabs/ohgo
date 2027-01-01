@@ -1000,3 +1000,12 @@ func TestStopToolProcessesClosesLiveBrowserAndRemovesProfile(t *testing.T) {
 		t.Fatalf("browser profile %q survived session shutdown: %v", dir, err)
 	}
 }
+
+// StopSession is the human-invoked local stop control: with no live session it
+// closes safely and reports false, so the host can say nothing was running.
+func TestLiveBrowserStopSessionInactive(t *testing.T) {
+	tool := NewLiveBrowserTool(LiveBrowserConfig{})
+	if tool.StopSession() {
+		t.Fatal("StopSession reported an active session before one was opened")
+	}
+}
