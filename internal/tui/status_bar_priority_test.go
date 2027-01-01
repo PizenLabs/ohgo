@@ -38,7 +38,7 @@ func plainFooter(s State, width int) string {
 // are what the user decides with. The measured cost is telemetry too, but it
 // ranks after context consumption, so it is the first to go.
 func TestFooterPreservesRuntimeTelemetryAtEveryWidth(t *testing.T) {
-	core := []string{"◷ 58s", "↑109.5k", "↓4.5k", "76%"}
+	core := []string{"◔ 58s", "↑109.5k", "↓4.5k", "76%"}
 	for _, width := range []int{160, 120, 90, 70, 60, 50, 40, 30} {
 		s := measuredFooterState(t)
 		row := plainFooter(s, width)
@@ -106,7 +106,7 @@ func TestFooterDegradesInPriorityOrder(t *testing.T) {
 			// Below the four P0 slots the footer still degrades in priority
 			// order rather than clipping an unrelated hint.
 			width: 24,
-			want:  []string{"◷ 58s", "↑109.5k", "↓4.5k"},
+			want:  []string{"◔ 58s", "↑109.5k", "↓4.5k"},
 			not:   []string{"76%", "$0.02", "#1234", "? help"},
 		},
 	}

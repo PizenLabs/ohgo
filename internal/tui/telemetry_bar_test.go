@@ -167,7 +167,7 @@ func TestLiveTelemetryRowExistsOnlyWhileTurnRuns(t *testing.T) {
 	if bar := ansi.Strip(renderLiveTelemetryBarAt(s, PaletteFor(s.Theme), ComputeLayout(s), 0)); bar != "" {
 		t.Fatalf("idle frame painted a telemetry row: %q", bar)
 	}
-	if out := ansi.Strip(Render(s)); strings.Contains(out, "◷") {
+	if out := ansi.Strip(Render(s)); strings.Contains(out, "◔") {
 		t.Fatalf("fresh session showed a turn timer:\n%s", out)
 	}
 
@@ -207,7 +207,7 @@ func TestLiveTelemetryRowExistsOnlyWhileTurnRuns(t *testing.T) {
 	if strings.Contains(out, "formatting response") {
 		t.Fatalf("settled frame kept the live intent row:\n%s", out)
 	}
-	if !strings.Contains(out, "◷ 2s") {
+	if !strings.Contains(out, "◔ 2s") {
 		t.Fatalf("settled frame lost the locked bottom-status timer:\n%s", out)
 	}
 }
@@ -228,34 +228,34 @@ func TestTurnTimerLivesInBottomStatusLine(t *testing.T) {
 	s.Apply(UserSubmitted{Text: "go", At: at, Seq: 1})
 
 	bottom := func() string { return ansi.Strip(composerHintBar(s, 120)) }
-	if got := bottom(); !strings.HasPrefix(got, "◷ 0s  ↑9.7k") {
+	if got := bottom(); !strings.HasPrefix(got, "◔ 0s  ↑9.7k") {
 		t.Fatalf("busy status line = %q, want the timer at zero before the metrics", got)
 	}
-	if upper := ansi.Strip(renderLiveTelemetryBarAt(s, PaletteFor(s.Theme), ComputeLayout(s), 0)); strings.Contains(upper, "◷") {
+	if upper := ansi.Strip(renderLiveTelemetryBarAt(s, PaletteFor(s.Theme), ComputeLayout(s), 0)); strings.Contains(upper, "◔") {
 		t.Fatalf("live bar duplicated the bottom timer: %q", upper)
 	}
-	if live := ansi.Strip(liveStatusLine(s, PaletteFor(s.Theme), ComputeLayout(s))); !strings.HasPrefix(live, "◷ 0s") {
+	if live := ansi.Strip(liveStatusLine(s, PaletteFor(s.Theme), ComputeLayout(s))); !strings.HasPrefix(live, "◔ 0s") {
 		t.Fatalf("output-first status line = %q, want the timer prefix", live)
 	}
 
 	s.Apply(FrameTick{At: at.Add(4500 * time.Millisecond)})
-	if got := bottom(); !strings.HasPrefix(got, "◷ 4.5s") {
+	if got := bottom(); !strings.HasPrefix(got, "◔ 4.5s") {
 		t.Fatalf("live status line = %q, want the ticking duration", got)
 	}
 
 	s.Apply(AssistantDone{At: at.Add(6 * time.Second), Seq: 1})
-	if got := bottom(); !strings.HasPrefix(got, "◷ 6s  ↑9.7k") {
+	if got := bottom(); !strings.HasPrefix(got, "◔ 6s  ↑9.7k") {
 		t.Fatalf("settled status line = %q, want the locked final duration", got)
 	}
 	// A later frame must not restart the clock: settlement locks the measured
 	// span even while idle frames continue.
 	s.Apply(FrameTick{At: at.Add(time.Minute)})
-	if got := bottom(); !strings.HasPrefix(got, "◷ 6s") {
+	if got := bottom(); !strings.HasPrefix(got, "◔ 6s") {
 		t.Fatalf("idle status line = %q, want the locked duration", got)
 	}
 
 	s.Apply(UserSubmitted{Text: "again", At: at.Add(2 * time.Minute), Seq: 2})
-	if got := bottom(); !strings.HasPrefix(got, "◷ 0s") {
+	if got := bottom(); !strings.HasPrefix(got, "◔ 0s") {
 		t.Fatalf("new turn status line = %q, want the timer reset", got)
 	}
 }
@@ -268,10 +268,10 @@ func TestTurnElapsedLabelFormatsMeasuredSpans(t *testing.T) {
 		elapsed time.Duration
 		want    string
 	}{
-		{0, "◷ 0s"},
-		{420 * time.Millisecond, "◷ 420ms"},
-		{4500 * time.Millisecond, "◷ 4.5s"},
-		{72 * time.Second, "◷ 1m 12s"},
+		{0, "◔ 0s"},
+		{420 * time.Millisecond, "◔ 420ms"},
+		{4500 * time.Millisecond, "◔ 4.5s"},
+		{72 * time.Second, "◔ 1m 12s"},
 	}
 	for _, tt := range cases {
 		got := turnElapsedLabel(State{SessionActive: true, TurnElapsed: tt.elapsed})
@@ -299,7 +299,7 @@ func TestLiveTelemetryBarCarriesIntentOnly(t *testing.T) {
 	if got, want := bar, spinnerFrames[0]+" verifying evidence"; got != want {
 		t.Fatalf("live bar = %q, want intent only %q", got, want)
 	}
-	for _, banned := range []string{"◷", "↓", "tokens", "#", "master"} {
+	for _, banned := range []string{"◔", "↓", "tokens", "#", "master"} {
 		if strings.Contains(bar, banned) {
 			t.Fatalf("live bar duplicated bottom telemetry %q: %q", banned, bar)
 		}
@@ -308,7 +308,7 @@ func TestLiveTelemetryBarCarriesIntentOnly(t *testing.T) {
 	// The spinner advances without adding or moving any metric block.
 	for tick := 0; tick < len(spinnerFrames)+2; tick++ {
 		frame := ansi.Strip(renderLiveTelemetryBarAt(s, PaletteFor(s.Theme), layout, tick))
-		if strings.Contains(frame, "◷") || strings.Contains(frame, "tokens") {
+		if strings.Contains(frame, "◔") || strings.Contains(frame, "tokens") {
 			t.Fatalf("tick %d: live bar grew telemetry: %q", tick, frame)
 		}
 		if !strings.HasSuffix(frame, "verifying evidence") {
@@ -322,7 +322,7 @@ func TestLiveTelemetryBarCarriesIntentOnly(t *testing.T) {
 	s2.Apply(TerminalResized{Width: 100, Height: 30})
 	s2.Apply(UserSubmitted{Text: "go", At: at, Seq: 1})
 	thinking := ansi.Strip(renderLiveTelemetryBarAt(s2, PaletteFor(s2.Theme), ComputeLayout(s2), 0))
-	if strings.Contains(thinking, "◷") || strings.Contains(thinking, "↓") {
+	if strings.Contains(thinking, "◔") || strings.Contains(thinking, "↓") {
 		t.Fatalf("thinking bar leaked bottom telemetry: %q", thinking)
 	}
 	if !strings.HasSuffix(thinking, "preparing workspace") {
@@ -377,7 +377,7 @@ func TestOutputFirstIdleFrameHasNoTelemetryRow(t *testing.T) {
 	}
 	for _, line := range lines {
 		plain := ansi.Strip(line)
-		if strings.Contains(plain, "preparing workspace") || strings.Contains(plain, "◷") {
+		if strings.Contains(plain, "preparing workspace") || strings.Contains(plain, "◔") {
 			t.Fatalf("idle composer kept a telemetry row: %q", plain)
 		}
 	}
