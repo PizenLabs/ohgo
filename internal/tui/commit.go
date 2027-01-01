@@ -873,6 +873,9 @@ func (p *Program) executeCommit(request *commit.Request) tea.Cmd {
 // session's lifecycle.
 func (p *Program) onCommitFinished(msg commitFinishedMsg) (tea.Model, tea.Cmd) {
 	p.commitRunning = false
+	// The commit changed HEAD/index even when verification failed and left
+	// a partial result. The footer re-reads the repository on the next frame.
+	p.gitStatusStale = true
 	auto := p.commitAuto
 	terminal := CommitDone
 	if msg.err != nil {

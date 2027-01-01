@@ -773,19 +773,20 @@ func runSession(cmd *cobra.Command, args []string) error {
 		})
 		// The runtime identity surface shows who, where, and what state.
 		// All values come from startup's observed state, never invented.
-		branch, gitStatus := boot.Git.BranchStatus()
+		git := gitStatusOf(boot.Git)
+		program.SetGitStatusProvider(gitStatusReader(opts.root))
 		program.PublishIdentity(tui.IdentityUpdated{
 			User:      boot.Project.WorkerName(),
 			Greeting:  boot.Greeting,
-			GitBranch: branch,
-			GitStatus: gitStatus,
+			GitBranch: git.Branch,
+			GitStatus: git.Status,
 			// The measured counts let /status name which kind of change is
 			// present; Known marks them real so an unknown status never
 			// renders as a clean tree.
-			GitStaged:    boot.Git.Summary.Staged,
-			GitModified:  boot.Git.Summary.Unstaged,
-			GitUntracked: boot.Git.Summary.Untracked,
-			GitKnown:     boot.Git.Known,
+			GitStaged:    git.Staged,
+			GitModified:  git.Modified,
+			GitUntracked: git.Untracked,
+			GitKnown:     git.Known,
 			Ready:        "ready",
 		})
 
