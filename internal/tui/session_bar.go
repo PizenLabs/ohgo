@@ -53,12 +53,14 @@ func livePercent(state State) int {
 // turnElapsedLabel renders the measured turn duration that leads the bottom
 // status line. It appears once the session has run a prompt and keeps the
 // locked final value after settlement, so idle observation still shows the
-// exact execution time. A fresh session keeps the row clean.
+// exact execution time. A fresh session keeps the row clean. The timer mark
+// is U+25F7, a quarter-filled circle, not the emoji-capable U+23F1 stopwatch
+// that a colour-emoji font fallback can leave blank.
 func turnElapsedLabel(state State) string {
 	if !state.SessionActive && state.TurnElapsed <= 0 {
 		return ""
 	}
-	return "⏱ " + formatTurnElapsed(state.TurnElapsed)
+	return "◷ " + formatTurnElapsed(state.TurnElapsed)
 }
 
 // formatTurnElapsed renders the bottom timer: a fresh turn reads "0s" rather
