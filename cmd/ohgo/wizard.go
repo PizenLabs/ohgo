@@ -68,21 +68,16 @@ func runSessionWizard(cmd *cobra.Command, opts options, registry *ai.Registry, o
 		initialEffort = opts.effort
 	}
 	programOpts := []tui.ProgramOption{tui.WithVersion(version), tui.WithEffort(initialEffort), tui.WithPromptHistory(history.Load(opts.root)), tui.WithSourceSyntax(sourceSyntaxCheckerForSettings(&opts.settings))}
-	mouse := opts.settings.Mouse
+	mouse := tui.ResolveMouse(opts.settings.Mouse)
 	if flag := flagValue(cmd, "mouse"); flag != "" {
-		mouse = flag
+		mouse = tui.NormalizeMouse(flag)
 	}
-	if mouse == "" {
-		mouse = tui.MouseDefaultFor(os.Getenv("TMUX"))
-	}
-	if tui.NormalizeMouse(mouse) == tui.MouseReport {
+	if mouse == tui.MouseReport {
 		programOpts = append(programOpts, tui.WithMouseReporting())
 	}
 	program := tui.NewProgram(loop, opts.model.Ref(), opts.model.ContextWindow, programOpts...)
 	program.SetVerificationBoundaryTurns(opts.settings.VerificationBoundaryTurns)
-	scratch := installPromptScratch(program, opts.root)
-	stopScratchSignals := installScratchSignalCleanup(func() { _ = scratch.ReleaseAll() })
-	defer stopScratchSignals()
+	_ = installPromptScratch(program, opts.root)
 	recoverer := openRecoveryService(opts.root)
 	defer func() { _ = recoverer.Close() }()
 	program.SetRecovery(recoverer)

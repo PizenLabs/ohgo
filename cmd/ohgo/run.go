@@ -463,21 +463,16 @@ func runSession(cmd *cobra.Command, args []string) error {
 			initialEffort = opts.effort
 		}
 		programOpts := []tui.ProgramOption{tui.WithVersion(version), tui.WithEffort(initialEffort), tui.WithPromptHistory(history.Load(opts.root)), tui.WithSourceSyntax(sourceSyntaxCheckerForSettings(&opts.settings))}
-		// Precedence: flag, then settings, then the environment default. The
-		// environment matters because the wheel reaches the program by
-		// different routes in different terminals, and a multiplexer that does
-		// not forward alternate scroll needs mouse reporting to deliver it at
-		// all — see tui.MouseDefaultFor for the measurement behind that.
-		// An unrecognised value degrades to select so a typo never silently
-		// costs the user drag-copy.
-		mouse := opts.settings.Mouse
+		// Precedence: flag, then settings, then the default. Reporting is the
+		// default because it is the one route native terminals, tmux, and SSH
+		// all forward; an explicit "select" keeps terminal drag-copy through
+		// the alternate-scroll fallback, and an unrecognised value degrades to
+		// select so a typo never silently changes the selection contract.
+		mouse := tui.ResolveMouse(opts.settings.Mouse)
 		if flag := flagValue(cmd, "mouse"); flag != "" {
-			mouse = flag
+			mouse = tui.NormalizeMouse(flag)
 		}
-		if mouse == "" {
-			mouse = tui.MouseDefaultFor(os.Getenv("TMUX"))
-		}
-		if tui.NormalizeMouse(mouse) == tui.MouseReport {
+		if mouse == tui.MouseReport {
 			programOpts = append(programOpts, tui.WithMouseReporting())
 		}
 		program := tui.NewProgram(loop, opts.model.Ref(), opts.model.ContextWindow, programOpts...)
@@ -508,9 +503,7 @@ func runSession(cmd *cobra.Command, args []string) error {
 			program.SetBrowserFocus(live.FocusWindow)
 			program.SetBrowserStop(live.StopSession)
 		}
-		scratch := installPromptScratch(program, opts.root)
-		stopScratchSignals := installScratchSignalCleanup(func() { _ = scratch.ReleaseAll() })
-		defer stopScratchSignals()
+		_ = installPromptScratch(program, opts.root)
 		// /update is a presentation surface over the same authority the CLI
 		// command uses. Progress lands in header chrome while the operation
 		// runs off the update goroutine; nothing installs until the human

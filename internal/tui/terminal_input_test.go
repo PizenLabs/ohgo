@@ -305,3 +305,76 @@ func TestMouseReportNeverEntersOverlayTyping(t *testing.T) {
 		t.Fatalf("mouse protocol entered the help filter: %q", filter)
 	}
 }
+
+// A split arrow or unknown CSI sequence must be consumed, not typed. Short
+// reads deliver ESC alone and the parameter tail in the next message.
+func TestSplitCSIArrowAndDeviceReportNeverReachComposer(t *testing.T) {
+	cases := [][]tea.KeyMsg{
+		{
+			{Type: tea.KeyEscape},
+			runes("[A"),
+		},
+		{
+			{Type: tea.KeyRunes, Runes: []rune("["), Alt: true},
+			runes("?1;2c"),
+		},
+		{
+			{Type: tea.KeyEscape},
+			runes("[?62;1;2;6;22c"),
+		},
+		{
+			{Type: tea.KeyEscape},
+			runes("[<64;10;5"),
+			runes("M"),
+		},
+	}
+	for _, msgs := range cases {
+		p := NewProgram(nil, "test", 0, WithMouseReporting())
+		for _, msg := range msgs {
+			p.Update(msg)
+		}
+		if p.state.Input != "" {
+			t.Errorf("messages %v leaked into composer: %q", msgs, p.state.Input)
+		}
+	}
+}
+
+// An OSC reply (for example a colour-scheme or clipboard query response) is
+// not user text, whatever terminator the terminal uses.
+func TestOSCReplyNeverReachesComposer(t *testing.T) {
+	cases := [][]tea.KeyMsg{
+		{
+			{Type: tea.KeyRunes, Runes: []rune("]"), Alt: true},
+			runes("11;rgb:0000/0000/0000"),
+			{Type: tea.KeyCtrlG},
+		},
+		{
+			{Type: tea.KeyRunes, Runes: []rune("]"), Alt: true},
+			runes("52;c;YWJj"),
+			{Type: tea.KeyRunes, Runes: []rune("\\"), Alt: true},
+		},
+	}
+	for _, msgs := range cases {
+		p := NewProgram(nil, "test", 0, WithMouseReporting())
+		for _, msg := range msgs {
+			p.Update(msg)
+		}
+		p.Update(runes("MARK"))
+		if p.state.Input != "MARK" {
+			t.Errorf("OSC reply leaked into composer: %q", p.state.Input)
+		}
+	}
+}
+
+// A split OSC introducer after Escape (ESC delivered alone, then "]...") is
+// also protocol rather than typed punctuation.
+func TestSplitOSCIntroducerNeverReachesComposer(t *testing.T) {
+	p := NewProgram(nil, "test", 0, WithMouseReporting())
+	p.Update(tea.KeyMsg{Type: tea.KeyEscape})
+	p.Update(runes("]11;rgb:0000/0000/0000"))
+	p.Update(tea.KeyMsg{Type: tea.KeyCtrlG})
+	p.Update(runes("OK"))
+	if p.state.Input != "OK" {
+		t.Fatalf("split OSC leaked into composer: %q", p.state.Input)
+	}
+}
