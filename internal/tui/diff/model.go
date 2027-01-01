@@ -43,7 +43,7 @@ const (
 	rowChunk renderKind = iota
 	// rowLine is one hunk body line.
 	rowLine
-	// rowGap is the "↕ N unchanged" marker standing in for elided context.
+	// rowGap is the "⇕ N unchanged" marker standing in for elided context.
 	rowGap
 )
 

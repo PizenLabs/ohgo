@@ -459,10 +459,15 @@ func (m *Model) currentStats() (added, removed int, binary bool) {
 
 // statBar draws the proportion bar: green cells for additions, red for
 // deletions, dim for the remainder.
+//
+// The cells are U+2588 FULL BLOCK coloured through the bar roles, never the
+// U+1F7E9/U+1F7E5 emoji squares: those carry the Unicode Emoji property, so
+// fontconfig on many Linux desktops resolves them to the colour-emoji font and
+// a terminal that cannot draw colour glyphs shows the whole bar blank.
 func (m *Model) statBar(s styles, added, removed int) string {
 	total := added + removed
 	if total == 0 {
-		return s.barEmpty.Render(strings.Repeat("🟩", barCells))
+		return s.barEmpty.Render(strings.Repeat("█", barCells))
 	}
 	add := added * barCells / total
 	del := barCells - add
@@ -474,7 +479,7 @@ func (m *Model) statBar(s styles, added, removed int) string {
 		del = 1
 		add = barCells - 1
 	}
-	return strings.Repeat("🟩", add) + strings.Repeat("🟥", del)
+	return s.barAdd.Render(strings.Repeat("█", add)) + s.barDel.Render(strings.Repeat("█", del))
 }
 
 // findFile locates a file node by path.
@@ -516,7 +521,7 @@ func (m *Model) diffPlaceholder() string {
 func (m *Model) renderViewportCell(s styles, row renderRow, width int) string {
 	switch row.kind {
 	case rowGap:
-		return s.dim.Render(truncate(fmt.Sprintf("↕ %d unchanged", row.gap), width))
+		return s.dim.Render(truncate(fmt.Sprintf("⇕ %d unchanged", row.gap), width))
 	case rowChunk:
 		return s.header.Render(truncate(sanitize(m.chunks[row.chunk].Header), width))
 	case rowLine:
