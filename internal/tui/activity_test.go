@@ -170,7 +170,7 @@ func TestToolFinalizationReplacesLiveRepresentationExactlyOnce(t *testing.T) {
 	if strings.Contains(done, "◌ read a.go") || strings.Contains(done, "⠋ read a.go") || strings.Contains(done, "running") {
 		t.Fatalf("completed tool kept the live representation:\n%s", done)
 	}
-	if !strings.Contains(done, "✔ read a.go") {
+	if !strings.Contains(done, "✓ read a.go") {
 		t.Fatalf("completed tool lost its terminal marker:\n%s", done)
 	}
 	if got := ComputeLayout(s).TelemetryLines; got != 1 {
@@ -179,7 +179,7 @@ func TestToolFinalizationReplacesLiveRepresentationExactlyOnce(t *testing.T) {
 	if got := strings.Count(done, "read a.go"); got != 1 {
 		t.Fatalf("completed action appeared %d times, want one:\n%s", got, done)
 	}
-	if got := strings.Count(done, "✔ read a.go"); got != 1 {
+	if got := strings.Count(done, "✓ read a.go"); got != 1 {
 		t.Fatalf("stable completion appeared %d times, want one:\n%s", got, done)
 	}
 }

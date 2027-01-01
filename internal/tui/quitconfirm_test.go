@@ -180,7 +180,7 @@ func TestQRenderShowsQuitQuestion(t *testing.T) {
 		t.Errorf("no popup frame in:\n%s", out)
 	}
 	// Left/right selection: arrows around the highlight plus the hint.
-	if !strings.Contains(out, "◀") || !strings.Contains(out, "▶") {
+	if !strings.Contains(out, "◂") || !strings.Contains(out, "▸") {
 		t.Errorf("no selection arrows in:\n%s", out)
 	}
 	if !strings.Contains(out, "←") || !strings.Contains(out, "→") {
