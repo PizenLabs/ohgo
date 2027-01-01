@@ -5,6 +5,14 @@ immutable.
 
 ## [Unreleased]
 
+## [v0.1.14] - 2027-01-02
+
+### Fixed
+
+- Mouse reporting is now enabled by default with SGR `?1002+?1006`, so scrolling and clicking in the TUI work out of the box; `SIGHUP` routes through graceful quit to restore the terminal, and the settings guidance documents how to disable mouse reporting.
+- The workspace footer now refreshes git status live by polling `git status` and refreshing after commits, tool calls, and shell commands; one unified counting rule counts renames as a single staged file.
+- TUI glyphs now use text-safe characters instead of symbols routed to emoji fonts: arrows, checks, squares, warning triangles, clock indicators, and diff stat bars use plain Unicode glyphs for consistent legibility and spacing across terminals.
+
 ## [v0.1.13] - 2027-01-01
 
 ### Added
