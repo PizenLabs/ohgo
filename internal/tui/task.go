@@ -2162,15 +2162,19 @@ func ambiguousTaskItems(matches []TaskResume) []PickerItem {
 
 // taskGlyph maps a projection state to its single status marker. One glyph
 // column, no colour-only signal: done, active, pending read apart in a
-// monochrome terminal.
+// monochrome terminal. Done uses U+2713, the app's text-presentation check
+// mark, not the emoji-capable U+2714 that fontconfig may route to a colour
+// emoji font the terminal drops (see toolStatusGlyph). The squares are U+25A0
+// and U+25A1 for the same reason: the medium squares U+25FC and U+25FB carry
+// the Emoji property.
 func taskGlyph(state string) string {
 	switch state {
 	case taskStateDone:
-		return "✔"
+		return "✓"
 	case taskStateActive:
-		return "◼"
+		return "■"
 	default:
-		return "◻"
+		return "□"
 	}
 }
 
@@ -2274,7 +2278,7 @@ func taskLines(projection *TaskProjection, pal *Palette, layout Layout) []string
 		appendReviewRow(text)
 	}
 	if (review == "" || (!needsReview && !blockedEnv)) && len(projection.Items) == 0 {
-		lines = append(lines, pal.Status.Render(fit("  ◻ no todos")))
+		lines = append(lines, pal.Status.Render(fit("  □ no todos")))
 	}
 	for i, item := range projection.Items {
 		prefix := "  "
