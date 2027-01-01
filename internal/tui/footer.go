@@ -13,9 +13,15 @@ import (
 // The footer glyphs are the terminal markers every settled turn carries. One
 // glyph column names the state without colour, so the footer survives a
 // monochrome terminal and a screenshot.
+//
+// Review uses U+25B2 BLACK UP-POINTING TRIANGLE, never U+26A0 WARNING SIGN.
+// U+26A0 carries the Unicode Emoji property, so fontconfig on many Linux
+// desktops resolves it to the colour-emoji font and a terminal that cannot
+// draw colour glyphs shows a blank cell. U+25B2 is text-only like the rest of
+// the status vocabulary (U+2713, U+2717, U+25CB, U+25CF).
 const (
 	footerVerifiedGlyph  = "✓"
-	footerReviewGlyph    = "⚠"
+	footerReviewGlyph    = "▲"
 	footerCancelledGlyph = "○"
 
 	footerCancelledLabel = "cancelled · turn interrupted by user"
