@@ -5,6 +5,8 @@ immutable.
 
 ## [Unreleased]
 
+## [v0.1.13] - 2027-01-01
+
 ### Added
 
 - `verify` now supports a `script` check for deterministic scripted verification: `kind: "script"` runs a Playwright/Node/shell command with `{url}`/`{port}` expanded and `VERIFY_URL`/`VERIFY_PORT` exported, and `assertion: "interaction"` declares that its exit status is an explicit state-transition assertion (requiring a loopback URL or declared service). A passing script carries labeled behavioral interaction evidence whose target family is `script` and modality is `interaction`, so it satisfies `ObserveInteraction` when `browser_live` cannot complete within its bounded window while remaining distinguishable from the runtime's own DOM observation; a non-zero exit is a verification diagnosis, and a plain script check stays static evidence.
