@@ -221,7 +221,7 @@ calibration guard, not a claim of full terminal-theme conformance.
   ellipsis on overflow), or `✓ grounded · … static analysis …` for an ASK turn
   whose authority could not execute (the citation audit passed, not a runtime
   check), or `○ cancelled · turn interrupted by user` (one row, ellipsis on
-  overflow). A review closes with a handoff card: an amber `⚠
+  overflow). A review closes with a handoff card: an amber `▲
   Paused — …` headline explains the boundary in natural language, a muted
   progress line names the observed reads/checks/edits, and a high-contrast
   `Next:` line names the recovery path (`/task resume <id>` or `/retry`, then
