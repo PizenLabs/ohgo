@@ -53,7 +53,7 @@ func TestConsecutiveToolsRenderAsOneCompactStream(t *testing.T) {
 
 	s.Apply(ToolToggled{ID: "cc"})
 	expanded := ansi.Strip(Render(s))
-	for _, want := range []string{"- 3 tools · ", "├─ ✔ ls backend", "├─ ✔ ls .", "└─ ✔ read backend/go.mod"} {
+	for _, want := range []string{"- 3 tools · ", "├─ ✓ ls backend", "├─ ✓ ls .", "└─ ✓ read backend/go.mod"} {
 		if !strings.Contains(expanded, want) {
 			t.Fatalf("expanded tree lost %q:\n%s", want, expanded)
 		}

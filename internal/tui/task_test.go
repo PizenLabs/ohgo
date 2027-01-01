@@ -32,13 +32,13 @@ func TestTaskProjectionRendersCompactTodoBlock(t *testing.T) {
 	if !strings.Contains(joined, "ship phase 1") || !strings.Contains(joined, "running") {
 		t.Fatalf("header is missing objective or status:\n%s", joined)
 	}
-	for _, want := range []string{"✔ wrote the domain", "◼ wiring the loop", "◻ validate"} {
+	for _, want := range []string{"✓ wrote the domain", "■ wiring the loop", "□ validate"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("projection is missing %q:\n%s", want, joined)
 		}
 	}
 	// One continuation column: the first todo hangs off ⎿, the rest align.
-	if !strings.Contains(joined, "⎿ ✔") {
+	if !strings.Contains(joined, "⎿ ✓") {
 		t.Errorf("the first todo is not on the continuation column:\n%s", joined)
 	}
 }
@@ -54,7 +54,7 @@ func TestTaskHeaderNeverRendersFooter(t *testing.T) {
 		Items:     []TaskItem{{State: taskStateDone, Label: "wired the scheduler"}},
 	}
 	joined := ansi.Strip(strings.Join(taskLines(projection, DarkPalette(), Layout{ContentWidth: 80}), "\n"))
-	if strings.Contains(joined, "✓ verified") || strings.Contains(joined, "⚠ needs review") {
+	if strings.Contains(joined, "✓ verified") || strings.Contains(joined, "▲ needs review") {
 		t.Fatalf("the task header still renders terminal status:\n%s", joined)
 	}
 	if !strings.Contains(joined, "completed") {
@@ -171,7 +171,7 @@ func TestTaskBlockCopyExcludesFooterMetadata(t *testing.T) {
 		Items:     []TaskItem{{State: taskStateDone, Label: "wired the scheduler"}},
 	}}
 	got := BlockCopyText(entry)
-	if strings.Contains(got, "✓ verified") || strings.Contains(got, "⚠ needs review") {
+	if strings.Contains(got, "✓ verified") || strings.Contains(got, "▲ needs review") {
 		t.Fatalf("block copy leaked terminal status:\n%s", got)
 	}
 	if !strings.Contains(got, "Implemented concurrent thread execution") {
@@ -497,7 +497,7 @@ drain:
 	if last.Kind != EntryFooter || last.Footer == nil || last.Footer.Kind != FooterReview {
 		t.Fatalf("last entry = %+v, want the review footer after the answer", last)
 	}
-	if !strings.HasPrefix(footerText(last.Footer), "⚠ Paused — ") {
+	if !strings.HasPrefix(footerText(last.Footer), "▲ Paused — ") {
 		t.Fatalf("footer = %q, want the natural review handoff", footerText(last.Footer))
 	}
 	if !strings.Contains(last.Footer.Detail, "EXECUTION_INTENT_WITHOUT_TOOL") {

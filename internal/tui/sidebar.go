@@ -116,7 +116,7 @@ func pinnedTaskArea(state State, pal *Palette, layout Layout, maxRows int) []str
 		lines = lines[:content-1]
 		marker := "  … +" + formatTaskCount(overflow) + " more"
 		if focus := taskFocusLabel(task); focus != "" {
-			marker += " · ◼ " + sanitizeInline(focus)
+			marker += " · ■ " + sanitizeInline(focus)
 		}
 		if width := textWidth(layout); width > 0 {
 			marker = truncateWordsToWidth(marker, width)
@@ -428,7 +428,7 @@ func sidebarTaskRegion(frame *sidebarFrame, state State, task *TaskProjection, p
 	currentReview := task.ReviewReason != "" &&
 		(strings.EqualFold(strings.TrimSpace(task.Status), "NEEDS_REVIEW") || taskStatusBlockedEnvironment(task.Status))
 	if len(items) == 0 && !currentReview {
-		addRow(" " + pal.Muted.Render(fitSidebarText("◻ no todos", inner)))
+		addRow(" " + pal.Muted.Render(fitSidebarText("□ no todos", inner)))
 	}
 }
 

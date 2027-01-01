@@ -21,7 +21,7 @@ func TestFastToolHoldsIntentFrameThenSettles(t *testing.T) {
 
 	running := toolStatusGlyph(ToolRunning, s.Status.Spinner)
 	active := ansi.Strip(Render(s))
-	if !strings.Contains(active, running+" read a.go") || strings.Contains(active, "✔ read a.go") {
+	if !strings.Contains(active, running+" read a.go") || strings.Contains(active, "✓ read a.go") {
 		t.Fatalf("fast tool lost its intent frame:\n%s", active)
 	}
 
@@ -32,7 +32,7 @@ func TestFastToolHoldsIntentFrameThenSettles(t *testing.T) {
 
 	s.Apply(FrameTick{At: start.Add(toolMinDwell)})
 	out := ansi.Strip(Render(s))
-	if !strings.Contains(out, "✔ read a.go") {
+	if !strings.Contains(out, "✓ read a.go") {
 		t.Fatalf("fast tool lost its stable success row:\n%s", out)
 	}
 	if !strings.Contains(out, "2ms") {

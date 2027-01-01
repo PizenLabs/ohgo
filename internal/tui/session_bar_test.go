@@ -382,7 +382,7 @@ func TestBusyFooterPinsActionKeysToTheFarEdge(t *testing.T) {
 			t.Fatalf("%s footer row = %q, want the action keys pinned at the far edge", name, row)
 		}
 		head := strings.TrimSpace(strings.TrimSuffix(row, rail))
-		if !strings.HasPrefix(head, "⏱") || !strings.Contains(head, "↑1.2k") {
+		if !strings.HasPrefix(head, "◔") || !strings.Contains(head, "↑1.2k") {
 			t.Fatalf("%s footer head = %q, want the turn timer and metrics at the left", name, head)
 		}
 		if strings.Contains(head, "· esc cancel") || strings.Contains(head, "enter queue") {

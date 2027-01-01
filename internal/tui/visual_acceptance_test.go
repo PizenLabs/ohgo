@@ -200,7 +200,7 @@ func TestCompletedToolKeepsCommandTextNeutral(t *testing.T) {
 	out := Render(s)
 
 	tok := DarkTokens()
-	if !strings.Contains(out, rgbSeq(tok.Success)+"m✔") {
+	if !strings.Contains(out, rgbSeq(tok.Success)+"m✓") {
 		t.Fatalf("success glyph did not use the success role:\n%q", out)
 	}
 	if !strings.Contains(out, rgbSeq(tok.TextPrimary)+"mread a.go") {

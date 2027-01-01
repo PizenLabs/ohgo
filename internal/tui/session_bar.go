@@ -54,11 +54,20 @@ func livePercent(state State) int {
 // status line. It appears once the session has run a prompt and keeps the
 // locked final value after settlement, so idle observation still shows the
 // exact execution time. A fresh session keeps the row clean.
+//
+// The timer mark is U+25D4 CIRCLE WITH UPPER RIGHT QUADRANT BLACK: the clock
+// dial the bottom row reads as elapsed time. It is the full-diameter pie
+// family (matching the U+25CB/U+25CF state circles), present at cap height in
+// the primary monospace faces (JetBrains Mono, Noto Sans Mono, Menlo), and
+// carries no Emoji property. The U+25F7 WHITE CIRCLE WITH UPPER RIGHT
+// QUADRANT is not: it is absent from JetBrains Mono, so it rendered through a
+// fallback font at a smaller optical size, and the U+23F1 stopwatch is
+// emoji-capable and can vanish on colour-emoji font fallback.
 func turnElapsedLabel(state State) string {
 	if !state.SessionActive && state.TurnElapsed <= 0 {
 		return ""
 	}
-	return "⏱ " + formatTurnElapsed(state.TurnElapsed)
+	return "◔ " + formatTurnElapsed(state.TurnElapsed)
 }
 
 // formatTurnElapsed renders the bottom timer: a fresh turn reads "0s" rather

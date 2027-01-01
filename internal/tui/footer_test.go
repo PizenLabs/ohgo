@@ -277,7 +277,7 @@ func TestCleanTurnFooterRendersAtTheTurnTail(t *testing.T) {
 func TestReviewFooterCarriesWarningGlyphAndNaturalHeadline(t *testing.T) {
 	reason := "answer provenance: the answer presents documentation-only term gocommerce as an observed repository fact"
 	footer := &TurnFooter{Kind: FooterReview, Detail: reason}
-	if got := footerText(footer); !strings.HasPrefix(got, "⚠ Paused — the answer did not meet the evidence bar") {
+	if got := footerText(footer); !strings.HasPrefix(got, "▲ Paused — the answer did not meet the evidence bar") {
 		t.Fatalf("footer = %q, want the natural paused headline", got)
 	}
 	if strings.Contains(footerText(footer), "answer provenance") {
@@ -294,7 +294,7 @@ func TestReviewFooterCarriesWarningGlyphAndNaturalHeadline(t *testing.T) {
 	state.Apply(AssistantDelta{Text: "It is gocommerce.", Seq: 1})
 	state.Apply(AssistantDone{Seq: 1, Footer: footer})
 	frame := ansi.Strip(Render(state))
-	if !strings.Contains(frame, "⚠ Paused —") {
+	if !strings.Contains(frame, "▲ Paused —") {
 		t.Fatalf("the paused headline is missing from the frame:\n%s", frame)
 	}
 	if strings.Contains(frame, "answer provenance") {
@@ -315,7 +315,7 @@ func TestReviewFooterWrapsWithoutBreakingWords(t *testing.T) {
 	if len(rows) < 3 {
 		t.Fatalf("rows = %d, want a multi-row handoff", len(rows))
 	}
-	if !strings.HasPrefix(rows[0], "⚠ Paused — ") {
+	if !strings.HasPrefix(rows[0], "▲ Paused — ") {
 		t.Fatalf("first row = %q, want the paused headline", rows[0])
 	}
 	joined := strings.Join(rows, " ")
@@ -350,7 +350,7 @@ func TestReviewFooterKeepsTechnicalDetailOutOfTheCard(t *testing.T) {
 					t.Fatalf("technical detail %q leaked into the card: %q", leak, joined)
 				}
 			}
-			if !strings.HasPrefix(rows[0], "⚠ Paused — ") {
+			if !strings.HasPrefix(rows[0], "▲ Paused — ") {
 				t.Fatalf("first row = %q, want the paused headline", rows[0])
 			}
 		})
@@ -393,7 +393,7 @@ func TestReviewFooterLogicalFormIsTheNaturalHeadline(t *testing.T) {
 		Detail: "first finding; second finding; First finding; third finding; fourth finding",
 	}
 	got := footerText(footer)
-	if !strings.HasPrefix(got, "⚠ Paused — ") || strings.Contains(got, "first finding") {
+	if !strings.HasPrefix(got, "▲ Paused — ") || strings.Contains(got, "first finding") {
 		t.Fatalf("footer = %q, want the natural headline", got)
 	}
 }
@@ -474,7 +474,7 @@ func TestPausedTurnDoesNotClaimVerification(t *testing.T) {
 	if footer.Detail != "turn limit reached" {
 		t.Fatalf("technical detail = %q, want the runtime reason", footer.Detail)
 	}
-	if got := footerText(footer); !strings.HasPrefix(got, "⚠ Paused — the turn limit was reached") {
+	if got := footerText(footer); !strings.HasPrefix(got, "▲ Paused — the turn limit was reached") {
 		t.Fatalf("footer = %q, want the natural pause boundary", got)
 	}
 }

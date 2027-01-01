@@ -372,7 +372,7 @@ func renderCodeDiffHeader(path string, add, del int, operation string, width int
 func renderCodeDiffHeaderWithHint(path string, add, del int, operation string, width int, indent string, pal *Palette, hint string) string {
 	label := diffOperationLabel(operation)
 	metrics := fmt.Sprintf("[+%d, -%d]", add, del)
-	prefix := indent + "⏺ " + label + " ("
+	prefix := indent + "● " + label + " ("
 	close := ")"
 	suffix := "  " + metrics
 	trailer := ""
@@ -400,7 +400,7 @@ func renderCodeDiffHeaderWithHint(path string, add, del int, operation string, w
 		// content the user asked for. Keep the identity/metrics row and put
 		// the whole path on its own wrapped rows rather than middle-cutting
 		// it; the collapsed badge already showed the abbreviated form.
-		head := indent + "⏺ " + label + " " + suffix + trailer
+		head := indent + "● " + label + " " + suffix + trailer
 		if width > 0 && CellWidth(head) > width {
 			head = TruncateToWidth(head, width)
 		}
@@ -426,7 +426,7 @@ func renderCodeDiffHeaderWithHint(path string, add, del int, operation string, w
 	}
 	// Style after the plain budget is fixed, so ANSI can never move the
 	// metrics or the collapse hint off the row.
-	return indent + pal.ToolDone.Render("⏺") + " " + pal.Status.Render(label) + " " +
+	return indent + pal.ToolDone.Render("●") + " " + pal.Status.Render(label) + " " +
 		pal.Muted.Render("(") + pal.Cyan.Render(path) + pal.Muted.Render(")") +
 		"  " + pal.Muted.Render("[") + pal.ToolDone.Render("+") + pal.Status.Render(strconv.Itoa(add)) +
 		", " + pal.ToolError.Render("-") + pal.Status.Render(strconv.Itoa(del)) +

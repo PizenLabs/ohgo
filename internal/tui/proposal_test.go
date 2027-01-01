@@ -127,7 +127,7 @@ func TestProposalUsesTheOriginalPermissionSurface(t *testing.T) {
 			t.Errorf("permission surface missing %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "◀") || strings.Contains(out, "▶") {
+	if strings.Contains(out, "◂") || strings.Contains(out, "▸") {
 		t.Errorf("the centered transition picker leaked into the proposal:\n%s", out)
 	}
 	if strings.Contains(out, "Enter to confirm · Esc keeps") {

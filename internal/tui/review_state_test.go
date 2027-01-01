@@ -96,7 +96,7 @@ func TestRestingReviewOwnsTheHeaderPhase(t *testing.T) {
 		t.Fatalf("header reported a review as idle: %q", header)
 	}
 	warning := rgbSeq(DarkTokens().Warning)
-	if !strings.Contains(header, "\x1b[38;2;"+warning+"m⚠") ||
+	if !strings.Contains(header, "\x1b[38;2;"+warning+"m▲") ||
 		!strings.Contains(header, "\x1b[38;2;"+warning+"mneeds review") {
 		t.Fatalf("review phase did not take the warning role: %q", header)
 	}

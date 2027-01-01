@@ -235,12 +235,19 @@ func toolRunGroupActive(s State, run *toolRun, now time.Time) bool {
 // toolStatusGlyph is the one-cell status marker for a tool row. The running
 // frame is the shared Braille spinner; every terminal state uses a distinct
 // text glyph, so the column never widens or narrows as the call settles.
+//
+// Success is U+2713 CHECK MARK, never U+2714 HEAVY CHECK MARK. U+2714 carries
+// the Unicode Emoji property, so fontconfig on many Linux desktops resolves it
+// to the colour-emoji font and a terminal that cannot draw colour glyphs shows
+// a blank cell. U+2713 is text-only and is the success glyph every other
+// surface already uses (footer, shell exit row, compaction, status views), so
+// one check character has one meaning across the app.
 func toolStatusGlyph(status ToolStatus, tick int) string {
 	switch status {
 	case ToolRunning:
 		return spinnerGlyph(tick)
 	case ToolDone:
-		return "✔"
+		return "✓"
 	case ToolError:
 		return "✗"
 	case ToolGuarded:

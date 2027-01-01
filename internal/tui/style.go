@@ -447,13 +447,15 @@ func hasAssistantText(s State) bool {
 }
 
 // RuntimeMarker pairs each phase with a text marker so state never depends on
-// color alone.
+// colour alone. Review/blocked uses U+25B2, not the emoji-capable U+26A0
+// warning sign that fontconfig may route to a colour-emoji font the terminal
+// drops (see footerReviewGlyph); the marker must be visible on every terminal.
 func RuntimeMarker(r RuntimeState) string {
 	switch r {
 	case RuntimeIdle:
 		return "○"
 	case RuntimeReview, RuntimeBlockedEnvironment:
-		return "⚠"
+		return "▲"
 	case RuntimeStreaming, RuntimeWorking, RuntimeRunningTool, RuntimeCommitting, RuntimeCompacting:
 		return "●"
 	case RuntimeAwaitingApproval:

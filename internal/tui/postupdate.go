@@ -339,7 +339,7 @@ func postUpdateCard(view *PostUpdateView, pal *Palette, cardW int) string {
 			prefix = "› "
 			link = accent
 		}
-		rows = append(rows, accent.Render(prefix)+link.Render("↗ ")+
+		rows = append(rows, accent.Render(prefix)+link.Render("⇗ ")+
 			link.Render(TruncateToWidth(strings.TrimSpace(view.URL), cardW-4)))
 		if strings.TrimSpace(view.LinkErr) != "" {
 			rows = append(rows, pal.ToolError.Render("Could not open the release page."))

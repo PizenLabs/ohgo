@@ -888,7 +888,7 @@ func padRight(line string, width int) string {
 func renderPlaneProvidersPane(plane *ModelPlaneState, pal *Palette, state State, width int) []string {
 	heading := "PROVIDERS"
 	if plane.Focus == PlaneFocusProviders {
-		heading = "▶ PROVIDERS"
+		heading = "▸ PROVIDERS"
 	}
 	lines := []string{pal.Title.Render(TruncateToWidth(heading, width))}
 
@@ -913,7 +913,7 @@ func renderPlaneProvidersPane(plane *ModelPlaneState, pal *Palette, state State,
 	}
 	searchHeading := "Search / Filter"
 	if plane.Focus == PlaneFocusSearch {
-		searchHeading = "▶ Search / Filter"
+		searchHeading = "▸ Search / Filter"
 	}
 	lines = append(lines, pal.Muted.Render(TruncateToWidth(searchHeading, width)))
 	lines = append(lines, renderPlaneSearch(plane, pal, width))
@@ -1029,7 +1029,7 @@ func renderPlaneModelsPaneBudget(plane *ModelPlaneState, pal *Palette, state Sta
 		heading = "MODEL · " + sanitizeInline(scope)
 	}
 	if plane.Focus == PlaneFocusModels {
-		heading = "▶ " + heading
+		heading = "▸ " + heading
 	}
 	lines := []string{pal.Title.Render(TruncateToWidth(heading, width))}
 
@@ -1531,7 +1531,7 @@ func planeEffortRadioFor(plane *ModelPlaneState, model ModelOption, pal *Palette
 	}
 	label := "Effort"
 	if plane.Focus == PlaneFocusEffort {
-		label = "▶ Effort"
+		label = "▸ Effort"
 	}
 	line := "  " + pal.Muted.Render(padLabel(label)) + strings.Join(parts, "  ")
 	return []string{TruncateToWidth(line, width)}
@@ -1544,7 +1544,7 @@ func planeEffortRadioFor(plane *ModelPlaneState, model ModelOption, pal *Palette
 func renderPlaneRolesPane(plane *ModelPlaneState, pal *Palette, width int) []string {
 	heading := "ROLES"
 	if plane.Focus == PlaneFocusRoles {
-		heading = "▶ ROLES"
+		heading = "▸ ROLES"
 	}
 	lines := []string{pal.Title.Render(TruncateToWidth(heading, width))}
 	for i, role := range plane.Roles {
@@ -1628,7 +1628,7 @@ func renderPlaneVariantPane(plane *ModelPlaneState, pal *Palette, width, content
 	if variant == nil || len(variant.Options) == 0 {
 		return []string{pal.Muted.Render(TruncateToWidth("  no variants", width))}
 	}
-	heading := "▶ VARIANT · " + sanitizeInline(variant.Base)
+	heading := "▸ VARIANT · " + sanitizeInline(variant.Base)
 	lines := []string{pal.Title.Render(TruncateToWidth(heading, width))}
 	for i, option := range variant.Options {
 		lines = append(lines, renderVariantOptionRow(i, variant.Cursor, option, pal, width))

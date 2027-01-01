@@ -280,7 +280,7 @@ func TestToolBlockRenderStates(t *testing.T) {
 	bad.Apply(ToolStarted{ID: "c1", Name: "bash", At: now})
 	bad.Apply(ToolFinished{ID: "c1", Text: "exit code 1", Summary: "error: exit code 1", IsError: true, At: now})
 	failed := stripForTest(t, Render(bad))
-	if strings.Contains(failed, "✔ bash") {
+	if strings.Contains(failed, "✓ bash") {
 		t.Errorf("failure rendered as a success:\n%s", failed)
 	}
 	if !strings.Contains(failed, "error") {
