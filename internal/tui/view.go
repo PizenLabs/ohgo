@@ -2781,7 +2781,7 @@ func renderToolRun(sb *strings.Builder, run *toolRun, pal *Palette, layout Layou
 // for attention. A completed call keeps its semantic glyph and only tweens the
 // status colour for the short completion window.
 //
-// States are text plus color: ⠋ running, ✔ success, ✗ failure, ⊘ cancelled,
+// States are text plus color: ⠋ running, ✓ success, ✗ failure, ⊘ cancelled,
 // · pending, so nothing depends on hue alone. Output is bounded and wrapped;
 // large results collapse to the limit with a truncation marker rather than
 // flooding the conversation.
@@ -3271,7 +3271,7 @@ func quitCardWidth(termWidth int) int {
 
 // quitCard builds the centered bordered confirmation: title, horizontal
 // Yes/No buttons, and a hint naming the left/right keys. The selected button
-// is flanked by ◀ ▶ so the choice never depends on hue alone.
+// is flanked by ◂ ▸ so the choice never depends on hue alone.
 func quitCard(confirm *PendingApproval, cardW int) string {
 	return quitCardForTheme(confirm, cardW, ThemeDark)
 }
@@ -3298,12 +3298,12 @@ func quitCardForTheme(confirm *PendingApproval, cardW int, theme string) string 
 	leftYes, rightYes := "  ", "  "
 	leftNo, rightNo := "  ", "  "
 	if yesActive {
-		leftYes = arrow.Render("◀ ")
-		rightYes = arrow.Render(" ▶")
+		leftYes = arrow.Render("◂ ")
+		rightYes = arrow.Render(" ▸")
 	}
 	if noActive {
-		leftNo = arrow.Render("◀ ")
-		rightNo = arrow.Render(" ▶")
+		leftNo = arrow.Render("◂ ")
+		rightNo = arrow.Render(" ▸")
 	}
 	buttons := lipgloss.JoinHorizontal(lipgloss.Top,
 		leftYes, gitButtonForTheme("Yes", yesActive, theme), rightYes,
@@ -3334,7 +3334,7 @@ func transitionCardWidth(termWidth int) int {
 //
 // Each choice carries its own workspace's semantic accent, so ASK, BUILD, and
 // FUZZ keep the identity they have everywhere else in the UI. The selected
-// choice is flanked by ◀ ▶, so the decision never depends on hue alone. The
+// choice is flanked by ◂ ▸, so the decision never depends on hue alone. The
 // dialog contains no percentage: Strength is an evidence level, and the copy
 // names it in words rather than implying a calibrated score (I12).
 func transitionCard(prompt *TransitionPrompt, cardW int) string {
@@ -3375,10 +3375,10 @@ func transitionCardForTheme(prompt *TransitionPrompt, cardW int, theme string) s
 	leftKeep, rightKeep := "  ", "  "
 	leftSwitch, rightSwitch := "  ", "  "
 	if keepActive {
-		leftKeep, rightKeep = arrow.Render("◀ "), arrow.Render(" ▶")
+		leftKeep, rightKeep = arrow.Render("◂ "), arrow.Render(" ▸")
 	}
 	if switchActive {
-		leftSwitch, rightSwitch = arrow.Render("◀ "), arrow.Render(" ▶")
+		leftSwitch, rightSwitch = arrow.Render("◂ "), arrow.Render(" ▸")
 	}
 	buttons := lipgloss.JoinHorizontal(lipgloss.Top,
 		leftKeep, transitionButtonForTheme("Keep "+prompt.Current, currentAccent, keepActive, theme), rightKeep,
@@ -3533,7 +3533,7 @@ func gymCardForTheme(prompt *GymPrompt, cardW int, theme string) string {
 		if active {
 			line = lipgloss.NewStyle().
 				Foreground(lipgloss.Color(t.Warning)).Bold(true).
-				Render("◀ " + line + " ▶")
+				Render("◂ " + line + " ▸")
 		} else {
 			line = lipgloss.NewStyle().
 				Foreground(lipgloss.Color(t.TextSecondary)).

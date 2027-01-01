@@ -199,7 +199,7 @@ func agentTxGuardCardForTheme(guard *AgentTxGuardState, cardW int, theme string)
 		if active {
 			line = lipgloss.NewStyle().
 				Foreground(lipgloss.Color(t.Warning)).Bold(true).
-				Render("◀ " + line + " ▶")
+				Render("◂ " + line + " ▸")
 		} else {
 			line = lipgloss.NewStyle().
 				Foreground(lipgloss.Color(t.TextSecondary)).
