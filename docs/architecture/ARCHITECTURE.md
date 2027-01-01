@@ -2143,8 +2143,13 @@ to discover the accepted plan shape. The headless CLI refuses widths below 500
 CSS pixels, so geometry
 emulates the requested viewport through the DevTools protocol, then evaluates a
 probe that waits for fonts and two animation frames. The verdict names the
-failing viewport and measured pixels, and every rect is retained in the check
-evidence. Text-only browser checks keep the CLI path and need no viewport.
+the failing viewport and measured pixels, and every rect is retained in the check
+evidence. The verification evidence also carries the evaluated assertions and
+measured rects (`Layout`), and completion reads them to prove a requested layout
+outcome: a passing containment check on another element is not an expansion
+proof, and a changed intrinsic-size element must itself be measured with its
+rendered aspect ratio matching its intrinsic dimensions. Text-only browser
+checks keep the CLI path and need no viewport.
 
 Plan arguments accept the equivalent shapes models routinely emit: a service
 `cwd` may be workspace-relative or an absolute path inside the workspace (an
