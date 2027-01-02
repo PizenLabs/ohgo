@@ -69,6 +69,19 @@ type BackgroundJobs struct {
 	jobs map[string]*backgroundJob
 	// order records insertion order for eviction.
 	order []string
+	// leases releases the port lease of a job when its process finishes,
+	// times out, or is stopped. Nil disables lease bookkeeping (tests that only
+	// exercise the job table).
+	leases *RuntimeLeases
+}
+
+// SetLeases binds the shared lease registry to this job table. The job table
+// releases a job's leases on every terminal path, so a completed or killed
+// server never keeps its port reserved against the next spawn.
+func (t *BackgroundJobs) SetLeases(leases *RuntimeLeases) {
+	t.mu.Lock()
+	t.leases = leases
+	t.mu.Unlock()
 }
 
 // backgroundJob is one detached process.
@@ -118,6 +131,15 @@ type backgroundJob struct {
 	transactionOutcome agent.TransactionOutcome
 	stagedChanges      []agent.StagedChange
 	affectedPaths      []string
+	// leaseIDs are the runtime leases (an allocated port) held by this job.
+	leaseIDs []string
+}
+
+// active reports whether the job still owns a live process. A stopped or
+// timed-out job is no longer live even before the reaper records its exit, so
+// it must not block a replacement spawn or count against the running cap.
+func (j *backgroundJob) active() bool {
+	return j != nil && !j.done && !j.stopped && !j.timedOut
 }
 
 // NewBackgroundJobs returns an empty job table.
@@ -129,7 +151,7 @@ func NewBackgroundJobs() *BackgroundJobs {
 func (t *BackgroundJobs) runningLocked() int {
 	n := 0
 	for _, job := range t.jobs {
-		if !job.done {
+		if job.active() {
 			n++
 		}
 	}
@@ -208,7 +230,43 @@ func (t *BackgroundJobs) attachStop(id string, stop func()) {
 func (t *BackgroundJobs) discard(id string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if job, ok := t.jobs[id]; ok {
+		t.releaseLeasesLocked(job)
+	}
 	delete(t.jobs, id)
+}
+
+// attachLeases records the runtime leases a job holds and binds them to the
+// job id so discard, finish, and stop all release the same set.
+func (t *BackgroundJobs) attachLeases(id string, leaseIDs ...string) {
+	if len(leaseIDs) == 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	job, ok := t.jobs[id]
+	if !ok {
+		return
+	}
+	job.leaseIDs = append(job.leaseIDs, leaseIDs...)
+	for _, leaseID := range leaseIDs {
+		if t.leases != nil {
+			t.leases.AttachJob(leaseID, id)
+		}
+	}
+}
+
+// releaseLeasesLocked drops the job's leases. The caller must hold t.mu.
+func (t *BackgroundJobs) releaseLeasesLocked(job *backgroundJob) {
+	if job == nil || len(job.leaseIDs) == 0 {
+		return
+	}
+	if t.leases != nil {
+		for _, leaseID := range job.leaseIDs {
+			t.leases.Release(leaseID)
+		}
+	}
+	job.leaseIDs = nil
 }
 
 // append adds output to a job, dropping the oldest bytes at the cap.
@@ -266,6 +324,7 @@ func (t *BackgroundJobs) finish(id string, exitCode int, timedOut bool) {
 	job.timedOut = timedOut
 	job.cmd = nil
 	job.stop = nil
+	t.releaseLeasesLocked(job)
 }
 
 // recordTransaction attaches the optional transaction lifecycle evidence an
@@ -311,7 +370,7 @@ func (t *BackgroundJobs) RunningDuplicate(command, root string) (string, bool) {
 	defer t.mu.Unlock()
 	for _, id := range t.order {
 		job, ok := t.jobs[id]
-		if !ok || job.done {
+		if !ok || !job.active() {
 			continue
 		}
 		if strings.TrimSpace(job.root) != root {
@@ -380,6 +439,7 @@ func (t *BackgroundJobs) StopTaskDetailed(taskID string) []StoppedJob {
 			continue
 		}
 		job.stopped = true
+		t.releaseLeasesLocked(job)
 		port, _ := commandListenPort(job.command)
 		stopped = append(stopped, StoppedJob{JobID: job.id, Command: job.command, Port: port})
 	}
@@ -402,10 +462,12 @@ func (t *BackgroundJobs) stopMatching(match func(*backgroundJob) bool) int {
 		case job.cmd != nil && job.cmd.Process != nil:
 			if sandbox.Kill(job.cmd) == nil {
 				job.stopped = true
+				t.releaseLeasesLocked(job)
 				stopped++
 			}
 		case job.stop != nil:
 			job.stopped = true
+			t.releaseLeasesLocked(job)
 			job.stop()
 			stopped++
 		}
@@ -441,6 +503,7 @@ func (t *BackgroundJobs) StopJob(id, taskID string) (exists, owned, stopped bool
 		return true, true, false
 	}
 	job.stopped = true
+	t.releaseLeasesLocked(job)
 	return true, true, true
 }
 
@@ -674,7 +737,7 @@ func (t *BackgroundJobs) Snapshot() []JobInfo {
 		info := JobInfo{
 			ID:      job.id,
 			Command: job.command,
-			Running: !job.done,
+			Running: job.active(),
 		}
 		if job.done {
 			info.ExitCode = job.exitCode

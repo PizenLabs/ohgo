@@ -33,6 +33,64 @@ func stoppedTaskProcesses(toolSet []agent.Tool, taskID string) []task.StoppedPro
 	return out
 }
 
+// recordRuntimeCheckpoint persists the minimal durable runtime snapshot for
+// one run: changed files, executed verification commands, active resource
+// leases, and open proof gaps. It never records raw tool output, and a
+// persistence failure is reported without changing the run verdict.
+func recordRuntimeCheckpoint(controller *task.Controller, toolSet []agent.Tool, turns []agent.Turn, conclusion *agent.RunConclusion) {
+	if controller == nil {
+		return
+	}
+	facts := agent.SummarizeTurns(turns, conclusion)
+	snapshot := task.RuntimeCheckpoint{
+		ModifiedFiles:        facts.ModifiedFiles,
+		VerificationCommands: facts.VerificationCommands,
+		OpenGaps:             facts.Gaps.Entries,
+	}
+	for _, lease := range tools.ActiveLeases(toolSet) {
+		snapshot.ActiveLeases = append(snapshot.ActiveLeases, task.RuntimeLease{
+			ID:      lease.ID,
+			Kind:    string(lease.Kind),
+			Purpose: lease.Purpose,
+			Port:    lease.Port,
+			Fixed:   lease.Fixed,
+			JobID:   lease.JobID,
+		})
+	}
+	if err := controller.RecordRuntimeCheckpoint(snapshot); err != nil {
+		fmt.Fprintf(os.Stderr, "ohgo: task runtime checkpoint: %v\n", err)
+	}
+}
+
+// taskRuntimeRecorder keeps the latest run's turns for the task hooks that do
+// not receive them, so a review or pause boundary can record the same minimal
+// runtime snapshot as ObserveTurns.
+type taskRuntimeRecorder struct {
+	mu         sync.Mutex
+	controller *task.Controller
+	toolSet    []agent.Tool
+	turns      []agent.Turn
+}
+
+func newTaskRuntimeRecorder(controller *task.Controller, toolSet []agent.Tool) *taskRuntimeRecorder {
+	return &taskRuntimeRecorder{controller: controller, toolSet: toolSet}
+}
+
+func (r *taskRuntimeRecorder) observeTurns(turns []agent.Turn) {
+	r.controller.ObserveTurns(turns)
+	r.mu.Lock()
+	r.turns = append([]agent.Turn(nil), turns...)
+	r.mu.Unlock()
+	recordRuntimeCheckpoint(r.controller, r.toolSet, turns, nil)
+}
+
+func (r *taskRuntimeRecorder) record(conclusion *agent.RunConclusion) {
+	r.mu.Lock()
+	turns := append([]agent.Turn(nil), r.turns...)
+	r.mu.Unlock()
+	recordRuntimeCheckpoint(r.controller, r.toolSet, turns, conclusion)
+}
+
 // installTaskContinuity wires the durable task continuity layer behind the
 // TUI.
 //
@@ -69,6 +127,7 @@ func installTaskContinuity(program *tui.Program, root string, toolSet []agent.To
 	if holder != nil && holder.Get() != nil {
 		controller.SetBudgetLimits(holder.Get().Limits())
 	}
+	recorder := newTaskRuntimeRecorder(controller, toolSet)
 	hooks := tui.TaskHooks{
 		// A conversation is not task work: no lifecycle, no checkpoint, no
 		// resumable entry. The predicate is the control plane's, not a second
@@ -93,22 +152,27 @@ func installTaskContinuity(program *tui.Program, root string, toolSet []agent.To
 		},
 		Sync: func() tui.TaskProjection {
 			recorded, err := controller.Sync()
+			recorder.record(nil)
 			return taskProjection(recorded, err)
 		},
 		Pause: func(reason string) tui.TaskProjection {
 			recorded, err := controller.Pause(reason)
+			recorder.record(nil)
 			return taskProjection(recorded, err)
 		},
 		NeedsReview: func(reason string, issues []contract.GroundingIssue) tui.TaskProjection {
 			recorded, err := controller.NeedsReview(reason, issues...)
+			recorder.record(nil)
 			return taskProjection(recorded, err)
 		},
 		NeedsReviewWithProof: func(reason string, issues []contract.GroundingIssue, proof agent.Proof) tui.TaskProjection {
 			recorded, err := controller.ReviewWithProof(reason, proof, issues...)
+			recorder.record(nil)
 			return taskProjection(recorded, err)
 		},
 		ReviewUnresolved: func(reason string, issues []contract.GroundingIssue, conclusion agent.RunConclusion) tui.TaskProjection {
 			recorded, err := controller.ReviewUnresolved(reason, conclusion, issues...)
+			recorder.record(&conclusion)
 			return taskProjection(recorded, err)
 		},
 		RecordVerificationConflict: func(claim string) tui.TaskProjection {
@@ -229,7 +293,7 @@ func installTaskContinuity(program *tui.Program, root string, toolSet []agent.To
 			return err
 		},
 		Context:          controller.Context,
-		ObserveTurns:     controller.ObserveTurns,
+		ObserveTurns:     recorder.observeTurns,
 		ObserveJournal:   controller.ObserveJournal,
 		RecordArtifacts:  artifacts.drain,
 		HasCurrentChange: controller.HasCurrentChange,
@@ -701,6 +765,7 @@ func currentHeadCommit(root string) string {
 type headlessTaskHost struct {
 	controller *task.Controller
 	artifacts  *artifactBuffer
+	toolSet    []agent.Tool
 }
 
 // newHeadlessTaskHost creates the headless task boundary. An empty root has no
@@ -731,6 +796,7 @@ func newHeadlessTaskHost(root string, toolSet []agent.Tool, role func() workspac
 	return &headlessTaskHost{
 		controller: controller,
 		artifacts:  attachArtifactSink(toolSet, controller),
+		toolSet:    toolSet,
 	}
 }
 
@@ -894,6 +960,7 @@ func (h *headlessTaskHost) finish(outcome runOutcome, turns []agent.Turn, mutati
 			fmt.Fprintf(os.Stderr, "ohgo: task artifact: %v\n", err)
 		}
 	}
+	recordRuntimeCheckpoint(h.controller, h.toolSet, turns, outcome.Conclusion)
 	var err error
 	switch outcome.State {
 	case runCompleted:
@@ -905,6 +972,7 @@ func (h *headlessTaskHost) finish(outcome runOutcome, turns []agent.Turn, mutati
 		})
 	case runNeedsReview, runBlockedEnvironment:
 		if outcome.Conclusion != nil {
+			agent.AttachGaps(outcome.Conclusion, turns)
 			_, err = h.controller.ReviewUnresolved(outcome.Reason, *outcome.Conclusion)
 		} else {
 			_, err = h.controller.NeedsReview(outcome.Reason)

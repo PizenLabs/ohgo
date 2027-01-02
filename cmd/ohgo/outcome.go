@@ -200,6 +200,7 @@ func projectRun(root string, sourceSyntax func(root string, paths []string) []ag
 				Reason:  agent.ConclusionEnvironmentBlocked,
 				Summary: "The UI interaction check could not run because no browser runner is available: " + detail + ". Install a supported browser and resume the task.",
 			}
+			agent.AttachGaps(outcome.Conclusion, turns)
 			return outcome
 		}
 		return newOutcome(runNeedsReview, reason)
@@ -462,6 +463,7 @@ func runHeadlessTurnWithSettings(ctx context.Context, loop *agent.Loop, root str
 	outcome := projectRun(root, sourceSyntax, err, turns, intent, snapshot, resolver, deadlineExpired, review, provenance, mutations, unresolved, unresolvedFacets, verificationLimited)
 	if haveReport && lastReport.Conclusion != nil {
 		conclusion := *lastReport.Conclusion
+		agent.AttachGaps(&conclusion, turns)
 		outcome.Conclusion = &conclusion
 		if conclusion.Status == agent.ConclusionBlockedEnvironment {
 			outcome.State = runBlockedEnvironment

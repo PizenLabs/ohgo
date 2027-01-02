@@ -99,6 +99,9 @@ type checkCommand struct {
 	// script is the package.json script body when the command delegates to a
 	// package manager. It is disclosed and inspected before execution.
 	script string
+	// timeout overrides the plan timeout for this command; zero uses the plan
+	// timeout. Repository verifier adapters declare their own bound.
+	timeout time.Duration
 }
 
 func (c checkCommand) String() string { return strings.Join(c.argv, " ") }
@@ -263,6 +266,9 @@ func (t *CheckTool) VerificationSignature(args map[string]any) (string, bool) {
 		mode, scopeRel, explicit, strings.Join(names, ","))
 	if txID != "" {
 		signature += "|tx:" + txID
+	}
+	if verifiersSum := repoVerifiersSignature(root); verifiersSum != "" {
+		signature += "|verifiers:" + verifiersSum
 	}
 	return signature, true
 }
@@ -669,6 +675,25 @@ func buildCheckPlan(root string, inventory ast.Inventory, scope *checkScope, kin
 	if paths["CMakeLists.txt"] && dirs["build"] {
 		ecosystem("cmake")
 		add(checkCommand{kind: checkBuild, name: "cmake build", argv: []string{"cmake", "--build", "build"}, dir: root, scope: "workspace"})
+	}
+	// Repository-defined verifier adapters come last so manifest-discovered
+	// commands keep their place, but they are still added when no manifest
+	// command exists (a static site, for example). The core executes the
+	// declared argv and records the same standardized result.
+	if verifiers, found, verifierErr := LoadRepoVerifiers(root); verifierErr != nil {
+		plan.Notes = appendUnique(plan.Notes, "repository verifiers were ignored: "+verifierErr.Error())
+	} else if found {
+		commands, notes := repoVerifierCommands(root, verifiers, kinds)
+		for _, command := range commands {
+			ecosystem("verifiers")
+			add(command)
+		}
+		for _, note := range notes {
+			plan.Notes = appendUnique(plan.Notes, note)
+		}
+		if len(commands) > 0 && scope != nil {
+			plan.Notes = appendUnique(plan.Notes, "path scope is applied to Go commands only; repository verifiers run at their declared directories")
+		}
 	}
 	if len(plan.Commands) == 0 {
 		plan.Notes = appendUnique(plan.Notes, "discovery in this workspace found no supported test, static-analysis, or build command")
@@ -1116,7 +1141,11 @@ func (t *CheckTool) runPlan(ctx agent.Context, plan checkPlan, timeout time.Dura
 			continue
 		}
 		started := t.Now()
-		execution := runner(ctx.Ctx, execCommand, timeout)
+		commandTimeout := timeout
+		if command.timeout > 0 && (commandTimeout <= 0 || command.timeout < commandTimeout) {
+			commandTimeout = command.timeout
+		}
+		execution := runner(ctx.Ctx, execCommand, commandTimeout)
 		if err := checkCancelled(ctx.Ctx); err != nil {
 			// A command interrupted by cancellation is not a failing check.
 			// Reporting FAIL would turn an aborted run into a diagnosis of

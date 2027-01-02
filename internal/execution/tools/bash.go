@@ -27,6 +27,13 @@ import (
 const (
 	// BashDefaultTimeout is the timeout when the model does not pick one.
 	BashDefaultTimeout = 2 * time.Minute
+	// BackgroundJobDefaultTimeout is the default kill-after for a detached
+	// job. It is much longer than a foreground command because a background
+	// server is a verification fixture that must stay alive across a resumable
+	// review; the task boundary and session shutdown own its lifecycle. The
+	// two-minute foreground default killed healthy dev servers mid-verification
+	// and forced a restart loop against an inactive port.
+	BackgroundJobDefaultTimeout = 30 * time.Minute
 	// BashMaxTimeout is the largest timeout a call may request.
 	BashMaxTimeout = 60 * time.Minute
 	// BashMaxOutput caps the captured output, in bytes.
@@ -65,6 +72,32 @@ type BashTool struct {
 	// jobs is the background job table. It is created with the tool and
 	// shared with the wait tool, so both observe the same jobs.
 	jobs *BackgroundJobs
+	// Leases is the session's runtime-resource registry, shared with the
+	// verify service path so an ephemeral port allocated by one capability is
+	// visible to the other. Nil lazily creates a private registry.
+	Leases *RuntimeLeases
+}
+
+// LeasesRegistry returns the lease registry this shell shares with the rest of
+// the tool set, creating a private one when the host did not wire one.
+func (t *BashTool) LeasesRegistry() *RuntimeLeases {
+	if t == nil {
+		return nil
+	}
+	if t.Leases == nil {
+		t.Leases = NewRuntimeLeases()
+	}
+	return t.Leases
+}
+
+// RuntimeLeasesSnapshot returns a copy of every held lease, so a checkpoint
+// can persist which ports are still actively owned without importing the tool
+// internals.
+func (t *BashTool) RuntimeLeasesSnapshot() []RuntimeLease {
+	if t == nil || t.Leases == nil {
+		return nil
+	}
+	return t.Leases.Snapshot()
 }
 
 // ResetRunState forgets the previous run's active transaction pointer so a new
@@ -119,7 +152,8 @@ func (t *BashTool) SetAgentTxConfig(cfg *agenttx.Config) {
 
 // NewBashTool returns a bash tool rooted at root.
 func NewBashTool(root string) *BashTool {
-	tool := &BashTool{Root: root, jobs: NewBackgroundJobs()}
+	tool := &BashTool{Root: root, jobs: NewBackgroundJobs(), Leases: NewRuntimeLeases()}
+	tool.jobs.SetLeases(tool.Leases)
 	tool.Base = NewBase("bash",
 		"Run a shell command and return its combined output. Prefer dedicated "+
 			"tools over shell commands when one exists: read/edit/write for "+
@@ -152,7 +186,7 @@ func NewBashTool(root string) *BashTool {
 				},
 				"background": map[string]any{
 					"type":        "boolean",
-					"description": "Start the command as a background job and return its id immediately; collect output with wait and stop it with wait {jobId, stop:true}.",
+					"description": "Start the command as a background job and return its id immediately; collect output with wait and stop it with wait {jobId, stop:true}. In background mode, a {port} placeholder in the command is replaced by a runtime-owned free loopback port, reported in the result; prefer it over hardcoding a port when the user did not request one.",
 				},
 			},
 			"required": []string{"command"},
@@ -173,17 +207,23 @@ func (t *BashTool) Jobs() *BackgroundJobs {
 	if t.jobs == nil {
 		t.jobs = NewBackgroundJobs()
 	}
+	t.jobs.SetLeases(t.LeasesRegistry())
 	return t.jobs
 }
 
 // StopJobs terminates every running background job's process group. It is
 // called once when the owning session ends; normal turns deliberately leave
-// detached jobs alive so `wait` can observe them.
+// detached jobs alive so `wait` can observe them. Every lease the shell holds
+// is released with the processes: a shutdown must not leave a port reserved.
 func (t *BashTool) StopJobs() int {
 	if t == nil || t.jobs == nil {
 		return 0
 	}
-	return t.jobs.StopAll()
+	stopped := t.jobs.StopAll()
+	if t.Leases != nil {
+		t.Leases.ReleaseAll()
+	}
+	return stopped
 }
 
 // StopTaskJobs terminates running background jobs owned by taskID and reports
@@ -195,7 +235,11 @@ func (t *BashTool) StopTaskJobs(taskID string) []StoppedJob {
 	if t == nil || t.jobs == nil {
 		return nil
 	}
-	return t.jobs.StopTaskDetailed(taskID)
+	stopped := t.jobs.StopTaskDetailed(taskID)
+	if t.Leases != nil {
+		t.Leases.ReleaseTask(taskID)
+	}
+	return stopped
 }
 
 // Exclusive implements agent.Tool: concurrent foreground shell commands
@@ -436,6 +480,7 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	}
 
 	timeout := t.Timeout
+	timeoutExplicit := timeout > 0
 	if timeout <= 0 {
 		timeout = BashDefaultTimeout
 	}
@@ -447,6 +492,7 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 			requested = BashMaxTimeout
 		}
 		timeout = requested
+		timeoutExplicit = true
 	}
 	// A delegated child agent is a full engineering run, not an ordinary
 	// shell probe. The two-minute default killed a healthy child mid-run
@@ -491,7 +537,7 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	if background, err := boolArg(args, "background", false); err != nil {
 		return agent.ErrorResult("%v", err)
 	} else if background {
-		return t.spawnBackground(ctx, command, dir, timeout, ctx.ReadOnly, mutates, baseEnv)
+		return t.spawnBackground(ctx, command, dir, timeout, timeoutExplicit, ctx.ReadOnly, mutates, baseEnv)
 	}
 
 	// A blocking delegated launch gets a temporary result path. The empty
@@ -1084,11 +1130,17 @@ func duplicateBackgroundRefusal(command string, jobs *BackgroundJobs, root strin
 		return &agent.Result{
 			Text: fmt.Sprintf(
 				"command refused: port %d is already accepting connections at %s; do not start another server. "+
-					"Reuse the existing target with browser_live open %s (or the existing background job); "+
+					"Reuse the existing target with browser_live open %s (or the existing background job), "+
+					"or start this server with {port} so the runtime assigns a free loopback port; "+
 					"stop an owned job with wait {jobId, stop:true} only if you must replace it",
 				port, strings.TrimSuffix(target, "/"), target),
-			IsError:      true,
-			Refused:      true,
+			IsError: true,
+			Refused: true,
+			Details: map[string]any{
+				"environmentBlocked": true,
+				"blocker":            "port_occupied",
+				"port":               port,
+			},
 			FailureClass: agent.ToolFailureInvocationRejected,
 		}
 	}
@@ -1257,7 +1309,14 @@ func effectiveDeadline(ctx agent.Context) time.Time {
 // context on purpose — binding it would kill the job when the turn ends,
 // which is exactly when background work must survive — so jobs live until
 // they exit, are killed by their timeout, or the ohgo process ends.
-func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeout time.Duration, readOnly, mutates bool, env []string) agent.Result {
+func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeout time.Duration, timeoutExplicit, readOnly, mutates bool, env []string) agent.Result {
+	// A detached job defaults to the long background bound instead of the
+	// foreground command default: a server started for verification must stay
+	// alive across a resumable review, and the task/session lifecycle owns its
+	// cleanup. An explicit timeout (or a configured tool timeout) still wins.
+	if !timeoutExplicit && timeout == BashDefaultTimeout {
+		timeout = BackgroundJobDefaultTimeout
+	}
 	// A detached job is still part of the root execution tree. Its wall-clock
 	// bound is the stricter of the per-job timeout and the root deadline, so a
 	// child cannot outlive the tree by asking for a long timeout. The budget's
@@ -1312,17 +1371,70 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 
 	jobs := t.Jobs()
 	taskID := strings.TrimSpace(ctx.TaskID)
+	leases := t.LeasesRegistry()
+	var leaseIDs []string
+	assignedPort := 0
+	releaseLeases := func() {
+		for _, leaseID := range leaseIDs {
+			leases.Release(leaseID)
+		}
+		leaseIDs = nil
+	}
+	// An explicit {port} asks the runtime to pick a free loopback port and
+	// lease it to this job. Hardcoding a port invites a collision with a stale
+	// server or another project; a lease lets the spawn succeed and reports the
+	// port the caller should open.
+	if strings.Contains(command, "{port}") {
+		lease, err := leases.AllocatePort(taskID, "background job", "")
+		if err != nil {
+			return agent.Result{
+				Text:         fmt.Sprintf("command refused: %v", err),
+				IsError:      true,
+				FailureClass: agent.ToolFailureEnvironmentUnavailable,
+			}
+		}
+		assignedPort = lease.Port
+		leaseIDs = append(leaseIDs, lease.ID)
+		command = strings.ReplaceAll(command, "{port}", strconv.Itoa(lease.Port))
+	}
 	// A second server for the same target is not progress: an identical live
 	// job or a port already accepting connections means the model should reuse
 	// the running target instead of consuming a turn and a process slot on a
 	// spawn that will fail or fight for the same port.
 	if refusal := duplicateBackgroundRefusal(command, jobs, verifyRoot); refusal != nil {
+		releaseLeases()
 		return *refusal
 	}
 	id, err := jobs.reserve(command, hostMutates, verifyRoot, taskID)
 	if err != nil {
+		releaseLeases()
 		return agent.ErrorResult("%v", err)
 	}
+	// A fixed port (with no {port} placeholder) is leased too, so two tasks
+	// cannot both claim it even before either server binds the socket.
+	if assignedPort == 0 {
+		if port, ok := commandListenPort(command); ok {
+			lease, leaseErr := leases.ReservePort(taskID, port, "background job", id)
+			if leaseErr != nil {
+				jobs.discard(id)
+				return agent.Result{
+					Text:    fmt.Sprintf("command refused: %v", leaseErr),
+					IsError: true,
+					Refused: true,
+					Details: map[string]any{
+						"environmentBlocked": true,
+						"blocker":            "port_occupied",
+						"port":               port,
+					},
+					FailureClass: agent.ToolFailureInvocationRejected,
+				}
+			}
+			leaseIDs = append(leaseIDs, lease.ID)
+		}
+	}
+	// Attach the leases before any path that can discard the job, so every
+	// failure and cleanup path releases exactly the same set.
+	jobs.attachLeases(id, leaseIDs...)
 	// Charge the root exactly once, before the process exists. A refused
 	// admission discards the reservation, so a child cannot start work the
 	// tree could not afford.
@@ -1449,15 +1561,19 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 			jobs.recordTransaction(id, receipt.TxID, txOutcome, stagedChanges, affectedPaths, hostMutated)
 			jobs.finish(id, exitCode, receipt.TimedOut)
 		}()
+		txDetails := map[string]any{
+			"job":      id,
+			"command":  command,
+			"agent_tx": true,
+		}
+		if assignedPort > 0 {
+			txDetails["port"] = assignedPort
+		}
 		return agent.Result{
-			Text: fmt.Sprintf("$ %s\n\n[background job %s started under agent-tx — killed after %s if still running; use wait to collect output]",
-				command, id, timeout),
+			Text: fmt.Sprintf("$ %s\n\n[background job %s started under agent-tx%s — killed after %s if still running; use wait to collect output]",
+				command, id, leasePortLabel(assignedPort), timeout),
 			Executes: true,
-			Details: map[string]any{
-				"job":      id,
-				"command":  command,
-				"agent_tx": true,
-			},
+			Details:  txDetails,
 		}
 	}
 
@@ -1522,20 +1638,33 @@ func (t *BashTool) spawnBackground(ctx agent.Context, command, dir string, timeo
 		}
 	})
 
+	details := map[string]any{
+		"job":     id,
+		"command": command,
+		"pid":     pid,
+		"task":    taskID,
+	}
+	if assignedPort > 0 {
+		details["port"] = assignedPort
+		details["lease"] = leaseIDs[0]
+	}
 	return agent.Result{
-		Text: fmt.Sprintf("$ %s\n\n[background job %s started, pid %d — killed after %s if still running; use wait to collect output]",
-			command, id, pid, timeout),
+		Text: fmt.Sprintf("$ %s\n\n[background job %s started, pid %d%s — killed after %s if still running; use wait to collect output]",
+			command, id, pid, leasePortLabel(assignedPort), timeout),
 		// A started job is not a finished execution and not a mutation: it may
 		// still fail, time out, or never finish. Only wait can turn the job's
 		// observed terminal state into evidence.
 		Executes: true,
-		Details: map[string]any{
-			"job":     id,
-			"command": command,
-			"pid":     pid,
-			"task":    taskID,
-		},
+		Details:  details,
 	}
+}
+
+// leasePortLabel renders the owned port in a background job header.
+func leasePortLabel(port int) string {
+	if port <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(" on leased port %d", port)
 }
 
 // jobWriter appends one stream of a background job to the shared table.

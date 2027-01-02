@@ -316,6 +316,39 @@ func quarantinedCapability(tool agent.Tool) bool {
 // while the mutation is quarantined for a timing-flake verification stall.
 const quarantineExclusionReason = "the mutation is quarantined while a timing-sensitive verification check is re-probed; only read-only probes are offered"
 
+// repairExclusionReason is the single withheld reason given once the
+// edit/repair phase budget is spent and only the final verification pass
+// remains.
+const repairExclusionReason = "the edit/repair phase is over; mutation is withheld for the final verification pass"
+
+// repairSurface removes mutation-class capabilities while keeping observation,
+// execution, and check capabilities available for the final evidence pass. It
+// never widens authority and records each exclusion once.
+func repairSurface(tools []agent.Tool, excluded []agent.CandidateExclusion) ([]agent.Tool, []agent.CandidateExclusion) {
+	kept := make([]agent.Tool, 0, len(tools))
+	recorded := make(map[string]bool, len(excluded))
+	for _, entry := range excluded {
+		recorded[entry.Tool] = true
+	}
+	for _, tool := range tools {
+		if tool == nil {
+			continue
+		}
+		if !agent.HasActionClass(tool, agent.ActionMutate) {
+			kept = append(kept, tool)
+			continue
+		}
+		if !recorded[tool.Name()] {
+			excluded = append(excluded, agent.CandidateExclusion{
+				Tool:   tool.Name(),
+				Reason: repairExclusionReason,
+			})
+			recorded[tool.Name()] = true
+		}
+	}
+	return kept, excluded
+}
+
 // quarantineSurface re-asserts the quarantine scope after any path assembles or
 // reopens the candidate surface. It removes side-effecting capabilities and
 // records each exclusion once, so the model is never told a withheld

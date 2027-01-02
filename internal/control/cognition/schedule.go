@@ -23,6 +23,12 @@ const (
 // bounded turns and probes for a model whose per-call envelope is smaller —
 // never a reason to lower the verification bar or let a model stop checking.
 //
+// A model with a small execution envelope enters degraded design mode: the
+// repository-design evidence depth is reduced (broad survey and extra test
+// reading are not demanded), while every safety invariant — mutation scope,
+// post-change verification, failure handling, and process cleanup — remains
+// unchanged. Degraded mode never fabricates a passing result.
+//
 // It reads only ai.Model capability fields; the model id, provider name, and
 // any per-model table are deliberately ignored, so two models with the same
 // declared capacity receive the same schedule.
@@ -30,6 +36,7 @@ func ScheduleForModel(model ai.Model) ProjectorOptions {
 	options := DefaultProjectorOptions()
 	envelope := agent.EnvelopeForModel(model)
 	if envelope.MaxArgumentBytes > 0 && envelope.MaxArgumentBytes < agent.DefaultArgumentEnvelopeBytes {
+		options.Degraded = true
 		options.VerificationTurns += smallEnvelopeVerificationSlack
 		options.QuarantineProbes += smallEnvelopeProbeSlack
 	}

@@ -288,10 +288,15 @@ func pauseHandoffFor(conclusion *agent.RunConclusion, reason string, turns []age
 	for _, staged := range pendingFragmentArtifacts(turns) {
 		artifacts = appendUnique(artifacts, staged)
 	}
+	// Classify the three-state gap list once and attach it to the durable
+	// conclusion; the handler is the only place that sees both the conclusion
+	// and the observed turns.
+	gaps := agent.AttachGaps(conclusion, turns)
 	return agent.PauseHandoff{
 		VerifiedArtifacts:     artifacts,
 		MissingProofReason:    agent.ClassifyPause(conclusion, reason, turns),
 		MinimalResumeSelector: minimalResumeSelector(taskID, txID),
+		OpenGaps:              gaps.Entries,
 	}
 }
 

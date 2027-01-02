@@ -70,6 +70,41 @@ type VerifyTool struct {
 	// execution tools. While it holds a shadow, verification runs against
 	// those staged bytes and the evidence is bound to the transaction id.
 	Transactions *agenttx.Session
+	// Leases is the shared runtime-resource registry. A service declared with
+	// a {port} placeholder receives a runtime-owned loopback port from it and
+	// releases the lease when the owned service stops. Nil keeps the plan on
+	// explicit ports without a shared registry.
+	Leases *RuntimeLeases
+}
+
+// RuntimeLeasesSnapshot returns a copy of the leases currently held by this
+// verify tool, for a checkpoint snapshot.
+func (t *VerifyTool) RuntimeLeasesSnapshot() []RuntimeLease {
+	if t == nil || t.Leases == nil {
+		return nil
+	}
+	return t.Leases.Snapshot()
+}
+
+// allocateServicePort returns a runtime-owned loopback port for a service
+// command. With a shared registry the port is leased to the task; without one
+// it is allocated directly so a {port} plan still works in isolation.
+func (t *VerifyTool) allocateServicePort(taskID, purpose string) (RuntimeLease, error) {
+	if t.Leases == nil {
+		t.Leases = NewRuntimeLeases()
+	}
+	return t.Leases.AllocatePort(taskID, purpose, "")
+}
+
+// releaseServiceLease drops a service lease when it is not held by the shared
+// registry (the nil-registry path) or releases it from the shared registry.
+func (t *VerifyTool) releaseServiceLease(leaseID string) {
+	if t == nil || strings.TrimSpace(leaseID) == "" {
+		return
+	}
+	if t.Leases != nil {
+		t.Leases.Release(leaseID)
+	}
 }
 
 // workspace reports the root this verification call observes and, when an
@@ -86,7 +121,7 @@ func (t *VerifyTool) workspace() (root, txID string) {
 
 // NewVerifyTool returns the verification capability for one workspace.
 func NewVerifyTool(root string) *VerifyTool {
-	tool := &VerifyTool{Root: root, Now: time.Now}
+	tool := &VerifyTool{Root: root, Now: time.Now, Leases: NewRuntimeLeases()}
 	tool.Base = NewBase("verify",
 		"Run a verification plan with deterministic lifecycle ownership: "+
 			"optionally start a service, wait for HTTP/TCP/output/process "+
@@ -119,7 +154,7 @@ func NewVerifyTool(root string) *VerifyTool {
 						"command": map[string]any{
 							"type":        "string",
 							"minLength":   1,
-							"description": "Long-running service command, for example \"npx live-server\".",
+							"description": "Long-running service command, for example \"npx live-server\". A {port} placeholder receives a runtime-owned free loopback port (for example \"python3 -m http.server {port}\"); prefer it over a hardcoded port unless the user or the project requires a fixed one.",
 						},
 						"cwd": map[string]any{
 							"type":        "string",
@@ -412,6 +447,10 @@ type verifyService struct {
 	readyAt     time.Time
 	stoppedAt   time.Time
 	termination string
+	// onStop releases the runtime lease this service was given (a dynamic
+	// {port}). It runs once at the first terminal stop, including failure
+	// paths before readiness.
+	onStop func()
 }
 
 // boundedOutput is a thread-safe, byte-bounded combined output buffer.
@@ -645,11 +684,36 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 			details: map[string]any{"state": string(verifyFailed), "command": plan.Command},
 		}
 	}
+	readiness := plan.Readiness
 	serviceCommand := plan.Command
 	if txID != "" {
 		if rebased, _, changed := agenttx.RebaseWorkspaceCommand(plan.Command, t.Root, t.Root, root); changed {
 			serviceCommand = rebased
 		}
+	}
+	// A {port} placeholder in the service command asks the runtime to pick a
+	// free loopback port and lease it to the task. Hardcoded ports collide
+	// with stale servers and other projects; the lease is released when the
+	// owned service stops, so the next plan sees a clean registry.
+	leaseID := ""
+	releaseLease := func() {
+		if leaseID != "" {
+			t.releaseServiceLease(leaseID)
+			leaseID = ""
+		}
+	}
+	if strings.Contains(serviceCommand, "{port}") {
+		lease, allocateErr := t.allocateServicePort(strings.TrimSpace(ctx.TaskID), "verify service")
+		if allocateErr != nil {
+			return nil, &verifyStartError{
+				text:    fmt.Sprintf("service refused: %v", allocateErr),
+				details: map[string]any{"state": string(verifyFailed), "command": plan.Command, "environmentBlocked": true, "blocker": "port_unavailable"},
+			}
+		}
+		leaseID = lease.ID
+		port := strconv.Itoa(lease.Port)
+		serviceCommand = strings.ReplaceAll(serviceCommand, "{port}", port)
+		readiness.URL = strings.ReplaceAll(readiness.URL, "{port}", port)
 	}
 	// A declared service owns its readiness endpoint. Record whether
 	// something already accepts connections there before the service starts.
@@ -658,7 +722,7 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 	// would become a false pass for this workspace. The decision waits until
 	// readiness because a service may legitimately advertise an endpoint that
 	// a harness already serves for it.
-	endpoint := readinessEndpoint(plan.Readiness)
+	endpoint := readinessEndpoint(readiness)
 	endpointPreexisting := endpoint != "" && probeTCP(ctx.Ctx, endpoint) == nil
 	cmd, err := sandbox.Command(ctx.Ctx, sandbox.Spec{
 		Argv:     []string{"sh", "-c", serviceCommand},
@@ -667,6 +731,7 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 		ReadOnly: ctx.ReadOnly,
 	})
 	if err != nil {
+		releaseLease()
 		return nil, &verifyStartError{
 			text:    "service refused: " + err.Error(),
 			details: map[string]any{"state": string(verifyFailed), "command": plan.Command},
@@ -677,14 +742,16 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 	cmd.Stdout = output
 	cmd.Stderr = output
 	service := &verifyService{
-		command: plan.Command,
+		command: serviceCommand,
 		dir:     dir,
 		cmd:     cmd,
 		output:  output,
 		done:    make(chan struct{}),
 		state:   verifyStarting,
+		onStop:  releaseLease,
 	}
 	if err := cmd.Start(); err != nil {
+		releaseLease()
 		return nil, &verifyStartError{
 			text:    fmt.Sprintf("service failed to start: %v\n$ %s", err, plan.Command),
 			details: map[string]any{"state": string(verifyFailed), "command": plan.Command, "error": err.Error()},
@@ -697,7 +764,7 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 		close(service.done)
 	}()
 
-	if err := t.waitReady(ctx, service, plan.Readiness); err != nil {
+	if err := t.waitReady(ctx, service, readiness); err != nil {
 		executed := true
 		stderr := service.output.Tail(verifyEvidenceTailBytes)
 		state := verifyFailed
@@ -710,6 +777,14 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 			"pid":       service.pid(),
 			"stderr":    stderr,
 			"truncated": service.output.Truncated(),
+		}
+		if portInUseOutput(service.output.String()) {
+			// A socket collision is an infrastructure bottleneck, not a logic
+			// or contract defect. Mark it so the evidence ledger separates it
+			// from a failed assertion and directs the model to an ephemeral
+			// {port} instead of rewriting the check.
+			detail["environmentBlocked"] = true
+			detail["blocker"] = "port_occupied"
 		}
 		service.stop(state)
 		text := fmt.Sprintf("service did not become ready: %v\n$ %s", err, plan.Command)
@@ -738,13 +813,16 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 			// the port, and repeats the same plan until the run gives up.
 			text: fmt.Sprintf("service refused: readiness endpoint %s was already accepting connections before the service started "+
 				"and the service did not advertise it; refusing to observe a process this plan does not own. "+
-				"Stop the process on %s and retry, or omit the service block and name %s in each check to verify the endpoint that is already running. "+
+				"Stop the process on %s and retry, omit the service block and name %s in each check to verify the endpoint that is already running, "+
+				"or declare the service command with {port} so the runtime assigns a free loopback port. "+
 				"verify remains available: call it again without a service block; do not use bash to probe the endpoint.",
 				endpoint, endpointURL, endpointURL),
 			details: map[string]any{
-				"state":    string(verifyFailed),
-				"command":  plan.Command,
-				"endpoint": endpoint,
+				"state":              string(verifyFailed),
+				"command":            plan.Command,
+				"endpoint":           endpoint,
+				"environmentBlocked": true,
+				"blocker":            "port_occupied",
 			},
 			executed: true,
 			// The plan named an endpoint it cannot own. Nothing about the
@@ -764,6 +842,17 @@ func (t *VerifyTool) startService(ctx agent.Context, plan verifyServicePlan) (*v
 // accepting connections before the service started, so the common case adds no
 // latency.
 const verifyAdvertiseGrace = time.Second
+
+// portInUseOutput reports whether captured service output names a socket
+// collision. It is a narrow infrastructure classification: only the standard
+// bind-failure phrases count, never arbitrary text that happens to mention a
+// port.
+func portInUseOutput(output string) bool {
+	lower := strings.ToLower(output)
+	return strings.Contains(lower, "address already in use") ||
+		strings.Contains(lower, "eaddrinuse") ||
+		strings.Contains(lower, "only one usage of each socket address")
+}
 
 // detailText returns a trimmed string detail from a start error.
 func detailText(details map[string]any, key string) string {
@@ -964,6 +1053,8 @@ func (s *verifyService) stop(state verifyServiceState) {
 	}
 	previous := s.state
 	s.state = verifyStopping
+	release := s.onStop
+	s.onStop = nil
 	s.mu.Unlock()
 
 	if s.cmd != nil && s.cmd.Process != nil {
@@ -972,6 +1063,9 @@ func (s *verifyService) stop(state verifyServiceState) {
 	select {
 	case <-s.done:
 	case <-time.After(verifyStopGrace):
+	}
+	if release != nil {
+		release()
 	}
 	s.mu.Lock()
 	s.stoppedAt = time.Now()

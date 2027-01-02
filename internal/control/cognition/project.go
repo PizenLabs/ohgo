@@ -43,6 +43,16 @@ type ProjectorOptions struct {
 	// MaxQuarantineProbeTurns. The quarantine never widens the surface: it
 	// withholds side-effecting capabilities and keeps observation/probe ones.
 	QuarantineProbes int
+	// RepairTurns caps edit/repair mutations performed after a failed check.
+	// It is a phase budget separate from VerificationTurns: once spent, the
+	// mutation surface closes and the verification phase keeps its own full
+	// window for a final evidence pass. Zero uses MaxRepairTurns.
+	RepairTurns int
+	// Degraded marks a capability-derived degraded design mode: broad
+	// repository-design evidence depth is reduced for a small execution
+	// envelope, while mutation scope, verification obligations, failure
+	// handling, and process cleanup remain unchanged.
+	Degraded bool
 }
 
 // DefaultProjectorOptions returns the built-in bounds.
@@ -62,6 +72,7 @@ func DefaultProjectorOptions() ProjectorOptions {
 		StructuralKeepBytes: 8192,
 		VerificationTurns:   MaxVerifyObservationTurns,
 		QuarantineProbes:    MaxQuarantineProbeTurns,
+		RepairTurns:         MaxRepairTurns,
 	}
 }
 
@@ -91,6 +102,9 @@ func (o ProjectorOptions) normalized() ProjectorOptions {
 	}
 	if o.QuarantineProbes <= 0 {
 		o.QuarantineProbes = defaults.QuarantineProbes
+	}
+	if o.RepairTurns <= 0 {
+		o.RepairTurns = defaults.RepairTurns
 	}
 	return o
 }
@@ -161,6 +175,14 @@ type Projector struct {
 	// bound, separate from the verification budget, and resets on a real check
 	// attempt or a change.
 	verificationActionTurns int
+	// repairTurns counts edit/repair mutations performed after a failed
+	// verification attempt. It bounds repair cycles independently of the
+	// verification window; when the budget is spent the mutation surface
+	// closes and verification keeps its own full window for a final evidence
+	// pass.
+	repairTurns int
+	// repairBudgetSpent latches once repairTurns reaches the repair budget.
+	repairBudgetSpent bool
 	// conclusionTurns counts projections whose only missing requirement is the
 	// terminal investigation verdict.
 	conclusionTurns int
@@ -854,6 +876,11 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		p.Evidence = NewEvidenceState()
 	}
 	options := p.Options.normalized()
+	// The degraded flag is capability-derived and transient: set it before
+	// observing turns so any requirement build during observation already
+	// reflects the current model, while persisted safety invariants stay
+	// unchanged.
+	p.Evidence.designDegraded = options.Degraded
 	shape := p.Shape
 	conversational := shape.Conversational()
 	// The grant snapshot was taken at the turn boundary. Fold the run's own
@@ -885,6 +912,10 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	// heuristic coordinate targets against the constructed capability surface
 	// before the verdict reads them: an obligation no compiled structural
 	// adapter can serve must be a reported limitation, not a blocking gap.
+	// The degraded flag is capability-derived and transient: it is applied
+	// before requirements are built so design-depth expectations reflect the
+	// current model, while every persisted safety invariant is unchanged.
+	p.Evidence.designDegraded = options.Degraded
 	p.Evidence.ensureRequirements(shape)
 	p.Evidence.resolveUnacquirableTargets(req.Tools, p.Facts)
 	suff := EvaluateSufficiency(shape, p.Evidence, execution, false)
@@ -972,9 +1003,30 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 			suff.Next = []string{next}
 		}
 	}
+	// The proof plan is derived from the request and the actual diff: it
+	// names the change class and the class-specific obligations, and holds a
+	// would-be sufficient verdict at verification when a concrete proof is
+	// missing (console error, non-2xx HTTP, or an unverified diff).
+	proofPlan := BuildProofPlan(shape, p.Evidence, execution, req.Turns)
+	suff = applyProofPlan(shape, suff, proofPlan)
 	activity := p.trackProgress(shape, req.Turns, suff, novel)
 	canConclude := toolNamed(req.Tools, "conclude") != nil
 	investigationTask := shape.Kind == contract.ObjectiveInformational && shape.Investigation && canConclude
+	// The edit/repair phase budget is separate from the verification window.
+	// A repair is a mutation made after at least one verification wait turn:
+	// the prior check did not pass, so the edit is corrective work. Counting
+	// it here, and restoring verifyTurns in full below via restartedWindow,
+	// keeps repair cycles from consuming the verification budget.
+	repairBudget := options.RepairTurns
+	if repairBudget <= 0 {
+		repairBudget = MaxRepairTurns
+	}
+	if activity.mutated && p.verifyTurns > 0 && !p.repairBudgetSpent {
+		p.repairTurns++
+		if p.repairTurns >= repairBudget {
+			p.repairBudgetSpent = true
+		}
+	}
 	// A read-only investigation needs a semantic bound of its own: reading
 	// every file in a repository is still progress, but it must not run until
 	// the generic turn grant is spent. Two conditions force the terminal
@@ -1177,6 +1229,10 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 				Reason:  agent.ConclusionVerificationNotEstablished,
 				Summary: summary,
 			}
+			// Classify the incomplete proof once at the durable boundary so the
+			// review records whether a check failed, a proof is missing, or the
+			// environment blocked the observation.
+			agent.AttachGaps(conclusion, req.Turns)
 			flake := agent.ClassifyPause(conclusion, "", req.Turns) == agent.PauseCauseFlake
 			probeAvailable := false
 			for _, tool := range req.Tools {
@@ -1287,13 +1343,15 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 			}
 			// The work is still real; only the model's path did not converge.
 			// Report an unresolved verification, not a failed change.
-			suff.Conclusion = &agent.RunConclusion{
+			conclusion := &agent.RunConclusion{
 				Status: agent.ConclusionUnresolved,
 				Reason: agent.ConclusionVerificationNotEstablished,
 				Summary: fmt.Sprintf(
 					"the runtime supplied a %s verification candidate (%s) and a service-less retry; the model continued observing for %d turns instead of taking a verification action. No check ran; the task remains resumable.",
 					observation, candidate.Selector, p.verificationActionTurns),
 			}
+			agent.AttachGaps(conclusion, req.Turns)
+			suff.Conclusion = conclusion
 		}
 	} else {
 		p.verificationActionTurns = 0
@@ -1500,6 +1558,7 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	}
 	if terminalNow && suff.Conclusion == nil {
 		suff.Conclusion = terminalRunConclusion(shape, &suff, execution)
+		agent.AttachGaps(suff.Conclusion, req.Turns)
 	}
 
 	// A refused answer plan reopens the evidence surface for one request. The
@@ -1535,6 +1594,13 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		// stay withheld regardless of which path assembled the surface.
 		candidates.Tools, candidates.Excluded = quarantineSurface(candidates.Tools, candidates.Excluded)
 	}
+	if p.repairBudgetSpent && suff.Stage == StageVerify && suff.Kind == BlockNone {
+		// The repair phase is over: hand the remaining work to the final
+		// verification pass. Observation, check, and verification capabilities
+		// stay offered; mutation is withheld so another edit cannot restart
+		// the verification window indefinitely.
+		candidates.Tools, candidates.Excluded = repairSurface(candidates.Tools, candidates.Excluded)
+	}
 
 	messages, report := projectMessages(req.Messages, p.Evidence, options)
 	// A correction suppresses the generic evidence frontier for the same
@@ -1548,6 +1614,12 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 		// not the control-plane counter: a model told how many calls remain
 		// spends reasoning on the budget instead of the evidence.
 		state += "The repair window is closed. Answer from the evidence already observed; qualify or remove any claim that remains unsupported.\n"
+	}
+	if p.repairBudgetSpent && suff.Stage == StageVerify && suff.Kind == BlockNone && !terminalNow {
+		state += "The edit/repair phase is over; the mutation surface is closed. Run the check on the actual diff or report the remaining proof gap.\n"
+	}
+	if options.Degraded {
+		state += "Degraded mode: the model's execution envelope is small, so repository-design evidence depth is reduced; mutation scope, verification obligations, failure handling, and process cleanup remain in force.\n"
 	}
 	if len(advice.Hints) > 0 {
 		state = appendExperienceHints(state, advice.Hints, options.StateBlockBytes)
@@ -1590,6 +1662,13 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	report.ExplorationTurns = p.preActionTurns
 	report.VerificationTurns = p.verifyTurns
 	report.VerificationActionTurns = p.verificationActionTurns
+	report.RepairTurns = p.repairTurns
+	report.DegradedMode = options.Degraded
+	report.ProofPlan = &proofPlan
+	if suff.Conclusion != nil && suff.Conclusion.FinalEvidence != nil {
+		final := *suff.Conclusion.FinalEvidence
+		report.FinalEvidence = &final
+	}
 	// An informational task whose required evidence is known is done
 	// observing. If the model answers in the same turn as a tool call, the
 	// answer is final and the call is continuation, not evidence gathering.

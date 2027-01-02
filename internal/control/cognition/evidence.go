@@ -761,6 +761,11 @@ type EvidenceState struct {
 	// survey requirement require more than one implementation source surface;
 	// one file read cannot establish a repository-wide defect verdict.
 	defectInvestigation bool
+	// designDegraded is the capability-derived degraded-mode flag. When set,
+	// design-level evidence depth (broad survey and extra test reading) is
+	// reduced while safety invariants (scope, verification, failure handling)
+	// remain unchanged. It is transient runtime state, never persisted.
+	designDegraded bool
 }
 
 // NewEvidenceState returns an empty state.
@@ -1653,7 +1658,26 @@ func (s *EvidenceState) ensureRequirements(shape TaskShape) {
 			absent[path] = true
 		}
 	}
+	if s.designDegraded {
+		// A requirement persisted by an earlier non-degraded model is lowered
+		// with the current capability-derived design depth; it is design
+		// depth, not a safety invariant.
+		kept := s.Requirements[:0]
+		for _, requirement := range s.Requirements {
+			if requirement.Key == "repository_survey" {
+				continue
+			}
+			kept = append(kept, requirement)
+		}
+		s.Requirements = kept
+	}
 	for _, need := range shape.RequiredKnowledge {
+		// In capability-derived degraded mode the broad repository-design
+		// depth is not demanded: one content overview is enough for a
+		// repository account, while every safety invariant stays in force.
+		if s.designDegraded && need.Key == "repository_survey" {
+			continue
+		}
 		found := false
 		for _, existing := range s.Requirements {
 			if existing.Key == need.Key {

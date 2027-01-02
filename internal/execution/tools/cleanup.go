@@ -24,6 +24,34 @@ type sessionCloser interface {
 	CloseSessions()
 }
 
+// leaseSource is the checkpoint seam for capabilities that report the runtime
+// leases they currently hold. The snapshot is a copy, never the live registry.
+type leaseSource interface {
+	RuntimeLeasesSnapshot() []RuntimeLease
+}
+
+// ActiveLeases returns copies of every runtime lease currently held by the
+// tool set, deduplicated by lease id because bash and verify share one
+// registry. It is a point-in-time snapshot for a durable task checkpoint.
+func ActiveLeases(toolSet []agent.Tool) []RuntimeLease {
+	seen := map[string]struct{}{}
+	var out []RuntimeLease
+	for _, tool := range toolSet {
+		source, ok := tool.(leaseSource)
+		if !ok {
+			continue
+		}
+		for _, lease := range source.RuntimeLeasesSnapshot() {
+			if _, duplicate := seen[lease.ID]; duplicate {
+				continue
+			}
+			seen[lease.ID] = struct{}{}
+			out = append(out, lease)
+		}
+	}
+	return out
+}
+
 // StopToolProcesses terminates detached processes and closes long-lived
 // external sessions owned by a tool set.
 //

@@ -3,6 +3,7 @@ package agent
 import (
 	"strings"
 
+	"github.com/PizenLabs/ohgo/internal/control/contract"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
 
@@ -173,6 +174,22 @@ type ProjectionReport struct {
 	// convergence bound, not the verification budget: a real check attempt or
 	// a change resets it.
 	VerificationActionTurns int `json:"verification_action_turns,omitempty"`
+	// RepairTurns counts edit/repair mutations after a failed verification
+	// attempt. It is a phase budget separate from VerificationTurns; when it
+	// is spent the surface hands over to a final verification pass instead of
+	// letting repairs starve the check.
+	RepairTurns int `json:"repair_turns,omitempty"`
+	// DegradedMode reports that the model's execution envelope is small, so
+	// design-level evidence depth is reduced while safety invariants
+	// (mutation scope, verification, failure handling, cleanup) remain in
+	// force.
+	DegradedMode bool `json:"degraded_mode,omitempty"`
+	// ProofPlan is the change-class and diff-scoped proof ledger for this
+	// projection. It is audit and briefing data, never a completion claim.
+	ProofPlan *contract.ProofPlan `json:"proof_plan,omitempty"`
+	// FinalEvidence is the bounded final evidence pass (HTTP statuses, exit
+	// codes, console errors, diff summary) captured before a conclusion.
+	FinalEvidence *FinalEvidence `json:"final_evidence,omitempty"`
 	// AnswerEligible reports that the runtime already holds the evidence an
 	// informational objective requires. The next visible assistant text is a
 	// candidate final answer, so tool calls emitted alongside it are
