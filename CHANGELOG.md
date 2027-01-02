@@ -5,6 +5,13 @@ immutable.
 
 ## [Unreleased]
 
+### Fixed
+
+- Expanded bash tool results now syntax-highlight embedded heredoc source (`cat > file << 'HTML'`, `python3 - <<'PY'`) using the destination extension or heredoc tag, and native host writes snapshot their deterministic targets to attach a bounded unified diff so the transcript renders a coloured mutation card instead of an unhighlighted code dump.
+- Markdown unified-diff fences render with the add/delete row tints and syntax layering of the mutation card, untagged fences infer common languages instead of falling back to flat code, and headings keep their heading role when their label uses inline emphasis (`## **Title**`).
+- Expanded reasoning traces render their returned markdown (headings, emphasis, code, lists) in the muted thought palette instead of showing literal `**` markers and one flat colour.
+- Entrance fades no longer strip semantic styling: multi-role blocks (diff tints, syntax tokens, markdown hierarchy) keep their colours, and output-first scrollback sealing never freezes entrance-fade colours into rows that are never repainted.
+
 ## [v0.1.14] - 2027-01-02
 
 ### Fixed

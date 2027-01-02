@@ -2515,6 +2515,18 @@ approval, shutting down) are computed per render, never stored.
   boundary. Partial streaming constructs render provisionally (unclosed
   markers stay literal) and converge on completion; rendering is a pure
   function of the accumulated text, so chunk splits cannot diverge it.
+  A unified-diff fence (` ```diff ` or a structural diff body without a tag)
+  renders through the shared diff row styles with add/delete tints; an
+  untagged fence with an unambiguous language shape infers its highlighter.
+  The heading role outranks inline emphasis inside its label, so `## **Title**`
+  stays a heading rather than collapsing to the inline emphasis colour.
+- `internal/tui/toolcode.go`: expanded bash invocations and result bodies
+  highlight embedded heredoc source. The scanner tracks `<<TAG`/`<<-TAG`
+  state across lines, infers the body language from the redirect target's
+  extension or the tag, and renders known code on the shared code surface.
+  The bash tool snapshots deterministic host write targets outside agent-tx
+  and attaches a bounded unified diff to the result, so the transcript renders
+  a coloured mutation card for host heredoc/redirect writes.
 - `internal/tui/sanitize.go`: the trust boundary for everything else. Tool results,
   prompts, notices, composer input, and chrome fields pass here: SGR colors
   survive, cursor-movement CSI, OSC hyperlinks, carriage returns (folded to
@@ -2585,12 +2597,18 @@ approval, shutting down) are computed per render, never stored.
   turn that may still grow, keeps individual rows. Every tool row reserves an invariant one-cell status slot,
   so the shared spinner can become a check in place without shifting the
   invocation. The footer and each live block use presentation-only dwell/fade
-  floors: a fast call holds its executing frame for 150ms, a newly spawned
-  block eases through a 120ms three-phase RGB entrance, and a terminal frame
-  interpolates its status colour into the success/error role over the same
-  120ms window. None of these phases changes semantic status, timing, ordering,
-  or runtime scheduling. Reasoning remains its own accordion block; a tool
-  batch never hides the provider's thinking channel behind a footer.
+  floors: a fast call holds its executing frame for 150ms, and a newly spawned
+  uniform block eases through the three-phase RGB entrance. A block with more
+  than one SGR role (diff tints, syntax tokens, heading above body) keeps its
+  semantic colours instead of being flattened to one entrance colour, and
+  output-first sealing never applies the fade because scrollback rows are
+  printed once and cannot be repainted. A terminal frame interpolates its
+  status colour into the success/error role over the same window. None of these
+  phases changes semantic status, timing, ordering, or runtime scheduling.
+  Reasoning remains its own accordion block, rendered through the markdown
+  engine in a muted thought palette (amber body, brighter amber headings and
+  emphasis, semantic code colours); a tool batch never hides the provider's
+  thinking channel behind a footer.
   `ProjectActivity` remains
   the single owner decision for concrete activity: a running tool or open
   reasoning trace presents its action and prose through its own entry.
