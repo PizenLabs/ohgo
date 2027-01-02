@@ -1000,9 +1000,14 @@ the change; unchanged files are never required. A captured structured console
 error or non-2xx HTTP observation holds the change at verification, and a
 performance baseline is reported as a limitation rather than fabricated. A
 repair that follows a failing check must not hardcode the failing check's
-input and expected literals in a conditional: that oracle-fit diff is held at
-verification as `oracle_independence`, so a verifier-gamed change cannot
-complete the task.
+input and expected literals in a conditional or lookup table: that oracle-fit
+diff is held at verification as `oracle_independence`, so a verifier-gamed
+change cannot complete the task. The guard keeps an active fit when a hardcode
+is rewritten to a broader branch or table that still carries the expected
+literal, recognizes abbreviated diffs that carry an explicit omission marker,
+and retires only when the hardcoded pair is cleanly removed. Detected fits,
+HTTP statuses, exit codes, console errors, and diffs are bounded in
+`FinalEvidence` and normalized at every checkpoint load and review write.
 
 A model whose execution envelope is small enters capability-derived degraded
 mode: repository-design evidence depth is reduced (no broad survey depth or
