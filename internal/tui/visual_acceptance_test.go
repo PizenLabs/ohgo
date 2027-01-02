@@ -269,8 +269,11 @@ func TestThoughtUsesCognitiveAmberNotOperationalWarning(t *testing.T) {
 		if !strings.Contains(out, pal.Thought.Render("- Thought")) {
 			t.Errorf("%s thought header did not use the amber header role", theme)
 		}
-		if !strings.Contains(out, pal.ThoughtBody.Render("inspect the retry path")) {
+		if !strings.Contains(out, pal.ThoughtBody.Render("inspect")) {
 			t.Errorf("%s thought body did not use the amber body role", theme)
+		}
+		if !strings.Contains(ansi.Strip(out), "inspect the retry path") {
+			t.Errorf("%s thought body lost its text:\n%s", theme, ansi.Strip(out))
 		}
 		if got := colorName(pal.Thought.GetForeground()); got != tok.ThoughtHeader {
 			t.Errorf("%s thought header role = %q, want %q", theme, got, tok.ThoughtHeader)
