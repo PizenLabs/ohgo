@@ -239,12 +239,8 @@ func (v *livePainter) streamTail(s State, index int, e Entry, pal *Palette, layo
 	}
 	v.streamIndex, v.streamRunes, v.streamLabeled = -1, 0, false
 	lines := liveMarkdownLines(string(rest), pal, layout)
-	now := s.presentationAt()
-	if !entryFading(e, now) {
-		if age, ok := assistantFinalLineAge(e, now); ok && age < fadeDuration && len(lines) > 0 {
-			lines = splitLines(fadeRenderedTail(strings.Join(lines, "\n"), age, s.Theme))
-		}
-	}
+	// Output-first rows are printed once into terminal scrollback and cannot be
+	// repainted, so an entrance fade here would freeze the flattened colours.
 	if gap && len(lines) > 0 {
 		lines = append([]string{""}, lines...)
 	}
@@ -570,9 +566,6 @@ func toolRunSealable(s State, run *toolRun, now time.Time) bool {
 // therefore stays compact even when each one was sealed on a different frame.
 func liveEntryLines(s State, index int, e Entry, pal *Palette, layout Layout) []string {
 	lines := liveEntryLinesRaw(s, index, e, pal, layout)
-	if age := s.presentationAt().Sub(e.AppearedAt); len(lines) > 0 && entryFading(e, s.presentationAt()) && age < fadeDuration {
-		lines = splitLines(fadeRenderedBlock(strings.Join(lines, "\n"), age, s.Theme))
-	}
 	if len(lines) > 0 && index > 0 && index <= len(s.Entries) &&
 		s.Entries[index-1].Kind == EntryTool && e.Kind != EntryTool {
 		lines = append([]string{""}, lines...)
@@ -601,12 +594,6 @@ func liveEntryLinesRaw(s State, index int, e Entry, pal *Palette, layout Layout)
 		}
 		if label != "" {
 			lines = append([]string{pal.Warning.Render(label)}, lines...)
-		}
-		now := s.presentationAt()
-		if !entryFading(e, now) {
-			if age, ok := assistantFinalLineAge(e, now); ok && age < fadeDuration && len(lines) > 0 {
-				lines = splitLines(fadeRenderedTail(strings.Join(lines, "\n"), age, s.Theme))
-			}
 		}
 		return lines
 
