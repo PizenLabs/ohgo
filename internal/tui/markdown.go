@@ -201,16 +201,18 @@ func (r *blockRenderer) renderHeading(trimmed string) string {
 	// and h4-h6 recede into muted emphasis. A flat heading style made every
 	// section read as the same level.
 	outer := headingStyle(r.pal, level)
-	styled := applyChunks(chunks, "", outer)
-	// Headings are short by construction; wrap only on overflow.
-	if w := r.wrapWidth(); w > 0 && CellWidth(styled) > w {
-		wrapped := wrapChunks(chunks, w, "", "", nil)
-		for i, wl := range wrapped {
-			wrapped[i] = outer.Render(wl)
+	// The heading role outranks inline emphasis inside its label: `## **Title**`
+	// is a heading first, so its marker spelling never drops the violet heading
+	// colour in favour of the inline emphasis role.
+	plain := chunksText(chunks)
+	if w := r.wrapWidth(); w > 0 && CellWidth(plain) > w {
+		wrapped := WrapToWidth(plain, w)
+		for i := range wrapped {
+			wrapped[i] = outer.Render(wrapped[i])
 		}
 		return strings.Join(wrapped, "\n")
 	}
-	return styled
+	return outer.Render(plain)
 }
 
 // headingStyle resolves the typographic level for one heading.
@@ -272,16 +274,119 @@ func isClosingFence(trimmed string, marker byte) bool {
 // them would silently lose model output.
 func (r *blockRenderer) renderFence(lines []string, start int) ([]string, int) {
 	marker, _, lang, _ := fenceStyle(strings.TrimSpace(lines[start]))
-	var out []string
 	i := start + 1
+	var body []string
 	for ; i < len(lines); i++ {
 		if isClosingFence(strings.TrimSpace(lines[i]), marker) {
 			i++
 			break
 		}
-		out = append(out, r.renderCodeLine(lines[i], lang))
+		body = append(body, lines[i])
+	}
+	normalized := strings.ToLower(strings.TrimSpace(lang))
+	if normalized == "diff" || normalized == "patch" || (normalized == "" && looksLikeDiff(body)) {
+		return r.renderDiffFence(body), i
+	}
+	if normalized == "" {
+		normalized = inferFenceLang(body)
+	}
+	var out []string
+	for _, line := range body {
+		out = append(out, r.renderCodeLine(line, normalized))
 	}
 	return out, i
+}
+
+// looksLikeDiff reports whether a body without a language tag carries the
+// structural markers of a unified diff: a hunk header, a git header, or the
+// paired file headers. A bare fence of prose or source does not qualify.
+func looksLikeDiff(body []string) bool {
+	sawMinus, sawPlus := false, false
+	for _, raw := range body {
+		trimmed := strings.TrimSpace(raw)
+		switch {
+		case strings.HasPrefix(trimmed, "@@ "), strings.HasPrefix(trimmed, "diff --git "):
+			return true
+		case strings.HasPrefix(trimmed, "--- "):
+			sawMinus = true
+		case strings.HasPrefix(trimmed, "+++ "):
+			sawPlus = true
+		}
+	}
+	return sawMinus && sawPlus
+}
+
+// inferFenceLang gives an untagged fence a highlighter vocabulary when its
+// content has an unambiguous language shape. It returns "" when guessing would
+// be wrong; the plain code surface stays readable either way.
+func inferFenceLang(body []string) string {
+	joined := strings.ToLower(strings.Join(body, "\n"))
+	switch {
+	case strings.Contains(joined, "<!doctype html"), strings.Contains(joined, "<html"), strings.Contains(joined, "</html>"), strings.Contains(joined, "<div "):
+		return "html"
+	case strings.Contains(joined, "package main"), strings.Contains(joined, "func "):
+		return "go"
+	case strings.Contains(joined, "function "), strings.Contains(joined, "=>"), strings.Contains(joined, "console.log"), strings.Contains(joined, "document."):
+		return "javascript"
+	case strings.Contains(joined, "def "), strings.Contains(joined, "import "):
+		return "python"
+	case strings.Contains(joined, "{") && (strings.Contains(joined, "color:") || strings.Contains(joined, "--")):
+		return "css"
+	case strings.HasPrefix(strings.TrimSpace(joined), "select "), strings.HasPrefix(strings.TrimSpace(joined), "insert into"):
+		return "sql"
+	default:
+		return ""
+	}
+}
+
+// renderDiffFence renders a fenced unified diff with the same add/delete row
+// tints and syntax layering as a mutation block, without line-number gutters
+// the markdown fence never declared.
+func (r *blockRenderer) renderDiffFence(body []string) []string {
+	view := parseCodeDiff(strings.Join(body, "\n"))
+	if len(view.lines) == 0 {
+		return nil
+	}
+	lang := languageForPath(view.path)
+	width := r.wrapWidth()
+	var out []string
+	for _, line := range view.lines {
+		switch line.kind {
+		case codeDiffHunk:
+			text := line.text
+			if width > 0 {
+				text = TruncateToWidth(text, width)
+			}
+			out = append(out, r.pal.Cyan.Render(text))
+		case codeDiffMeta:
+			text := line.text
+			if width > 0 {
+				text = TruncateToWidth(text, width)
+			}
+			out = append(out, r.pal.Truncated.Render(text))
+		default:
+			marker := " "
+			switch line.kind {
+			case codeDiffAdd:
+				marker = "+"
+			case codeDiffDelete:
+				marker = "-"
+			}
+			content := expandTabs(marker + line.text)
+			if width > 0 {
+				content = TruncateToWidth(content, width)
+			}
+			rowStyle, tokenStyles := codeDiffRowStyles(line.kind, r.pal)
+			highlighted := highlightCodeWithStyles(content, lang, tokenStyles)
+			if width > 0 {
+				if pad := width - CellWidth(content); pad > 0 {
+					highlighted += rowStyle.Render(strings.Repeat(" ", pad))
+				}
+			}
+			out = append(out, highlighted)
+		}
+	}
+	return out
 }
 
 func (r *blockRenderer) renderCodeLine(line, lang string) string {
@@ -1212,17 +1317,12 @@ func applyChunksPlain(chunks []chunk) string {
 	return sb.String()
 }
 
-// applyChunks renders chunks inside an outer block style (headings): plain
-// runs take the outer style, inner emphasis keeps its own.
-func applyChunks(chunks []chunk, prefix string, outer lipgloss.Style) string {
+// chunksText returns the display text of parsed inline chunks with markup
+// markers removed and no ANSI styling applied.
+func chunksText(chunks []chunk) string {
 	var sb strings.Builder
-	sb.WriteString(prefix)
 	for _, c := range chunks {
-		if c.style != nil {
-			sb.WriteString(c.style.Render(c.text))
-		} else {
-			sb.WriteString(outer.Render(c.text))
-		}
+		sb.WriteString(c.text)
 	}
 	return sb.String()
 }

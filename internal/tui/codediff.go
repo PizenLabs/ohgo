@@ -461,6 +461,38 @@ func diffOperationLabel(operation string) string {
 	}
 }
 
+// codeDiffRowStyles resolves the row style and syntax token styles for one
+// diff row. Add and delete rows carry their tint background under syntax
+// colour; context rows stay dim. Both the tool diff renderer and markdown
+// diff fences use this one definition.
+func codeDiffRowStyles(kind codeDiffKind, pal *Palette) (lipgloss.Style, codeTokenStyles) {
+	rowStyle := pal.DiffContext
+	tokenStyles := codeTokenStyles{
+		plain:   pal.DiffContext,
+		keyword: pal.DiffContext,
+		string:  pal.DiffContext,
+		comment: pal.DiffContext,
+		number:  pal.DiffContext,
+	}
+	if kind == codeDiffAdd || kind == codeDiffDelete {
+		bg := pal.DiffAddBG
+		base := pal.DiffAdd
+		if kind == codeDiffDelete {
+			bg = pal.DiffDeleteBG
+			base = pal.DiffDelete
+		}
+		rowStyle = lipgloss.NewStyle().Foreground(base.GetForeground()).Background(bg)
+		tokenStyles = codeTokenStyles{
+			plain:   rowStyle,
+			keyword: lipgloss.NewStyle().Foreground(pal.CodeKeyword.GetForeground()).Background(bg).Bold(true),
+			string:  lipgloss.NewStyle().Foreground(pal.CodeString.GetForeground()).Background(bg),
+			comment: lipgloss.NewStyle().Foreground(pal.CodeComment.GetForeground()).Background(bg).Italic(true),
+			number:  lipgloss.NewStyle().Foreground(pal.CodeNumber.GetForeground()).Background(bg),
+		}
+	}
+	return rowStyle, tokenStyles
+}
+
 // renderCodeDiffRow draws one add, delete, or context row. The tint spans the
 // full column, and syntax colour is layered over the same background so the
 // row still reads as one stripe.
@@ -486,31 +518,7 @@ func renderCodeDiffRow(line codeDiffLine, gutter, inner int, lang string, indent
 		contentBudget = 1
 	}
 	content := TruncateToWidth(line.text, contentBudget)
-
-	rowStyle := pal.DiffContext
-	tokenStyles := codeTokenStyles{
-		plain:   pal.DiffContext,
-		keyword: pal.DiffContext,
-		string:  pal.DiffContext,
-		comment: pal.DiffContext,
-		number:  pal.DiffContext,
-	}
-	if kind == codeDiffAdd || kind == codeDiffDelete {
-		bg := pal.DiffAddBG
-		base := pal.DiffAdd
-		if kind == codeDiffDelete {
-			bg = pal.DiffDeleteBG
-			base = pal.DiffDelete
-		}
-		rowStyle = lipgloss.NewStyle().Foreground(base.GetForeground()).Background(bg)
-		tokenStyles = codeTokenStyles{
-			plain:   rowStyle,
-			keyword: lipgloss.NewStyle().Foreground(pal.CodeKeyword.GetForeground()).Background(bg).Bold(true),
-			string:  lipgloss.NewStyle().Foreground(pal.CodeString.GetForeground()).Background(bg),
-			comment: lipgloss.NewStyle().Foreground(pal.CodeComment.GetForeground()).Background(bg).Italic(true),
-			number:  lipgloss.NewStyle().Foreground(pal.CodeNumber.GetForeground()).Background(bg),
-		}
-	}
+	rowStyle, tokenStyles := codeDiffRowStyles(kind, pal)
 	highlighted := highlightCodeWithStyles(content, lang, tokenStyles)
 	pad := inner - CellWidth(lead) - CellWidth(content)
 	if pad < 0 {
