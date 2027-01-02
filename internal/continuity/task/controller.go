@@ -249,6 +249,51 @@ func (c *Controller) BudgetState() (budget.State, bool) {
 	return *c.budgetState, true
 }
 
+// RecordRuntimeCheckpoint persists the minimal durable runtime snapshot:
+// changed files, executed verification commands, active resource leases, and
+// open proof gaps. It merges the additive lists with any earlier snapshot so a
+// resumed run does not forget what the previous run changed or checked, while
+// leases and gaps are replaced by the current observation (a stopped job
+// releases its port; a reclassified gap replaces the old label).
+func (c *Controller) RecordRuntimeCheckpoint(snapshot RuntimeCheckpoint) error {
+	if err := c.ensureLoaded(); err != nil {
+		return err
+	}
+	if c.task.ID == "" || c.task.Status.IsTerminal() {
+		return nil
+	}
+	now := c.now().UTC()
+	normalized := snapshot.normalized(now)
+	if existing := c.task.Runtime; existing != nil {
+		merged := RuntimeCheckpoint{
+			ModifiedFiles:        append(append([]string(nil), existing.ModifiedFiles...), normalized.ModifiedFiles...),
+			VerificationCommands: append(append([]string(nil), existing.VerificationCommands...), normalized.VerificationCommands...),
+			ActiveLeases:         normalized.ActiveLeases,
+			OpenGaps:             normalized.OpenGaps,
+			UpdatedAt:            normalized.UpdatedAt,
+		}
+		if len(merged.OpenGaps) == 0 {
+			merged.OpenGaps = append([]agent.ProofGap(nil), existing.OpenGaps...)
+		}
+		normalized = merged.normalized(now)
+		normalized.UpdatedAt = snapshot.UpdatedAt
+		if normalized.UpdatedAt.IsZero() {
+			normalized.UpdatedAt = now
+		}
+	}
+	if normalized.Empty() {
+		if c.task.Runtime == nil {
+			return nil
+		}
+		// Recording an empty snapshot clears stale leases (a stopped job no
+		// longer holds its port). A task with no runtime state needs no store.
+		c.task.Runtime = nil
+		return c.persist()
+	}
+	c.task.Runtime = &normalized
+	return c.persist()
+}
+
 // Evidence returns the durable evidence state for this task.
 //
 // The projector updates the returned state in place; the controller
@@ -1048,6 +1093,14 @@ func (c *Controller) reviewBoundary(reason string, conclusion *agent.RunConclusi
 	}
 	if conclusion != nil {
 		stamped := *conclusion
+		if stamped.FinalEvidence != nil {
+			normalized := stamped.FinalEvidence.Normalized()
+			if normalized.Empty() {
+				stamped.FinalEvidence = nil
+			} else {
+				stamped.FinalEvidence = &normalized
+			}
+		}
 		stamped.At = c.now().UTC()
 		c.task.Conclusion = &stamped
 	} else {
@@ -1237,7 +1290,9 @@ func (c *Controller) resumeDirective() string {
 		c.task.Status == StatusBlockedEnvironment
 	summary, pending, hasChange := c.pendingVerification()
 	review := strings.TrimSpace(c.task.ReviewReason)
-	if !resuming && !hasChange && review == "" {
+	checkpoint := c.task.Runtime
+	hasRuntime := checkpoint != nil && !checkpoint.Empty()
+	if !resuming && !hasChange && review == "" && !hasRuntime {
 		return ""
 	}
 	var parts []string
@@ -1245,6 +1300,17 @@ func (c *Controller) resumeDirective() string {
 	if resuming {
 		if stopped := stoppedProcessesLabel(c.task.StoppedAtDetach); stopped != "" {
 			parts = append(parts, "Background jobs stopped at the last session detach (their ports are no longer active): "+stopped+". Restart the server as a background job before reusing its URL.")
+		}
+	}
+	if hasRuntime {
+		if leases := runtimeLeaseLabel(checkpoint.ActiveLeases); leases != "" {
+			parts = append(parts, "Runtime leases still held by this task (reuse the running target or stop the job with wait before rebinding the port): "+leases+".")
+		}
+		if gaps := agent.GapSummaryOf(checkpoint.OpenGaps); !gaps.Empty() {
+			parts = append(parts, "Open proof gaps: "+gaps.Label()+".")
+		}
+		if len(checkpoint.VerificationCommands) > 0 && (resuming || review != "") {
+			parts = append(parts, "Verification commands already run: "+boundText(strings.Join(checkpoint.VerificationCommands, "; "), 240)+".")
 		}
 	}
 	if hasChange {

@@ -72,7 +72,12 @@ func buildTools(opts options, registry *ai.Registry) []agent.Tool {
 	if opts.mcpRuntime != nil {
 		opts.mcpRuntime.setRootProvider(effectiveRoot)
 	}
+	// One lease registry per tool set: the shell and the verify service path
+	// share it, so a port leased by one capability is visible to the other
+	// and a task/session cleanup releases both.
+	leases := tools.NewRuntimeLeases()
 	bash := tools.NewBashTool(opts.root)
+	bash.Leases = leases
 	bash.Transactions = txSession
 	bash.SandboxIsolation = opts.settings.SandboxIsolation
 	if cfg := agentTxConfig(opts.root, opts.settings); cfg.Enabled {
@@ -152,6 +157,8 @@ func buildTools(opts options, registry *ai.Registry) []agent.Tool {
 		&investigate.RetrievalProvider{Workspace: retrieve.Workspace(), Source: sourceFor(structural), Root: opts.root},
 		semanticProviderWithRootProvider(opts.root, structural, nil, filepath.WalkDir, effectiveRoot),
 	)
+	verifyTool := tools.NewVerifyTool(opts.root)
+	verifyTool.Leases = leases
 	toolSet := []agent.Tool{
 		tools.NewReadTool(opts.root),
 		tools.NewWriteTool(opts.root),
@@ -159,7 +166,7 @@ func buildTools(opts options, registry *ai.Registry) []agent.Tool {
 		tools.NewDeleteTool(opts.root),
 		bash,
 		tools.NewWaitTool(bash.Jobs()),
-		tools.NewVerifyTool(opts.root),
+		verifyTool,
 		tools.NewTargetsTool(opts.root),
 		tools.NewCheckTool(structural),
 		tools.NewGlobTool(opts.root),

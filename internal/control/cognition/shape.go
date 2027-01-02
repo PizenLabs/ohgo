@@ -290,6 +290,10 @@ type RepositoryFacts struct {
 	ProjectName string   `json:"projectName,omitempty"`
 	Markers     []string `json:"markers,omitempty"`
 	RootFiles   int      `json:"rootFiles,omitempty"`
+	// HiddenEntries names the dot-prefixed root entries the probe observed,
+	// bounded and sorted. A bare RootFiles count leaves the model guessing
+	// whether the entries are `.`/`..` or real tool-state directories.
+	HiddenEntries []string `json:"hiddenEntries,omitempty"`
 	// SourceFiles names the text sources the bounded probe found, root first.
 	// It is projection hint data, never evidence: a model-facing "read this
 	// next" line can name a real file instead of asking a weak model to plan a
@@ -368,6 +372,7 @@ func ProbeFacts(root string) RepositoryFacts {
 	})
 	facts.Markers = signals.Markers
 	facts.RootFiles = signals.RootFiles
+	facts.HiddenEntries = signals.HiddenEntries
 	facts.RootError = signals.RootError
 	facts.SourceFiles = signals.SourceFiles
 	if identity, found, err := project.Load(root); err == nil && found {

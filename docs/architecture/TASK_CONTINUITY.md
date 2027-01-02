@@ -595,7 +595,7 @@ failure leaves the task state and working conversation unchanged.
 
 ## 6. Persistence and compatibility
 
-`ProgressVersion` is **13**. Version 2 added the persisted completion contract,
+`ProgressVersion` is **16**. Version 2 added the persisted completion contract,
 pre-run target snapshot, and review reason; version 3 is a **downgrade
 barrier**, not a shape change; version 4 adds `executionContract` (origin and
 human-authorized capabilities) and is also a downgrade barrier, because a
@@ -623,7 +623,15 @@ request adds the required class. Versions 10–12 add the bounded ASK plan,
 plan-execution state, handoff evidence, and plan revision identity; each is a
 downgrade barrier. Version 13 adds the contract's `plannedFiles`, so a version-12
 reader cannot silently erase the progress coordinates that keep a multi-file
-plan in `StageAct` until implementation is complete. Structured context is an additive,
+plan in `StageAct` until implementation is complete. Version 14 adds the
+verification tier vocabulary. Version 15 adds the minimal `RuntimeCheckpoint`
+(changed files, executed verification commands, active resource leases, open
+proof gaps); a version-14 reader would erase it on its next write, so the
+downgrade barrier is required. Version 16 adds `RunConclusion.FinalEvidence`
+(HTTP statuses, exit codes, structured console errors, the actual diff
+summary, and detected oracle-fit diffs with their detection basis captured
+before a conclusion); a version-15 reader would erase it on its next write,
+so the barrier moves again. Structured context is an additive,
 self-versioned subdocument (`ContextVersion = 2`, adding the bounded predecessor finding), and `activeRole`, `handoff`,
 `timeline`, and `completion` are additive optional fields.
 
@@ -652,6 +660,8 @@ The exact read/write boundary:
 | Version-5 binary reads a version-6 checkpoint | Refused with `ErrCheckpointVersion`; it cannot treat the unknown `COVERAGE` observation as empty and certify any check. |
 | Version-6 binary reads a version-7 checkpoint | Refused with `ErrCheckpointVersion`; it cannot erase the target identity and diagnosis that bind a repair to the component observed failing. |
 | Version-7 binary reads a version-8 checkpoint | Refused with `ErrCheckpointVersion`; it cannot erase the reference artifact and enumerated candidate id that bind a repair to the user's reference. |
+| Version-14 binary reads a version-15 checkpoint | Refused with `ErrCheckpointVersion`; it cannot erase the minimal runtime checkpoint (active leases and open proof gaps). |
+| Version-15 binary reads a version-16 checkpoint | Refused with `ErrCheckpointVersion`; it cannot erase the final evidence pass attached to the durable conclusion. |
 | Version-2 binary writes a checkpoint | Only possible for a version-2 file; it cannot load a version-3 file, so it cannot erase the Phase 3 fields. |
 | New binary reads a checkpoint written by a version-2 binary | Supported. If that write happened before Phase 3, the timeline and proof are absent and the completion reports `COMPLETED_UNPROVEN`. |
 | New binary reads a version-1–3 checkpoint | Supported; the execution contract is derived conservatively from the restored role. |
@@ -1422,6 +1432,45 @@ already-open page URL and requires `act` then `assert` rather than another
 `open`. A session detach stores the stopped jobs (id, command, listen port) on
 the archived task, and a later session's resume directive names them as
 inactive so the model restarts the server instead of reusing a dead port.
+The task also persists a minimal `RuntimeCheckpoint` (checkpoint version 15):
+the observed changed files, executed verification commands, active runtime
+leases (a `{port}` background job or verify service), and the open proof gaps.
+It is bounded metadata, not a transcript; the resume directive names held
+leases and open gaps so a resumed or compacted run reuses the live target
+instead of rebinding a port or repeating a check, and it stops listing a lease
+once the job or task boundary releases it. Every pause handoff carries the
+classified gap list, and a review boundary's evidence ledger separates three
+states: `code_error` (a check or assertion executed and failed),
+`missing_proof` (an observation or runtime proof was not established), and
+`environment_blocked` (an infrastructure bottleneck such as an occupied port
+or unavailable runner). The pause cause `environment_blocked` is reserved for
+structured infrastructure blocks; a missing runner stays `capability_gap` and
+a prose prerequisite note stays `contract_issue`.
+Each projection also derives a diff-scoped proof plan from the change class
+(UI/browser, API/contract, CLI/race/bench, performance baseline). The
+`read_after_edit` obligation is scoped to the actual changed paths and is
+satisfied by a post-edit read of those paths or a passing check that followed
+the change; unchanged paths are never in scope. Structured console errors or a
+non-2xx HTTP observation hold the task at verification, and a performance
+baseline is reported as a limitation, not fabricated. A repair diff after a
+failing check that adds a conditional or lookup table containing both the
+failing check's input literal and its expected literal is an oracle fit: the
+runtime holds it as `oracle_independence` instead of accepting the passing
+check as proof, so a verifier-gamed change cannot complete the task. An
+active fit stays active when a later rewrite moves the expected literal into a
+broader branch or table, is recognized in an abbreviated diff carrying an
+explicit omission marker, and retires only when the hardcoded pair is cleanly
+removed. `FinalEvidence` is normalized on checkpoint load and review write:
+at most 8 checks, 8 console errors, 16 diffs, and 4 oracle fits, each text
+field bounded to 200 bytes, so repeated resumes cannot accumulate unbounded
+records. The edit/repair phase
+budget (`MaxRepairTurns`) is separate from the verification window: each
+repair restores the verification window in full, and a spent repair budget
+withholds mutation while a final verification pass keeps read and check
+capabilities. A model with a small execution envelope enters capability-derived
+degraded mode: broad repository-design depth and extra test reading are
+skipped while mutation scope, verification, failure handling, and cleanup stay
+unchanged.
 An approved plan's file map is copied
 into the completion contract as `PlannedFiles`, so verification waits until
 every planned path has changed, and plan verification checks are derived from

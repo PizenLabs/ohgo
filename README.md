@@ -131,7 +131,14 @@ It intentionally avoids:
   labeled scripted interaction evidence); `check` discovers
   the repository's own test, static-analysis, and build commands from its
   manifests, executes only the requested kinds, and returns parsed outcomes
-  plus verification evidence.
+  plus verification evidence. A repository can add its own verifier adapters in
+  `.ohgo/verifiers.json` (argv, never a shell string) for suites the manifests
+  cannot express. `bash` background jobs and `verify` services accept a
+  `{port}` placeholder that receives a runtime-owned free loopback port,
+  leased to the task/job and released when the job stops, the task ends, or
+  the session closes; background jobs have a 30-minute default bound and an
+  occupied fixed port is reported as an environment bottleneck rather than a
+  contract defect.
 - **Repository intelligence** — `symbols`, `graph`, `refs`, and `structure`
   share one incremental structural snapshot. Go uses the native `go/ast`
   backend; cgo builds add pinned tree-sitter adapters for TypeScript/TSX,
@@ -945,6 +952,68 @@ JS/TS fallback** in `/settings`, or set:
 - Missing binaries, timeouts, and diagnostics for unchanged files are skipped;
   they are never treated as syntax failures. The fallback stays off by
   default, and per-edit refusal remains the conservative lexical/JSON guard.
+
+### Repository verifier adapters
+
+`check` runs repository-declared verifier adapters in
+`<root>/.ohgo/verifiers.json` alongside manifest-discovered commands. Each
+adapter is argv (never a shell string), carries a `test`, `static`, or `build`
+kind, and returns the same standardized status, exit code, output, and
+verification evidence as a discovered check. Discovery and run results include
+the adapter name; editing the file changes the check replay signature.
+
+```json
+{
+  "verifiers": [
+    {
+      "name": "ui-smoke",
+      "kind": "test",
+      "command": ["node", "scripts/smoke.mjs"],
+      "dir": ".",
+      "timeoutMs": 30000
+    }
+  ]
+}
+```
+
+The list is bounded (8 adapters, 64 arguments each, at most the standard
+4-command plan cap). A malformed definition is reported as a discovery note
+and nothing from it is executed. `{port}` in a `verify` service command or a
+`bash` background command receives a runtime-owned free loopback port; prefer
+it over a hardcoded port unless the user or project requires a fixed one.
+
+### Phase budgets, proof obligations, and degraded mode
+
+The edit/repair budget is a phase separate from verification. A repair edit
+after a failed check spends the repair budget (`MaxRepairTurns`, default 8) and
+restores the verification window in full; when repair is spent, the mutation
+surface closes and the final verification pass keeps read and check
+capabilities. Before a conclusion, the runtime records a bounded final
+evidence pass (HTTP statuses, exit codes, structured console errors, and the
+actual diff summary) on the conclusion and projection report.
+
+Proof obligations are tailored to the change class derived from the request and
+the actual diff: UI/browser, API/contract, CLI/race/bench, or performance
+baseline. `read_after_edit` is scoped to the actual changed paths only and is
+satisfied by a post-edit read of those paths or a passing check that followed
+the change; unchanged files are never required. A captured structured console
+error or non-2xx HTTP observation holds the change at verification, and a
+performance baseline is reported as a limitation rather than fabricated. A
+repair that follows a failing check must not hardcode the failing check's
+input and expected literals in a conditional or lookup table: that oracle-fit
+diff is held at verification as `oracle_independence`, so a verifier-gamed
+change cannot complete the task. The guard keeps an active fit when a hardcode
+is rewritten to a broader branch or table that still carries the expected
+literal, recognizes abbreviated diffs that carry an explicit omission marker,
+and retires only when the hardcoded pair is cleanly removed. Detected fits,
+HTTP statuses, exit codes, console errors, and diffs are bounded in
+`FinalEvidence` and normalized at every checkpoint load and review write.
+
+A model whose execution envelope is small enters capability-derived degraded
+mode: repository-design evidence depth is reduced (no broad survey depth or
+extra test reading), while mutation scope, verification obligations, failure
+handling, and process cleanup remain in force. Degraded mode never lowers the
+verification bar or fabricates a passing result.
 
 Machine-level paths live under `~/.ohgo`; project identity and project-local
 metadata live under `<root>/.ohgo`. Discovery and option resolution are

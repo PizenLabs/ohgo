@@ -108,12 +108,21 @@ import (
 // the downgrade barrier is required; older checkpoints load with invariant
 // defaults.
 //
+// Version 15 adds the minimal RuntimeCheckpoint (modified files, executed
+// verification commands, active resource leases, open proof gaps). Version 16
+// adds RunConclusion.FinalEvidence (the bounded final evidence pass: HTTP
+// statuses, exit codes, structured console errors, and the actual diff
+// summary). A version-15 reader would ignore and then erase both on its next
+// write, losing the live lease, gap, and final-evidence state a resumed run
+// needs, so the downgrade barrier is required; a version-16 reader loads older
+// checkpoints with no runtime snapshot or final evidence.
+//
 // Phase 9's evidenceState and audit fields are additive and optional. Phase 1's
 // structured context is an additive, self-versioned subdocument
 // (ContextVersion), and Phase 2's handoff record is additive in the same way.
 // None of them change the meaning of an existing field, so none of them move
 // the version on their own.
-const ProgressVersion = 14
+const ProgressVersion = 16
 
 // File names inside the project-local .ohgo directory.
 const (
@@ -217,6 +226,12 @@ type Progress struct {
 	// additive and optional; a checkpoint written before it existed loads with
 	// no transition. It is recovery metadata, never authority.
 	Handoff *Handoff `json:"handoff,omitempty"`
+	// Runtime is the minimal durable runtime snapshot: changed files, executed
+	// verification commands, active resource leases, and open proof gaps.
+	// Version 15; bounded and additive in meaning but not readable by an older
+	// build, which is why the schema version moved. Version 16 extends the
+	// durable conclusion with the bounded final evidence pass.
+	Runtime *RuntimeCheckpoint `json:"runtime,omitempty"`
 	// Timeline is the bounded task-progression index. It is additive and
 	// optional; an older reader ignores it. It references the authoritative
 	// records instead of copying them.
@@ -270,6 +285,9 @@ func ProgressFrom(t Task) Progress {
 	if t.Handoff != nil {
 		cloned := t.Handoff.Clone()
 		p.Handoff = &cloned
+	}
+	if t.Runtime != nil {
+		p.Runtime = cloneRuntimeCheckpoint(t.Runtime)
 	}
 	if t.Completion != nil {
 		cloned := t.Completion.Clone()
@@ -608,6 +626,17 @@ func (s *Store) Load() (Snapshot, error) {
 			(t.Status == StatusNeedsReview || t.Status == StatusBlockedEnvironment) &&
 			progress.Conclusion.Validate() == nil {
 			cloned := *progress.Conclusion
+			if cloned.FinalEvidence != nil {
+				// An older or hand-edited checkpoint may carry an unbounded
+				// final evidence pass; normalization on load keeps the
+				// in-memory and next-written shapes bounded.
+				normalized := cloned.FinalEvidence.Normalized()
+				if normalized.Empty() {
+					cloned.FinalEvidence = nil
+				} else {
+					cloned.FinalEvidence = &normalized
+				}
+			}
 			t.Conclusion = &cloned
 		} else {
 			progress.Conclusion = nil
@@ -658,6 +687,16 @@ func (s *Store) Load() (Snapshot, error) {
 			} else {
 				t.Plan = clean
 				progress.Plan = clean
+			}
+		}
+		if progress.Runtime != nil {
+			normalized := progress.Runtime.normalized(progress.CheckpointAt)
+			if !normalized.Empty() {
+				t.Runtime = &normalized
+				progress.Runtime = &normalized
+			} else {
+				t.Runtime = nil
+				progress.Runtime = nil
 			}
 		}
 		if progress.Handoff != nil {

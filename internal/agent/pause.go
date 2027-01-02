@@ -30,13 +30,20 @@ const (
 	// PauseCauseIncompleteCall means the run stopped on a streamed tool call
 	// whose argument JSON never completed, so nothing from it executed.
 	PauseCauseIncompleteCall PauseCause = "incomplete_call"
+	// PauseCauseEnvironmentBlocked means an infrastructure bottleneck (an
+	// occupied port, an unavailable endpoint) stopped the proof. It is kept
+	// distinct from a contract gap and from a missing runner: retrying the same
+	// proof after freeing the resource or asking the runtime for a dynamic port
+	// can close it, while the change itself was not shown to be broken.
+	PauseCauseEnvironmentBlocked PauseCause = "environment_blocked"
 )
 
 // Valid reports whether the cause is one this runtime can record. An unknown
 // cause is refused rather than silently treated as a contract issue.
 func (c PauseCause) Valid() bool {
 	switch c {
-	case PauseCauseFlake, PauseCauseCapabilityGap, PauseCauseContractIssue, PauseCauseIncompleteCall:
+	case PauseCauseFlake, PauseCauseCapabilityGap, PauseCauseContractIssue,
+		PauseCauseIncompleteCall, PauseCauseEnvironmentBlocked:
 		return true
 	default:
 		return false
@@ -59,17 +66,25 @@ type PauseHandoff struct {
 	VerifiedArtifacts     []string   `json:"verifiedArtifacts,omitempty"`
 	MissingProofReason    PauseCause `json:"missingProofReason,omitempty"`
 	MinimalResumeSelector string     `json:"minimalResumeSelector,omitempty"`
+	// OpenGaps is the bounded three-state gap list the run leaves open
+	// (code/check errors, missing proofs, environment bottlenecks). It is a
+	// minimal checkpoint, never a payload log: the cause plus at most a few
+	// short entries.
+	OpenGaps []ProofGap `json:"openGaps,omitempty"`
 }
 
 // Label renders the handoff as one stable line for a pause card or task view.
 // Empty fields are omitted so an unclassified handoff never invents a cause.
 func (h PauseHandoff) Label() string {
-	parts := make([]string, 0, 3)
+	parts := make([]string, 0, 4)
 	if cause := strings.TrimSpace(string(h.MissingProofReason)); cause != "" {
 		parts = append(parts, "Proof gap: "+cause)
 	}
 	if artifacts := handoffArtifactsLabel(h.VerifiedArtifacts); artifacts != "" {
 		parts = append(parts, "Verified: "+artifacts)
+	}
+	if summary := GapSummaryOf(h.OpenGaps); !summary.Empty() {
+		parts = append(parts, "Gaps: "+summary.Label())
 	}
 	if selector := strings.TrimSpace(h.MinimalResumeSelector); selector != "" {
 		parts = append(parts, "Resume: "+selector)
@@ -109,6 +124,9 @@ func ClassifyPause(conclusion *RunConclusion, reason string, turns []Turn) Pause
 	if incompleteToolCall(conclusion, reason) {
 		return PauseCauseIncompleteCall
 	}
+	if environmentBlocked(turns) {
+		return PauseCauseEnvironmentBlocked
+	}
 	if capabilityGap(conclusion, turns) {
 		return PauseCauseCapabilityGap
 	}
@@ -116,6 +134,42 @@ func ClassifyPause(conclusion *RunConclusion, reason string, turns []Turn) Pause
 		return PauseCauseFlake
 	}
 	return PauseCauseContractIssue
+}
+
+// environmentBlocked reports whether a structured infrastructure bottleneck
+// is the run's outstanding blocker: an occupied port, an unavailable endpoint,
+// or an explicit environment-blocked detail. Only structured fields count; a
+// prose environment note stays the contract gap it always was. A later passing
+// check, or a later failed check whose target actually ran, supersedes an
+// earlier environment block so a resolved port collision does not mislabel the
+// current gap.
+func environmentBlocked(turns []Turn) bool {
+	lastEnvironment, lastSuperseding := -1, -1
+	position := 0
+	for _, turn := range turns {
+		for _, outcome := range turn.Results {
+			if outcome.Result.AnswerRequired || outcome.Result.CandidateRejected || outcome.Result.FailureRejected {
+				position++
+				continue
+			}
+			switch {
+			case outcomeInfrastructureBlocked(outcome):
+				lastEnvironment = position
+			case outcome.Result.Verifies || (!outcome.Result.IsError && outcome.Result.Verification != nil):
+				// A later passing check supersedes an earlier environment block.
+				lastSuperseding = position
+			default:
+				details, _ := outcome.Result.Details.(map[string]any)
+				if outcome.Result.FailureClass == ToolFailureVerification ||
+					outcome.Result.FailureClass == ToolFailureExecutionFailed ||
+					strings.EqualFold(detailString(details, "verdict"), "FAIL") {
+					lastSuperseding = position
+				}
+			}
+			position++
+		}
+	}
+	return lastEnvironment >= 0 && lastEnvironment > lastSuperseding
 }
 
 // capabilityGap reports whether the run lacked a capability the proof needed:

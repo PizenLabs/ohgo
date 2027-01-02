@@ -255,6 +255,14 @@ const MaxVerificationActionTurns = 3
 // ProjectorOptions.QuarantineProbes.
 const MaxQuarantineProbeTurns = 3
 
+// MaxRepairTurns is the default edit/repair phase budget: how many repair
+// mutations may follow a failed verification attempt before the runtime closes
+// the mutation surface. It is deliberately independent of
+// MaxVerifyObservationTurns: each accepted repair restarts the verification
+// window in full, and spending the repair budget hands the remaining work to a
+// final verification pass instead of letting repair cycles starve the check.
+const MaxRepairTurns = 8
+
 // MaxFailedActionTurns bounds consecutive turns that attempted a workspace
 // change and had every attempt refused or fail. It is deliberately small: an
 // approval denial or a stale edit anchor cannot be repaired by repeating the
@@ -2114,7 +2122,7 @@ func missingForAction(shape TaskShape, evidence *EvidenceState, execution Execut
 // searching for a file the snapshot did not name.
 func testBehaviorRequirement(shape TaskShape, evidence *EvidenceState) (Requirement, bool) {
 	if evidence == nil || shape.Kind != contract.ObjectiveInformational ||
-		!shape.RepositoryScope || !shape.BroadRepositoryAnalysis {
+		!shape.RepositoryScope || !shape.BroadRepositoryAnalysis || evidence.designDegraded {
 		return Requirement{}, false
 	}
 	// A general project account does not owe a test story. Only a request

@@ -29,6 +29,10 @@ type ClaimSummary struct {
 	// HasInventory reports a file/directory/structural inventory. It proves
 	// names exist; it does not prove what their content does.
 	HasInventory bool
+	// InventoryEmpty reports a complete, current inventory with zero authored
+	// files. The frontier must not demand source content from a workspace that
+	// has no file in which an implementation could live.
+	InventoryEmpty bool
 	// HasStructural reports a structural relationship or declaration
 	// observation (a graph edge, symbol, package, or structure row). It is
 	// narrower than inventory: it can bind two code endpoints, which an
@@ -179,6 +183,18 @@ func (s *EvidenceState) ClaimSummary() ClaimSummary {
 			if value, ok := item.Counts["total"]; ok {
 				summary.TestTotal = value
 				summary.TestTotalKnown = true
+			}
+		}
+		// A complete, current overview that proves the workspace holds zero
+		// files already establishes the test inventory: there are no files in
+		// which a test could live. Requiring a second structure view=tests for
+		// that same empty snapshot spent a turn and invited the model to keep
+		// probing an empty directory. A non-empty overview still needs the
+		// semantic test view because test naming is convention-based.
+		if item.ID == "structure:overview" {
+			summary.InventoryEmpty = emptyInventoryOverview(item)
+			if summary.InventoryEmpty {
+				summary.TestInventory = testInventoryState(item)
 			}
 		}
 		// An overview's test_files count is still an observation of how many
@@ -335,7 +351,7 @@ func (s ClaimSummary) EvidenceFrontier() []string {
 			add("component " + component.Name + " -> SOURCE_CONTENT missing; next: inspect its entrypoint or implementation files")
 		}
 	}
-	if !s.HasImplementation && s.HasConfiguration {
+	if !s.HasImplementation && s.HasConfiguration && !s.InventoryEmpty {
 		add("implementation -> SOURCE_CONTENT missing; documentation, manifests, configuration, and inventory are not implementation")
 	}
 	// A known test-file count already refutes absence. When tests are known
@@ -688,6 +704,19 @@ func testInventoryState(item EvidenceItem) string {
 		return "COMPLETE"
 	}
 	return "PARTIAL"
+}
+
+// emptyInventoryOverview reports a complete, current overview that counted
+// zero files and zero test files. That observation settles the test inventory
+// for an empty workspace; any non-empty overview still needs the semantic
+// tests view because test-file naming is convention-based.
+func emptyInventoryOverview(item EvidenceItem) bool {
+	if testInventoryState(item) != "COMPLETE" {
+		return false
+	}
+	files, filesKnown := item.Counts["files"]
+	testFiles, testFilesKnown := item.Counts["test_files"]
+	return filesKnown && testFilesKnown && files == 0 && testFiles == 0
 }
 
 // appendClaimPath retains a bounded, duplicate-free coordinate list. A

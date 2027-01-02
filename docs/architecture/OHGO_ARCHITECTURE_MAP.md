@@ -257,6 +257,8 @@ Read this before adding a field to anything.
 | Edit history | `recovery` | the store | `/undo` output | `~/.ohgo/recovery/<hash>/recovery.db` |
 | Mutation-failure snapshots | `recovery` | the store | `/restore` confirmation output | `~/.ohgo/recovery/<hash>/recovery.db` (`workspace_snapshots`) |
 | Action ledger | `ledger.Store` | security gate / project | `/activity`, `/ledger` | `<project>/.ohgo/ledger.jsonl` (bounded) |
+| Runtime port leases | `tools.RuntimeLeases` | tool set (bash + verify share one registry) | `/jobs`, task runtime checkpoint snapshot | never (memory-only ownership; released by job/task/session cleanup) |
+| Minimal runtime checkpoint | `task.RuntimeCheckpoint` | task | resume directive, pause handoff gaps | `progress.json` (`runtime`, checkpoint version 16) |
 | Verified execution experience | `experience` | the engine | `/settings → Experience` (useful / under review / dismissed), advisory projection hints, held/missed predictions; hidden `/experience` diagnostic alias | `<project>/.ohgo/experience.json`; optional `~/.ohgo/experience/global.json` after explicit promotion |
 | Adaptive write intent | `contract.IntentContract.MutationScope` | the task contract | gate eligibility input (never authority), `/settings → Autonomy` policy text | `progress.json` (`contract`) |
 | Human decision pattern | the live session | `securityGate` (runtime-only) | one post-task Gym question after a surprising refusal; rule/one-off only changes the next prediction | never |

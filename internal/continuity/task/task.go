@@ -233,6 +233,11 @@ type Task struct {
 	// additive and optional; a historical completion without one reports as
 	// COMPLETED_UNPROVEN rather than claiming success.
 	Completion *CompletionProof `json:"completion,omitempty"`
+	// Runtime is the minimal durable snapshot of runtime state: changed files,
+	// executed verification commands, active resource leases, and open proof
+	// gaps. It is continuity metadata for resume/compaction, never authority
+	// and never a completion signal.
+	Runtime *RuntimeCheckpoint `json:"runtime,omitempty"`
 	// Recovery classifies the load that produced this task. It is diagnostic
 	// only, never persisted, and never authority: it tells the runtime what a
 	// restart could actually restore.
@@ -463,7 +468,14 @@ func (t Task) Clone() Task {
 	}
 	if t.Conclusion != nil {
 		cloned := *t.Conclusion
+		if cloned.FinalEvidence != nil {
+			final := cloned.FinalEvidence.Clone()
+			cloned.FinalEvidence = &final
+		}
 		out.Conclusion = &cloned
+	}
+	if t.Runtime != nil {
+		out.Runtime = cloneRuntimeCheckpoint(t.Runtime)
 	}
 	if len(t.SourceHashes) > 0 {
 		out.SourceHashes = make(map[string]string, len(t.SourceHashes))

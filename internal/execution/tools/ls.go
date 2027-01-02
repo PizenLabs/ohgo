@@ -146,7 +146,8 @@ func (t *LsTool) Execute(ctx agent.Context, args map[string]any) agent.Result {
 		return agent.ErrorResult("%v", err)
 	}
 
-	if _, err := os.ReadDir(target); err != nil {
+	rawEntries, err := os.ReadDir(target)
+	if err != nil {
 		// A listing of a path that does not exist is the answer to the probe.
 		// Without this, an exploratory ls of a guessed directory looked like
 		// an unrecovered execution failure and vetoed an otherwise complete
@@ -160,6 +161,14 @@ func (t *LsTool) Execute(ctx agent.Context, args map[string]any) agent.Result {
 		result := agent.ErrorResult("read directory: %v", err)
 		result.FailureClass = agent.ToolFailureExecutionFailed
 		return result
+	}
+	hiddenOmitted := 0
+	if !hidden {
+		for _, entry := range rawEntries {
+			if isHidden(entry.Name()) {
+				hiddenOmitted++
+			}
+		}
 	}
 
 	// A flat listing stays literal: it shows what the directory holds, even a
@@ -242,7 +251,15 @@ func (t *LsTool) Execute(ctx agent.Context, args map[string]any) agent.Result {
 	if header == "" {
 		header = "."
 	}
-	text := header + "\n" + strings.TrimRight(sb.String(), "\n")
+	body := strings.TrimRight(sb.String(), "\n")
+	if len(entries) == 0 && !hidden && hiddenOmitted > 0 {
+		noun := "entries"
+		if hiddenOmitted == 1 {
+			noun = "entry"
+		}
+		body = fmt.Sprintf("(no visible entries; %d hidden %s omitted; pass \"hidden\": true)", hiddenOmitted, noun)
+	}
+	text := header + "\n" + body
 	if truncated {
 		if depth > 0 {
 			text += fmt.Sprintf("\n\n[limit reached at %d entries; the walk stopped early. Narrow \"path\", raise \"limit\", or lower \"depth\"]", len(entries))
@@ -280,6 +297,9 @@ func (t *LsTool) Execute(ctx agent.Context, args map[string]any) agent.Result {
 		"ignored":   exclusions.ignored,
 		"excluded":  exclusions.builtin,
 		"gitignore": useGitignore && depth > 0,
+	}
+	if hiddenOmitted > 0 {
+		details["hidden_omitted"] = hiddenOmitted
 	}
 	if ignoredPaths := exclusions.ignoredDetails(); ignoredPaths != nil {
 		details["ignored_paths"] = ignoredPaths

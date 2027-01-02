@@ -152,6 +152,15 @@ type RunConclusion struct {
 	// the run verified, why the remaining proof is missing, and the smallest
 	// selector that resumes the work. It is classification, never authority.
 	Pause *PauseHandoff `json:"pause,omitempty"`
+	// Gaps classifies the run's incomplete proof into code/check errors,
+	// missing proofs, and environment bottlenecks. It is derived from
+	// structured outcomes, never prose, and is additive: an older checkpoint
+	// without it still validates.
+	Gaps *GapSummary `json:"gaps,omitempty"`
+	// FinalEvidence is the bounded evidence-gathering pass recorded before a
+	// conclusion: HTTP statuses, exit codes, structured console errors, and
+	// the actual diff summary. It is derived from tool results, never prose.
+	FinalEvidence *FinalEvidence `json:"finalEvidence,omitempty"`
 	// At is when the durable task recorded the conclusion. A live projection
 	// leaves it zero; the task boundary stamps it.
 	At time.Time `json:"at,omitempty"`

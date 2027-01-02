@@ -16,6 +16,7 @@ package project
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"hash"
 	"os"
 	"path/filepath"
@@ -80,6 +81,11 @@ type Signals struct {
 	// RootFiles is the number of entries in the root directory when it could
 	// be listed.
 	RootFiles int
+	// HiddenEntries names the dot-prefixed root entries, sorted and bounded.
+	// A bare count ("2 root entries") is ambiguous when ls hides dotfiles by
+	// default; naming them prevents the model from guessing `.`/`..` and
+	// reporting an empty workspace that actually contains `.git`/`.ohgo`.
+	HiddenEntries []string
 	// RootError is the root enumeration failure, when stat succeeds but readdir
 	// does not (for example a permission denial).
 	RootError string
@@ -168,6 +174,7 @@ func Probe(dir string, opts ProbeOptions) Signals {
 		signals.RootError = truncateBytes(err.Error(), 200)
 	} else {
 		signals.RootFiles = len(entries)
+		signals.HiddenEntries = hiddenEntryNames(entries)
 		signals.Areas = authoredAreas(entries)
 		seen := map[string]bool{}
 		probeEntries(dir, "", 0, &signals, counts, opts, seen, treeHash)
@@ -186,6 +193,32 @@ func writeSig(treeHash hash.Hash, value string) {
 		return
 	}
 	_, _ = treeHash.Write([]byte(value))
+}
+
+// maxProbeHiddenEntries bounds the hidden root entries a probe names.
+const maxProbeHiddenEntries = 8
+
+// hiddenEntryNames returns the dot-prefixed root entries, directories marked
+// with a trailing slash, sorted and bounded. Directories are named so the
+// model can tell `.git/` from a root file without another probe.
+func hiddenEntryNames(entries []os.DirEntry) []string {
+	var names []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, ".") {
+			continue
+		}
+		if entry.IsDir() {
+			name += "/"
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if len(names) > maxProbeHiddenEntries {
+		extra := len(names) - maxProbeHiddenEntries
+		names = append(names[:maxProbeHiddenEntries], fmt.Sprintf("+%d more", extra))
+	}
+	return names
 }
 
 // authoredAreas returns the top-level authored directory names: visible,

@@ -90,6 +90,27 @@ func TestProbeRecordsUnreadableRoot(t *testing.T) {
 	}
 }
 
+// A root count without the hidden entry names was indistinguishable from "."
+// and ".." once ls hid dotfiles by default. The probe must name the metadata
+// directories so the model can report `.git/`/`.ohgo/` instead of guessing the
+// workspace is empty.
+func TestWorkspaceProbeSummaryNamesHiddenRootEntries(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{".git", ".ohgo"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	facts := ProbeFacts(root)
+	if len(facts.HiddenEntries) != 2 {
+		t.Fatalf("hidden entries = %v, want .git/ and .ohgo/", facts.HiddenEntries)
+	}
+	summary := workspaceProbeSummary(facts)
+	if !strings.Contains(summary, "2 root entries (hidden: .git/, .ohgo/)") {
+		t.Fatalf("summary = %q, want the hidden entry names", summary)
+	}
+}
+
 // The state block must lead with the restriction: a language list without it
 // reads as a complete (if tiny) project.
 func TestStateBlockNamesUnreadableRoot(t *testing.T) {
