@@ -626,6 +626,17 @@ func (s *Store) Load() (Snapshot, error) {
 			(t.Status == StatusNeedsReview || t.Status == StatusBlockedEnvironment) &&
 			progress.Conclusion.Validate() == nil {
 			cloned := *progress.Conclusion
+			if cloned.FinalEvidence != nil {
+				// An older or hand-edited checkpoint may carry an unbounded
+				// final evidence pass; normalization on load keeps the
+				// in-memory and next-written shapes bounded.
+				normalized := cloned.FinalEvidence.Normalized()
+				if normalized.Empty() {
+					cloned.FinalEvidence = nil
+				} else {
+					cloned.FinalEvidence = &normalized
+				}
+			}
 			t.Conclusion = &cloned
 		} else {
 			progress.Conclusion = nil

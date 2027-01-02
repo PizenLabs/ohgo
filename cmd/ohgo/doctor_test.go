@@ -3,12 +3,14 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/PizenLabs/ohgo/internal/agent"
+	"github.com/PizenLabs/ohgo/internal/config"
 	"github.com/PizenLabs/ohgo/internal/execution/tools"
 	"github.com/PizenLabs/ohgo/internal/intelligence/ast"
 	"github.com/PizenLabs/ohgo/internal/provider/ai"
@@ -33,6 +35,49 @@ func TestDoctorUsesConfiguredWorkdir(t *testing.T) {
 		return
 	}
 	t.Fatal("doctor did not report a workdir check")
+}
+
+// Role model bindings are checked independently of the global/default model.
+// When the global model is stale, an explicit --model only validates that
+// override; a broken role model must still surface as an ERROR.
+func TestDoctorRoleModelsAreCheckedIndependently(t *testing.T) {
+	settings := config.Default()
+	settings.Roles = map[string]config.Profile{
+		"ask":   {Model: "good/ask"},
+		"build": {Model: "good/build"},
+	}
+	resolve := func(ref string) (ai.Model, error) {
+		if strings.HasPrefix(ref, "good/") {
+			provider, id, _ := strings.Cut(ref, "/")
+			return ai.Model{Provider: provider, ID: id}, nil
+		}
+		return ai.Model{}, fmt.Errorf("unknown model %q", ref)
+	}
+	reports := doctorRoleModelReports(settings, resolve, nil)
+	if len(reports) != 1 || reports[0].Name != "roles" || reports[0].Status != doctorStatusOK {
+		t.Fatalf("valid role reports = %+v, want one OK roles report", reports)
+	}
+	if !strings.Contains(reports[0].Detail, "2 configured role model(s)") {
+		t.Fatalf("role detail = %q, want both roles counted", reports[0].Detail)
+	}
+
+	settings.Roles["build"] = config.Profile{Model: "stale/retired"}
+	reports = doctorRoleModelReports(settings, resolve, nil)
+	if len(reports) != 1 || reports[0].Status != doctorStatusError {
+		t.Fatalf("invalid role reports = %+v, want one ERROR roles report", reports)
+	}
+	if !strings.Contains(reports[0].Detail, "build=stale/retired") {
+		t.Fatalf("role detail = %q, want the failing role and reference", reports[0].Detail)
+	}
+	if len(reports[0].Remediations) == 0 {
+		t.Fatal("invalid role model has no remediation")
+	}
+
+	// With an explicit --model override the global check can pass while the
+	// role configuration remains broken; doctor's roles report still fails.
+	if reports := doctorRoleModelReports(config.Default(), resolve, nil); len(reports) != 0 {
+		t.Fatalf("default settings with no role bindings = %+v, want no role report", reports)
+	}
 }
 
 // Only ERROR blocks a run. FALLBACK, OPTIONAL, and WARN are honest states, not

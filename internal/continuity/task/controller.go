@@ -1093,6 +1093,14 @@ func (c *Controller) reviewBoundary(reason string, conclusion *agent.RunConclusi
 	}
 	if conclusion != nil {
 		stamped := *conclusion
+		if stamped.FinalEvidence != nil {
+			normalized := stamped.FinalEvidence.Normalized()
+			if normalized.Empty() {
+				stamped.FinalEvidence = nil
+			} else {
+				stamped.FinalEvidence = &normalized
+			}
+		}
 		stamped.At = c.now().UTC()
 		c.task.Conclusion = &stamped
 	} else {

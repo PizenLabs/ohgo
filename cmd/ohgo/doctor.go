@@ -240,6 +240,53 @@ type doctorHost struct {
 	Lookup lookPathFunc
 }
 
+// doctorRoleModelReports validates every role that binds its own model. Runs
+// resolve per role through config.RoleModel, so doctor must inspect the same
+// layer: a --model override only validates the global/default choice and says
+// nothing about role configurations a BUILD or ASK turn will use.
+func doctorRoleModelReports(settings config.Settings, resolve func(string) (ai.Model, error), fallback modelFallback) []doctorReport {
+	roles := make([]string, 0, len(settings.Roles))
+	for role, profile := range settings.Roles {
+		if strings.TrimSpace(profile.Model) != "" {
+			roles = append(roles, role)
+		}
+	}
+	if len(roles) == 0 {
+		return nil
+	}
+	sort.Strings(roles)
+	var resolved, warnings, problems []string
+	for _, role := range roles {
+		ref := strings.TrimSpace(settings.Roles[role].Model)
+		model, warning, err := resolveConfiguredModel(ref, resolve, fallback)
+		switch {
+		case err != nil:
+			problems = append(problems, role+"="+ref+": "+err.Error())
+		case warning != "":
+			warnings = append(warnings, role+"="+ref+": "+warning)
+		default:
+			resolved = append(resolved, role+"="+model.Ref())
+		}
+	}
+	report := doctorReport{Section: doctorSectionProvider, Name: "roles", Verbose: strings.Join(append(append(resolved, warnings...), problems...), "; ")}
+	switch {
+	case len(problems) > 0:
+		report.Status = doctorStatusError
+		report.Detail = fmt.Sprintf("%d of %d configured role model(s) failed: %s", len(problems), len(roles), problems[0])
+		report.Remediations = append(report.Remediations, doctorRemediation{
+			Name:   "role model",
+			Detail: "run `ohgo models` to list valid ids, then update ~/.ohgo/settings.json roles",
+		})
+	case len(warnings) > 0:
+		report.Status = doctorStatusFallback
+		report.Detail = fmt.Sprintf("%d configured role model(s) substituted: %s", len(warnings), warnings[0])
+	default:
+		report.Status = doctorStatusOK
+		report.Detail = fmt.Sprintf("%d configured role model(s) resolve", len(resolved))
+	}
+	return []doctorReport{report}
+}
+
 // liveModelListed reports whether discovery named the selected model. Some
 // providers prefix ids with "models/"; the catalog never does, so both forms
 // name the same model.
@@ -501,8 +548,9 @@ func collectDiagnosisWith(modelFlag string, registry *ai.Registry, rootFlag stri
 			"no custom endpoints configured", "")
 	}
 
-	model, modelWarning, modelErr := resolveModelWithFallback(settings, modelFlag, os.Getenv("OHGO_MODEL"),
-		dynamicResolver(context.Background(), registry), credentialedModelFallback(registry))
+	resolve := dynamicResolver(context.Background(), registry)
+	fallback := credentialedModelFallback(registry)
+	model, modelWarning, modelErr := resolveModelWithFallback(settings, modelFlag, os.Getenv("OHGO_MODEL"), resolve, fallback)
 	switch {
 	case modelErr != nil:
 		add(doctorSectionProvider, "model", doctorStatusError, modelErr.Error(), "")
@@ -513,6 +561,10 @@ func collectDiagnosisWith(modelFlag string, registry *ai.Registry, rootFlag stri
 		add(doctorSectionProvider, "model", doctorStatusOK,
 			fmt.Sprintf("%s/%s (%s ctx)", model.Provider, model.ID, formatInt(model.ContextWindow)), "")
 	}
+	// Role-bound models are what an execution actually resolves per role; the
+	// global model check above (especially with --model) must not hide a
+	// broken configured role model.
+	reports = append(reports, doctorRoleModelReports(settings, resolve, fallback)...)
 
 	if modelErr == nil {
 		if _, keyErr := registry.ResolveAPIKey(model.Provider); keyErr != nil {

@@ -468,6 +468,10 @@ func (t Task) Clone() Task {
 	}
 	if t.Conclusion != nil {
 		cloned := *t.Conclusion
+		if cloned.FinalEvidence != nil {
+			final := cloned.FinalEvidence.Clone()
+			cloned.FinalEvidence = &final
+		}
 		out.Conclusion = &cloned
 	}
 	if t.Runtime != nil {

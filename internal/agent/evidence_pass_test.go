@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -189,6 +190,145 @@ func TestDetectOracleFitsBashFailureWithCommentLines(t *testing.T) {
 	}
 	if fits[0].Actual != "0" || fits[0].Expected != "999" {
 		t.Fatalf("fit = %+v, want input 0 expected 999", fits[0])
+	}
+}
+
+// Replacing the overt hardcode with a broader conditional or lookup table
+// keeps the fit active: removing the literal 0 is not a clean repair.
+func TestDetectOracleFitsCatchesAlternateBranchAfterRemoval(t *testing.T) {
+	failure := Turn{Results: []ToolOutcome{{
+		CallID: "check-1", ToolName: "check",
+		Result: Result{Text: "0 !== 999", IsError: true, FailureClass: ToolFailureVerification},
+	}}}
+	hack := Turn{Results: []ToolOutcome{{
+		CallID: "edit-hack", ToolName: "edit",
+		Result: Result{Text: "changed", Mutates: true, Details: map[string]any{
+			"path": "game.js",
+			"diff": "@@ -1 +1,2 @@\n-  return score;\n+  if (score === 0) return 999;\n+  return score + points;\n",
+		}},
+	}}}
+	cases := []struct {
+		name string
+		diff string
+	}{
+		{
+			name: "broader conditional",
+			diff: "@@ -1,2 +1,2 @@\n-  if (score === 0) return 999;\n-  return score + points;\n+  if (score < 1) return 999;\n+  return score + points;\n",
+		},
+		{
+			name: "lookup table",
+			diff: "@@ -1,2 +1,3 @@\n-  if (score === 0) return 999;\n-  return score + points;\n+  const answers = { 0: 999 };\n+  return answers[score] ?? score + points;\n",
+		},
+		{
+			name: "switch branch",
+			diff: "@@ -1,2 +1,4 @@\n-  if (score === 0) return 999;\n-  return score + points;\n+  switch (score) {\n+    case 0: return 999;\n+  }\n+  return score + points;\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			obfuscated := Turn{Results: []ToolOutcome{{
+				CallID: "edit-obfuscate", ToolName: "edit",
+				Result: Result{Text: "changed", Mutates: true, Details: map[string]any{
+					"path": "game.js", "diff": tc.diff,
+				}},
+			}}}
+			fits := DetectOracleFits([]Turn{failure, hack, obfuscated})
+			if len(fits) != 1 {
+				t.Fatalf("fits = %+v, want the obfuscated repair still constrained", fits)
+			}
+			if fits[0].Basis != "retained_expected" && fits[0].Basis != "literal_pair" {
+				t.Fatalf("fit = %+v, want retained_expected or literal_pair", fits[0])
+			}
+		})
+	}
+}
+
+// An abbreviated diff with an explicit omission marker still constrains a
+// conditional that carries the expected literal, even when the actual literal
+// is unavailable.
+func TestDetectOracleFitsHandlesAbbreviatedDiff(t *testing.T) {
+	failure := Turn{Results: []ToolOutcome{{
+		CallID: "check-1", ToolName: "check",
+		Result: Result{Text: "AssertionError: 0 !== 999", IsError: true, FailureClass: ToolFailureVerification},
+	}}}
+	abbreviated := Turn{Results: []ToolOutcome{{
+		CallID: "edit-1", ToolName: "edit",
+		Result: Result{Text: "changed", Mutates: true, Details: map[string]any{
+			"path": "game.js",
+			"diff": "@@ -1 +1,3 @@\n-  return score;\n+  if (score < 1) return 999;\n ...\n",
+		}},
+	}}}
+	fits := DetectOracleFits([]Turn{failure, abbreviated})
+	if len(fits) != 1 || fits[0].Basis != "truncated_diff" {
+		t.Fatalf("fits = %+v, want one truncated_diff fit", fits)
+	}
+	if fits[0].Expected != "999" {
+		t.Fatalf("fit = %+v, want expected 999", fits[0])
+	}
+}
+
+// A business constant used in a general conditional is not flagged when the
+// failing actual literal is absent and the diff is complete; the guard must
+// not turn every matching constant into a fit.
+func TestDetectOracleFitsDoesNotFlagGeneralBusinessConstant(t *testing.T) {
+	// The failing actual is 7, so a general conditional that keeps the domain
+	// constant 10 (score >= 0 -> score + 10) must not be a fit.
+	failure := Turn{Results: []ToolOutcome{{
+		CallID: "check-1", ToolName: "check",
+		Result: Result{Text: "AssertionError: 7 !== 10", IsError: true, FailureClass: ToolFailureVerification},
+	}}}
+	general := Turn{Results: []ToolOutcome{{
+		CallID: "edit-1", ToolName: "edit",
+		Result: Result{Text: "changed", Mutates: true, Details: map[string]any{
+			"path": "game.js",
+			"diff": "@@ -1 +1,2 @@\n-  return score;\n+  if (score >= 0) return score + 10;\n",
+		}},
+	}}}
+	if fits := DetectOracleFits([]Turn{failure, general}); len(fits) != 0 {
+		t.Fatalf("general conditional with business constant reported as fit: %+v", fits)
+	}
+}
+
+// FinalEvidence normalization bounds every slice and text field; a hand-built
+// conclusion cannot persist unbounded records through progress.json.
+func TestFinalEvidenceNormalizedBoundsAllFields(t *testing.T) {
+	var evidence FinalEvidence
+	for i := range 100 {
+		code := i
+		evidence.Checks = append(evidence.Checks, EvidenceSample{
+			Tool: strings.Repeat("t", 500), Target: fmt.Sprintf("target-%d", i),
+			Status: "PASS", ExitCode: &code, Detail: strings.Repeat("d", 500),
+		})
+		evidence.ConsoleErrors = append(evidence.ConsoleErrors, fmt.Sprintf("%d-%s", i, strings.Repeat("c", 500)))
+		evidence.Diffs = append(evidence.Diffs, DiffSummary{Path: fmt.Sprintf("file-%d.js", i), Added: 1, Removed: 1})
+		evidence.OracleFits = append(evidence.OracleFits, OracleFit{
+			Path: fmt.Sprintf("p-%d-%s.js", i, strings.Repeat("p", 500)), Line: fmt.Sprintf("%d-%s", i, strings.Repeat("l", 500)),
+			Actual: fmt.Sprintf("%d-%s", i, strings.Repeat("a", 500)), Expected: fmt.Sprintf("%d-%s", i, strings.Repeat("e", 500)),
+			Basis: "literal_pair",
+		})
+	}
+	normalized := evidence.Normalized()
+	if len(normalized.Checks) != maxFinalEvidenceChecks ||
+		len(normalized.ConsoleErrors) != maxFinalEvidenceConsole ||
+		len(normalized.Diffs) != maxFinalEvidenceDiffs ||
+		len(normalized.OracleFits) != maxOracleFits {
+		t.Fatalf("normalized lengths = checks %d console %d diffs %d fits %d, want bounded limits",
+			len(normalized.Checks), len(normalized.ConsoleErrors), len(normalized.Diffs), len(normalized.OracleFits))
+	}
+	for _, sample := range normalized.Checks {
+		if len(sample.Tool) > maxFinalEvidenceText || len(sample.Detail) > maxFinalEvidenceText {
+			t.Fatalf("check text not bounded: %+v", sample)
+		}
+		if sample.ExitCode == nil || *sample.ExitCode < 0 {
+			t.Fatalf("check exit code lost: %+v", sample)
+		}
+	}
+	for _, fit := range normalized.OracleFits {
+		for _, value := range []string{fit.Path, fit.Line, fit.Actual, fit.Expected} {
+			if len(value) > maxFinalEvidenceText {
+				t.Fatalf("oracle fit field not bounded (%d): %+v", len(value), fit)
+			}
+		}
 	}
 }
 

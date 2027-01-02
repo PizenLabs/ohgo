@@ -629,9 +629,9 @@ verification tier vocabulary. Version 15 adds the minimal `RuntimeCheckpoint`
 proof gaps); a version-14 reader would erase it on its next write, so the
 downgrade barrier is required. Version 16 adds `RunConclusion.FinalEvidence`
 (HTTP statuses, exit codes, structured console errors, the actual diff
-summary, and detected oracle-fit diffs captured before a conclusion); a
-version-15 reader would erase it on its next write, so the barrier moves
-again. Structured context is an additive,
+summary, and detected oracle-fit diffs with their detection basis captured
+before a conclusion); a version-15 reader would erase it on its next write,
+so the barrier moves again. Structured context is an additive,
 self-versioned subdocument (`ContextVersion = 2`, adding the bounded predecessor finding), and `activeRole`, `handoff`,
 `timeline`, and `completion` are additive optional fields.
 
@@ -1453,10 +1453,17 @@ satisfied by a post-edit read of those paths or a passing check that followed
 the change; unchanged paths are never in scope. Structured console errors or a
 non-2xx HTTP observation hold the task at verification, and a performance
 baseline is reported as a limitation, not fabricated. A repair diff after a
-failing check that adds a conditional containing both the failing check's
-input literal and its expected literal is an oracle fit: the runtime holds it
-as `oracle_independence` instead of accepting the passing check as proof, so a
-verifier-gamed change cannot complete the task. The edit/repair phase
+failing check that adds a conditional or lookup table containing both the
+failing check's input literal and its expected literal is an oracle fit: the
+runtime holds it as `oracle_independence` instead of accepting the passing
+check as proof, so a verifier-gamed change cannot complete the task. An
+active fit stays active when a later rewrite moves the expected literal into a
+broader branch or table, is recognized in an abbreviated diff carrying an
+explicit omission marker, and retires only when the hardcoded pair is cleanly
+removed. `FinalEvidence` is normalized on checkpoint load and review write:
+at most 8 checks, 8 console errors, 16 diffs, and 4 oracle fits, each text
+field bounded to 200 bytes, so repeated resumes cannot accumulate unbounded
+records. The edit/repair phase
 budget (`MaxRepairTurns`) is separate from the verification window: each
 repair restores the verification window in full, and a spent repair budget
 withholds mutation while a final verification pass keeps read and check

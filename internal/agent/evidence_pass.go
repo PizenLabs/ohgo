@@ -44,6 +44,12 @@ type OracleFit struct {
 	Line     string `json:"line,omitempty"`
 	Actual   string `json:"actual,omitempty"`
 	Expected string `json:"expected,omitempty"`
+	// Basis records why the fit was detected: literal_pair (both failing
+	// literals in one conditional or lookup), retained_expected (a previously
+	// fitted hardcode was rewritten to a broader branch/table that still uses
+	// the expected literal), or truncated_diff (abbreviated diff where the
+	// actual literal is unavailable).
+	Basis string `json:"basis,omitempty"`
 }
 
 // FinalEvidence is the deterministic evidence-gathering pass the runtime
@@ -63,6 +69,100 @@ type FinalEvidence struct {
 // Empty reports whether the summary holds no observed evidence.
 func (f FinalEvidence) Empty() bool {
 	return len(f.Checks) == 0 && len(f.ConsoleErrors) == 0 && len(f.Diffs) == 0 && len(f.OracleFits) == 0
+}
+
+// Clone returns a deep copy of the evidence summary, including exit-code
+// pointers and slices, so a task clone or checkpoint snapshot cannot alias the
+// live conclusion.
+func (f FinalEvidence) Clone() FinalEvidence {
+	out := f
+	out.Checks = make([]EvidenceSample, len(f.Checks))
+	for i, sample := range f.Checks {
+		if sample.ExitCode != nil {
+			code := *sample.ExitCode
+			sample.ExitCode = &code
+		}
+		out.Checks[i] = sample
+	}
+	out.ConsoleErrors = append([]string(nil), f.ConsoleErrors...)
+	out.Diffs = append([]DiffSummary(nil), f.Diffs...)
+	out.OracleFits = append([]OracleFit(nil), f.OracleFits...)
+	return out
+}
+
+// Normalized returns a bounded, deduplicated copy. Callers use it at every
+// persistence boundary so a hand-built or legacy conclusion cannot store an
+// unbounded FinalEvidence, and repeated resumes cannot accumulate records.
+func (f FinalEvidence) Normalized() FinalEvidence {
+	var out FinalEvidence
+	seenChecks := map[string]bool{}
+	for _, sample := range f.Checks {
+		if len(out.Checks) >= maxFinalEvidenceChecks {
+			break
+		}
+		sample.Tool = boundEvidenceText(sample.Tool)
+		sample.Target = boundEvidenceText(sample.Target)
+		sample.Status = boundEvidenceText(sample.Status)
+		sample.Detail = boundEvidenceText(sample.Detail)
+		key := sample.Tool + "|" + sample.Target + "|" + sample.Status + "|" +
+			strconv.Itoa(sample.HTTPStatus) + "|" + exitCodeKey(sample.ExitCode)
+		if seenChecks[key] {
+			continue
+		}
+		seenChecks[key] = true
+		out.Checks = append(out.Checks, sample)
+	}
+	seenConsole := map[string]bool{}
+	for _, message := range f.ConsoleErrors {
+		if len(out.ConsoleErrors) >= maxFinalEvidenceConsole {
+			break
+		}
+		message = boundEvidenceText(message)
+		if message == "" || seenConsole[message] {
+			continue
+		}
+		seenConsole[message] = true
+		out.ConsoleErrors = append(out.ConsoleErrors, message)
+	}
+	seenDiffs := map[string]bool{}
+	for _, diff := range f.Diffs {
+		if len(out.Diffs) >= maxFinalEvidenceDiffs {
+			break
+		}
+		diff.Path = boundEvidenceText(diff.Path)
+		if diff.Path == "" || seenDiffs[diff.Path] {
+			continue
+		}
+		seenDiffs[diff.Path] = true
+		if diff.Added < 0 {
+			diff.Added = 0
+		}
+		if diff.Removed < 0 {
+			diff.Removed = 0
+		}
+		out.Diffs = append(out.Diffs, diff)
+	}
+	seenFits := map[string]bool{}
+	for _, fit := range f.OracleFits {
+		if len(out.OracleFits) >= maxOracleFits {
+			break
+		}
+		fit.Path = boundEvidenceText(fit.Path)
+		fit.Line = boundEvidenceText(fit.Line)
+		fit.Actual = boundEvidenceText(fit.Actual)
+		fit.Expected = boundEvidenceText(fit.Expected)
+		fit.Basis = boundEvidenceText(fit.Basis)
+		if fit.Line == "" || fit.Expected == "" {
+			continue
+		}
+		key := fit.Path + "|" + fit.Line + "|" + fit.Actual + "|" + fit.Expected + "|" + fit.Basis
+		if seenFits[key] {
+			continue
+		}
+		seenFits[key] = true
+		out.OracleFits = append(out.OracleFits, fit)
+	}
+	return out
 }
 
 // Label renders the final evidence as one bounded stable line.
@@ -171,7 +271,7 @@ func SummarizeFinalEvidence(turns []Turn) FinalEvidence {
 	}
 	sort.Slice(summary.Diffs, func(i, j int) bool { return summary.Diffs[i].Path < summary.Diffs[j].Path })
 	summary.OracleFits = DetectOracleFits(turns)
-	return summary
+	return summary.Normalized()
 }
 
 // Oracle-fit guard.
@@ -236,25 +336,70 @@ func DetectOracleFits(turns []Turn) []OracleFit {
 				path = result.AffectedPaths[0]
 			}
 			added, removed := splitMutationDiff(diff)
-			if len(removed) > 0 && len(fits) > 0 {
-				fits = retireOracleFits(fits, path, strings.Join(removed, " "))
+			removedText := strings.Join(removed, " ")
+			abbreviated := diffAbbreviated(diff)
+			// Process retirement per path. A fit is only retired when its
+			// hardcoded block was removed and the same diff does not replace
+			// it with a broader branch or lookup table that still carries the
+			// expected literal; that prevents obfuscation from silently
+			// clearing an active fit.
+			prior := fitsForPath(fits, path)
+			if len(prior) > 0 {
+				kept := fitsWithoutPath(fits, path)
+				for _, fit := range prior {
+					if !blockContainsLiteral(removedText, fit.Actual) ||
+						!blockContainsLiteral(removedText, fit.Expected) {
+						kept = appendOracleFit(kept, fit)
+						continue
+					}
+					continuation := continuationBlock(added, fit)
+					if continuation == "" {
+						continue
+					}
+					fit.Line = continuation
+					fit.Basis = "retained_expected"
+					kept = appendOracleFit(kept, fit)
+				}
+				fits = kept
 			}
 			for _, block := range added {
 				// Match against the full added block, then bound only the
 				// recorded display line: bounding first truncated the actual
 				// code line when a long comment preceded it.
 				full := strings.Join(block, " ")
-				if strings.TrimSpace(full) == "" || !oracleCondition.MatchString(full) {
+				if strings.TrimSpace(full) == "" {
 					continue
 				}
+				conditional := oracleCondition.MatchString(full)
+				matched := false
 				for _, pair := range pairs {
+					if !conditional && !blockContainsLookup(full, pair.actual, pair.expected) {
+						continue
+					}
 					if !blockContainsLiteral(full, pair.actual) || !blockContainsLiteral(full, pair.expected) {
 						continue
 					}
 					fits = appendOracleFit(fits, OracleFit{
 						Path: path, Line: full, Actual: pair.actual, Expected: pair.expected,
+						Basis: "literal_pair",
 					})
+					matched = true
 					break
+				}
+				if matched || !abbreviated || !conditional {
+					continue
+				}
+				// An abbreviated diff may omit the actual literal while the
+				// conditional and expected literal remain. That is still a
+				// concrete oracle fit, not a general repair.
+				for _, pair := range pairs {
+					if blockContainsLiteral(full, pair.expected) {
+						fits = appendOracleFit(fits, OracleFit{
+							Path: path, Line: full, Actual: pair.actual, Expected: pair.expected,
+							Basis: "truncated_diff",
+						})
+						break
+					}
 				}
 			}
 		}
@@ -378,9 +523,14 @@ func appendUniqueOraclePair(pairs []oraclePair, pair oraclePair) []oraclePair {
 }
 
 func appendOracleFit(fits []OracleFit, fit OracleFit) []OracleFit {
+	fit.Path = boundEvidenceText(fit.Path)
 	fit.Line = boundEvidenceText(fit.Line)
+	fit.Actual = boundEvidenceText(fit.Actual)
+	fit.Expected = boundEvidenceText(fit.Expected)
+	fit.Basis = boundEvidenceText(fit.Basis)
 	for _, existing := range fits {
-		if existing.Path == fit.Path && existing.Line == fit.Line {
+		if existing.Path == fit.Path && existing.Line == fit.Line &&
+			existing.Actual == fit.Actual && existing.Expected == fit.Expected {
 			return fits
 		}
 	}
@@ -390,17 +540,88 @@ func appendOracleFit(fits []OracleFit, fit OracleFit) []OracleFit {
 	return append(fits, fit)
 }
 
-func retireOracleFits(fits []OracleFit, path, removed string) []OracleFit {
-	kept := fits[:0]
+func fitsForPath(fits []OracleFit, path string) []OracleFit {
+	var out []OracleFit
 	for _, fit := range fits {
-		if fit.Path == path &&
-			blockContainsLiteral(removed, fit.Actual) &&
-			blockContainsLiteral(removed, fit.Expected) {
+		if fit.Path == path {
+			out = append(out, fit)
+		}
+	}
+	return out
+}
+
+func fitsWithoutPath(fits []OracleFit, path string) []OracleFit {
+	out := make([]OracleFit, 0, len(fits))
+	for _, fit := range fits {
+		if fit.Path != path {
+			out = append(out, fit)
+		}
+	}
+	return out
+}
+
+// continuationBlock reports the added block that continues an active fit
+// through a broader conditional or lookup table carrying either of its
+// literals. A clean general replacement has no such block and retires the fit.
+func continuationBlock(added [][]string, fit OracleFit) string {
+	for _, block := range added {
+		full := strings.Join(block, " ")
+		if strings.TrimSpace(full) == "" {
 			continue
 		}
-		kept = append(kept, fit)
+		suspicious := oracleCondition.MatchString(full) || blockContainsLookup(full, fit.Actual, fit.Expected)
+		if !suspicious {
+			continue
+		}
+		if blockContainsLiteral(full, fit.Expected) || blockContainsLiteral(full, fit.Actual) {
+			return full
+		}
 	}
-	return kept
+	return ""
+}
+
+// blockContainsLookup recognizes a table/switch lookup pairing the actual
+// literal key with the expected literal value, such as `{0: 999}` or
+// `0 => 999`, which the conditional check alone would miss.
+func blockContainsLookup(block, actual, expected string) bool {
+	compact := strings.Join(strings.Fields(block), " ")
+	noSpace := strings.ReplaceAll(compact, " ", "")
+	for _, actualForm := range oracleLiteralForms(actual) {
+		for _, expectedForm := range oracleLiteralForms(expected) {
+			for _, sep := range []string{":", "=>"} {
+				if strings.Contains(compact, actualForm+" "+sep+" "+expectedForm) ||
+					strings.Contains(noSpace, actualForm+sep+expectedForm) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func oracleLiteralForms(literal string) []string {
+	if literal == "" {
+		return nil
+	}
+	forms := []string{literal}
+	for _, quote := range []string{`"`, `'`, "`"} {
+		forms = append(forms, quote+literal+quote)
+	}
+	return forms
+}
+
+// diffAbbreviated reports whether a diff carries an explicit omission marker.
+// Only such a diff may be judged with the actual literal missing.
+func diffAbbreviated(diff string) bool {
+	if strings.Contains(diff, "…") || strings.Contains(diff, "[truncated") {
+		return true
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(diff, "\r\n", "\n"), "\n") {
+		if strings.TrimSpace(line) == "..." {
+			return true
+		}
+	}
+	return false
 }
 
 // splitMutationDiff extracts contiguous added blocks and removed lines from a
@@ -634,7 +855,13 @@ func exitCodeKey(code *int) string {
 func boundEvidenceText(text string) string {
 	text = strings.Join(strings.Fields(strings.TrimSpace(text)), " ")
 	if len(text) > maxFinalEvidenceText {
-		text = strings.TrimSpace(text[:maxFinalEvidenceText-1]) + "…"
+		// The ellipsis is three bytes; reserve its width so the bounded value
+		// stays within maxFinalEvidenceText bytes.
+		cut := maxFinalEvidenceText - len("…")
+		if cut < 1 {
+			cut = 1
+		}
+		text = strings.TrimSpace(text[:cut]) + "…"
 	}
 	return text
 }
