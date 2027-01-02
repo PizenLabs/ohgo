@@ -119,6 +119,33 @@ func TestLsRecursiveListingIsDeterministic(t *testing.T) {
 	}
 }
 
+// An empty visible listing on a directory that holds only hidden metadata must
+// say so. Returning the header alone read as one entry (".") and invited the
+// model to report a truly empty workspace when `.git/`/`.ohgo/` existed.
+func TestLsEmptyVisibleDirNamesHiddenEntriesOmitted(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{".git", ".ohgo"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tool := NewLsTool(root)
+	text, details := lsResult(t, tool.Execute(testContext(), map[string]any{}))
+	if !strings.Contains(text, "(no visible entries; 2 hidden entries omitted") {
+		t.Fatalf("empty visible listing did not disclose hidden entries:\n%s", text)
+	}
+	if strings.Contains(text, ".git") || strings.Contains(text, ".ohgo") {
+		t.Fatalf("the omitted entries were named in the listing:\n%s", text)
+	}
+	if got := details["hidden_omitted"]; got != 2 {
+		t.Fatalf("hidden_omitted = %v, want 2", got)
+	}
+	shown := tool.Execute(testContext(), map[string]any{"hidden": true}).Text
+	if !strings.Contains(shown, ".git/") || !strings.Contains(shown, ".ohgo/") {
+		t.Fatalf("hidden=true did not list the metadata directories:\n%s", shown)
+	}
+}
+
 // A directory symlink is reported, never followed: a cycle must not turn a
 // read-only topology observation into an unbounded walk.
 func TestLsDoesNotFollowDirectorySymlinks(t *testing.T) {
