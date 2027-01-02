@@ -3465,7 +3465,7 @@ func (p *Program) openEffortPicker(role string) {
 	configured := strings.ToLower(strings.TrimSpace(assignment.Effort))
 	items := []PickerItem{
 		{Title: "Auto", Detail: effortAutoDetail(configured, current, assignment.Auto, assignment.EffortMode), Value: EffortAuto, Active: assignment.Auto},
-		{Title: "Off", Detail: "disable thinking for this role", Value: EffortOff, Active: assignment.EffortMode == EffortModeOff},
+		{Title: "Off", Detail: "minimize thinking for this role", Value: EffortOff, Active: assignment.EffortMode == EffortModeOff},
 	}
 	seen := map[string]bool{EffortAuto: true, EffortOff: true}
 	for _, candidate := range assignment.Efforts {

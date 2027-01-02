@@ -273,6 +273,10 @@ func TestFormatEffortReportNamesRoleModelAndLadder(t *testing.T) {
 	if !strings.Contains(off, "effort: off") || strings.Contains(off, "effort: auto") {
 		t.Errorf("off report = %q, want the explicit disabled state", off)
 	}
+	applied := FormatEffortReport("ask", "m", RoleAssignment{Role: "ask", Effort: EffortOff}, "low")
+	if !strings.Contains(applied, "effort: off (applied low)") {
+		t.Errorf("applied off report = %q, want the resolved level named", applied)
+	}
 }
 
 // effortNotice concatenates the transcript notices a command emitted.
@@ -317,6 +321,9 @@ func TestEffortCommandOpensPickerForTheActiveWorkspace(t *testing.T) {
 	}
 	if got := p.state.Picker.Items[0].Detail; got != "follow the work's demand" {
 		t.Errorf("Auto detail = %q, want the demand description", got)
+	}
+	if got := p.state.Picker.Items[1].Detail; got != "minimize thinking for this role" {
+		t.Errorf("Off detail = %q, want the minimization description", got)
 	}
 	out := ansi.Strip(Render(p.state))
 	for _, want := range []string{

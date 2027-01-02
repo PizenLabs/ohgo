@@ -283,7 +283,8 @@ func TestSetEffortAutoPersistsTheRoleModeAndKeepsTheModel(t *testing.T) {
 }
 
 // The seam is not presentation: the next provider request must carry the level
-// /effort set, and "off" must reach the loop as disabled thinking.
+// /effort set. The default model's transport has opt-in thinking, so "off"
+// omits the thinking block rather than sending an effort level.
 func TestSetEffortDrivesTheNextProviderRequest(t *testing.T) {
 	h, _ := modelControlHarness(t)
 	var requested ai.Request

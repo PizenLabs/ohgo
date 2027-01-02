@@ -109,13 +109,19 @@ func TestReasoningSettingUsesTheModelsNativeLadder(t *testing.T) {
 	}
 }
 
-// A model that reasons by default is never reported as disabled. An explicit
-// disable value is used only when the catalog publishes one.
+// A model that reasons regardless of the setting is never reported as
+// disabled. When it publishes a ladder, its lowest rung is the closest
+// available control; an explicit disable value is used only when the catalog
+// publishes one and the model is not mandatory.
 func TestReasoningSettingRespectsMandatoryAndDisable(t *testing.T) {
 	mandatory := reasoningModel("low", "high")
 	mandatory.ReasoningMandatory = true
-	if enabled, level := ReasoningSetting(mandatory, ReasoningMinimal); enabled || level != "" {
-		t.Fatalf("mandatory model minimal = %v/%q, want omission", enabled, level)
+	if enabled, level := ReasoningSetting(mandatory, ReasoningMinimal); !enabled || level != "low" {
+		t.Fatalf("mandatory model minimal = %v/%q, want the lowest rung", enabled, level)
+	}
+	noLadder := ai.Model{Provider: "test", ID: "mandatory-noladder", Reasoning: true, ReasoningMandatory: true}
+	if enabled, level := ReasoningSetting(noLadder, ReasoningMinimal); enabled || level != "" {
+		t.Fatalf("mandatory model without ladder minimal = %v/%q, want omission", enabled, level)
 	}
 
 	disable := reasoningModel("low", "high")
@@ -197,9 +203,12 @@ func TestResolveExplicitConstrainsToTheModelLadder(t *testing.T) {
 	}
 }
 
-// A native disable is the provider's own off token. A mandatory model cannot
-// be claimed off, so omission is the only truthful configuration.
-func TestResolveOffUsesNativeDisableOnlyWhenItIsTruthful(t *testing.T) {
+// A native disable is the provider's own off token. Where none exists, off on
+// a model that reasons by default must select the lowest published rung:
+// omitting reasoning_effort would fall through to the provider's default
+// thinking level. Transports where thinking is opt-in omit the block, and a
+// model with no published control cannot invent a level.
+func TestResolveOffUsesNativeDisableThenLowestRung(t *testing.T) {
 	disable := reasoningModel("low", "high")
 	disable.ReasoningDisable = "none"
 	if resolution := ResolveOff(disable); !resolution.Enabled || resolution.Effort != "none" {
@@ -209,14 +218,36 @@ func TestResolveOffUsesNativeDisableOnlyWhenItIsTruthful(t *testing.T) {
 		t.Fatalf("explicit native disable = %+v, want the native off token", resolution)
 	}
 
-	mandatory := disable
-	mandatory.ReasoningMandatory = true
-	if resolution := ResolveOff(mandatory); resolution.Enabled || resolution.Effort != "" {
-		t.Fatalf("mandatory off = %+v, want omission rather than a false disable", resolution)
+	byDefault := ai.Model{
+		Provider: "test", ID: "by-default", API: ai.APIOpenAIChatCompletions,
+		Reasoning: true, ReasoningEfforts: []string{"low", "high", "max"},
+	}
+	if resolution := ResolveOff(byDefault); !resolution.Enabled || resolution.Effort != "low" {
+		t.Fatalf("reasoning-by-default off = %+v, want the lowest rung", resolution)
 	}
 
-	plain := reasoningModel("low", "high")
-	if resolution := ResolveOff(plain); resolution.Enabled || resolution.Effort != "" {
-		t.Fatalf("off without a native value = %+v, want omission", resolution)
+	mandatory := reasoningModel("low", "high")
+	mandatory.ReasoningMandatory = true
+	if resolution := ResolveOff(mandatory); !resolution.Enabled || resolution.Effort != "low" {
+		t.Fatalf("mandatory off = %+v, want the lowest rung", resolution)
+	}
+	if resolution := ResolveOff(ai.Model{Provider: "test", ID: "mandatory-noladder", Reasoning: true, ReasoningMandatory: true}); resolution.Enabled || resolution.Effort != "" {
+		t.Fatalf("mandatory off without ladder = %+v, want omission", resolution)
+	}
+
+	anthropic := reasoningModel("minimal", "low", "high")
+	anthropic.API = ai.APIAnthropicMessages
+	if resolution := ResolveOff(anthropic); resolution.Enabled || resolution.Effort != "" {
+		t.Fatalf("anthropic off = %+v, want omission because thinking is opt-in", resolution)
+	}
+	bedrock := reasoningModel("minimal", "low", "high")
+	bedrock.API = ai.APIBedrockConverse
+	if resolution := ResolveOff(bedrock); resolution.Enabled || resolution.Effort != "" {
+		t.Fatalf("bedrock off = %+v, want omission because thinking is opt-in", resolution)
+	}
+
+	unknown := ai.Model{Provider: "test", ID: "unknown", Reasoning: true}
+	if resolution := ResolveOff(unknown); resolution.Enabled || resolution.Effort != "" {
+		t.Fatalf("off without a ladder = %+v, want omission", resolution)
 	}
 }

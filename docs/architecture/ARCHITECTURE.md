@@ -609,11 +609,23 @@ unlimited reasoning.
 ```text
 !ai.Model.Reasoning                 omit
 MINIMAL + ReasoningDisable          send the native disable value
-MINIMAL + published ladder          lowest rung
+MINIMAL + published ladder          lowest rung (even when mandatory)
+MINIMAL + no ladder / no disable    omit; never invent a level
 MODERATE + published ladder         middle rung
 HIGH + published ladder             highest rung
 empty/unknown ladder                omit; never invent a level
 ```
+
+`cognition.ResolveOff` resolves `/effort off` against the same facts: a
+published native disable value is sent; a model with a published effort ladder
+reasons by default, so the lowest rung is sent because omitting the field would
+select the provider default, which can be the heaviest level; thinking is
+opt-in on the Anthropic and Bedrock transports, where omitting the thinking
+block is already a true disable; and a model with no published control omits
+the setting rather than inventing one. A provider transport whose off token is
+accepted even when the model ladder omits it (the OpenCode Go chat gateway
+accepts `none`) carries that token on `ai.Model.ReasoningDisable` as a
+provider capability, so off sends the native value rather than a rung.
 
 The mapping is deterministic and uses only the catalog facts carried on
 `ai.Model` (`ReasoningEfforts`, `ReasoningDisable`, `ReasoningMandatory`). The
@@ -634,18 +646,21 @@ Effort precedence is per role:
 An invocation flag yields to a runtime `/effort auto` for the active role for
 the rest of the session, because the later human action is the more specific
 decision. `/effort` validates an explicit level against the model the role
-will call. `/effort off` disables thinking for that role; `/effort auto`
-persists a role mode rather than clearing to an ambiguous empty value, so a
-different role's profile or a new session cannot silently turn demand off.
+will call. `/effort off` minimizes thinking for that role: it uses the
+provider's native disable value when one is published, the lowest published
+rung when the model reasons by default, and omits the thinking block where
+thinking is opt-in. `/effort auto` persists a role mode rather than clearing to
+an ambiguous empty value, so a different role's profile or a new session cannot
+silently turn demand off.
 An automatic BUILD ↔ FUZZ handoff keeps the demand policy, not a raw level:
 the next request remaps the same work onto the new model's ladder, so a level
 that only the old model published is never sent.
 
 A transport must omit an empty effort rather than manufacture `medium`. A model
-whose reasoning is mandatory is never reported as disabled; omitting the
-configuration is the truthful representation. The header renders a native
-endpoint level (for example `standard`) instead of hiding it behind a fixed
-bundled vocabulary.
+whose reasoning is mandatory is never reported as disabled; it receives its
+lowest published rung when one exists and omits the configuration otherwise.
+The header renders a native endpoint level (for example `standard`) instead of
+hiding it behind a fixed bundled vocabulary.
 
 ### Capability preflight
 
@@ -1834,7 +1849,11 @@ the model said. Two properties keep the loop honest and small:
   reaches `BlockProgressStalled` with the observation budget named as the
   reason. Repeated failed/skipped investigation results are diagnostics, not
   novel evidence, so they cannot reset the semantic stagnation counters; the
-  investigation budget and the mutation/repair budget are separate.
+  investigation budget and the mutation/repair budget are separate. The
+  repair budget counts a mutation only after an executed verification attempt
+  has failed (including a recognized failed shell check); read, probe, and
+  diagnostic turns while a multi-file build is still writing its files are
+  implementation work, and a passing verification clears the failure state.
 
 Budgets remain safety bounds, never the reason a run concludes. A weaker model
 may therefore spend more turns reaching the same evidence; the stop follows the

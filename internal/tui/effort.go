@@ -239,13 +239,16 @@ func FormatEffortReport(role, model string, assignment RoleAssignment, effective
 // role stores no level.
 func effortState(assignment RoleAssignment, effective string) string {
 	level := strings.ToLower(strings.TrimSpace(assignment.Effort))
+	current := strings.ToLower(strings.TrimSpace(effective))
 	if level == EffortOff {
+		if current != "" {
+			return EffortOff + " (applied " + current + ")"
+		}
 		return EffortOff
 	}
 	if level != "" {
 		return level
 	}
-	current := strings.ToLower(strings.TrimSpace(effective))
 	if assignment.Auto {
 		if current != "" {
 			return "auto (last " + current + ")"
@@ -254,6 +257,9 @@ func effortState(assignment RoleAssignment, effective string) string {
 	}
 	switch assignment.EffortMode {
 	case EffortModeOff:
+		if current != "" {
+			return EffortOff + " (applied " + current + ")"
+		}
 		return EffortOff
 	case EffortModeGlobal:
 		if current != "" {

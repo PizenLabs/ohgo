@@ -250,9 +250,10 @@ type ReasoningResolution struct {
 // ladder is the catalog's own ordered list, lowest first, so the selected value
 // is always one the model advertises.
 //
-// A model whose reasoning is mandatory is never reported as disabled. Omitting
-// the configuration is the truthful representation: the caller does not claim
-// to have turned it off.
+// A model whose reasoning is mandatory is never reported as disabled. When it
+// publishes an effort ladder, its lowest rung is the closest available control
+// and is sent as an enabled level, not as a disable value; only a mandatory
+// model with no ladder omits the configuration.
 func ResolveDemand(model ai.Model, demand ReasoningDemand) ReasoningResolution {
 	resolution := ReasoningResolution{
 		Requested: ReasoningAuto,
@@ -271,9 +272,9 @@ func ResolveDemand(model ai.Model, demand ReasoningDemand) ReasoningResolution {
 	}
 	if demand == ReasoningMinimal {
 		switch {
-		case model.ReasoningMandatory:
+		case model.ReasoningMandatory && len(ladder) == 0:
 			resolution.Reason = "model reasons regardless of an effort setting"
-		case model.ReasoningDisable != "":
+		case model.ReasoningDisable != "" && !model.ReasoningMandatory:
 			resolution.Enabled = true
 			resolution.Effort = model.ReasoningDisable
 			resolution.Reason = "provider-native disable value"
@@ -282,7 +283,11 @@ func ResolveDemand(model ai.Model, demand ReasoningDemand) ReasoningResolution {
 		default:
 			resolution.Enabled = true
 			resolution.Effort = ladder[0]
-			resolution.Reason = "lowest supported effort"
+			if model.ReasoningMandatory {
+				resolution.Reason = "lowest supported effort; model reasons regardless of an effort setting"
+			} else {
+				resolution.Reason = "lowest supported effort"
+			}
 		}
 		return resolution
 	}
@@ -318,11 +323,21 @@ func ResolveExplicit(model ai.Model, level string) ReasoningResolution {
 	return resolveFixed(model, ReasoningExplicit, level)
 }
 
-// ResolveOff asks the current model to stop reasoning where a native disable
-// value exists. Omitting the configuration is the only truthful alternative
-// for a model that reasons regardless of an effort setting.
+// ResolveOff asks the current model to stop reasoning. A published native
+// disable value is used when one exists. A model with a published effort
+// ladder reasons by default: omitting the field selects the provider default,
+// which can be the heaviest level, so off selects the lowest rung instead.
+// Thinking is opt-in for the Anthropic and Bedrock transports, where omitting
+// the thinking block is already a true disable and no rung is sent.
 func ResolveOff(model ai.Model) ReasoningResolution {
 	return resolveFixed(model, ReasoningOff, "off")
+}
+
+// thinkingOptIn reports a transport that only reasons when the request asks it
+// to. An omitted thinking block is already a true disable for these APIs, so
+// translating off into an effort rung would enable a thinking budget instead.
+func thinkingOptIn(api ai.API) bool {
+	return api == ai.APIAnthropicMessages || api == ai.APIBedrockConverse
 }
 
 // resolveFixed is the one explicit/off mapping. Both paths must agree on what
@@ -343,12 +358,22 @@ func resolveFixed(model ai.Model, requested ReasoningRequest, level string) Reas
 		return resolution
 	case level == "off":
 		switch {
+		case model.ReasoningMandatory && len(model.ReasoningEfforts) > 0:
+			resolution.Enabled = true
+			resolution.Effort = model.ReasoningEfforts[0]
+			resolution.Reason = "lowest supported effort; model reasons regardless of an effort setting"
 		case model.ReasoningMandatory:
 			resolution.Reason = "model reasons regardless of an effort setting"
 		case model.ReasoningDisable != "":
 			resolution.Enabled = true
 			resolution.Effort = model.ReasoningDisable
 			resolution.Reason = "provider-native disable value"
+		case thinkingOptIn(model.API):
+			resolution.Reason = "omitted; thinking is opt-in for this transport"
+		case len(model.ReasoningEfforts) > 0:
+			resolution.Enabled = true
+			resolution.Effort = model.ReasoningEfforts[0]
+			resolution.Reason = "lowest supported effort; the model reasons by default"
 		default:
 			resolution.Reason = "omitted; model exposes no native disable"
 		}
@@ -380,9 +405,9 @@ func resolveFixed(model ai.Model, requested ReasoningRequest, level string) Reas
 // invent "medium". The ladder is the catalog's own ordered list, lowest first,
 // so the selected value is always one the model advertises.
 //
-// A model whose reasoning is mandatory is never reported as disabled. Omitting
-// the configuration is the truthful representation: the caller does not claim
-// to have turned it off.
+// A model whose reasoning is mandatory is never reported as disabled. When it
+// publishes an effort ladder, its lowest rung is sent as an enabled level;
+// only a mandatory model with no ladder omits the configuration.
 func ReasoningSetting(model ai.Model, demand ReasoningDemand) (bool, string) {
 	resolution := ResolveDemand(model, demand)
 	return resolution.Enabled, resolution.Effort

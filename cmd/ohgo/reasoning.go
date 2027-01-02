@@ -202,15 +202,15 @@ func (h *harness) nonDemandResolutionFor(model ai.Model) cognition.ReasoningReso
 		return h.fixedResolution(model, level)
 	}
 	level := strings.TrimSpace(settings.ReasoningEffort)
+	if strings.EqualFold(level, "off") {
+		return cognition.ResolveOff(model)
+	}
 	if !settings.Reasoning {
 		return cognition.ReasoningResolution{
 			Requested: cognition.ReasoningDefault,
 			Model:     model.Ref(), Supported: model.ReasoningEfforts,
 			Reason: "global configuration disabled reasoning",
 		}
-	}
-	if strings.EqualFold(level, "off") {
-		return cognition.ResolveOff(model)
 	}
 	if level == "" {
 		return cognition.ReasoningResolution{

@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"testing"
+
+	"github.com/PizenLabs/ohgo/internal/provider/ai"
 )
 
 // TestBundledReasoningIsAuthoritativeWithAModelSpecificLadder proves the two
@@ -54,6 +56,62 @@ func TestBundledReasoningIsAuthoritativeWithAModelSpecificLadder(t *testing.T) {
 	}
 	if plain.Model.Reasoning {
 		t.Error("a bundled non-reasoning row reports support")
+	}
+}
+
+// TestOpenCodeGoChatGatewayCarriesTheExplicitDisable proves the provider
+// capability that lets "off" actually stop a reasoning-by-default OpenCode Go
+// model: the chat gateway accepts "none" even though the model's published
+// effort ladder omits it. Only the chat route is granted the token; the
+// Anthropic route and the separate Zen gateway keep their published controls.
+func TestOpenCodeGoChatGatewayCarriesTheExplicitDisable(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	chat, err := Resolve("opencode-go/deepseek-v4.1-flash")
+	if err != nil {
+		t.Fatalf("resolve opencode-go/deepseek-v4.1-flash: %v", err)
+	}
+	if chat.API != ai.APIOpenAIChatCompletions {
+		t.Fatalf("API = %q, want chat completions", chat.API)
+	}
+	if chat.ReasoningDisable != "none" {
+		t.Errorf("chat ReasoningDisable = %q, want none", chat.ReasoningDisable)
+	}
+
+	messages, err := Resolve("opencode-go/claude-haiku-5-5")
+	if err != nil {
+		t.Fatalf("resolve opencode-go/claude-haiku-5-5: %v", err)
+	}
+	if messages.API != ai.APIAnthropicMessages {
+		t.Fatalf("messages API = %q, want anthropic messages", messages.API)
+	}
+	if messages.ReasoningDisable != "" {
+		t.Errorf("messages ReasoningDisable = %q, want no chat-route disable", messages.ReasoningDisable)
+	}
+
+	zen, err := Resolve("opencode-zen/deepseek-v4-pro")
+	if err != nil {
+		t.Fatalf("resolve opencode-zen/deepseek-v4-pro: %v", err)
+	}
+	if zen.ReasoningDisable == "none" {
+		t.Error("the Zen gateway was granted the Go gateway's disable token")
+	}
+
+	// A discovered chat row converts through the same capability, not only a
+	// bundled one.
+	discovered := record{
+		ID: "discovered", Provider: "opencode-go",
+		API: "openai-completions", Route: "openai-chat-completions",
+		Context: 100000, MaxTokens: 4096, Reasoning: true,
+		Input:    []string{"text"},
+		Thinking: &Thinking{Mode: "effort", Efforts: []string{"low", "high"}},
+	}
+	model, err := discovered.toModel(Provider{})
+	if err != nil {
+		t.Fatalf("toModel: %v", err)
+	}
+	if model.ReasoningDisable != "none" {
+		t.Errorf("discovered ReasoningDisable = %q, want none", model.ReasoningDisable)
 	}
 }
 

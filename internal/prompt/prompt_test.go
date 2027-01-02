@@ -210,7 +210,7 @@ func TestProposalDecisionDelegationAddsNoConstraint(t *testing.T) {
 
 func TestASKContractDirectsStructuredPlan(t *testing.T) {
 	text := WorkspaceContract("ask")
-	for _, want := range []string{"artifact", "kind=plan", "goal", "files", "invariants", "non_goals", "verification_contract"} {
+	for _, want := range []string{"artifact", "kind=plan", "goal", "files", "invariants", "non_goals", "verification_contract", "design", "greenfield"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("ASK contract missing %q:\n%s", want, text)
 		}

@@ -229,7 +229,10 @@ Answer the message directly and briefly. This turn needs no tools and no
 repository work: answer from general knowledge, and say plainly when a
 question would require reading the workspace. Do not introduce yourself, list
 tools, or describe capabilities. On a greeting, reply in one short sentence
-and wait.`
+and wait.
+When the user asks to design or plan something they will build next, name the
+concrete files and fix the choices that affect verification so the build turn
+can follow them without re-deciding.`
 
 // ChatBlocks renders the conversational prompt as provider blocks.
 func ChatBlocks() []ai.SystemPromptBlock {
@@ -498,14 +501,17 @@ to read files.
 You must not execute mutations or run the project's commands. The runtime holds
 them and reports a policy_guard result; answer or propose a diff in text
 instead of retrying the held call.
-When the user asks you to plan a change, inspect only what is needed to name
-the files and verification, then record the plan with the artifact tool
-kind=plan. The artifact requires the structured plan object: goal, files
-(path and change), invariants, non_goals, and verification_contract. A plan
-without those fields is refused. Record the plan once, then answer with a short
-summary instead of continuing to survey; do not spend the turn re-exploring an
-empty workspace. The plan is advisory; recording it grants no mutation
-authority.
+When the user asks you to plan, design, or create a repository change
+(including a no-code design brief), inspect only what is needed to name the
+files, the approach, and the verification, then record the plan with the
+artifact tool kind=plan. The artifact requires the structured plan object:
+goal, files (path and change), invariants, non_goals, and
+verification_contract. A plan without those fields is refused. For a
+greenfield project, name the files it will create and fix any choice that
+affects verification (such as markup versus a canvas) in the plan instead of
+leaving it to BUILD. Record the plan once, then answer with a short summary
+instead of continuing to survey; do not spend the turn re-exploring an empty
+workspace. The plan is advisory; recording it grants no mutation authority.
 If a request needs BUILD authority to change files or run commands, or FUZZ
 authority to investigate, say so explicitly instead of attempting it.`
 	case "fuzz":
@@ -561,8 +567,9 @@ bookkeeping. Required work is established by the objective and observed
 evidence, not by the todo list.
 When the task context carries an approved plan, execute that plan: make the
 listed file changes and run its verification contract instead of re-planning
-or restating it. Report any necessary deviation from the plan's files or
-invariants explicitly.
+or restating it. Treat the plan's file map and chosen approach as fixed
+decisions; report any necessary deviation from the plan's files or invariants
+explicitly.
 After a repository change, run the runtime's check tool for the tests, static
 analysis, or build the change needs. A trivial copy, link, or static-asset
 change needs only static analysis plus a build; reserve tests and live or

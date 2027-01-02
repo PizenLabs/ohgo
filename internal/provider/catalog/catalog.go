@@ -284,6 +284,23 @@ func MustResolve(ref string) ai.Model {
 	return model
 }
 
+// providerReasoningDisable returns the explicit reasoning-off token a
+// provider's transport accepts even when the model row publishes no disable
+// value of its own.
+//
+// The OpenCode Go chat gateway accepts "none" on its OpenAI Chat Completions
+// route for reasoning models whose metadata lists only active effort levels.
+// Omitting the field there selects the provider default thinking budget, not
+// off. This is a provider capability, not a per-model rule; the Responses and
+// Messages routes and the OpenCode Zen gateway have no established guarantee
+// here and are deliberately not guessed.
+func providerReasoningDisable(provider, api string) string {
+	if provider == "opencode-go" && api == string(ai.APIOpenAIChatCompletions) {
+		return "none"
+	}
+	return ""
+}
+
 // toModel converts a catalog record into the transport-facing model.
 func (r record) toModel(provider Provider) (ai.Model, error) {
 	if r.ID == "" || r.Provider == "" {
@@ -317,6 +334,9 @@ func (r record) toModel(provider Provider) (ai.Model, error) {
 		efforts = append([]string(nil), r.Thinking.Efforts...)
 		disable = r.Thinking.Disable
 		mandatory = r.Thinking.Mandatory
+	}
+	if r.Reasoning && !mandatory && disable == "" {
+		disable = providerReasoningDisable(r.Provider, r.api())
 	}
 
 	return ai.Model{
