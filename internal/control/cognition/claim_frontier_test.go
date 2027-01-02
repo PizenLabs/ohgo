@@ -270,11 +270,23 @@ func TestEmptyCompleteOverviewSettlesTestInventory(t *testing.T) {
 		"snapshot": map[string]any{"files": 0, "tests": 0, "test_files": 0},
 	}
 	state := claimState(t, shape, structureTestOutcome("overview-1", "overview", emptyDetails))
-	if got := state.ClaimSummary().TestInventory; got != "COMPLETE" {
+	summary := state.ClaimSummary()
+	if got := summary.TestInventory; got != "COMPLETE" {
 		t.Fatalf("empty overview test inventory = %q, want COMPLETE", got)
+	}
+	if !summary.InventoryEmpty {
+		t.Fatal("empty overview did not report an empty inventory")
 	}
 	if !state.Satisfied("test_inventory", ExecutionState{}) {
 		t.Fatal("an empty complete overview did not satisfy the test inventory requirement")
+	}
+	if frontier := frontierText(summary); strings.Contains(frontier, "SOURCE_CONTENT missing") {
+		t.Fatalf("empty inventory frontier = %q, want no implementation gap", frontier)
+	}
+	rendered := RenderState(shape, state, SummarizeExecution(nil),
+		Sufficiency{State: Sufficient, Stage: StageAnswer}, CandidateSet{}, 0, 0)
+	if strings.Contains(rendered, "implementation -> SOURCE_CONTENT missing") {
+		t.Fatalf("state block demanded implementation from an empty inventory:\n%s", rendered)
 	}
 
 	nonEmptyDetails := cloneMap(emptyDetails)
