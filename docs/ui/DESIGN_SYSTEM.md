@@ -240,7 +240,11 @@ calibration guard, not a claim of full terminal-theme conformance.
 - A direct shell block follows the same rule: the command is `TextPrimary`, the
   exit code is `TextMuted`, and the measured duration is `TextFaint`.
 - Reasoning uses the amber thought pair: a bold `ThoughtHeader` disclosure row
-  and an italic `ThoughtBody` behind the dim guide.
+  and italic `ThoughtBody` prose behind the dim guide. Markdown inside the
+  trace keeps its hierarchy: headings and emphasis take the brighter
+  `ThoughtHeader` role while code, inline code, and links keep their semantic
+  colours, so a returned trace never leaks literal `**` markers or collapses
+  titles and notes into one flat colour.
 - Descriptions in the quickstart use `TextSecondary`. The rotating binding hint
   lives in the composer, not the panel: while the input is empty the caret stays
   at the input origin and a `TextFaint` suggestion trails it, so the prompt

@@ -2531,7 +2531,7 @@ func renderReasoningAt(sb *strings.Builder, reasoning *ReasoningEntry, pal *Pale
 	if width < 10 {
 		width = 10
 	}
-	lines := wrapReasoningBody(reasoning.Text, width)
+	lines := reasoningMarkdownLines(reasoning.Text, pal, width)
 	limit := maxReasoningLines(layout)
 	shown := 0
 	// The guide is two cells wide, exactly the body indent budget, so the
@@ -2550,10 +2550,11 @@ func renderReasoningAt(sb *strings.Builder, reasoning *ReasoningEntry, pal *Pale
 		if shown >= limit {
 			break
 		}
-		// Thinking prose is the muted half of the cognitive amber: available
-		// on request, orphaned from the answer by italics, and never a second
-		// answer competing with the transcript.
-		sb.WriteString(guide + pal.ThoughtBody.Render(line) + "\n")
+		// Thinking prose keeps the muted amber family, while the markdown
+		// hierarchy inside it (headings, emphasis, code, lists) stays coloured
+		// so a returned trace reads as structured notes rather than one flat
+		// block of literal markup.
+		sb.WriteString(guide + line + "\n")
 		shown++
 	}
 	if len(lines) > shown {
@@ -2562,19 +2563,39 @@ func renderReasoningAt(sb *strings.Builder, reasoning *ReasoningEntry, pal *Pale
 	sb.WriteString("\n")
 }
 
-// wrapReasoningBody sanitizes and hard-wraps the thinking channel to the
-// indented body width. It stays plain text on purpose: the body is a quiet
-// annotation, and reusing the markdown layer would make it read like an answer.
-func wrapReasoningBody(text string, width int) []string {
-	text = sanitizeBlock(text)
-	var out []string
-	for _, line := range strings.Split(text, "\n") {
-		out = append(out, WrapToWidth(line, width)...)
+// reasoningPalette derives the muted thinking palette from the transcript
+// palette. Plain prose takes the thought body role; headings, emphasis and
+// list markers lift into the brighter thought header role; code, inline code
+// and links keep their own semantic colours so technical references survive.
+func reasoningPalette(pal *Palette) *Palette {
+	if pal == nil {
+		pal = DarkPalette()
 	}
-	if len(out) == 0 {
-		return []string{""}
+	rp := *pal
+	rp.Assistant = pal.ThoughtBody
+	rp.Heading = pal.Thought
+	rp.Strong = pal.Thought
+	rp.Italic = pal.ThoughtBody
+	rp.Bullet = pal.Thought
+	rp.Quote = pal.ThoughtBody
+	rp.Muted = pal.ThoughtBody
+	rp.Secondary = pal.ThoughtBody
+	return &rp
+}
+
+// reasoningMarkdownLines renders one returned thinking trace at the body
+// column. Markdown constructs converge exactly like the answer renderer, so a
+// heading or bold label in the trace keeps its hierarchy instead of leaking
+// literal ** markers.
+func reasoningMarkdownLines(text string, pal *Palette, width int) []string {
+	if strings.TrimSpace(text) == "" {
+		return nil
 	}
-	return out
+	rendered := RenderMarkdownWrapped(text, reasoningPalette(pal), width)
+	if rendered == "" {
+		return nil
+	}
+	return strings.Split(rendered, "\n")
 }
 
 // reasoningBodyHasText reports whether a sanitized trace has visible prose.
@@ -2859,7 +2880,7 @@ func renderToolAt(sb *strings.Builder, tool *ToolEntry, pal *Palette, layout Lay
 		// Expansion is the user asking to see the whole target. Never
 		// middle-cut it then: wrap the complete invocation across rows so a
 		// long path stays fully readable instead of collapsing to "…".
-		writeExpandedInvocation(sb, slot, invocationText, rightText, style, invocationStyle, pal, width)
+		writeExpandedInvocation(sb, slot, invocationText, rightText, style, invocationStyle, pal, width, tool.Name == "bash")
 	} else {
 		invocation := TruncateMiddleToWidth(invocationText, leftBudget)
 		left := style.Render(slot) + invocationStyle.Render(invocation)
@@ -3025,17 +3046,27 @@ func renderToolBody(sb *strings.Builder, tool *ToolEntry, pal *Palette, layout L
 	if bodyWidth < 1 {
 		bodyWidth = 1
 	}
+	script := tool.Name == "bash"
+	codeState := newToolHighlightState(script)
 	shown := 0
 	for _, line := range strings.Split(strings.TrimRight(body, "\n"), "\n") {
+		if shown >= maxToolLines(layout) {
+			break
+		}
+		kind, lang := toolLinePlain, ""
+		if script {
+			kind, lang = codeState.classify(line)
+		}
 		for _, wrapped := range WrapToWidth(line, bodyWidth) {
 			if shown >= maxToolLines(layout) {
 				break
 			}
-			sb.WriteString(indent + wrapped + "\n")
+			styled := wrapped
+			if script {
+				styled = styleToolCodePiece(wrapped, kind, lang, pal, bodyWidth)
+			}
+			sb.WriteString(indent + styled + "\n")
 			shown++
-		}
-		if shown >= maxToolLines(layout) {
-			break
 		}
 	}
 	if truncated || shown >= maxToolLines(layout) {
@@ -3047,19 +3078,26 @@ func renderToolBody(sb *strings.Builder, tool *ToolEntry, pal *Palette, layout L
 // fit on one row. Continuations align under the first text cell and no row is
 // truncated, so every path segment survives; the duration is kept only when
 // the first row has room for it.
-func writeExpandedInvocation(sb *strings.Builder, slot, invocation, rightText string, statusStyle, invocationStyle lipgloss.Style, pal *Palette, width int) {
+func writeExpandedInvocation(sb *strings.Builder, slot, invocation, rightText string, statusStyle, invocationStyle lipgloss.Style, pal *Palette, width int, script bool) {
 	const maxLines = 64
 	prefixWidth := CellWidth(slot)
 	budget := width - prefixWidth
 	if budget < 1 {
 		budget = 1
 	}
-	chunks := WrapToWidth(invocation, budget)
+	var rows []string
+	if script {
+		rows = highlightToolScriptRows(invocation, pal, budget, 0)
+	} else {
+		for _, chunk := range WrapToWidth(invocation, budget) {
+			rows = append(rows, invocationStyle.Render(chunk))
+		}
+	}
 	right := ""
 	if rightText != "" {
 		right = pal.Status.Render(rightText)
 	}
-	for i, chunk := range chunks {
+	for i, chunk := range rows {
 		if i >= maxLines {
 			// A pathological argument still cannot flood the transcript: the
 			// cut is marked, never silent, and every ordinary path fits well
@@ -3069,14 +3107,14 @@ func writeExpandedInvocation(sb *strings.Builder, slot, invocation, rightText st
 		}
 		var line string
 		if i == 0 {
-			line = statusStyle.Render(slot) + invocationStyle.Render(chunk)
+			line = statusStyle.Render(slot) + chunk
 			if right != "" {
 				if gap := width - CellWidth(line) - CellWidth(right); gap >= 2 {
 					line += strings.Repeat(" ", gap) + right
 				}
 			}
 		} else {
-			line = strings.Repeat(" ", prefixWidth) + invocationStyle.Render(chunk)
+			line = strings.Repeat(" ", prefixWidth) + chunk
 		}
 		sb.WriteString(line + "\n")
 	}

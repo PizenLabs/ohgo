@@ -141,6 +141,13 @@ func fadeRenderedBlock(rendered string, age time.Duration, theme string) string 
 	if rendered == "" || !fadeSupported() {
 		return rendered
 	}
+	// Flattening is only lossless for a block that carries one text style. A
+	// rendered projection with more than one SGR role — diff tints, syntax
+	// tokens, a heading above body prose — encodes meaning in those colours;
+	// replacing them with the entrance colour would erase the hierarchy.
+	if distinctSGSStyles(rendered) > 1 {
+		return rendered
+	}
 	if age < 0 {
 		age = 0
 	}
@@ -163,6 +170,37 @@ func fadeRenderedBlock(rendered string, age time.Duration, theme string) string 
 		sb.WriteString("\x1b[0m")
 	}
 	return sb.String()
+}
+
+// distinctSGSStyles counts the distinct non-reset SGR sequences in a rendered
+// block. One sequence means a uniform text style that can be flattened for the
+// entrance fade without losing meaning; more than one means the block carries
+// semantic roles (diff tints, syntax tokens, headings) the fade must preserve.
+func distinctSGSStyles(rendered string) int {
+	seen := make(map[string]struct{}, 4)
+	for i := 0; i < len(rendered); {
+		if rendered[i] != 0x1b || i+1 >= len(rendered) || rendered[i+1] != '[' {
+			i++
+			continue
+		}
+		j := i + 2
+		for j < len(rendered) && ((rendered[j] >= '0' && rendered[j] <= '9') || rendered[j] == ';' || rendered[j] == ':') {
+			j++
+		}
+		if j < len(rendered) && rendered[j] == 'm' {
+			seq := rendered[i : j+1]
+			if seq != "\x1b[0m" && seq != "\x1b[m" {
+				seen[seq] = struct{}{}
+				if len(seen) > 1 {
+					return len(seen)
+				}
+			}
+			i = j + 1
+			continue
+		}
+		i = j + 1
+	}
+	return len(seen)
 }
 
 // fadeRenderedTail applies the entrance colour to the last non-empty visual
@@ -188,6 +226,9 @@ func assistantFinalLineAge(entry Entry, now time.Time) (time.Duration, bool) {
 		return 0, false
 	}
 	age := now.Sub(entry.FinalLineAt)
+	if age < 0 {
+		age = 0
+	}
 	if age >= fadeDuration {
 		return 0, false
 	}

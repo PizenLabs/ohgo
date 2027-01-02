@@ -66,8 +66,11 @@ func TestExpandedReasoningBodyUsesThoughtBodyRole(t *testing.T) {
 	renderReasoning(&b, reasoning, pal, Layout{ContentWidth: 80, Mode: LayoutWide}, 0)
 
 	out := b.String()
-	if !strings.Contains(out, pal.Separator.Render("│ ")+pal.ThoughtBody.Render("inspect the cache")) {
+	if !strings.Contains(out, pal.Separator.Render("│ ")+pal.ThoughtBody.Render("inspect")) {
 		t.Fatalf("expanded body is not the indented thought-body role behind the guide: %q", out)
+	}
+	if got := ansi.Strip(out); !strings.Contains(got, "│ inspect the cache") {
+		t.Fatalf("expanded body lost its indented text: %q", got)
 	}
 	if !strings.Contains(out, pal.Thought.Render("- Thought")) {
 		t.Fatalf("expanded header lost its open marker or amber role: %q", out)
