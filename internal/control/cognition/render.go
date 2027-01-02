@@ -468,7 +468,7 @@ func claimEvidenceBlock(shape TaskShape, evidence *EvidenceState, includeFrontie
 	}
 	if includeFrontier {
 		frontier := summary.EvidenceFrontier()
-		if len(frontier) == 0 && !summary.HasImplementation {
+		if len(frontier) == 0 && !summary.HasImplementation && !summary.InventoryEmpty {
 			frontier = []string{"implementation -> SOURCE_CONTENT missing; next: inspect the component entrypoint or implementation files"}
 		}
 		if len(frontier) > 0 {

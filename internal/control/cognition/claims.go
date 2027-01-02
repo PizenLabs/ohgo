@@ -29,6 +29,10 @@ type ClaimSummary struct {
 	// HasInventory reports a file/directory/structural inventory. It proves
 	// names exist; it does not prove what their content does.
 	HasInventory bool
+	// InventoryEmpty reports a complete, current inventory with zero authored
+	// files. The frontier must not demand source content from a workspace that
+	// has no file in which an implementation could live.
+	InventoryEmpty bool
 	// HasStructural reports a structural relationship or declaration
 	// observation (a graph edge, symbol, package, or structure row). It is
 	// narrower than inventory: it can bind two code endpoints, which an
@@ -187,8 +191,11 @@ func (s *EvidenceState) ClaimSummary() ClaimSummary {
 		// that same empty snapshot spent a turn and invited the model to keep
 		// probing an empty directory. A non-empty overview still needs the
 		// semantic test view because test naming is convention-based.
-		if item.ID == "structure:overview" && emptyInventoryOverview(item) {
-			summary.TestInventory = testInventoryState(item)
+		if item.ID == "structure:overview" {
+			summary.InventoryEmpty = emptyInventoryOverview(item)
+			if summary.InventoryEmpty {
+				summary.TestInventory = testInventoryState(item)
+			}
 		}
 		// An overview's test_files count is still an observation of how many
 		// test files exist. Keep it even before the semantic tests view, so a
@@ -344,7 +351,7 @@ func (s ClaimSummary) EvidenceFrontier() []string {
 			add("component " + component.Name + " -> SOURCE_CONTENT missing; next: inspect its entrypoint or implementation files")
 		}
 	}
-	if !s.HasImplementation && s.HasConfiguration {
+	if !s.HasImplementation && s.HasConfiguration && !s.InventoryEmpty {
 		add("implementation -> SOURCE_CONTENT missing; documentation, manifests, configuration, and inventory are not implementation")
 	}
 	// A known test-file count already refutes absence. When tests are known
