@@ -124,8 +124,8 @@ func TestAutoReasoningPreservesOverridesAndOmissions(t *testing.T) {
 	h.applyModel(model)
 	h.settings = &off
 	enabled, level = h.reasoningForWork(simple, workspace.AnalyzeRequest("Rename this variable."), nil, unmeteredFacts())
-	if enabled || level != "" {
-		t.Fatalf("global off = %v/%q, want reasoning disabled", enabled, level)
+	if !enabled || level != "low" {
+		t.Fatalf("global off = %v/%q, want the lowest published rung", enabled, level)
 	}
 
 	plain := ai.Model{Provider: "test", ID: "plain"}
@@ -134,5 +134,31 @@ func TestAutoReasoningPreservesOverridesAndOmissions(t *testing.T) {
 	enabled, level = h.reasoningForWork(simple, workspace.AnalyzeRequest("Rename this variable."), nil, unmeteredFacts())
 	if enabled || level != "" {
 		t.Fatalf("non-reasoning model = %v/%q, want omission", enabled, level)
+	}
+}
+
+// Off on a reasoning-by-default model must cross the host seams as the lowest
+// published rung, not as an omitted field that selects the provider default.
+// The header projection and the shared reasoning seam must agree on it.
+func TestOffResolvesToTheLowestRungOnAReasoningByDefaultModel(t *testing.T) {
+	model := ai.Model{
+		Provider: "test", ID: "reasoning-by-default", API: ai.APIOpenAIChatCompletions,
+		Reasoning: true, ReasoningEfforts: []string{"low", "high", "max"},
+	}
+	h := reasoningTestHarness(t, model, budget.Limits{Turns: 10, ModelCalls: 10})
+	settings := config.Default()
+	settings.AssignRole("build", model.Ref(), "off")
+	h.settings = &settings
+
+	simple := workspace.BuildIntentContract("Rename this variable.")
+	enabled, level := h.reasoningForWork(simple, workspace.AnalyzeRequest("Rename this variable."), nil, unmeteredFacts())
+	if !enabled || level != "low" {
+		t.Fatalf("explicit off = %v/%q, want the lowest published rung", enabled, level)
+	}
+	if got, level := h.reasoningFor(model, "off"); !got || level != "low" {
+		t.Fatalf("reasoningFor off = %v/%q, want the lowest published rung", got, level)
+	}
+	if got := h.currentEffort(); got != "low" {
+		t.Fatalf("current effort = %q, want the resolved lowest rung", got)
 	}
 }

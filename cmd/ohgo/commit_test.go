@@ -88,10 +88,11 @@ func TestCommitUsesTheLeastReasoningTheModelExposes(t *testing.T) {
 	}
 	// A reasoning-by-default model cannot be disabled by omission: the
 	// provider then applies its default effort, which burned the whole COMMIT
-	// completion on hidden reasoning. The published ladder starts at low.
+	// completion on hidden reasoning. The OpenCode Go chat gateway publishes a
+	// native off token, so COMMIT uses it instead of a rung.
 	beam := catalog.MustResolve("opencode-go/beam-free")
-	if got := commitEffort(beam, "off"); got != "low" {
-		t.Errorf("reasoning-by-default commit effort = %q, want the lowest level", got)
+	if got := commitEffort(beam, "off"); got != "none" {
+		t.Errorf("reasoning-by-default commit effort = %q, want the native disable", got)
 	}
 }
 

@@ -95,9 +95,12 @@ var planeFocusOrder = []PlaneFocus{
 	PlaneFocusSearch,
 }
 
-// EffortOff is the thinking option that disables reasoning for a model that
-// otherwise exposes a reasoning ladder. It is a first-class choice, not an
-// empty string: "off" is a deliberate decision, distinct from "unset".
+// EffortOff is the thinking option that minimizes reasoning for a role. It is
+// a first-class choice, not an empty string: "off" is a deliberate decision,
+// distinct from "unset". The runtime resolves it to the provider's native
+// disable value when one is published, the lowest published effort rung when
+// the model reasons by default, or an omitted setting on transports where
+// thinking is opt-in.
 const EffortOff = "off"
 
 // EffortAuto is the picker value that selects demand-driven effort for a role.

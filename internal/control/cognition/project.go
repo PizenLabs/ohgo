@@ -181,6 +181,12 @@ type Projector struct {
 	// closes and verification keeps its own full window for a final evidence
 	// pass.
 	repairTurns int
+	// verificationFailed reports that an executed verification attempt failed
+	// and no later successful verification has cleared it. Only this arms the
+	// repair counter: read and diagnostic turns at the verification boundary
+	// while a multi-file change is still being written are implementation
+	// work, not repairs.
+	verificationFailed bool
 	// repairBudgetSpent latches once repairTurns reaches the repair budget.
 	repairBudgetSpent bool
 	// conclusionTurns counts projections whose only missing requirement is the
@@ -375,6 +381,10 @@ func (p *Projector) trackProgress(shape TaskShape, turns []agent.Turn, suff Suff
 			}
 			if outcome.Result.Verifies && !outcome.Result.IsError {
 				actionSucceeded = true
+				activity.verificationPassed = true
+			}
+			if failedVerificationAttempt(outcome) {
+				activity.verificationFailed = true
 			}
 			if outcome.ToolName == "artifact" && !outcome.Result.IsError && !outcome.Refused() {
 				// Recording a finding or implemented change is a task state
@@ -583,6 +593,28 @@ func mutationAction(outcome agent.ToolOutcome) bool {
 	return outcome.Authorization != nil && outcome.Authorization.Mutates
 }
 
+// failedVerificationAttempt reports whether one completed outcome is an
+// executed verification attempt that failed. A control refusal or a malformed
+// invocation verified nothing and must not arm repair accounting. The check
+// tool reports a failed run as an error even when no structured diagnosis was
+// produced; recognized shell checks and verify carry
+// ToolFailureVerification.
+func failedVerificationAttempt(outcome agent.ToolOutcome) bool {
+	if outcome.Refused() || !outcome.Result.IsError {
+		return false
+	}
+	switch outcome.Result.FailureClass {
+	case agent.ToolFailureInvalidArgument, agent.ToolFailureInvalidSelector,
+		agent.ToolFailureInvalidTarget, agent.ToolFailureInvocationRejected,
+		agent.ToolFailureAnswerPlan, agent.ToolFailureCorrectionBudget:
+		return false
+	}
+	if outcome.ToolName == "check" {
+		return true
+	}
+	return outcome.Result.FailureClass == agent.ToolFailureVerification
+}
+
 // turnActivity is what the completed turns definitely did, as opposed to what
 // the model said about them. A stage-scoped bound restarts on it: a change is
 // new work, so the wait for its check starts over.
@@ -625,6 +657,14 @@ type turnActivity struct {
 	// finding or implemented change) that is meaningful progress rather than
 	// another verification retry.
 	verificationProgress bool
+	// verificationFailed reports that an executed check or verification
+	// attempt failed. It arms repair accounting; an ordinary read, probe, or
+	// diagnostic command at the verification boundary does not.
+	verificationFailed bool
+	// verificationPassed reports that a verification attempt succeeded. A
+	// later failure is a new cycle, and a success clears the prior failure so
+	// only corrective mutations after a failed check count as repairs.
+	verificationPassed bool
 	// bookkeepingOnly reports that every semantic turn in the batch only
 	// updated task bookkeeping (todo). It is not a verification attempt and
 	// must not consume the verification window.
@@ -1013,19 +1053,29 @@ func (p *Projector) Project(req agent.ProjectionRequest) agent.ProjectionResult 
 	canConclude := toolNamed(req.Tools, "conclude") != nil
 	investigationTask := shape.Kind == contract.ObjectiveInformational && shape.Investigation && canConclude
 	// The edit/repair phase budget is separate from the verification window.
-	// A repair is a mutation made after at least one verification wait turn:
-	// the prior check did not pass, so the edit is corrective work. Counting
-	// it here, and restoring verifyTurns in full below via restartedWindow,
-	// keeps repair cycles from consuming the verification budget.
+	// A repair is a mutation made after an executed verification attempt
+	// failed. Read, probe, and diagnostic turns at the verification boundary
+	// are not failures of the change: a fresh multi-file build is still
+	// implementation work while it writes its remaining files. Charging those
+	// turns to the repair budget closed the mutation surface mid-build. Count
+	// a mutation against the budget only when a prior check failed, and clear
+	// the failure on a passing verification so the next failure starts a new
+	// repair cycle.
 	repairBudget := options.RepairTurns
 	if repairBudget <= 0 {
 		repairBudget = MaxRepairTurns
 	}
-	if activity.mutated && p.verifyTurns > 0 && !p.repairBudgetSpent {
+	if activity.mutated && p.verificationFailed && !p.repairBudgetSpent {
 		p.repairTurns++
 		if p.repairTurns >= repairBudget {
 			p.repairBudgetSpent = true
 		}
+	}
+	if activity.verificationPassed {
+		p.verificationFailed = false
+	}
+	if activity.verificationFailed {
+		p.verificationFailed = true
 	}
 	// A read-only investigation needs a semantic bound of its own: reading
 	// every file in a repository is still progress, but it must not run until

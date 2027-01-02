@@ -1224,9 +1224,6 @@ func (h *harness) currentEffort() string {
 	role := string(h.activeRole())
 	model := h.activeModel()
 	if explicit := h.roleEffortFor(role); explicit != "" {
-		if strings.EqualFold(strings.TrimSpace(explicit), tui.EffortOff) {
-			return ""
-		}
 		resolution := h.fixedResolution(model, explicit)
 		if !resolution.Enabled || isNativeDisable(model, resolution.Effort) {
 			return ""

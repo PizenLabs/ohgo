@@ -453,14 +453,26 @@ func TestRepairBudgetHandsOffToFinalVerificationPass(t *testing.T) {
 	turns = append(turns, agent.Turn{Results: []agent.ToolOutcome{writeEvidence("write-0", "README.md")}})
 	_ = project()
 
+	failedCheck := func(id string) agent.Turn {
+		return agent.Turn{Results: []agent.ToolOutcome{{
+			CallID: id, ToolName: "check", Args: map[string]any{"mode": "run"},
+			Result: agent.Result{
+				Text: "checks: FAIL", IsError: true,
+				FailureClass: agent.ToolFailureVerification,
+				Executes:     true, Finished: true,
+			},
+		}}}
+	}
+
 	for repair := 1; repair <= 2; repair++ {
-		// A verification wait turn after the change charges verifyTurns.
-		turns = append(turns, readTurn("wait-"+itoa(repair), "README.md", "# wait\n"))
+		// A failed check arms the repair counter. A read or diagnostic wait
+		// turn at the verification boundary is not a failed verification.
+		turns = append(turns, failedCheck("check-fail-"+itoa(repair)))
 		waited := project()
 		if waited.Report.Terminal {
 			t.Fatalf("verification window closed before the repair budget: %+v", waited.Report)
 		}
-		// A corrective edit after the failed wait is a repair: it spends the
+		// A corrective edit after the failed check is a repair: it spends the
 		// repair budget and restores the verification window in full.
 		turns = append(turns, agent.Turn{Results: []agent.ToolOutcome{writeEvidence("repair-"+itoa(repair), "README.md")}})
 		repaired := project()
@@ -508,4 +520,56 @@ func TestRepairBudgetHandsOffToFinalVerificationPass(t *testing.T) {
 		}
 	}
 	t.Fatal("final verification pass never closed at its own budget")
+}
+
+// TestImplementationTurnsBeforeAFailedCheckDoNotSpendTheRepairBudget is the
+// fresh-build regression: a multi-file build interleaves reads, diagnostic
+// probes, and edits while it is still writing its files. None of those turns
+// follows a failed check, so they are implementation work, not repairs. The
+// repair budget must not close mutation before a real verification failure.
+func TestImplementationTurnsBeforeAFailedCheckDoNotSpendTheRepairBudget(t *testing.T) {
+	shape := BuildShape(readContract("Write README.md."), ShapeParams{Authority: "build"})
+	projector := NewProjector(shape, NewEvidenceState(), RepositoryFacts{Go: true})
+	projector.Options.RepairTurns = 2
+	projector.Options.VerificationTurns = 8
+
+	var turns []agent.Turn
+	project := func() agent.ProjectionResult {
+		return projector.Project(agent.ProjectionRequest{
+			Messages: []agent.Message{agent.UserMessage{Text: shape.Objective}},
+			Turns:    turns,
+			Tools:    workingTools(),
+		})
+	}
+	turns = append(turns, agent.Turn{Results: []agent.ToolOutcome{writeEvidence("write-0", "README.md")}})
+	_ = project()
+
+	for round := 1; round <= projector.Options.RepairTurns+1; round++ {
+		// A read/probe at the verification boundary while the build is still
+		// in progress is not a failed verification.
+		turns = append(turns, readTurn("probe-"+itoa(round), "README.md", "# probe\n"))
+		probed := project()
+		if probed.Report.Stage != string(StageVerify) {
+			t.Fatalf("round %d probe stage = %s, want verify", round, probed.Report.Stage)
+		}
+		turns = append(turns, agent.Turn{Results: []agent.ToolOutcome{writeEvidence("implement-"+itoa(round), "README.md")}})
+		projected := project()
+		if projected.Report.RepairTurns != 0 {
+			t.Fatalf("round %d: repair turns = %d before any failed check, want 0",
+				round, projected.Report.RepairTurns)
+		}
+		if projected.Report.Terminal {
+			t.Fatalf("round %d: run closed before any failed check: %+v", round, projected.Report)
+		}
+		hasEdit := false
+		for _, tool := range projected.Tools {
+			if tool.Name() == "edit" {
+				hasEdit = true
+				break
+			}
+		}
+		if !hasEdit {
+			t.Fatalf("round %d: mutation withheld before any failed check: %v", round, projected.Report.ToolNames)
+		}
+	}
 }
