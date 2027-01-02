@@ -567,6 +567,7 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		txShadowRoot   string
 		txShadowNote   string
 		txPreview      *agent.TxPreview
+		hostBefore     *hostMutationSnapshot
 	)
 
 	if useTx {
@@ -793,6 +794,13 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 		cmd.Stdout = &streamWriter{sink: sink}
 		cmd.Stderr = &streamWriter{sink: sink, stderr: true}
 
+		// The native path has no transaction shadow, so snapshot the
+		// deterministic write targets to produce a reviewable diff after the
+		// command. The structured result stays the authoritative outcome.
+		if !ctx.ReadOnly && (mutates || mutationAttempt) && len(affectedPaths) > 0 {
+			hostBefore = snapshotHostMutation(t.Root, affectedPaths)
+		}
+
 		start := time.Now()
 		runErr := cmd.Run()
 		elapsed = time.Since(start)
@@ -930,6 +938,13 @@ func (t *BashTool) Execute(ctx agent.Context, args map[string]any) agent.Result 
 	}
 	if txDetails != nil {
 		details["agent_tx"] = txDetails
+	}
+	if hostDiff := hostMutationDiff(t.Root, hostBefore); hostDiff.text != "" {
+		details["diff"] = hostDiff.text
+		if len(hostDiff.paths) == 1 {
+			details["path"] = hostDiff.paths[0]
+			details["operation"] = hostDiff.operation
+		}
 	}
 	if CommandNetwork(command) && !mutates {
 		// A read-only network command (for example `gh issue view` or
