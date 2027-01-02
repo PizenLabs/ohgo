@@ -601,7 +601,11 @@ func workspaceProbeSummary(facts RepositoryFacts) string {
 		parts = append(parts, "root not enumerable ("+facts.RootError+")")
 	}
 	if facts.RootFiles > 0 {
-		parts = append(parts, fmt.Sprintf("%d root entries", facts.RootFiles))
+		entry := fmt.Sprintf("%d root entries", facts.RootFiles)
+		if len(facts.HiddenEntries) > 0 {
+			entry += " (hidden: " + strings.Join(facts.HiddenEntries, ", ") + ")"
+		}
+		parts = append(parts, entry)
 	}
 	if len(facts.Markers) > 0 {
 		parts = append(parts, "markers "+strings.Join(facts.Markers, ", "))

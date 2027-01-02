@@ -256,6 +256,36 @@ func TestClaimFrontierTestInventoryStates(t *testing.T) {
 	}
 }
 
+// A complete overview that observed zero files has already settled the test
+// inventory: there is no file in which a test could live. A non-empty overview
+// still needs the semantic tests view because test naming is convention-based.
+func TestEmptyCompleteOverviewSettlesTestInventory(t *testing.T) {
+	shape := broadShape(RepositoryFacts{Go: true})
+	emptyDetails := map[string]any{
+		"view": "overview", "graph_state": "CURRENT", "complete": true,
+		"partial": false, "truncated": false, "scope_complete": true,
+		"inventory_complete": true, "structural_complete": true,
+		"completeness": "COMPLETE", "test_files": 0, "files": []any{},
+		"excluded_roots": []any{}, "excluded_source_files": 0,
+		"snapshot": map[string]any{"files": 0, "tests": 0, "test_files": 0},
+	}
+	state := claimState(t, shape, structureTestOutcome("overview-1", "overview", emptyDetails))
+	if got := state.ClaimSummary().TestInventory; got != "COMPLETE" {
+		t.Fatalf("empty overview test inventory = %q, want COMPLETE", got)
+	}
+	if !state.Satisfied("test_inventory", ExecutionState{}) {
+		t.Fatal("an empty complete overview did not satisfy the test inventory requirement")
+	}
+
+	nonEmptyDetails := cloneMap(emptyDetails)
+	nonEmptyDetails["files"] = []any{map[string]any{"path": "main.go"}}
+	nonEmptyDetails["snapshot"] = map[string]any{"files": 1, "tests": 0, "test_files": 0}
+	nonEmpty := claimState(t, shape, structureTestOutcome("overview-2", "overview", nonEmptyDetails))
+	if got := nonEmpty.ClaimSummary().TestInventory; got == "COMPLETE" {
+		t.Fatalf("a non-empty overview settled the test inventory: %+v", nonEmpty.ClaimSummary())
+	}
+}
+
 // A truncated or partially scoped inventory is a disclosed gap, not a complete
 // repository account.
 func TestClaimFrontierScopeAndTruncation(t *testing.T) {

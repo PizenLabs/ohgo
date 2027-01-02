@@ -181,6 +181,15 @@ func (s *EvidenceState) ClaimSummary() ClaimSummary {
 				summary.TestTotalKnown = true
 			}
 		}
+		// A complete, current overview that proves the workspace holds zero
+		// files already establishes the test inventory: there are no files in
+		// which a test could live. Requiring a second structure view=tests for
+		// that same empty snapshot spent a turn and invited the model to keep
+		// probing an empty directory. A non-empty overview still needs the
+		// semantic test view because test naming is convention-based.
+		if item.ID == "structure:overview" && emptyInventoryOverview(item) {
+			summary.TestInventory = testInventoryState(item)
+		}
 		// An overview's test_files count is still an observation of how many
 		// test files exist. Keep it even before the semantic tests view, so a
 		// broad survey can name the test gap instead of treating a metadata
@@ -688,6 +697,19 @@ func testInventoryState(item EvidenceItem) string {
 		return "COMPLETE"
 	}
 	return "PARTIAL"
+}
+
+// emptyInventoryOverview reports a complete, current overview that counted
+// zero files and zero test files. That observation settles the test inventory
+// for an empty workspace; any non-empty overview still needs the semantic
+// tests view because test-file naming is convention-based.
+func emptyInventoryOverview(item EvidenceItem) bool {
+	if testInventoryState(item) != "COMPLETE" {
+		return false
+	}
+	files, filesKnown := item.Counts["files"]
+	testFiles, testFilesKnown := item.Counts["test_files"]
+	return filesKnown && testFilesKnown && files == 0 && testFiles == 0
 }
 
 // appendClaimPath retains a bounded, duplicate-free coordinate list. A

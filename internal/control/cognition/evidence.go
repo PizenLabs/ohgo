@@ -3494,13 +3494,14 @@ func structuralCounts(details map[string]any) map[string]int {
 	}
 	// The snapshot header is the producer's coverage accounting: it carries
 	// the source-file total a view's own map does not repeat. The top level
-	// wins when both exist, because a view-scoped count can be a subset.
+	// wins when it is a scalar count; a view that lists rows under the same
+	// key (overview's "files" slice) must not erase the snapshot total.
 	if snapshot, ok := details["snapshot"].(map[string]any); ok {
 		for _, key := range []string{
 			"source_files", "parsed_files", "pending_files", "failed_files",
 			"files", "directories", "symbols", "references", "calls", "test_files",
 		} {
-			if _, exists := details[key]; exists {
+			if _, scalar := details[key].(int); scalar {
 				continue
 			}
 			if value, ok := snapshot[key].(int); ok {

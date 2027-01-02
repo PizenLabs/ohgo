@@ -1520,6 +1520,11 @@ type groundingCoverage struct {
 	// recursiveListing is a complete recursive root listing with no ignored
 	// or built-in excluded subtrees: it is the complete file inventory.
 	recursiveListing bool
+	// emptyInventory reports that a complete recursive listing established
+	// zero authored files. Only this proves a concept absent without a file
+	// in which it could live; an unpopulated observedPaths is not enough when
+	// a minimal fixture omits structured paths.
+	emptyInventory bool
 	// completeFileReview reports that the run read every file in a complete
 	// recursive inventory. For a small repository this is enough to establish
 	// that a non-file concept (a server, a backend, a build step) is absent.
@@ -1996,11 +2001,18 @@ func (c groundingCoverage) supports(claim negativeClaim, sentence string) bool {
 		}
 		// A complete recursive inventory with no authored files proves any
 		// generic file-quantity absence ("no files", "no project source files",
-		// "no separate audio asset files"). A non-empty inventory cannot prove a
-		// category absence without classifying every path, so that remains
-		// scoped to concrete file claims.
-		if isFileInventoryClaim(subject) && !c.hasAuthoredFileObservation() && c.contradicts(subject) == "" {
-			return true
+		// "no separate audio asset files") and any concept absence, because
+		// there is no authored file in which that concept could live. A
+		// non-empty inventory cannot prove a category absence without
+		// classifying every path, so that remains scoped to concrete file
+		// claims.
+		if !c.hasAuthoredFileObservation() && c.contradicts(subject) == "" {
+			if isFileInventoryClaim(subject) {
+				return true
+			}
+			if c.emptyInventory {
+				return true
+			}
 		}
 		if strings.Contains(subject, "test file") && c.observedTestFileCount() == 0 {
 			return true
@@ -2370,6 +2382,9 @@ func collectGroundingCoverage(turns []Turn) groundingCoverage {
 					excluded := detailValueInt(lsDetails, "excluded")
 					if complete && depth > 0 && !truncated && ignored == 0 && excluded == 0 {
 						coverage.recursiveListing = true
+						if entries, ok := lsDetails["entries"].(int); ok && entries == 0 {
+							coverage.emptyInventory = true
+						}
 					}
 				}
 			case "glob":
@@ -2399,6 +2414,9 @@ func collectGroundingCoverage(turns []Turn) groundingCoverage {
 					cleanPattern := strings.TrimSpace(strings.ToLower(pattern))
 					if cleanPattern == "**" || cleanPattern == "**/*" || cleanPattern == "**/**" {
 						coverage.recursiveListing = true
+						if matches, ok := details["matches"].(int); ok && matches == 0 {
+							coverage.emptyInventory = true
+						}
 					}
 				}
 			case "structure":
@@ -2406,6 +2424,15 @@ func collectGroundingCoverage(turns []Turn) groundingCoverage {
 				view := detailValueString(structureDetails, "view")
 				if view == "tests" {
 					coverage.testInventoryObserved = true
+				}
+				if view == "overview" && structureProvesEmptyInventory(outcome) {
+					// A complete overview that counted zero files is the whole
+					// inventory: there is no second view that could find more.
+					// Treat it as the test inventory and as an empty recursive
+					// listing so absence claims do not force redundant probes.
+					coverage.testInventoryObserved = true
+					coverage.recursiveListing = true
+					coverage.emptyInventory = true
 				}
 				if view == "files" {
 					for _, file := range claimFileRows(structureDetails["files"]) {
@@ -2423,6 +2450,9 @@ func collectGroundingCoverage(turns []Turn) groundingCoverage {
 						detailValueInt(structureDetails, "excluded_source_files") == 0
 					if completeInventory && proposalArgString(outcome.Args, "path") == "" {
 						coverage.recursiveListing = true
+						if total == 0 {
+							coverage.emptyInventory = true
+						}
 					}
 				}
 				if count := detailValueInt(structureDetails, "test_files"); count > coverage.testFiles {
@@ -2498,7 +2528,11 @@ func structureProvesNoTestFiles(outcome ToolOutcome) bool {
 	if !ok {
 		return false
 	}
-	if detailValueString(details, "view") != "tests" || detailValueBool(details, "truncated") {
+	view := detailValueString(details, "view")
+	if view == "overview" {
+		return structureProvesEmptyInventory(outcome)
+	}
+	if view != "tests" || detailValueBool(details, "truncated") {
 		return false
 	}
 	// Freshness is independent of completeness: a complete inventory of a
@@ -2538,6 +2572,74 @@ func structureProvesNoTestFiles(outcome ToolOutcome) bool {
 		return false
 	}
 	return true
+}
+
+// structureProvesEmptyInventory reports a complete, current overview whose
+// snapshot counted zero files. Such an overview already establishes both the
+// file inventory and the test inventory; demanding a second structure view for
+// the same empty snapshot is a redundant observation, not additional proof.
+func structureProvesEmptyInventory(outcome ToolOutcome) bool {
+	details, ok := outcome.Result.Details.(map[string]any)
+	if !ok {
+		return false
+	}
+	if detailValueString(details, "view") != "overview" {
+		return false
+	}
+	if detailValueBool(details, "truncated") {
+		return false
+	}
+	if detailValueString(details, "graph_state") != "CURRENT" {
+		return false
+	}
+	if !detailValueBool(details, "scope_complete") ||
+		!detailValueBool(details, "inventory_complete") ||
+		!detailValueBool(details, "structural_complete") {
+		return false
+	}
+	if len(claimFileRows(details["excluded_roots"])) > 0 ||
+		detailValueInt(details, "excluded_source_files") > 0 {
+		return false
+	}
+	for _, project := range claimFileRows(details["nested_projects"]) {
+		if included, ok := project["included"].(bool); !ok || !included {
+			return false
+		}
+	}
+	for _, language := range claimFileRows(details["unsupported_languages"]) {
+		if detailValueInt(language, "files") > 0 {
+			return false
+		}
+	}
+	if detailValueInt(details, "test_files") != 0 {
+		return false
+	}
+	if proposalArgString(outcome.Args, "path") != "" {
+		return false
+	}
+	files, filesKnown := structureCount(details, "files")
+	if !filesKnown || files != 0 {
+		return false
+	}
+	if tests, testsKnown := structureCount(details, "tests"); testsKnown && tests != 0 {
+		return false
+	}
+	return true
+}
+
+// structureCount reads a scalar count from the top level or the nested
+// snapshot header, because views that list rows under the same key do not
+// repeat the snapshot total at the top level.
+func structureCount(details map[string]any, key string) (int, bool) {
+	if value, ok := details[key].(int); ok {
+		return value, true
+	}
+	if snapshot, ok := details["snapshot"].(map[string]any); ok {
+		if value, ok := snapshot[key].(int); ok {
+			return value, true
+		}
+	}
+	return 0, false
 }
 
 func detailValueString(details map[string]any, key string) string {

@@ -158,6 +158,64 @@ func claimStructureTests(testFiles int, scopeComplete bool) ToolOutcome {
 	}
 }
 
+func claimEmptyStructureOverview(files, testFiles int, complete bool) ToolOutcome {
+	return ToolOutcome{
+		ToolName: "structure",
+		Args:     map[string]any{"view": "overview"},
+		Result: Result{
+			Text: "status: ok\nview: overview\n",
+			Details: map[string]any{
+				"view":                  "overview",
+				"graph_state":           "CURRENT",
+				"complete":              complete,
+				"truncated":             false,
+				"scope_complete":        complete,
+				"inventory_complete":    complete,
+				"structural_complete":   complete,
+				"completeness":          "COMPLETE",
+				"test_files":            testFiles,
+				"excluded_source_files": 0,
+				"excluded_roots":        []any{},
+				"files":                 []any{},
+				"snapshot": map[string]any{
+					"files":      files,
+					"tests":      0,
+					"test_files": testFiles,
+				},
+			},
+		},
+	}
+}
+
+// A complete overview that enumerated zero files already proves the empty
+// inventory. A category absence ("no documentation", "no tests") needs no
+// second structure view for a workspace in which no file exists.
+func TestCompleteEmptyOverviewSupportsConceptAbsence(t *testing.T) {
+	turns := []Turn{{Results: []ToolOutcome{
+		claimEmptyStructureOverview(0, 0, true),
+	}}}
+	if assessment := AssessGrounding(claimContract(), turns,
+		"The repository contains no documentation and no tests."); !assessment.Pass() {
+		t.Fatalf("empty complete overview did not support the bounded absence: %s", assessment.Reason())
+	}
+
+	incomplete := []Turn{{Results: []ToolOutcome{
+		claimEmptyStructureOverview(0, 0, false),
+	}}}
+	if assessment := AssessGrounding(claimContract(), incomplete,
+		"The repository contains no documentation and no tests."); assessment.Pass() {
+		t.Fatal("an incomplete overview proved concept absence")
+	}
+
+	nonEmpty := []Turn{{Results: []ToolOutcome{
+		claimEmptyStructureOverview(2, 0, true),
+	}}}
+	if assessment := AssessGrounding(claimContract(), nonEmpty,
+		"The repository contains no documentation."); assessment.Pass() {
+		t.Fatal("a non-empty inventory proved documentation absent")
+	}
+}
+
 // An absence the answer itself reports as unproven is an honest limitation,
 // not a repository-wide conclusion. The observed positive test inventory must
 // not turn that sentence into a claim that tests are absent elsewhere.
